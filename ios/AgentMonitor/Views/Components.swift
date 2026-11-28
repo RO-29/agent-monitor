@@ -271,16 +271,11 @@ extension View {
             .overlay(RoundedRectangle(cornerRadius: radius).stroke(border, lineWidth: 1))
     }
 
-    /// `.wask`: the need-tinted card used for approvals, questions and plans.
+    /// `.wask`: the card for approvals, questions and plans; plain panel, a need-coloured hairline.
     func askCard(_ color: Color = Tok.need) -> some View {
         self.padding(16)
-            .background {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Tok.panel)
-                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(color.opacity(0.06))
-                }
-            }
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(color.opacity(0.4), lineWidth: 1))
+            .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(color.opacity(0.45), lineWidth: 1))
     }
 
     /// `.inp`: input field on panel-2 with a hairline that turns accent on focus.
