@@ -243,43 +243,6 @@ func runServer() {
 			"machine": selfMachineName(), "level": callerLevel(r).String(),
 		})
 	})
-	hookHandler := func(tool Tool) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodPost {
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-				return
-			}
-			var p ClaudeHookPayload
-			if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
-				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-				return
-			}
-			tool, p = cursorHookAsCursor(tool, p)
-			if tool == ToolCursor && claudeOwnsID(p.SessionID) {
-				// A Cursor CLI started inside a Claude Code session inherits that session's id: not a chat of its own.
-				writeJSON(w, map[string]any{"ok": true, "ignored": "inherited claude session id"})
-				return
-			}
-			if tool == ToolCursor {
-				adoptCursorPane(p.SessionID)
-			}
-			if tool == ToolCursor && p.HookEventName == "Stop" {
-				// Cursor at its prompt is idle, not a terminal question waiting for an answer.
-				store.SetState(ToolCursor, p.SessionID, StateIdle, "")
-			} else {
-				handleHook(store, tool, p)
-			}
-			// Hooks run under `agent-monitor run` name their host, linking the session to it.
-			if hid := r.URL.Query().Get("host"); hid != "" && hostRegistry != nil {
-				ppid, _ := strconv.Atoi(r.URL.Query().Get("ppid"))
-				hostRegistry.LinkFromHook(hid, tool, p.SessionID, ppid)
-			}
-			if approvalStore != nil && p.SessionID != "" {
-				approvalStore.terminalEvent(tool, p.SessionID, p.HookEventName, p.ToolName)
-			}
-			writeJSON(w, map[string]any{"ok": true})
-		}
-	}
 	mux.HandleFunc("/events/claude", hookHandler(ToolClaude))
 	mux.HandleFunc("/events/codex", hookHandler(ToolCodex))
 	mux.HandleFunc("/api/permissions", func(w http.ResponseWriter, r *http.Request) {
@@ -1136,6 +1099,46 @@ func codexInternalCwd(tool Tool, cwd string) bool {
 }
 
 // Cursor CLI runs Claude Code hooks with its own event names (sessionStart, stop) and its chat id.
+
+// hookHandler serves /events/claude and /events/codex.
+func hookHandler(tool Tool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var p ClaudeHookPayload
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		tool, p := cursorHookAsCursor(tool, p) // a new tool per request: assigning the captured one relabeled every later Claude hook
+		if tool == ToolCursor && claudeOwnsID(p.SessionID) {
+			// A Cursor CLI started inside a Claude Code session inherits that session's id: not a chat of its own.
+			writeJSON(w, map[string]any{"ok": true, "ignored": "inherited claude session id"})
+			return
+		}
+		if tool == ToolCursor {
+			adoptCursorPane(p.SessionID)
+		}
+		if tool == ToolCursor && p.HookEventName == "Stop" {
+			// Cursor at its prompt is idle, not a terminal question waiting for an answer.
+			store.SetState(ToolCursor, p.SessionID, StateIdle, "")
+		} else {
+			handleHook(store, tool, p)
+		}
+		// Hooks run under `agent-monitor run` name their host, linking the session to it.
+		if hid := r.URL.Query().Get("host"); hid != "" && hostRegistry != nil {
+			ppid, _ := strconv.Atoi(r.URL.Query().Get("ppid"))
+			hostRegistry.LinkFromHook(hid, tool, p.SessionID, ppid)
+		}
+		if approvalStore != nil && p.SessionID != "" {
+			approvalStore.terminalEvent(tool, p.SessionID, p.HookEventName, p.ToolName)
+		}
+		writeJSON(w, map[string]any{"ok": true})
+	}
+}
+
 var cursorHookEvents = map[string]string{"sessionStart": "SessionStart", "sessionEnd": "SessionEnd", "stop": "Stop",
 	"beforeSubmitPrompt": "UserPromptSubmit", "preToolUse": "PreToolUse", "postToolUse": "PostToolUse", "subagentStop": "SubagentStop"}
 

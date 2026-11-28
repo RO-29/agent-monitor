@@ -1,8 +1,11 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -143,5 +146,24 @@ func TestCursorEchoOfClaudeID(t *testing.T) {
 	}
 	if got := waitingSessions(store.All()); len(got) != 0 {
 		t.Fatalf("echo in the waiting list: %+v", got)
+	}
+}
+
+func TestCursorHookDoesNotRelabelLaterClaudeHooks(t *testing.T) {
+	prev := store
+	t.Cleanup(func() { store = prev })
+	store = NewStore()
+	h := hookHandler(ToolClaude)
+	post := func(body string) {
+		r := httptest.NewRequest(http.MethodPost, "/events/claude", strings.NewReader(body))
+		h(httptest.NewRecorder(), r)
+	}
+	post(`{"session_id":"cur-1","hook_event_name":"sessionStart","cwd":"/w"}`)
+	post(`{"session_id":"cla-1","hook_event_name":"SessionStart","cwd":"/w"}`)
+	if store.Get("cursor:cur-1") == nil {
+		t.Fatal("cursor hook not recorded as cursor")
+	}
+	if store.Get("claude:cla-1") == nil || store.Get("cursor:cla-1") != nil {
+		t.Fatal("a Claude hook after a Cursor hook was relabeled as cursor")
 	}
 }

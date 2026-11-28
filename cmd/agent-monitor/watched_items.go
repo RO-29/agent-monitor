@@ -144,6 +144,9 @@ func serveWatchedItems(w http.ResponseWriter, r *http.Request, id string) {
 			read = func() ([]*OItem, []*ORun, error) { return cursorTranscriptItems(ref.ID, ref.Path) }
 		}
 		items, runs, err := read()
+		if errors.Is(err, fs.ErrNotExist) { // a new chat has no file yet
+			items, runs, err = nil, nil, nil
+		}
 		if err != nil {
 			writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
