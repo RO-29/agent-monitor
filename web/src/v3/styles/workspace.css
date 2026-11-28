@@ -513,7 +513,7 @@
 .v3 .ws .wkv .k{width:60px}
 .v3 .ws .wtree .n .wsd{margin-right:1px}
 .v3 .ws .wmissing{border-style:solid;border-color:var(--line)}
-.v3 .wask{background:color-mix(in srgb,var(--need) 6%,var(--panel));border-color:color-mix(in srgb,var(--need) 35%,var(--line))}
+.v3 .wask{background:var(--panel);border-color:color-mix(in srgb,var(--need) 35%,var(--line))}
 
 @media (max-width:1100px){
   .v3 .ws,.v3 .ws.no-side{grid-template-columns:260px minmax(0,1fr)}

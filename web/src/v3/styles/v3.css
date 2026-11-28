@@ -144,7 +144,7 @@
 .v3 .tabbar{display:none}
 
 /* approval card */
-.v3 .appr{border:1px solid color-mix(in srgb,var(--need) 45%,var(--line));background:linear-gradient(var(--need-soft),var(--need-soft)),var(--panel);border-radius:8px;padding:12px 14px;min-width:0}
+.v3 .appr{border:1px solid color-mix(in srgb,var(--need) 45%,var(--line));background:var(--panel);border-radius:8px;padding:12px 14px;min-width:0}
 .v3 .appr.compact{padding:9px 10px}
 .v3 .appr.done{opacity:.6}
 .v3 .appr .q{font-weight:600;margin:2px 0 8px}
