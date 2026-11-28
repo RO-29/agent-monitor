@@ -161,7 +161,7 @@ export default function Now() {
     finished.length ? `${finished.length} finished today` : "",
     spend > 0 ? `${now.data ? "" : "≈"}${fmtUsd(spend)} ${now.data ? "spent today" : "in today's threads"}` : "",
   ].filter(Boolean);
-  const nNeed = ny.status === "loading" ? asks.length : ny.count;
+  const nNeed = Math.max(ny.status === "ok" ? ny.count : 0, asks.length); // never fewer than the cards shown
   const shownUnits = showAll ? units : units.slice(0, DIGEST_CAP);
 
   return (

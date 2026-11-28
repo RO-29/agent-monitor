@@ -5,7 +5,7 @@
 .v3 .tabbar .bd.un{background:var(--accent);color:#fff}
 
 /* driven tag next to an agent badge */
-.v3 .drv{margin-right:6px;display:inline-flex;align-items:center;font:600 9.5px var(--f-ui);letter-spacing:.05em;text-transform:uppercase;border-radius:4px;padding:1px 5px;background:var(--accent-soft);color:var(--accent);flex:none;line-height:14px;vertical-align:middle}
+.v3 .drv{margin-right:6px;display:inline-flex;align-items:center;font:500 11px var(--f-ui);border-radius:4px;padding:0 5px;border:1px solid var(--line);color:var(--fg-2)}
 
 /* settings tabs and fields */
 .v3 .sx-tabs{display:flex;gap:4px;margin:0 0 14px;border-bottom:1px solid var(--line);overflow-x:auto}

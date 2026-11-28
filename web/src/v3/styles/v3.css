@@ -420,7 +420,7 @@
 /* ---------- v4 Desk ---------- */
 .v3 .shell.desk{grid-template-columns:76px minmax(0,1fr)}
 .v3 .drail{border-right:1px solid var(--line);background:var(--panel-2);display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0 12px;min-height:0;position:relative;z-index:6}
-.v3 .drail .logo{width:26px;height:26px;border-radius:8px;background:var(--fg);margin-bottom:10px;display:block}
+.v3 .drail .logo{display:none}
 .v3 .drail .rb{width:64px;height:34px;border-radius:7px;display:grid;place-items:center;color:var(--fg-2);font:600 11.5px var(--f-ui);position:relative;border:0;background:none;cursor:pointer;text-decoration:none;padding:0}
 .v3 .drail .rb:hover{color:var(--fg);background:var(--panel-3);text-decoration:none}
 .v3 .drail .rb.on{background:var(--panel);color:var(--fg);box-shadow:var(--shadow)}
@@ -445,8 +445,8 @@
 .v3 .hello h2{font-size:26px}
 .v3 .cap{font:600 11px var(--f-ui);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 .v3 .sec{display:grid;gap:10px}
-.v3 .ask{border:1px solid var(--line);border-left:3px solid var(--need);border-radius:8px;padding:16px 18px;background:var(--panel);display:grid;gap:10px;box-shadow:var(--shadow);min-width:0}
-.v3 .ask.sel{box-shadow:0 0 0 2px var(--accent-soft),var(--shadow);border-color:color-mix(in srgb,var(--accent) 40%,var(--line));border-left-color:var(--need)}
+.v3 .ask{border:1px solid var(--line);border-left:2px solid var(--need);border-radius:8px;padding:16px 18px;background:var(--panel);display:grid;gap:10px;min-width:0}
+.v3 .ask.sel{border-color:var(--line-2);border-left-color:var(--need);box-shadow:var(--shadow)}
 .v3 .ask .askh{gap:8px}
 .v3 .ask .askh .ag{width:22px;height:22px;border-radius:6px;font-size:11px}
 .v3 .ask .askt{font-weight:600;color:var(--fg);min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -560,7 +560,7 @@
   .v3 .tdoc .thead .row .trunc{max-width:none!important;flex:1}
   .v3 .shell.desk > .drail{display:none}
   .v3 .ptop{display:flex;align-items:center;gap:10px;height:48px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--panel);flex:none;position:relative}
-  .v3 .ptop .logo{width:20px;height:20px;border-radius:6px;background:var(--fg)}
+  .v3 .ptop .logo{display:none}
   .v3 .ptop .dmenu{right:12px;top:44px}
   .v3 .ptop.pchat{display:none}
   .v3 .desk-col{padding:16px 16px 40px;gap:18px}
