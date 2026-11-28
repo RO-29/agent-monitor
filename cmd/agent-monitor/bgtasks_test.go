@@ -2,14 +2,14 @@ package main
 
 import (
 	"os"
-	"time"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestRunningBgTracksStartAndFinish(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "s.jsonl")
-	start := `{"type":"assistant","timestamp":"`+nowTS()+`","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_a","name":"Bash","input":{"command":"sleep 99","description":"Wait for build","run_in_background":true}},{"type":"tool_use","id":"tu_b","name":"Bash","input":{"command":"make","run_in_background":true}}]}}` + "\n"
+	start := `{"type":"assistant","timestamp":"` + nowTS() + `","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_a","name":"Bash","input":{"command":"sleep 99","description":"Wait for build","run_in_background":true}},{"type":"tool_use","id":"tu_b","name":"Bash","input":{"command":"make","run_in_background":true}}]}}` + "\n"
 	if err := os.WriteFile(p, []byte(start), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestRunningBgTracksStartAndFinish(t *testing.T) {
 
 func TestRunningBgDropsStoppedTask(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "s.jsonl")
-	lines := `{"type":"assistant","timestamp":"`+nowTS()+`","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_s","name":"Bash","input":{"command":"sleep 600","run_in_background":true}},{"type":"tool_use","id":"tu_g","name":"Agent","input":{"prompt":"x","description":"Review","run_in_background":true}}]}}
+	lines := `{"type":"assistant","timestamp":"` + nowTS() + `","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_s","name":"Bash","input":{"command":"sleep 600","run_in_background":true}},{"type":"tool_use","id":"tu_g","name":"Agent","input":{"prompt":"x","description":"Review","run_in_background":true}}]}}
 {"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_s","content":"Command running in background with ID: b123abc. Output is being written to: /tmp/x"},{"type":"tool_result","tool_use_id":"tu_g","content":[{"type":"text","text":"Async agent launched successfully. (note)\nagentId: a9f8e7 (internal ID)"}]}]}}
 {"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_x","content":"{\"message\":\"Successfully stopped task: b123abc (sleep 600)\",\"task_id\":\"b123abc\"}"}]}}
 `
