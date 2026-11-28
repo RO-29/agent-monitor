@@ -58,8 +58,8 @@ struct UploadThumb: View {
             }
         }
         .frame(width: 132, height: 99)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Tok.line, lineWidth: 0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.line, lineWidth: 0.5))
         .accessibilityLabel(att.name ?? "Attached image")
         .task(id: att.id) { await load() }
     }

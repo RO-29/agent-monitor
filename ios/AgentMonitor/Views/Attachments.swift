@@ -382,8 +382,8 @@ struct AttachmentChips: View {
         }
         .padding(.leading, 6).padding(.trailing, 2)
         .frame(height: 52)
-        .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(it.error != nil ? Tok.err.opacity(0.5) : Tok.line, lineWidth: 1))
+        .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(it.error != nil ? Tok.err.opacity(0.5) : Tok.line, lineWidth: 1))
         .accessibilityElement(children: .contain)
     }
 

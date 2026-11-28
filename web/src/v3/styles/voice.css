@@ -25,7 +25,7 @@
 .v3 .ws .whist{position:relative;flex:none}
 .v3 .ws .whist-b{border:1px solid var(--line);background:none;color:var(--muted);border-radius:999px;height:30px;padding:0 10px;font:500 12px var(--f-ui);cursor:pointer}
 .v3 .ws .whist-b:hover,.v3 .ws .whist-b[aria-expanded="true"]{color:var(--fg);background:var(--panel-2)}
-.v3 .ws .whist-m{position:absolute;left:0;bottom:calc(100% + 6px);z-index:31;width:min(460px,80vw);max-height:320px;overflow:auto;background:var(--panel);border:1px solid var(--line-2);border-radius:10px;box-shadow:var(--shadow);padding:4px}
+.v3 .ws .whist-m{position:absolute;left:0;bottom:calc(100% + 6px);z-index:31;width:min(460px,80vw);max-height:320px;overflow:auto;background:var(--panel);border:1px solid var(--line-2);border-radius:8px;box-shadow:var(--shadow);padding:4px}
 .v3 .ws .whist-h{display:flex;gap:8px;padding:4px 8px 6px;font:500 12px var(--f-ui);color:var(--muted)}
 .v3 .ws .whist-r{display:flex;align-items:center;gap:6px;padding:4px 6px 4px 8px;border-radius:6px;min-width:0}
 .v3 .ws .whist-r:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}

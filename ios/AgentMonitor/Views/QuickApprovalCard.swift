@@ -65,7 +65,7 @@ struct QuickApprovalCard: View {
                 .lineLimit(4)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12).padding(.vertical, 10)
-                .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             if let diff = EditDiff.lines(tool: a.toolName, input: a.input) {
                 EditDiffView(lines: diff, limit: 16)
             }
@@ -142,7 +142,7 @@ struct QuickApprovalCard: View {
                 .lineLimit(5)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12).padding(.vertical, 10)
-                .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             ActionRow {
                 Button(action: open) { Text("Read Plan") }
                     .buttonStyle(.am(.normal, big: true, full: true))

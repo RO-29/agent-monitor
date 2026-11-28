@@ -887,7 +887,7 @@ pre.code {
 .overlay .panel {
   background: var(--bg-1);
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: 8px;
   max-width: 760px;
   width: 100%;
   max-height: 90vh;

@@ -358,8 +358,8 @@ struct VoiceField: View {
             .font(.body)
             .padding(.leading, 12).padding(.trailing, 2).padding(.vertical, 4)
             .frame(minHeight: 44)
-            .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Tok.line, lineWidth: 1))
+            .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.line, lineWidth: 1))
             .disabled(disabled)
             DictationBar(dictation: dictation, text: $text)
         }

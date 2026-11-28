@@ -20,7 +20,7 @@ body.wterm-dragging{cursor:row-resize;user-select:none}
 .v3 .ws .wterm-x{position:absolute;inset:6px 4px 4px 12px}
 .v3 .ws .wterm-x .xterm{height:100%}
 .v3 .ws .wterm-x .xterm-viewport{background:transparent}
-.v3 .ws .wterm-over{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);width:min(460px,calc(100% - 24px));background:var(--panel);border:1px solid var(--line-2);border-radius:10px;box-shadow:var(--shadow);padding:12px 14px;display:flex;flex-direction:column;gap:6px;font-size:12.5px;z-index:3}
+.v3 .ws .wterm-over{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);width:min(460px,calc(100% - 24px));background:var(--panel);border:1px solid var(--line-2);border-radius:8px;box-shadow:var(--shadow);padding:12px 14px;display:flex;flex-direction:column;gap:6px;font-size:12.5px;z-index:3}
 .v3 .ws .wterm-over b{font-size:13px}
 .v3 .ws .wterm-over span{color:var(--fg-2)}
 .v3 .ws .wterm-over > .btn{align-self:flex-start;margin-top:2px}

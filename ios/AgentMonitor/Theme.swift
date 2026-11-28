@@ -3,33 +3,33 @@ import UIKit
 
 // Desk tokens copied from web/src/v3/styles/v3.css (light = :root[data-theme=light], dark = .v3).
 enum Tok {
-    static let bg = Color(light: 0xf4f3ef, dark: 0x121210)
-    static let panel = Color(light: 0xfffefb, dark: 0x1a1a17)
-    static let panel2 = Color(light: 0xf8f7f3, dark: 0x1e1e1a)
-    static let panel3 = Color(light: 0xefede6, dark: 0x282823)
-    static let line = Color(light: 0xe3e0d8, dark: 0x33322c)
-    static let line2 = Color(light: 0xd2cec4, dark: 0x45443d)
-    static let fg = Color(light: 0x1d1c19, dark: 0xecebe6)
-    static let fg2 = Color(light: 0x57534b, dark: 0xb0ada3)
-    static let muted = Color(light: 0x716c62, dark: 0x918d82)
-    static let accent = Color(light: 0x2f5bd3, dark: 0x86a3ff)
-    static let accentSoft = Color(light: 0x2f5bd3, dark: 0x86a3ff, la: 0.09, da: 0.12)
+    static let bg = Color(light: 0xf5f5f6, dark: 0x0f0f11)
+    static let panel = Color(light: 0xffffff, dark: 0x161618)
+    static let panel2 = Color(light: 0xfafafb, dark: 0x1b1b1e)
+    static let panel3 = Color(light: 0xf0f0f2, dark: 0x242428)
+    static let line = Color(light: 0xe5e5e8, dark: 0x2a2a2e)
+    static let line2 = Color(light: 0xd4d4d9, dark: 0x3a3a3f)
+    static let fg = Color(light: 0x18181b, dark: 0xececee)
+    static let fg2 = Color(light: 0x52525b, dark: 0xa6a6ad)
+    static let muted = Color(light: 0x6e6e78, dark: 0x85858d)
+    static let accent = Color(light: 0x2b5fd9, dark: 0x7c9cff)
+    static let accentSoft = Color(light: 0x2b5fd9, dark: 0x7c9cff, la: 0.08, da: 0.12)
     static let need = Color(light: 0x9a5a08, dark: 0xf0ae4a)
-    static let needSoft = Color(light: 0xc47814, dark: 0xf0ae4a, la: 0.11, da: 0.13)
+    static let needSoft = Color(light: 0xc47814, dark: 0xf0ae4a, la: 0.072, da: 0.085)
     static let run = Color(light: 0x0d7f95, dark: 0x4cc3d8)
-    static let runSoft = Color(light: 0x0d7f95, dark: 0x4cc3d8, la: 0.10, da: 0.12)
+    static let runSoft = Color(light: 0x0d7f95, dark: 0x4cc3d8, la: 0.065, da: 0.078)
     static let ok = Color(light: 0x2c7d4f, dark: 0x5dc48a)
-    static let okSoft = Color(light: 0x2c7d4f, dark: 0x5dc48a, la: 0.10, da: 0.12)
+    static let okSoft = Color(light: 0x2c7d4f, dark: 0x5dc48a, la: 0.065, da: 0.078)
     static let err = Color(light: 0xc23b33, dark: 0xf07068)
-    static let errSoft = Color(light: 0xc23b33, dark: 0xf07068, la: 0.09, da: 0.12)
+    static let errSoft = Color(light: 0xc23b33, dark: 0xf07068, la: 0.058, da: 0.078)
     static let claude = Color(light: 0xb3552f, dark: 0xe08562)
     static let codex = Color(light: 0x1f7f68, dark: 0x4cbf9c)
     static let sub = Color(light: 0x7a58c4, dark: 0xa88cf0)
-    static let subSoft = Color(light: 0x7a58c4, dark: 0xa88cf0, la: 0.10, da: 0.14)
+    static let subSoft = Color(light: 0x7a58c4, dark: 0xa88cf0, la: 0.065, da: 0.091)
     static let opencode = Color(light: 0xb3447a, dark: 0xe57aa8)
     static let gemini = Color(light: 0x5d7f1c, dark: 0xa9cc5c)
     static let cursor = Color(light: 0x4b5260, dark: 0xb9bfca)
-    static let idle = Color(light: 0xcfcac0, dark: 0x4a4943)
+    static let idle = Color(light: 0xcdcdd3, dark: 0x46464c)
     static let read = Color(light: 0x4f7fd6, dark: 0x86a3ff)
     static let onOk = Color(light: 0xffffff, dark: 0x0d2316)
     /// Text and icons on the accent or a coloured tile: white in light mode, near black on the light dark-mode colours.
@@ -48,11 +48,11 @@ enum Tok {
     }
 }
 
-// Type scale on iOS text styles so every size follows Dynamic Type; New York for titles, SF Mono for code.
+// Type scale on iOS text styles so every size follows Dynamic Type; SF Pro for titles and text, SF Mono for code.
 enum Typo {
     static func ui(_ size: CGFloat, _ w: Font.Weight = .regular) -> Font { .system(style(size), weight: w) }
     static func mono(_ size: CGFloat, _ w: Font.Weight = .regular) -> Font { .system(style(size), design: .monospaced, weight: w) }
-    static func serif(_ size: CGFloat, _ w: Font.Weight = .semibold) -> Font { .system(style(size), design: .serif, weight: w) }
+    static func serif(_ size: CGFloat, _ w: Font.Weight = .semibold) -> Font { .system(style(size), weight: w) } // sans since the refine; the name stays for callers
     static let xs = ui(11)
     static let sm = ui(12)
     static let meta = ui(13)
@@ -84,8 +84,8 @@ enum Space {
 }
 
 enum Radius {
-    static let chip: CGFloat = 6, btn: CGFloat = 7, row: CGFloat = 8, box: CGFloat = 9
-    static let card: CGFloat = 11, ask: CGFloat = 12, bubble: CGFloat = 14, composer: CGFloat = 14
+    static let chip: CGFloat = 5, btn: CGFloat = 6, row: CGFloat = 6, box: CGFloat = 7
+    static let card: CGFloat = 8, ask: CGFloat = 8, bubble: CGFloat = 10, composer: CGFloat = 10
 }
 
 extension Color {
@@ -156,12 +156,10 @@ enum Theme {
         }
     }
 
-    /// Nav bars: paper behind large serif titles, system blur once content scrolls under; tab bar stays system.
+    /// Nav bars: large SF Pro titles on the page colour, system blur once content scrolls under; tab bar stays system.
     static func applyAppearance() {
         let ui = { (c: Color) in UIColor(c) }
-        let serif = UIFont.systemFont(ofSize: 34, weight: .bold).fontDescriptor.withDesign(.serif)
-            .map { UIFont(descriptor: $0, size: 34) } ?? UIFont.boldSystemFont(ofSize: 34)
-        let large = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: serif)
+        let large = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: .systemFont(ofSize: 34, weight: .bold))
         let inline = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 17, weight: .semibold))
         func style(_ a: UINavigationBarAppearance) {
             a.largeTitleTextAttributes = [.foregroundColor: ui(Tok.fg), .font: large]

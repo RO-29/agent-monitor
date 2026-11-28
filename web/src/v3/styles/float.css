@@ -22,7 +22,7 @@
 .v3.flt .flt-out:hover{text-decoration:underline}
 
 /* approval cards from the Workspace, tightened for a narrow window */
-.v3.flt .ws .wask{padding:10px 11px;gap:8px;border-radius:10px}
+.v3.flt .ws .wask{padding:10px 11px;gap:8px;border-radius:8px}
 .v3.flt .ws .wask .hd{font-size:12.5px;gap:6px}
 .v3.flt .ws .wask pre{font-size:11.5px;padding:6px 8px}
 .v3.flt .ws .wask .wfull pre{max-height:30vh}
@@ -34,7 +34,7 @@
 .v3.flt .ws .wask .wq-t{font-size:13px}
 
 /* thread rows */
-.v3.flt .flt-th{border:1px solid var(--line);border-radius:10px;background:var(--panel-2);overflow:hidden}
+.v3.flt .flt-th{border:1px solid var(--line);border-radius:8px;background:var(--panel-2);overflow:hidden}
 .v3.flt .flt-th.open{border-color:var(--line-2);background:var(--panel)}
 .v3.flt .flt-row{display:flex;align-items:center;gap:8px;width:100%;border:0;background:none;padding:7px 9px;text-align:left;cursor:pointer;color:var(--fg);font:inherit;min-width:0}
 .v3.flt .flt-row:hover{background:var(--panel-3)}

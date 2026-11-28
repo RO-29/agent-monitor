@@ -385,7 +385,7 @@ struct ThreadChatView: View {
                     .onSubmit { if !hits.isEmpty { findAt = (findAt - 1 + hits.count) % hits.count } }
             }
             .padding(.horizontal, 10).frame(minHeight: 36)
-            .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 10))
+            .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8))
             HStack(spacing: 10) {
             Text(hits.isEmpty ? (findText.count >= 2 ? "0" : "") : "\(findAt + 1)/\(hits.count)")
                 .font(.footnote.monospacedDigit()).foregroundStyle(Tok.muted)
@@ -559,7 +559,7 @@ struct ThreadChatView: View {
                         .id(it.id)
                         .overlay {
                             if curHit == it.id {
-                                RoundedRectangle(cornerRadius: 10).stroke(Tok.accent, lineWidth: 2).padding(-4)
+                                RoundedRectangle(cornerRadius: 8).stroke(Tok.accent, lineWidth: 2).padding(-4)
                             }
                         }
                         .padding(.top, it.kind == "user" && it.id != firstID ? 12 : 0)
@@ -663,7 +663,7 @@ struct ThreadChatView: View {
                         .font(.footnote).foregroundStyle(Tok.fg2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
-                        .background(Tok.panel, in: RoundedRectangle(cornerRadius: 12))
+                        .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
                         .padding(.horizontal, 12).padding(.bottom, 8)
                 } else if !fullscreen {
                     VStack(spacing: 6) {
@@ -1056,8 +1056,8 @@ struct ChatItemView: View {
                 .font(.subheadline).foregroundStyle(Tok.err)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(Tok.errSoft, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Tok.err.opacity(0.4), lineWidth: 1))
+                .background(Tok.errSoft, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.err.opacity(0.4), lineWidth: 1))
         case "reasoning":
             thinking
         case "plan":

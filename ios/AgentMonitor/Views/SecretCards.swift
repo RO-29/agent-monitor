@@ -62,7 +62,7 @@ private struct SecretCard: View {
             if let error { Text(error).font(Typo.ui(12.5)).foregroundStyle(Tok.err) }
         }
         .padding(14)
-        .background(Tok.panel, in: RoundedRectangle(cornerRadius: 12))
+        .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func answer(_ save: Bool) async {

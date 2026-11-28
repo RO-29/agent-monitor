@@ -109,7 +109,7 @@ struct PermissionsView: View {
 
     @ViewBuilder private func focusRing(_ id: String) -> some View {
         if store.focusApproval == id {
-            RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Tok.accent, lineWidth: 2.5)
+            RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Tok.accent, lineWidth: 2.5)
                 .allowsHitTesting(false)
         }
     }

@@ -30,7 +30,7 @@ struct ThreadDetailsSheet: View {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(thread?.name ?? session?.headline ?? "Thread")
-                            .font(.system(.title3, design: .serif, weight: .semibold))
+                            .font(.system(.title3, weight: .semibold))
                             .foregroundStyle(Tok.fg)
                         HStack(spacing: 8) {
                             AgentGlyph(agent: agent, size: 14)

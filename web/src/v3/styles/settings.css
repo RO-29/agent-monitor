@@ -24,7 +24,7 @@
 .v3 .sx-dev-n b{font-size:13.5px;font-weight:600;min-width:0}
 .v3 .sx-dev-meta{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--muted);font-size:12px}
 .v3 .sx-revoke{color:var(--err);margin-left:auto}
-.v3 .sx-confirm{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1 1 100%;background:var(--err-soft);border-radius:9px;padding:6px 8px 6px 12px;font-size:12.5px}
+.v3 .sx-confirm{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1 1 100%;background:var(--err-soft);border-radius:7px;padding:6px 8px 6px 12px;font-size:12.5px}
 .v3 .sx-confirm.wide{margin:12px 0 0;background:var(--need-soft)}
 .v3 .sx-confirm > span{flex:1 1 160px;color:var(--fg)}
 
@@ -45,7 +45,7 @@
 
 /* /pair */
 .v3.pairpg{display:grid;place-items:center;padding:24px 16px;overflow:auto}
-.v3 .pair-card{width:100%;max-width:420px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:26px 24px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;text-align:center}
+.v3 .pair-card{width:100%;max-width:420px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:26px 24px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px;text-align:center}
 .v3 .pair-card h1{font-family:var(--f-display);font-weight:500;font-size:26px;margin:0}
 .v3 .pair-card p{margin:0;color:var(--fg-2);font-size:13px}
 .v3 .pair-card .btn{align-self:center;padding:8px 18px;font-weight:600}
@@ -58,7 +58,7 @@
 .v3 .peer-row{all:unset;cursor:pointer;display:flex;flex-direction:column;gap:2px}
 .v3 .peer-items{display:flex;flex-direction:column;gap:8px;padding:6px 0 4px 10px;border-left:2px solid var(--line)}
 .v3 .peer-pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12.5px/1.45 var(--f-mono)}
-.v3 .peer-needs{display:flex;flex-direction:column;gap:4px;padding:8px 10px;margin:8px 0;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.v3 .peer-needs{display:flex;flex-direction:column;gap:4px;padding:8px 10px;margin:8px 0;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
 .v3 .peer-needs-h{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:600}
 .v3 .peer-chip{display:inline-block;font-size:11px;font-weight:600;padding:0 6px;border-radius:6px;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)}
 .v3 .peer-threads{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-top:1px solid var(--line)}

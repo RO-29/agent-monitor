@@ -118,8 +118,8 @@ struct SessionDetailView: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Tok.ok.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Tok.ok.opacity(0.2), lineWidth: 1))
+            .background(Tok.ok.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.ok.opacity(0.2), lineWidth: 1))
         }
     }
 
@@ -160,8 +160,8 @@ struct SessionDetailView: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Tok.sub.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Tok.sub.opacity(0.2), lineWidth: 1))
+            .background(Tok.sub.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.sub.opacity(0.2), lineWidth: 1))
         }
     }
 

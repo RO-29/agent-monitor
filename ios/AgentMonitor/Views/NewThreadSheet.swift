@@ -222,8 +222,8 @@ struct NewThreadSheet: View {
                     }
                     .padding(.horizontal, 10)
                     .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(on ? Tok.accentSoft : Tok.panel2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(on ? Tok.accent : Tok.line, lineWidth: on ? 1.5 : 1))
+                    .background(on ? Tok.accentSoft : Tok.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(on ? Tok.accent : Tok.line, lineWidth: on ? 1.5 : 1))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -277,7 +277,7 @@ struct NewThreadSheet: View {
                             .textSelection(.enabled)
                     }
                     .padding(12)
-                    .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             }
             .padding(32)
@@ -319,8 +319,8 @@ struct NewThreadSheet: View {
             .disabled(answering)
         }
         .padding(14)
-        .background(Tok.needSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Tok.need, lineWidth: 1))
+        .background(Tok.needSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Tok.need, lineWidth: 1))
     }
 
     /// The dialog text without the line that repeats the question, cut to two sentences.

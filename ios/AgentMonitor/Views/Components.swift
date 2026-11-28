@@ -137,7 +137,7 @@ struct ActionRow<Content: View>: View {
     }
 }
 
-/// The web `.pill`: 11 pt semibold on a soft tint.
+/// The web `.pill`: coloured text with a dot, no tint; a muted pill has no dot.
 struct Pill: View {
     let text: String
     var tone: Tone = .mute
@@ -151,12 +151,12 @@ struct Pill: View {
     private var custom: Color?
 
     var body: some View {
-        Text(text)
-            .font(Typo.ui(11, .semibold))
-            .lineLimit(1)
-            .padding(.horizontal, 8).padding(.vertical, 1.5)
-            .background(custom.map { $0.opacity(0.13) } ?? tone.soft, in: Capsule())
-            .foregroundStyle(custom ?? tone.fg)
+        HStack(spacing: 5) {
+            if custom != nil || tone != .mute { StatusDot(color: custom ?? tone.fg, size: 6) }
+            Text(text).lineLimit(1)
+        }
+        .font(Typo.ui(11.5, .medium))
+        .foregroundStyle(custom ?? (tone == .mute ? Tok.muted : tone.fg))
     }
 }
 
@@ -168,9 +168,7 @@ struct StateBadge: View {
             StatusDot(color: Theme.color(for: state), size: 6)
             Text(Theme.label(for: state))
         }
-        .font(Typo.ui(11, .semibold))
-        .padding(.horizontal, 8).padding(.vertical, 1.5)
-        .background(Theme.color(for: state).opacity(0.12), in: Capsule())
+        .font(Typo.ui(11.5, .medium))
         .foregroundStyle(Theme.color(for: state))
     }
 }
@@ -278,11 +276,11 @@ extension View {
         self.padding(16)
             .background {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Tok.panel)
-                    RoundedRectangle(cornerRadius: 18, style: .continuous).fill(color.opacity(0.06))
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Tok.panel)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(color.opacity(0.06))
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(color.opacity(0.4), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(color.opacity(0.4), lineWidth: 1))
     }
 
     /// `.inp`: input field on panel-2 with a hairline that turns accent on focus.
@@ -290,8 +288,8 @@ extension View {
         self.font(.body)
             .padding(.horizontal, 12).padding(.vertical, 10)
             .frame(minHeight: 44)
-            .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(focused ? Tok.accent : Tok.line, lineWidth: 1))
+            .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(focused ? Tok.accent : Tok.line, lineWidth: 1))
     }
 
     /// Page background for a scroll view or list.
@@ -368,8 +366,8 @@ struct ErrorBanner: View {
         }
         .foregroundStyle(Tok.err)
         .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(Tok.errSoft, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Tok.err.opacity(0.4), lineWidth: 1))
+        .background(Tok.errSoft, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.err.opacity(0.4), lineWidth: 1))
         .padding(.horizontal, Space.gutter)
     }
 }

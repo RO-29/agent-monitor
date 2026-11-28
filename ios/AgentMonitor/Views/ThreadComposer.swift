@@ -119,8 +119,8 @@ struct Composer: View {
                     }
                 }
                 .padding(10)
-                .background(Tok.panel, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Tok.line2, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Tok.line2, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
                 .padding(.horizontal, 4)
             }
             if let q = queue, q.supported, let qi = q.items, !qi.isEmpty {
@@ -186,8 +186,8 @@ struct Composer: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .background(Tok.panel, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Tok.line, lineWidth: 1))
+                .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.line, lineWidth: 1))
                 .padding(.horizontal, 4)
                 .task(id: agent + cwd) {
                     guard skillCmds.isEmpty, !cwd.isEmpty,
@@ -245,8 +245,8 @@ struct Composer: View {
                         .disabled(!reachable)
                         .padding(.trailing, 2).padding(.bottom, 2)
                 }
-                .background(bashMode ? Tok.needSoft : Tok.panel, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .background(bashMode ? Tok.needSoft : Tok.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(bashMode ? Tok.need : focused ? Tok.accent : Tok.line2, lineWidth: 1))
                 if busyCLI, sessionID != nil || drivenID != nil, reachable {
                     // A driven turn stops through the daemon; Esc in the terminal stops a watched one.
@@ -465,8 +465,8 @@ struct Composer: View {
                 }
               }
                 .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(Tok.panel3, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Tok.run.opacity(0.35), lineWidth: 1))
+                .background(Tok.panel3, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Tok.run.opacity(0.35), lineWidth: 1))
                 .contextMenu {
                     Text(it.text)
                     if it.kind != "bash" {
@@ -485,7 +485,7 @@ struct Composer: View {
                 Text(note).font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10).padding(.vertical, 7)
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Tok.line2, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.line2, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
             }
         }
         .padding(.horizontal, 4)

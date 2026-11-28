@@ -334,7 +334,7 @@ struct SubagentTranscriptView: View {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 if !loaded {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
