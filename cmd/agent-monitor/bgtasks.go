@@ -82,7 +82,13 @@ func runningBg(path string) []BgRun {
 		}
 		out = append(out, b)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt < out[j].StartedAt })
+	// Tasks started in one message share a time; the id breaks the tie, because map order is random.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].StartedAt != out[j].StartedAt {
+			return out[i].StartedAt < out[j].StartedAt
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 
