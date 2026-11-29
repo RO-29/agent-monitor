@@ -7,7 +7,8 @@
 	<key>ProgramArguments</key>
 	<array>
 		<string>/bin/bash</string>
-		<string>/Users/rohit/agent-monitor/ios/resign.sh</string>
+		<string>-c</string>
+		<string>cd $HOME/am-ios &amp;&amp; git fetch -q origin &amp;&amp; git checkout -q --detach origin/main &amp;&amp; AM_REPO=$HOME/am-ios exec /bin/bash ios/resign.sh</string>
 	</array>
 	<key>StartInterval</key>
 	<integer>10800</integer>
