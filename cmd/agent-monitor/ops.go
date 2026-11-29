@@ -1156,12 +1156,11 @@ func registerOpsRoutes(mux *http.ServeMux) {
 			t = time.Now()
 			t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.Local)
 		}
-		span := 24 * time.Hour
+		days := 1
 		if r.URL.Query().Get("range") == "week" {
-			t = t.AddDate(0, 0, -6)
-			span = 7 * 24 * time.Hour
+			t, days = t.AddDate(0, 0, -6), 7
 		}
-		writeJSON(w, buildTimeline(t.UnixMilli(), t.Add(span).UnixMilli(), r.URL.Query().Get("stacks") == "1"))
+		writeJSON(w, buildTimeline(t.UnixMilli(), t.AddDate(0, 0, days).UnixMilli(), r.URL.Query().Get("stacks") == "1")) // AddDate: a DST day is 23 or 25 h
 	})
 	mux.HandleFunc("/api/v3/monitors", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"monitors": currentMonitors()})

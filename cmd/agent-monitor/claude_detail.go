@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"os"
 	"sort"
@@ -42,16 +43,20 @@ func scanClaudeJSONL(path string, detailOut *SessionDetail, maxMessages int) (cl
 	}
 	defer f.Close()
 
-	sc := bufio.NewScanner(f)
-	// JSONL lines can be large (long tool outputs). Allow up to 8 MB per line.
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	r := bufio.NewReaderSize(f, 256<<10) // no line cap: a Scanner stopped at the first huge line and cut the rest
 
 	// tool_use_id -> *DetailTool. Parsed tool_result lines look up their
 	// matching tool_use here so the detail view shows args + output paired.
 	pendingTools := map[string]*DetailTool{}
 
-	for sc.Scan() {
-		agg.addLine(sc.Bytes(), detailOut, pendingTools)
+	for {
+		line, err := r.ReadBytes('\n')
+		if line = bytes.TrimRight(line, "\r\n"); len(line) > 0 {
+			agg.addLine(line, detailOut, pendingTools)
+		}
+		if err != nil {
+			break
+		}
 	}
 
 	if detailOut != nil {

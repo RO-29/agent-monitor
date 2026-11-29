@@ -92,14 +92,30 @@ struct APIClient {
         return try await session.data(for: signed)
     }
 
+    /// Plain words for daemon errors; Go file errors were shown raw ("file does not exist").
+    static func plain(_ msg: String, _ status: Int) -> String {
+        let m = msg.lowercased()
+        if m.contains("no such file") || m.contains("file does not exist") {
+            return "The file for this session is gone. The agent may have moved or deleted it."
+        }
+        if m.contains("permission denied") { return "agent-monitor cannot read this file (permission denied)." }
+        if !msg.isEmpty { return msg }
+        switch status {
+        case 401, 403: return "This device is not allowed. Pair it again in Settings."
+        case 404: return "Not found. The session may have ended."
+        case 502, 503, 504: return "The Mac does not answer. Check that agent-monitor runs."
+        default: return "The Mac returned an error (HTTP \(status))."
+        }
+    }
+
     static func check(_ resp: URLResponse, _ data: Data) throws {
         guard let http = resp as? HTTPURLResponse else { return }
         guard (200..<300).contains(http.statusCode) else {
             if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let msg = obj["error"] as? String {
-                throw APIError(message: msg, status: http.statusCode)
+                throw APIError(message: plain(msg, http.statusCode), status: http.statusCode)
             }
-            throw APIError(message: "HTTP \(http.statusCode)", status: http.statusCode)
+            throw APIError(message: plain("", http.statusCode), status: http.statusCode)
         }
     }
 

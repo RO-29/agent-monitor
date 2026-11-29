@@ -84,7 +84,10 @@ function notifyApproval(a: Approval) {
 const NAMES: Record<string, string> = { codex: "Codex", claude: "Claude Code", opencode: "OpenCode", gemini: "Gemini", cursor: "Cursor" };
 export const agentName = (a: string) => NAMES[a] || a;
 
+// Ids the event feed resolved, with the time; a REST read started before then is older.
+const resolvedAt = new Map<string, number>();
 function upsertApproval(a: Approval) {
+  if (a.state !== "pending") resolvedAt.set(a.id, Date.now());
   const was = s.approvals.has(a.id);
   s.approvals = new Map(s.approvals);
   if (a.state === "pending") {
@@ -119,8 +122,11 @@ export async function loadApprovals() {
   apprInflight = true;
   window.clearTimeout(apprTimer);
   try {
+    const t0 = Date.now();
     const r = await v3.approvals();
-    s.approvals = new Map([...(r.pending || []), ...mockAppr.values()].map((a) => [a.id, a]));
+    for (const [id, at] of resolvedAt) if (Date.now() - at > 120_000) resolvedAt.delete(id);
+    const fresh = (r.pending || []).filter((a) => !((resolvedAt.get(a.id) ?? 0) >= t0 - 5000));
+    s.approvals = new Map([...fresh, ...mockAppr.values()].map((a) => [a.id, a]));
     s.recent = r.recent || [];
     s.apprStatus = "ok";
     s.apprError = "";

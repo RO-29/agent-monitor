@@ -530,10 +530,16 @@ const s: OrchState = {
 };
 let snap: OrchState = { ...s };
 const listeners = new Set<() => void>();
+let notifyPending = false;
+// One render per frame: a streamed reply sends an event per token.
 function emit() {
   s.version++;
   snap = { ...s };
-  listeners.forEach((l) => l());
+  if (notifyPending) return;
+  notifyPending = true;
+  const run = () => ((notifyPending = false), listeners.forEach((l) => l()));
+  if (typeof requestAnimationFrame === "function" && !document.hidden) requestAnimationFrame(run);
+  else setTimeout(run, 16);
 }
 const subscribe = (l: () => void) => {
   listeners.add(l);

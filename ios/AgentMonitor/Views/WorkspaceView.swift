@@ -276,7 +276,7 @@ struct ComposeButton: View {
 struct InlineError: View {
     @Environment(AppStore.self) private var store: AppStore?
     let message: String
-    private var unauthorized: Bool { message.lowercased() == "unauthorized" || message.contains("HTTP 401") }
+    private var unauthorized: Bool { message.lowercased() == "unauthorized" || message.contains("HTTP 401") || message.hasPrefix("This device is not allowed") }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(unauthorized ? "The daemon needs this phone's token." : message, systemImage: "exclamationmark.triangle.fill")

@@ -236,6 +236,7 @@ function TermKV({ row }: { row: Row }) {
   const sid = latestSession(row);
   const [p, setP] = useState<SessionPlace | null>(null);
   useEffect(() => {
+    setP(null); // never show the last session's place under a new one
     if (!sid) return;
     let live = true;
     const load = () =>

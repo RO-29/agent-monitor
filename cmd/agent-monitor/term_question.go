@@ -120,8 +120,48 @@ var termSent = struct {
 
 const transcriptTailBytes = 4 << 20
 
-// pendingTerminalTool finds the newest AskUserQuestion or ExitPlanMode call with no result yet.
+var tqCache = struct {
+	sync.Mutex
+	m map[string]tqEntry
+}{m: map[string]tqEntry{}}
+
+type tqEntry struct {
+	size  int64
+	mtime time.Time
+	q     *TermQuestion
+}
+
+// pendingTerminalTool caches by size and mtime: each poll used to reparse up to 4 MB of transcript.
 func pendingTerminalTool(path string) (*TermQuestion, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	tqCache.Lock()
+	e, ok := tqCache.m[path]
+	tqCache.Unlock()
+	if !ok || e.size != st.Size() || !e.mtime.Equal(st.ModTime()) {
+		q, err := readPendingTerminalTool(path)
+		if err != nil {
+			return nil, err
+		}
+		e = tqEntry{size: st.Size(), mtime: st.ModTime(), q: q}
+		tqCache.Lock()
+		if len(tqCache.m) > 500 {
+			clear(tqCache.m)
+		}
+		tqCache.m[path] = e
+		tqCache.Unlock()
+	}
+	if e.q == nil {
+		return nil, nil
+	}
+	c := *e.q // callers set fields on the result
+	return &c, nil
+}
+
+// readPendingTerminalTool finds the newest AskUserQuestion or ExitPlanMode call with no result yet.
+func readPendingTerminalTool(path string) (*TermQuestion, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err

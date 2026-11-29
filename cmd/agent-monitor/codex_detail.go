@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"os"
 	"sort"
@@ -40,13 +41,18 @@ func scanCodexJSONL(path string, detailOut *SessionDetail, maxMessages int) (cod
 		return agg, err
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	r := bufio.NewReaderSize(f, 256<<10) // no line cap: a Scanner stopped at the first huge line and cut the rest
 
 	pending := map[string]*DetailTool{} // call_id -> tool
 
-	for sc.Scan() {
-		agg.addLine(sc.Bytes(), detailOut, pending)
+	for {
+		line, err := r.ReadBytes('\n')
+		if line = bytes.TrimRight(line, "\r\n"); len(line) > 0 {
+			agg.addLine(line, detailOut, pending)
+		}
+		if err != nil {
+			break
+		}
 	}
 
 	if detailOut != nil {

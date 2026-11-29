@@ -349,9 +349,11 @@ func (s *Store) Upsert(in UpsertInput) *Session {
 		next.Tokens = *in.Tokens
 	}
 	if len(in.ToolUsageDelta) > 0 {
-		if next.ToolUsage == nil {
-			next.ToolUsage = map[string]int{}
+		tu := make(map[string]int, len(next.ToolUsage)+len(in.ToolUsageDelta)) // copy: published sessions share the old map
+		for k, v := range next.ToolUsage {
+			tu[k] = v
 		}
+		next.ToolUsage = tu
 		for k, v := range in.ToolUsageDelta {
 			next.ToolUsage[k] += v
 		}
