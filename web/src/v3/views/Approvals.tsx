@@ -8,6 +8,8 @@ import { setTheme, useTheme } from "../../app/prefs";
 import { api } from "../../api/client";
 import { fmtAgo, projectName, shortCwd } from "../../lib/format";
 import { dropPerm, useLive } from "../../lib/ws";
+import { Link } from "react-router-dom";
+import { useNotify } from "../api/notify";
 import { ApiError } from "../api/client";
 import { dropNeedsYou, refreshNeedsYou, useNeedsYou, type NeedsYouItem } from "../api/needsYou";
 import { p7, type TermAnswerBody, type TermQuestion } from "../api/p7";
@@ -94,6 +96,7 @@ function toReq(it: NeedsYouItem, live: Map<string, Approval>): Req | null {
 
 /** embedded: inside the shell's Needs you page, which already runs the live feed and the secret dock. */
 export default function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
+  const unread = useNotify().unread;
   const peerFeed = usePeerFeed();
   useEffect(() => (embedded ? undefined : startV3Live()), [embedded]);
   const [theme, toggleTheme] = useTheme();
@@ -294,6 +297,11 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
             </svg>
             <b>{loading ? "Loading…" : "Nothing needs you"}</b>
             <span className="muted sm">{loading ? "" : "Requests from your agents show here as they arrive."}</span>
+            {!loading && unread > 0 && (
+              <Link to="/needs/recent" className="sm">
+                {unread} unread {unread === 1 ? "alert" : "alerts"} in Recent
+              </Link>
+            )}
           </div>
         )}
         <PeerNeedsBox feed={peerFeed} compact />
