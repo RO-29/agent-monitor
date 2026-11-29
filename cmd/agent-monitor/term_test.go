@@ -160,9 +160,40 @@ func TestTermResize(t *testing.T) {
 	_ = c.WriteMessage(websocket.BinaryMessage, []byte("stty size; echo s-$((1))\n"))
 	readUntil(t, c, "20 90")
 	_ = c.WriteJSON(map[string]any{"type": "resize", "cols": 132, "rows": 41})
-	time.Sleep(100 * time.Millisecond)
+	// The resize lands asynchronously; under a loaded test run it can miss the first stty, so ask again until it shows.
+	// One reader goroutine, because a websocket read error (a deadline included) ends the connection for good.
+	got := make(chan []byte, 64)
+	go func() {
+		_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
+		for {
+			mt, data, err := c.ReadMessage()
+			if err != nil {
+				close(got)
+				return
+			}
+			if mt == websocket.BinaryMessage {
+				got <- data
+			}
+		}
+	}()
+	var out strings.Builder
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
 	_ = c.WriteMessage(websocket.BinaryMessage, []byte("stty size\n"))
-	readUntil(t, c, "41 132")
+	for i := 0; !strings.Contains(out.String(), "41 132"); {
+		select {
+		case d, ok := <-got:
+			if !ok {
+				t.Fatalf("size never became 41 132: %q", out.String())
+			}
+			out.Write(d)
+		case <-tick.C:
+			if i++; i > 20 {
+				t.Fatalf("size never became 41 132: %q", out.String())
+			}
+			_ = c.WriteMessage(websocket.BinaryMessage, []byte("stty size\n"))
+		}
+	}
 }
 
 func TestTermScrollbackReplay(t *testing.T) {

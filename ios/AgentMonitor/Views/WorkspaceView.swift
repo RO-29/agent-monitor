@@ -18,6 +18,7 @@ struct WorkspaceView: View {
                 }
                 StaleNotice()
                 if query.isEmpty { needsYou(groups[.need] ?? []).id("needs") }
+                if query.isEmpty { backgroundSection }
                 let searching = !query.isEmpty
                 let working = filtered(groups[.working] ?? [])
                 if !working.isEmpty {
@@ -199,6 +200,31 @@ struct WorkspaceView: View {
     }
 
     /// Every waiting request as a card you answer here, then threads that wait with no card; hidden when nothing waits.
+    /// Every running background task on this Mac, one card per session; the name opens the thread.
+    @ViewBuilder private var backgroundSection: some View {
+        let live = store.sessionsByID.values
+            .filter { $0.state != .completed && $0.state != .abandoned && !($0.bgRunning ?? []).isEmpty }
+            .sorted { ($0.bgRunning?.first?.startedAt ?? 0) < ($1.bgRunning?.first?.startedAt ?? 0) }
+        if !live.isEmpty {
+            FoldSection("Background", key: "home.bg") {
+                Text("\(live.reduce(0) { $0 + ($1.bgRunning?.count ?? 0) })")
+            } content: {
+                ForEach(live) { s in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button { store.openThread(store.threadOf[s.id] ?? s.id) } label: {
+                            Text(s.title ?? s.project).font(.footnote.weight(.semibold)).foregroundStyle(Tok.fg2).lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                        BgRunsCard(api: .shared, sessionID: s.id, runs: s.bgRunning ?? [])
+                    }
+                    .listRowBackground(Tok.bg)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                }
+            }
+        }
+    }
+
     @ViewBuilder private func needsYou(_ need: [V3Thread]) -> some View {
         let cardThreads = Set(store.needsYouItems.compactMap { store.threadID(of: $0) })
         let waiting = need.filter { store.approvals(forThread: $0).isEmpty && !cardThreads.contains($0.id) }

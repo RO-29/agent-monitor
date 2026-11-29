@@ -33,6 +33,7 @@ struct ThreadChatView: View {
     @State private var showDetails = false
     @State private var showLinked = false
     @State private var showThreadSearch = false
+    @State private var jump: SearchJump?
     @State private var kids: [SessionChild] = []
     @State private var driven: ODriven?
     @State private var drivenKids: [ODriven] = []
@@ -233,7 +234,10 @@ struct ThreadChatView: View {
             .presentationBackground(Tok.bg)
         }
         .sheet(isPresented: $showThreadSearch) {
-            ThreadSearchSheet(api: api, threadID: threadID, query: findText.trimmingCharacters(in: .whitespaces))
+            ThreadSearchSheet(api: api, threadID: threadID, query: findText.trimmingCharacters(in: .whitespaces)) { sid, ts in
+                showThreadSearch = false
+                jump = SearchJump(session: sid, ts: ts)
+            }
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(Tok.bg)
@@ -688,6 +692,7 @@ struct ThreadChatView: View {
                 }
             }
             .animation(.snappy, value: atBottom)
+            .task(id: jump) { if let jump { await jumpTo(jump, target, proxy) } }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if selecting {
                     selectBar
@@ -905,6 +910,21 @@ struct ThreadChatView: View {
         default:
             break
         }
+    }
+
+    /// Scrolls to the message a search hit names, loading earlier pages until it is in the chat.
+    private func jumpTo(_ j: SearchJump, _ target: ChatTarget, _ proxy: ScrollViewProxy) async {
+        guard case .watched(let sid) = target, j.session.split(separator: ":").last == sid.split(separator: ":").last else {
+            ToastCenter.shared.show("That message is in an earlier session of this thread")
+            return
+        }
+        for _ in 0..<15 {
+            guard let first = sortedItems.first, first.startedAt > j.ts, earlier != nil else { break }
+            await loadEarlier(sid)
+        }
+        guard let hit = sortedItems.min(by: { abs($0.startedAt - j.ts) < abs($1.startedAt - j.ts) }) else { return }
+        try? await Task.sleep(for: .milliseconds(150))
+        withAnimation { proxy.scrollTo(hit.id, anchor: .center) }
     }
 
     private func loadEarlier(_ sid: String) async {

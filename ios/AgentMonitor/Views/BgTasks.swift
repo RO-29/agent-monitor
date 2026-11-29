@@ -147,6 +147,7 @@ struct ThreadSearchSheet: View {
     let api: APIClient
     let threadID: String
     let query: String
+    var onPick: ((String, Int64) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var result: ThreadSearchResult?
     @State private var error: String?
@@ -161,11 +162,17 @@ struct ThreadSearchSheet: View {
                         Text("No message in this thread holds \u{201C}\(query)\u{201D}.").font(.subheadline).foregroundStyle(Tok.muted)
                     }
                     ForEach(result.hits) { h in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(Self.plain(h.snippet)).font(.subheadline).foregroundStyle(Tok.fg).lineLimit(6).textSelection(.enabled)
-                            Text("\(h.kind) · \(relativeTime(h.ts))").font(.caption).foregroundStyle(Tok.muted)
+                        Button { onPick?(h.session, h.ts) } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(Self.plain(h.snippet)).font(.subheadline).foregroundStyle(Tok.fg).lineLimit(6).multilineTextAlignment(.leading)
+                                Text("\(h.kind) · \(relativeTime(h.ts))").font(.caption).foregroundStyle(Tok.muted)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.vertical, 4)
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Shows this message in the chat")
                     }
                 } else {
                     HStack(spacing: 8) { ProgressView(); Text("Searching every session of this thread").foregroundStyle(Tok.muted) }
@@ -189,4 +196,11 @@ struct ThreadSearchSheet: View {
     static func plain(_ s: String) -> String {
         s.replacingOccurrences(of: "<mark>", with: "").replacingOccurrences(of: "</mark>", with: "")
     }
+}
+
+/// A search hit to scroll to; the id makes a second tap on the same hit run again.
+struct SearchJump: Equatable {
+    var session: String
+    var ts: Int64
+    var id = UUID()
 }

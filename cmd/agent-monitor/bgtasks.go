@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -27,6 +28,34 @@ type bgState struct {
 	open      map[string]BgRun
 	byTask    map[string]string // task id (b…/agent id) to tool-use id; TaskStop writes no finish notice
 	skipFirst bool              // a tail scan starts mid-line
+	ended     []bgEnd           // finished since the last takeBgEnded; old notices on a first scan never count
+}
+
+type bgEnd struct {
+	Run     BgRun
+	Status  string // completed, failed, killed
+	Summary string
+}
+
+// bgNoticeMin: shorter tasks end too often to be worth a notice.
+const bgNoticeMin = time.Minute
+
+var (
+	reTaskStatus  = regexp.MustCompile(`<status>([^<]+)</status>`)
+	reTaskSummary = regexp.MustCompile(`<summary>([^<]*)</summary>`)
+)
+
+// takeBgEnded hands over the long tasks that ended since the last call.
+func takeBgEnded(path string) []bgEnd {
+	bgScan.Lock()
+	defer bgScan.Unlock()
+	st := bgScan.m[path]
+	if st == nil {
+		return nil
+	}
+	out := st.ended
+	st.ended = nil
+	return out
 }
 
 var bgScan = struct {
@@ -144,7 +173,23 @@ func bgLine(line []byte, st *bgState) {
 			_ = json.Unmarshal(j.Message.Content, &txt)
 		}
 		if strings.Contains(txt, "<task-notification>") {
-			for _, m := range reToolUseID.FindAllStringSubmatch(txt, -1) {
+			at, err := time.Parse(time.RFC3339Nano, j.Timestamp)
+			fresh := err == nil && time.Since(at) < 5*time.Minute
+			for _, part := range strings.Split(txt, "<task-notification>")[1:] {
+				m := reToolUseID.FindStringSubmatch(part)
+				if m == nil {
+					continue
+				}
+				if run, ok := st.open[m[1]]; ok && fresh && at.UnixMilli()-run.StartedAt >= bgNoticeMin.Milliseconds() {
+					e := bgEnd{Run: run, Status: "completed"}
+					if s := reTaskStatus.FindStringSubmatch(part); s != nil {
+						e.Status = strings.TrimSpace(s[1])
+					}
+					if s := reTaskSummary.FindStringSubmatch(part); s != nil {
+						e.Summary = strings.TrimSpace(s[1])
+					}
+					st.ended = append(st.ended, e)
+				}
 				st.drop(m[1])
 			}
 			return
@@ -214,3 +259,21 @@ func bgLine(line []byte, st *bgState) {
 
 // apiRequestLine: Claude Code 2.1.332+ logs each API request with the whole history in it; replaying it would reopen old work.
 func apiRequestLine(kind string) bool { return strings.HasPrefix(kind, "api-request") }
+
+// notifyBgEnd tells the person that a long background task ended; a failure counts as an error notice.
+func notifyBgEnd(s *Session, e bgEnd) {
+	if notifier == nil {
+		return
+	}
+	name := s.Title
+	if name == "" {
+		name = filepath.Base(s.Cwd)
+	}
+	label := firstOf(e.Run.Label, e.Run.Tool)
+	kind, verb := "finished", "finished"
+	if e.Status != "completed" {
+		kind, verb = "error", e.Status
+	}
+	took := time.Duration(time.Now().UnixMilli()-e.Run.StartedAt) * time.Millisecond
+	notifier.Emit(notifyEvent{Kind: kind, ThreadID: s.ID, Title: name + ": " + label + " " + verb, Body: clipString(firstOf(e.Summary, "after "+took.Round(time.Second).String()), 300)})
+}

@@ -63,3 +63,23 @@ func TestRunningBgIgnoresAPIRequestReplay(t *testing.T) {
 		t.Fatalf("a replayed start reopened a finished task: %+v", got)
 	}
 }
+
+func TestBgEndedOnlyForLongFreshTasks(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "s.jsonl")
+	ts := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(time.RFC3339Nano) }
+	lines := `{"type":"assistant","timestamp":"` + ts(-3*time.Minute) + `","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_long","name":"Bash","input":{"command":"make","description":"Build all","run_in_background":true}}]}}
+{"type":"assistant","timestamp":"` + ts(-10*time.Second) + `","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_short","name":"Bash","input":{"command":"ls","run_in_background":true}}]}}
+`
+	note := func(id, status string) string {
+		return `{"type":"queue-operation","operation":"enqueue","timestamp":"` + ts(0) + `","content":"<task-notification>\n<tool-use-id>` + id + `</tool-use-id>\n<status>` + status + `</status>\n<summary>Build all failed with exit code 2</summary>\n</task-notification>"}` + "\n"
+	}
+	os.WriteFile(p, []byte(lines+note("tu_long", "failed")+note("tu_long", "failed")+note("tu_short", "completed")), 0o644)
+	runningBg(p)
+	got := takeBgEnded(p)
+	if len(got) != 1 || got[0].Run.Label != "Build all" || got[0].Status != "failed" || got[0].Summary != "Build all failed with exit code 2" {
+		t.Fatalf("ended = %+v", got)
+	}
+	if again := takeBgEnded(p); len(again) != 0 {
+		t.Fatalf("a second take returned %+v", again)
+	}
+}

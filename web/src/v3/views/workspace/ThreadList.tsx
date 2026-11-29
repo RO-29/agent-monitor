@@ -16,6 +16,7 @@ import { ChipRow, groupHits, hitHref, markedTerms, SessionHitRow, typedChips, us
 import { UsageMini } from "../../components/Usage";
 import { useFleet } from "../../api/fleet";
 import { FoldHead, useFold } from "../../components/fold";
+import { BgAll } from "./bgtasks";
 
 const HOUR = 3600_000;
 export function tomorrowAt9(now = Date.now()): number {
@@ -497,6 +498,7 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
         )}
       </div>
       {notice}
+      <BgAll rows={rows} />
       <div className="wlist" role="listbox" aria-label="Threads">
         {total === 0 && !q && <div className="wnone">{orchStatus === "loading" ? "Loading threads…" : "No threads yet. Start one with the + button."}</div>}
         {total === 0 && q && <div className="wnone">No thread title matches.</div>}
