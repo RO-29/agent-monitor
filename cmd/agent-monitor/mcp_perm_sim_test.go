@@ -134,6 +134,19 @@ func serveMCP(stdin io.Reader, stdout io.Writer, daemonURL string, orch mcpOrch,
 							},
 						},
 						{
+							"name":        "run_interactive",
+							"description": "Run a shell command in a real terminal that the user can answer from their phone (agent-monitor shows a card). Use it for every command that waits for a person: CLI sign-ins that open a browser or show a device code (wrangler login, gcloud auth login, firebase login, gh auth login, atlas auth login, az login), sudo or ssh password prompts, and y/n questions. Never type a password yourself and never ask for one in chat. Blocks until the command ends; returns the exit code and the last lines.",
+							"inputSchema": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"command":     map[string]any{"type": "string", "description": "the shell command, for example \"wrangler login\""},
+									"reason":      map[string]any{"type": "string", "description": "one line for the user: why you run it"},
+									"timeout_sec": map[string]any{"type": "number", "description": "stop it after this many seconds (default 900, at most 3600)"},
+								},
+								"required": []string{"command"},
+							},
+						},
+						{
 							"name":        "who_am_i",
 							"description": "Return this agent's registered id, alias, tool, and tmux pane id. Useful when you want to identify yourself before talking to other agents.",
 							"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
