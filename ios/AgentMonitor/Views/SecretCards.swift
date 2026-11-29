@@ -14,6 +14,7 @@ struct SecretReq: Decodable, Identifiable, Hashable {
 private struct SecretList: Decodable { var secrets: [SecretReq] }
 
 struct SecretCardsSection: View {
+    @Environment(AppStore.self) private var store
     @State private var list: [SecretReq] = []
 
     var body: some View {
@@ -22,10 +23,11 @@ struct SecretCardsSection: View {
                 SecretCard(s: s) { list.removeAll { $0.id == s.id } }
             }
         }
-        .task {
+        .task(id: store.cardsTick) {
+            // A "secret" event reloads at once; the slow loop covers a dropped socket.
             while !Task.isCancelled {
-                if let r = try? await APIClient.shared.get("/api/secrets", as: SecretList.self) { list = r.secrets }
-                try? await Task.sleep(for: .seconds(3))
+                if let r = try? await APIClient.shared.get("/api/secrets", as: SecretList.self), r.secrets != list { list = r.secrets }
+                try? await Task.sleep(for: .seconds(20))
             }
         }
     }

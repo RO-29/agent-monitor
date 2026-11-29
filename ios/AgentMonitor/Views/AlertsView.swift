@@ -1,113 +1,7 @@
 import SwiftUI
 
-// The daemon's notification centre (/api/notify) as a native list grouped by day.
-struct AlertsView: View {
-    @Environment(AppStore.self) private var store
-    @State private var filter = ""
-
-    private static let filters: [(String, String, String)] = [
-        ("", "All", "tray"), ("needs-you", "Needs you", "exclamationmark.circle"), ("finished", "Finished", "checkmark.circle"),
-        ("error", "Errors", "xmark.octagon"), ("spend", "Spend", "dollarsign.circle"),
-    ]
-
-    private var groups: [(String, [AlertItem])] {
-        let items = store.alerts.filter { filter.isEmpty || $0.kind == filter }
-        let cal = Calendar.current
-        var out: [(String, [AlertItem])] = []
-        for a in items {
-            let d = Date(timeIntervalSince1970: Double(a.at) / 1000)
-            let label = cal.isDateInToday(d) ? "Today" : cal.isDateInYesterday(d) ? "Yesterday" : "Earlier"
-            if out.last?.0 == label { out[out.count - 1].1.append(a) } else { out.append((label, [a])) }
-        }
-        return out
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if let err = store.alertsError, store.alerts.isEmpty {
-                    InlineError(message: err).listRowBackground(Tok.bg).listRowSeparator(.hidden)
-                }
-                ForEach(groups, id: \.0) { g in
-                    Section {
-                        ForEach(g.1) { a in row(a) }
-                    } header: {
-                        Text(g.0).font(.subheadline.weight(.semibold)).foregroundStyle(Tok.muted).textCase(nil)
-                    }
-                }
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(Tok.bg)
-            .overlay {
-                if groups.isEmpty && (store.alertsError == nil || !store.alerts.isEmpty) {
-                    ContentUnavailableView {
-                        Label(filter.isEmpty ? "No notifications" : "Nothing of this kind", systemImage: "bell.slash")
-                    } description: {
-                        Text("Threads that need you, finish, fail or hit a spend limit appear here.")
-                    }
-                }
-            }
-            .navigationTitle("Recent")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { store.needsRecent = false } label: { Label("Waiting", systemImage: "chevron.left") }
-                        .labelStyle(.titleAndIcon)
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) { menu; ComposeButton() }
-            }
-            .refreshable { await store.loadAlerts() }
-        }
-    }
-
-    private var menu: some View {
-        Menu {
-            Picker("Show", selection: $filter) {
-                ForEach(Self.filters, id: \.0) { f in Label(f.1, systemImage: f.2).tag(f.0) }
-            }
-            Divider()
-            Button { Task { await store.markAllAlertsRead() } } label: {
-                Label("Mark all as read", systemImage: "checkmark.circle")
-            }
-            .disabled(store.alertsUnread == 0)
-        } label: {
-            Image(systemName: filter.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                .accessibilityLabel("Filter and actions")
-        }
-    }
-
-    private func row(_ a: AlertItem) -> some View {
-        Button { open(a) } label: { AlertRow(a: a) }
-            .buttonStyle(.plain)
-            .listRowBackground(Tok.bg)
-            .listRowSeparatorTint(Tok.line)
-            .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 16))
-            .swipeActions(edge: .leading) {
-                if !a.isRead {
-                    Button { Task { await store.markAlertsRead([a.id]) } } label: {
-                        Label("Read", systemImage: "envelope.open")
-                    }
-                    .tint(Tok.accent)
-                }
-            }
-            .contextMenu {
-                if let t = a.threadId, !t.isEmpty {
-                    Button { open(a) } label: { Label("Open thread", systemImage: "bubble.left") }
-                }
-                if !a.isRead {
-                    Button { Task { await store.markAlertsRead([a.id]) } } label: { Label("Mark as read", systemImage: "envelope.open") }
-                }
-            }
-    }
-
-    private func open(_ a: AlertItem) {
-        Task { await store.markAlertsRead([a.id]) }
-        if let t = a.threadId, !t.isEmpty { store.openThread(t) }
-        else if let s = a.url, s.hasPrefix("https://"), let u = URL(string: s) { UIApplication.shared.open(u) } // the install page
-    }
-}
-
-private struct AlertRow: View {
+// Alert rows for the recent section of the Needs you tab (/api/notify).
+struct AlertRow: View {
     let a: AlertItem
 
     private var kind: (icon: String, label: String, tone: Tone) {
@@ -157,5 +51,95 @@ private struct AlertRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityValue(a.isRead ? "" : "Unread")
+    }
+}
+
+/// The recent alerts under the waiting cards, grouped by day; the toolbar menu filters them.
+struct RecentAlertsSection: View {
+    @Environment(AppStore.self) private var store
+    let filter: String
+
+    private var groups: [(String, [AlertItem])] {
+        let cal = Calendar.current
+        var out: [(String, [AlertItem])] = []
+        for a in store.alerts where filter.isEmpty || a.kind == filter {
+            let d = Date(timeIntervalSince1970: Double(a.at) / 1000)
+            let label = cal.isDateInToday(d) ? "Today" : cal.isDateInYesterday(d) ? "Yesterday" : "Earlier"
+            if out.last?.0 == label { out[out.count - 1].1.append(a) } else { out.append((label, [a])) }
+        }
+        return out
+    }
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            if let err = store.alertsError, store.alerts.isEmpty { InlineError(message: err) }
+            if groups.isEmpty && store.alertsError == nil {
+                Text("Threads that need you, finish, fail or hit a spend limit appear here.")
+                    .font(Typo.ui(13)).foregroundStyle(Tok.muted).padding(.vertical, 6)
+            }
+            ForEach(groups, id: \.0) { g in
+                Text(g.0).font(.subheadline.weight(.semibold)).foregroundStyle(Tok.muted).padding(.top, 10)
+                ForEach(g.1) { a in
+                    Button { open(a) } label: { AlertRow(a: a) }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            if let t = a.threadId, !t.isEmpty { Button { open(a) } label: { Label("Open thread", systemImage: "bubble.left") } }
+                            if !a.isRead { Button { Task { await store.markAlertsRead([a.id]) } } label: { Label("Mark as read", systemImage: "envelope.open") } }
+                        }
+                    Divider().overlay(Tok.line)
+                }
+            }
+        }
+    }
+
+    private func open(_ a: AlertItem) {
+        Task { await store.markAlertsRead([a.id]) }
+        if let t = a.threadId, !t.isEmpty { store.openThread(t) }
+        else if let s = a.url, s.hasPrefix("https://"), let u = URL(string: s) { UIApplication.shared.open(u) }
+    }
+}
+
+struct AlertsMenu: View {
+    @Environment(AppStore.self) private var store
+    @Binding var filter: String
+    private static let filters: [(String, String, String)] = [
+        ("", "All", "tray"), ("needs-you", "Needs you", "exclamationmark.circle"), ("finished", "Finished", "checkmark.circle"),
+        ("error", "Errors", "xmark.octagon"), ("spend", "Spend", "dollarsign.circle"),
+    ]
+
+    var body: some View {
+        Menu {
+            Picker("Show recent", selection: $filter) {
+                ForEach(Self.filters, id: \.0) { f in Label(f.1, systemImage: f.2).tag(f.0) }
+            }
+            Divider()
+            Button { Task { await store.markAllAlertsRead() } } label: { Label("Mark all as read", systemImage: "checkmark.circle") }
+                .disabled(store.alertsUnread == 0)
+        } label: {
+            Image(systemName: filter.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                .accessibilityLabel("Filter recent alerts")
+        }
+    }
+}
+
+/// The recent alerts as a sheet over the home feed.
+struct AlertsSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var filter = ""
+
+    var body: some View {
+        NavigationStack {
+            ScrollView { RecentAlertsSection(filter: filter).padding(.horizontal, 16) }
+                .background(Tok.bg)
+                .navigationTitle("Alerts")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) { AlertsMenu(filter: $filter) }
+                    ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
+                }
+                .refreshable { await store.loadAlerts() }
+                .task { await store.loadAlerts() }
+        }
     }
 }

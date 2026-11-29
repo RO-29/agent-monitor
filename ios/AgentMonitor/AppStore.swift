@@ -111,6 +111,12 @@ final class AppStore {
     var needsRecent = false
     var workspacePath: [String] = []
     var settingsPath: [SettingsRoute] = []
+    // The home feed is the one screen; these open as sheets over it.
+    var showSettings = false
+    var showSearch = false
+    var showAlerts = false
+    /// Counts "login" and "secret" events, so those cards reload at once instead of polling fast.
+    var cardsTick = 0
 
     // New thread sheet, reachable from every tab; `newThreadFolder` preselects a folder.
     var showNewThread = false
@@ -315,6 +321,18 @@ final class AppStore {
         return recent ? .ready : .settled
     }
 
+    /// Every top-level thread by group in one pass; the home feed reads this once per draw.
+    func threadGroups() -> [ThreadGroup: [V3Thread]] {
+        let selfName = fleetMachines.first { $0.isSelf }?.name ?? ""
+        let only = fleetMachines.count > 1 && fleetMachines.contains { $0.name == machineFilter } ? machineFilter : ""
+        var out: [ThreadGroup: [V3Thread]] = [:]
+        for t in threads + peerThreads where (t.parentThread ?? "").isEmpty && (only.isEmpty || (t.machine ?? selfName) == only) {
+            out[group(of: t), default: []].append(t)
+        }
+        for k in out.keys { out[k]?.sort { $0.lastAt > $1.lastAt } }
+        return out
+    }
+
     func threads(in g: ThreadGroup) -> [V3Thread] {
         let selfName = fleetMachines.first { $0.isSelf }?.name ?? ""
         let only = fleetMachines.count > 1 && fleetMachines.contains { $0.name == machineFilter } ? machineFilter : ""
@@ -338,6 +356,9 @@ final class AppStore {
 
     func openThread(_ id: String) {
         showNewThread = false
+        showSettings = false
+        showSearch = false
+        showAlerts = false
         chatFullscreen = false
         approvalSheet = nil
         tab = .threads
@@ -931,8 +952,8 @@ final class AppStore {
         case .talkRequest(let t), .talkResolved(let t):
             talksByID[t.id] = t
 
-        case .unknown:
-            break
+        case .unknown(let kind):
+            if kind == "login" || kind == "secret" { cardsTick &+= 1 }
         }
     }
 

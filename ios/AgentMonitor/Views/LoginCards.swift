@@ -24,6 +24,7 @@ struct LoginFlow: Decodable, Identifiable, Hashable {
 private struct LoginList: Decodable { var logins: [LoginFlow] }
 
 struct LoginCardsSection: View {
+    @Environment(AppStore.self) private var store
     @State private var list: [LoginFlow] = []
 
     var body: some View {
@@ -32,10 +33,11 @@ struct LoginCardsSection: View {
                 LoginCard(f: f) { list.removeAll { $0.id == f.id } }
             }
         }
-        .task {
+        .task(id: store.cardsTick) {
+            // A "login" event reloads at once; run cards also change their screen, so the loop stays short while one shows.
             while !Task.isCancelled {
                 if let r = try? await APIClient.shared.get("/api/logins", as: LoginList.self), r.logins != list { list = r.logins }
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .seconds(list.contains { $0.kind == "run" } ? 2 : 20))
             }
         }
     }

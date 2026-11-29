@@ -31,6 +31,8 @@ async function post(id: string, action: string, body: object = {}) {
 
 export function LoginCards({ dock = false }: { dock?: boolean }) {
   const [list, setList] = useState<LoginFlow[]>([]);
+  const runShown = useRef(false);
+  runShown.current = list.some((f) => f.kind === "run");
   useEffect(() => {
     let stop = false;
     let busy = false;
@@ -49,7 +51,12 @@ export function LoginCards({ dock = false }: { dock?: boolean }) {
     const off = onLiveEvent((e) => {
       if ((e as unknown as { kind?: string }).kind === "login") void load();
     });
-    const t = setInterval(() => document.hidden || void load(), 15_000);
+    // A run's screen is not sent as an event, so poll fast while one shows.
+    let n = 0;
+    const t = setInterval(() => {
+      n++;
+      if (!document.hidden && (runShown.current || n % 8 === 0)) void load();
+    }, 2_000);
     return () => {
       stop = true;
       off();

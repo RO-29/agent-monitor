@@ -58,33 +58,39 @@ func (s *loginStore) byID(id string) *LoginFlow {
 
 // set records what a terminal shows now; it reports whether the card changed and whether it is new.
 func (s *loginStore) set(target string, f *LoginFlow) (changed, fresh bool) {
+	changed, fresh, _ = s.setScreen(target, f)
+	return
+}
+
+// setScreen also reports a change of a run's screen only, which clients poll instead of hearing as an event.
+func (s *loginStore) setScreen(target string, f *LoginFlow) (changed, fresh, screenOnly bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old := s.flows[target]
 	if f == nil {
 		if old != nil {
 			delete(s.flows, target)
-			return true, false
+			return true, false, false
 		}
-		return false, false
+		return false, false, false
 	}
 	f.target = target
 	f.ID = loginID(target, f)
 	if _, gone := s.dismissed[f.ID]; gone {
 		delete(s.flows, target)
-		return old != nil, false
+		return old != nil, false, false
 	}
 	if old != nil && old.ID == f.ID {
 		f.At = old.At
 		if old.Screen == f.Screen {
-			return false, false
+			return false, false, false
 		}
 		s.flows[target] = f
-		return true, false
+		return true, false, true
 	}
 	f.At = time.Now().UnixMilli()
 	s.flows[target] = f
-	return true, true
+	return true, true, false
 }
 
 func (s *loginStore) dismiss(id string) {
@@ -133,8 +139,8 @@ func (s *loginStore) observe(target string, base LoginFlow, screen string) {
 }
 
 func (s *loginStore) observeFlow(target string, f *LoginFlow) {
-	changed, fresh := s.set(target, f)
-	if !changed {
+	changed, fresh, screenOnly := s.setScreen(target, f)
+	if !changed || screenOnly {
 		return
 	}
 	publishV3("login", "", nil)

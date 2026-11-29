@@ -5,25 +5,27 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var store = store
-        TabView(selection: $store.tab) {
-            WorkspaceView()
-                .tabItem { Label("Threads", systemImage: "bubble.left.and.text.bubble.right") }
-                .badge(store.needsYouThreadCount)
-                .tag(AppTab.threads)
-
-            NeedsTabView()
-                .tabItem { Label("Needs you", systemImage: "tray") }
-                .badge(store.approvalsCount + store.remoteNeedCount)
-                .tag(AppTab.approvals)
-
-            SearchTabView()
-                .tabItem { Label("Search", systemImage: "magnifyingglass") }
-                .tag(AppTab.search)
-
-            SettingsView()
-                .tabItem { Label("Settings", systemImage: "gearshape") }
-                .badge(store.pendingTalks.count)
-                .tag(AppTab.settings)
+        WorkspaceView()
+        .sheet(isPresented: $store.showSettings) {
+            SettingsView().presentationDragIndicator(.visible).presentationBackground(Tok.bg)
+        }
+        .sheet(isPresented: $store.showSearch) {
+            SearchTabView().presentationDragIndicator(.visible).presentationBackground(Tok.bg)
+        }
+        .sheet(isPresented: $store.showAlerts) {
+            AlertsSheet().presentationDetents([.medium, .large]).presentationDragIndicator(.visible).presentationBackground(Tok.bg)
+        }
+        // Old routes still set a tab; on the one screen each becomes a sheet or the top of the feed.
+        .onChange(of: store.tab) { _, t in
+            switch t {
+            case .settings: store.showSettings = true
+            case .search: store.showSearch = true
+            case .approvals:
+                store.workspacePath = []
+                if store.needsRecent { store.showAlerts = true; store.needsRecent = false }
+            case .threads: return
+            }
+            store.tab = .threads
         }
         .sheet(isPresented: $store.showNewThread) {
             NewThreadSheet()

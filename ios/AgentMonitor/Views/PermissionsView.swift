@@ -1,67 +1,25 @@
 import SwiftUI
 
-// Approvals tab: the daemon's one needs-you list (/api/needs-you), oldest first, one card per item.
+// Every request that waits for you (/api/needs-you), oldest first, one card each; the home feed shows it on top.
 // An older daemon has no such list; AppStore then builds the same items from the older endpoints.
-struct PermissionsView: View {
+struct NeedsCards: View {
     @Environment(AppStore.self) private var store
     @State private var error: String?
     @State private var working: Set<String> = []
 
     var body: some View {
-        let items = store.needsYouItems
-        NavigationStack {
-            ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let error { InlineError(message: error).padding(.horizontal, 4) }
-                    SecretCardsSection()
-                    LoginCardsSection()
-                    ForEach(items) { it in
-                        card(it)
-                            .id(focusID(it))
-                            .overlay(focusRing(focusID(it)))
-                    }
-                    RemoteNeedsSection()
-                    RunStarterSection()
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                // An empty stack must still fill the width, or the scroll view shrinks to a narrow band.
-                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 14) {
+            if let error { InlineError(message: error).padding(.horizontal, 4) }
+            SecretCardsSection()
+            LoginCardsSection()
+            ForEach(store.needsYouItems) { it in
+                card(it)
+                    .id(focusID(it))
+                    .overlay(focusRing(focusID(it)))
             }
-            // The last card's buttons must clear the floating tab bar.
-            .contentMargins(.bottom, 96, for: .scrollContent)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Tok.bg)
-            .onChange(of: store.focusApproval, initial: true) { _, id in
-                guard let id else { return }
-                withAnimation { proxy.scrollTo(id, anchor: .top) }
-                Task { try? await Task.sleep(nanoseconds: 2_500_000_000); if store.focusApproval == id { store.focusApproval = nil } }
-            }
-            }
-            .overlay {
-                if items.isEmpty && store.remoteNeedCount == 0 && store.remoteDown.isEmpty {
-                    ContentUnavailableView {
-                        Label("Nothing needs you", systemImage: "checkmark.shield")
-                    } description: {
-                        Text("Questions and permission requests from your agents show here.")
-                    }
-                }
-            }
-            .navigationTitle("Needs you")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { ConnectionChip(onlyWhenDown: true) }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { store.needsRecent = true } label: {
-                        Label(store.alertsUnread > 0 ? "Recent (\(store.alertsUnread))" : "Recent", systemImage: "bell")
-                    }
-                    .accessibilityLabel(store.alertsUnread > 0 ? "Recent alerts, \(store.alertsUnread) unread" : "Recent alerts")
-                }
-                ToolbarItem(placement: .topBarTrailing) { ComposeButton() }
-            }
-            .refreshable { await store.hydrate() }
-            .task { await store.loadApprovals(); await store.loadNeedsYou() }
+            RemoteNeedsSection()
         }
+        .task { await store.loadApprovals(); await store.loadNeedsYou() }
     }
 
     @ViewBuilder private func card(_ it: NeedsYouItem) -> some View {

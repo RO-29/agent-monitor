@@ -5,27 +5,21 @@ struct WorkspaceView: View {
     @Environment(AppStore.self) private var store
     @State private var query = ""
     @State private var settledLimit = 100
-    @Environment(\.scenePhase) private var phase
-    @State private var now = Date()
-    @State private var activeAt = Date()
 
     var body: some View {
         @Bindable var store = store
+        let groups = store.threadGroups()
         NavigationStack(path: $store.workspacePath) {
+            ScrollViewReader { proxy in
             List {
                 if let err = store.threadsError {
                     Section { InlineError(message: err).listRowSeparator(.hidden) }
                         .listRowBackground(Tok.bg)
                 }
-                // Old rows must not look live; the first 10 s after a return give the poll time to run.
-                if let at = store.needsYouAt, phase == .active, now.timeIntervalSince(at) > 15, now.timeIntervalSince(activeAt) > 10 {
-                    Label("Last updated \(at.formatted(.relative(presentation: .named)))", systemImage: "clock.arrow.circlepath")
-                        .font(.footnote).foregroundStyle(Tok.muted)
-                        .listRowBackground(Tok.bg).listRowSeparator(.hidden)
-                }
-                if query.isEmpty { needsYou }
+                StaleNotice()
+                if query.isEmpty { needsYou(groups[.need] ?? []).id("needs") }
                 let searching = !query.isEmpty
-                let working = filtered(store.threads(in: .working))
+                let working = filtered(groups[.working] ?? [])
                 if !working.isEmpty {
                     FoldSection(ThreadGroup.working.label, key: "home.working", forceOpen: searching) {
                         Text("\(working.count)")
@@ -34,7 +28,7 @@ struct WorkspaceView: View {
                     }
                 }
                 if searching {
-                    let need = filtered(store.threads(in: .need))
+                    let need = filtered(groups[.need] ?? [])
                     if !need.isEmpty {
                         FoldSection(ThreadGroup.need.label, key: "home.need", tint: Tok.need, forceOpen: true) {
                             Text("\(need.count)")
@@ -43,7 +37,7 @@ struct WorkspaceView: View {
                         }
                     }
                 }
-                let ready = filtered(store.threads(in: .ready))
+                let ready = filtered(groups[.ready] ?? [])
                 if !ready.isEmpty {
                     FoldSection(ThreadGroup.ready.label, key: "home.ready", forceOpen: searching) {
                         Text("\(ready.count)")
@@ -51,7 +45,7 @@ struct WorkspaceView: View {
                         ForEach(ready) { t in row(t, .ready) }
                     }
                 }
-                let settled = filtered(store.threads(in: .settled))
+                let settled = filtered(groups[.settled] ?? [])
                 if !settled.isEmpty {
                     FoldSection(ThreadGroup.settled.label, key: "home.settled", foldedByDefault: true, forceOpen: searching) {
                         Text("\(settled.count)")
@@ -105,8 +99,16 @@ struct WorkspaceView: View {
                 }
                 if searching {
                     MessageSearchRows(query: query)
+                    Button { store.showSearch = true } label: {
+                        Label("Search all transcripts", systemImage: "doc.text.magnifyingglass").frame(minHeight: 44)
+                    }
+                    .listRowBackground(Tok.bg)
                 }
                 if !searching {
+                    RunStarterSection()
+                        .listRowBackground(Tok.bg)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     FoldSection("Usage", key: "home.usage") {
                         UsageStrip()
                             .listRowBackground(Tok.bg)
@@ -117,21 +119,32 @@ struct WorkspaceView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Tok.bg)
+            .onChange(of: store.focusApproval) { _, id in
+                if id != nil { withAnimation { proxy.scrollTo("needs", anchor: .top) } }
+            }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if store.workspacePath.isEmpty { composeFAB }
+            }
 
             .searchable(text: $query, prompt: "Search threads")
-            .task {
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(5))
-                    now = Date()
-                }
-            }
-            .onChange(of: phase) { _, p in if p == .active { activeAt = Date(); now = Date() } }
-            .navigationTitle("Threads")
+            .navigationTitle("Agent Monitor")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { ConnectionChip(onlyWhenDown: true) }
-                ToolbarItem(placement: .topBarTrailing) { ComposeButton() }
                 if store.manyMachines {
                     ToolbarItem(placement: .topBarTrailing) { MachineFilterMenu() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { store.showAlerts = true } label: {
+                        Image(systemName: store.alertsUnread > 0 ? "bell.badge" : "bell")
+                    }
+                    .accessibilityLabel(store.alertsUnread > 0 ? "Alerts, \(store.alertsUnread) unread" : "Alerts")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { store.showSettings = true } label: {
+                        Image(systemName: store.pendingTalks.isEmpty ? "gearshape" : "gearshape.fill")
+                    }
+                    .accessibilityLabel("Settings")
                 }
             }
             .navigationDestination(for: String.self) { id in
@@ -171,44 +184,37 @@ struct WorkspaceView: View {
         }
     }
 
-    /// Hook approvals as one-tap cards, then threads waiting in a terminal; hidden when nothing waits.
-    @ViewBuilder private var needsYou: some View {
-        let cards = store.approvals
-        let waiting = store.threads(in: .need).filter { store.approvals(forThread: $0).isEmpty }
-        let other = store.permissions.count
-        let remote = store.remoteForHome.flatMap { m in (store.remoteNeeds[m.id] ?? []).map { (m, $0) } }
-        if !cards.isEmpty || !waiting.isEmpty || other > 0 || !remote.isEmpty {
-            FoldSection(ThreadGroup.need.label, key: "home.need", tint: Tok.need) {
-                // The Approvals tab count, but never fewer than the cards shown (the server list can lag).
-                Text("\(max(store.approvalsCount, cards.count + waiting.count + other) + remote.count)")
-            } content: {
-                ForEach(remote, id: \.1.id) { m, it in
-                    RemoteNeedCard(machine: m, item: it)
-                        .listRowBackground(Tok.bg)
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                }
-                ForEach(cards) { a in
-                    QuickApprovalCard(a: a)
-                        .listRowBackground(Tok.bg)
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                }
-                ForEach(waiting) { t in row(t, .need) }
-                if other > 0 {
-                    Button { store.tab = .approvals } label: {
-                        Label("\(other) MCP request\(other == 1 ? "" : "s") in Approvals", systemImage: "checkmark.shield")
-                            .font(.subheadline.weight(.medium)).foregroundStyle(Tok.need)
-                            .frame(minHeight: 44)
-                    }
-                    .listRowBackground(Tok.bg)
-                }
-            }
+    private var composeFAB: some View {
+        Button { store.newThread() } label: {
+            Image(systemName: "square.and.pencil")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(Tok.onAccent)
+                .frame(width: 58, height: 58)
+                .background(Tok.accent, in: Circle())
+                .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
         }
+        .padding(.trailing, 20)
+        .padding(.bottom, 12)
+        .accessibilityLabel("New thread")
     }
 
-    private var noMatches: Bool {
-        ThreadGroup.allCases.allSatisfy { filtered(store.threads(in: $0)).isEmpty }
+    /// Every waiting request as a card you answer here, then threads that wait with no card; hidden when nothing waits.
+    @ViewBuilder private func needsYou(_ need: [V3Thread]) -> some View {
+        let cardThreads = Set(store.needsYouItems.compactMap { store.threadID(of: $0) })
+        let waiting = need.filter { store.approvals(forThread: $0).isEmpty && !cardThreads.contains($0.id) }
+        let remote = store.remoteForHome.flatMap { m in store.remoteNeeds[m.id] ?? [] }.count
+        let n = store.needsYouItems.count + waiting.count + remote
+        Section {
+            NeedsCards()
+                .listRowBackground(Tok.bg)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+            ForEach(waiting) { t in row(t, .need) }
+        } header: {
+            if n > 0 {
+                Text("Needs you · \(n)").font(.subheadline.weight(.semibold)).foregroundStyle(Tok.need).textCase(nil)
+            }
+        }
     }
 
     private func row(_ t: V3Thread, _ g: ThreadGroup) -> some View {
@@ -386,8 +392,8 @@ struct ThreadRow: View {
                 .lineLimit(1)
             }
         }
-        .padding(.vertical, 11)
-        .frame(minHeight: 56)
+        .padding(.vertical, 13)
+        .frame(minHeight: 60)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityValue(group.label)
@@ -448,3 +454,29 @@ struct MessageSearchRows: View {
     }
 }
 
+
+/// "Last updated" when the list is old; its own 5 s clock redraws this row only, not the whole feed.
+private struct StaleNotice: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.scenePhase) private var phase
+    @State private var now = Date()
+    @State private var activeAt = Date()
+
+    var body: some View {
+        Group {
+            // Old rows must not look live; the first 10 s after a return give the poll time to run.
+            if let at = store.needsYouAt, phase == .active, now.timeIntervalSince(at) > 15, now.timeIntervalSince(activeAt) > 10 {
+                Label("Last updated \(at.formatted(.relative(presentation: .named)))", systemImage: "clock.arrow.circlepath")
+                    .font(.footnote).foregroundStyle(Tok.muted)
+            }
+        }
+        .listRowBackground(Tok.bg).listRowSeparator(.hidden)
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                now = Date()
+            }
+        }
+        .onChange(of: phase) { _, p in if p == .active { activeAt = Date(); now = Date() } }
+    }
+}
