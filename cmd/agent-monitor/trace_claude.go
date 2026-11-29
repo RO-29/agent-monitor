@@ -371,7 +371,7 @@ func (p *claudeTraceParser) parseFile(path, parentID string, depth int) bool {
 	if _, err := f.Seek(fs.off, io.SeekStart); err != nil {
 		return true
 	}
-	r := bufio.NewReaderSize(f, 256*1024)
+	r := bufio.NewReaderSize(f, 64*1024) // allocated per call; ReadBytes grows for long lines
 
 	tr := p.tr
 	isChild := parentID != ""
