@@ -246,3 +246,45 @@ private struct LoginWebView: UIViewRepresentable {
         }
     }
 }
+
+/// Starts a command in a terminal on the Mac, for example a CLI sign-in; its card then shows above.
+struct RunStarterSection: View {
+    @State private var command = ""
+    @State private var folder = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        DisclosureGroup("Run a command on the Mac") {
+            VStack(alignment: .leading, spacing: 8) {
+                TextField("atlas auth login", text: $command)
+                    .font(Typo.mono(13)).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .padding(10).background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8))
+                TextField("Folder (default ~)", text: $folder)
+                    .font(Typo.mono(13)).autocorrectionDisabled().textInputAutocapitalization(.never)
+                    .padding(10).background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8))
+                Button(busy ? "Starting…" : "Run") { Task { await start() } }
+                    .buttonStyle(.am(.pri)).disabled(busy || command.trimmingCharacters(in: .whitespaces).isEmpty)
+                Text("A card shows its output, sign-in links and password prompts. It stops after 1 hour.")
+                    .font(Typo.ui(11.5)).foregroundStyle(Tok.muted)
+                if let error { Text(error).font(Typo.ui(12.5)).foregroundStyle(Tok.err) }
+            }
+            .padding(.top, 8)
+        }
+        .font(Typo.ui(13, .semibold))
+        .padding(14)
+        .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func start() async {
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            _ = try await APIClient.shared.post("/api/runs/start", body: ["command": command, "cwd": folder])
+            command = ""
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}

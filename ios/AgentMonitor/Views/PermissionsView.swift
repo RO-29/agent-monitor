@@ -22,6 +22,7 @@ struct PermissionsView: View {
                             .overlay(focusRing(focusID(it)))
                     }
                     RemoteNeedsSection()
+                    RunStarterSection()
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)

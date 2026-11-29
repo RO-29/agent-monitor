@@ -486,6 +486,33 @@ func registerRunRoutes(mux *http.ServeMux, bad func(http.ResponseWriter, int, st
 		}
 		writeJSON(w, map[string]any{"id": run.ID, "timeoutSec": int(timeout.Seconds())})
 	})
+	// The person starts a command from a phone or browser; its card then works like an agent's run.
+	mux.HandleFunc("POST /api/runs/start", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Command, Cwd string }
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&in) != nil {
+			bad(w, http.StatusBadRequest, "bad json")
+			return
+		}
+		in.Command = strings.TrimSpace(in.Command)
+		if in.Command == "" || utf8.RuneCountInString(in.Command) > 2000 || strings.ContainsAny(in.Command, "\x00") {
+			bad(w, http.StatusBadRequest, "command is required (at most 2000 characters)")
+			return
+		}
+		if strings.HasPrefix(in.Cwd, "~/") {
+			home, _ := os.UserHomeDir()
+			in.Cwd = filepath.Join(home, in.Cwd[2:])
+		}
+		name := "you"
+		if d := callerDevice(r); d != nil && d.Name != "" {
+			name = d.Name
+		}
+		run, err := startRun(in.Command, in.Cwd, name, "", runTimeoutMax)
+		if err != nil {
+			bad(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"id": run.ID})
+	})
 	mux.HandleFunc("GET /api/runs/{id}/await", func(w http.ResponseWriter, r *http.Request) {
 		logins.mu.Lock()
 		run := logins.runs[r.PathValue("id")]

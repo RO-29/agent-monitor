@@ -214,3 +214,45 @@ function LoginCard({ f, onDone }: { f: LoginFlow; onDone: () => void }) {
     </form>
   );
 }
+
+/** Starts a command in a terminal on the Mac; its card then shows the output and takes answers. */
+export function RunStarter() {
+  const cmd = useRef<HTMLInputElement>(null);
+  const cwd = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const start = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      const command = cmd.current?.value.trim() || "";
+      if (!command) throw new Error("Type a command first");
+      const r = await fetch("/api/runs/start", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ command, cwd: cwd.current?.value.trim() || "" }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || `HTTP ${r.status}`);
+      if (cmd.current) cmd.current.value = "";
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+    setBusy(false);
+  };
+  return (
+    <details className="ibox" style={{ marginTop: 12 }}>
+      <summary className="sm">Run a command on the Mac</summary>
+      <form style={{ display: "grid", gap: 8, marginTop: 8 }} onSubmit={(e) => (e.preventDefault(), void start())} autoComplete="off">
+        <input ref={cmd} className="inp mono" placeholder="atlas auth login" aria-label="Command" spellCheck={false} />
+        <input ref={cwd} className="inp mono" placeholder="Folder (default ~)" aria-label="Folder" spellCheck={false} />
+        <div className="row" style={{ gap: 8 }}>
+          <button className="btn pri" type="submit" disabled={busy}>
+            {busy ? "Starting…" : "Run"}
+          </button>
+          <span className="xs muted">It runs in a terminal on the Mac. A card shows its output, sign-in links and password prompts. Stops after 1 hour.</span>
+        </div>
+        {err && (
+          <span className="xs err-t" role="alert">
+            {err}
+          </span>
+        )}
+      </form>
+    </details>
+  );
+}

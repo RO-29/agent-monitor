@@ -65,6 +65,7 @@ var accessRules = []accessRule{
 	{"", "/api/approvals/hook/", "", levelLocal},
 	{"POST", "/api/secrets/request$", "", levelLocal}, // only the MCP helper on this Mac opens a card
 	{"POST", "/api/runs$", "", levelLocal},            // run_interactive from the MCP helper on this Mac
+	{"POST", "/api/runs/start$", "", LevelAdmin},      // any shell command: admin, so Face ID too
 	{"GET HEAD", "/api/runs/", "/await", levelLocal},
 	{"GET HEAD", "/api/secrets/", "/await", levelLocal},
 	{"POST", "/api/secrets/", "/answer", LevelControl},
