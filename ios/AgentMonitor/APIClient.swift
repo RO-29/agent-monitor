@@ -77,6 +77,17 @@ struct APIClient {
         return data
     }
 
+    /// A background write that never asks for Face ID; returns the HTTP status, 0 on a network error.
+    func postQuiet(_ path: String, body: [String: Any]) async -> Int {
+        guard var req = try? URLRequest(url: url(path)) else { return 0 }
+        req.httpMethod = "POST"
+        authorize(&req)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (_, resp) = try? await session.data(for: req) else { return 0 }
+        return (resp as? HTTPURLResponse)?.statusCode ?? 0
+    }
+
     /// Sends a write; when the daemon asks for Face ID (428, "bio": true), signs it and sends it once more.
     func perform(_ req: URLRequest) async throws -> (Data, URLResponse) {
         let (data, resp) = try await session.data(for: req)

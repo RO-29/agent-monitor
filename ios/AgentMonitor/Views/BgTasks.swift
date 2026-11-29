@@ -219,14 +219,16 @@ struct ViewingReport: ViewModifier {
                 guard local else { return }
                 guard phase == .active else { await send([]); return }
                 while !Task.isCancelled {
-                    await send(ids)
+                    // An older Mac does not know this route; stop rather than ask again every 30 s.
+                    let code = await send(ids)
+                    if code == 404 || code == 428 || code == 403 { return }
                     try? await Task.sleep(for: .seconds(30))
                 }
             }
             .onDisappear { if local { Task { await send([]) } } }
     }
 
-    private func send(_ list: [String]) async {
-        _ = try? await api.post("/api/viewing", body: ["client": Self.client, "ids": list])
+    @discardableResult private func send(_ list: [String]) async -> Int {
+        await api.postQuiet("/api/viewing", body: ["client": Self.client, "ids": list])
     }
 }
