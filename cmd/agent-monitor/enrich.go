@@ -248,14 +248,18 @@ func refreshSummary(sess *Session) {
 	if err != nil {
 		return
 	}
-	had := peekTrace(sess.ID) != nil
-	tr := buildTrace(sess)
+	tr := traceFor(sess, false)
 	if tr == nil {
 		return
 	}
 	sum := summarizeTrace(tr)
-	if !had && time.Since(time.UnixMilli(sess.LastActivityAt)) > 10*time.Minute {
-		defer dropTrace(sess.ID) // a quiet session built only for its summary: do not keep tens of MB
+	deriveTrace(sess.ID, tr)
+	if !traceViewed(sess.ID) {
+		if time.Since(time.UnixMilli(sess.LastActivityAt)) > 10*time.Minute {
+			defer dropTrace(sess.ID) // quiet: drop the copy and the parser
+		} else {
+			defer dropSnapshot(sess.ID) // live: keep the parser, so new lines stay cheap
+		}
 	}
 	summaryCache.mu.Lock()
 	prev := summaryCache.m[sess.ID]

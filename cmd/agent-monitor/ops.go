@@ -755,20 +755,21 @@ func buildTimeline(dayStart, dayEnd int64, stacks bool) map[string]any {
 
 // workBars merges turn and tool spans into work intervals; gaps over idleFoldMs become idle bars.
 func workBars(tr *SessionTrace, agent string, from, to int64) []TimelineBar {
+	return workBarsOf(workSpansOf(tr, 0), agent, from, to)
+}
+
+func workBarsOf(spans []workSpan, agent string, from, to int64) []TimelineBar {
 	type iv struct{ a, b int64 }
 	var ivs []iv
 	var errs []TimelineBar
-	for _, sp := range tr.Spans {
-		if sp.Kind == "user" {
-			continue
-		}
-		a, b := sp.Ts, sp.Ts+max(sp.Dur, 1000)
+	for _, sp := range spans {
+		a, b := sp.ts, sp.ts+max(sp.dur, 1000)
 		if b < from || a > to {
 			continue
 		}
 		ivs = append(ivs, iv{max(a, from), min(b, to)})
-		if sp.Err {
-			errs = append(errs, TimelineBar{From: sp.Ts, To: sp.Ts + max(sp.Dur, 30_000), Kind: "error", Agent: agent})
+		if sp.err {
+			errs = append(errs, TimelineBar{From: sp.ts, To: sp.ts + max(sp.dur, 30_000), Kind: "error", Agent: agent})
 		}
 	}
 	sort.Slice(ivs, func(i, j int) bool { return ivs[i].a < ivs[j].a })

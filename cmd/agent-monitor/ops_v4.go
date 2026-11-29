@@ -271,6 +271,12 @@ type sessDerived struct {
 	errorsOpen int
 	calls      []callMark
 	segs       []segCost
+	work       []workSpan // the last hours of non-user spans, for the Now bars without a trace
+}
+
+type workSpan struct {
+	ts, dur int64
+	err     bool
 }
 
 var derivedCache = struct {
@@ -301,7 +307,7 @@ func derivedFor(id string) *sessDerived {
 }
 
 func deriveTrace(id string, tr *SessionTrace) *sessDerived {
-	d := &sessDerived{src: weak.Make(tr), shipped: traceShipped(tr), calls: callMarks(tr.Spans)}
+	d := &sessDerived{src: weak.Make(tr), shipped: traceShipped(tr), calls: callMarks(tr.Spans), work: workSpansOf(tr, time.Now().UnixMilli()-nowWindowMs-3600_000)}
 	d.errors, d.errorsOpen = countErrors(tr.Spans)
 	for _, seg := range tr.Segments {
 		d.segs = append(d.segs, segCost{from: seg.FromTs, to: seg.ToTs, usd: seg.UsdEst})
@@ -310,6 +316,33 @@ func deriveTrace(id string, tr *SessionTrace) *sessDerived {
 	derivedCache.m[id] = d
 	derivedCache.Unlock()
 	return d
+}
+
+func workSpansOf(tr *SessionTrace, from int64) []workSpan {
+	var out []workSpan
+	for _, sp := range tr.Spans {
+		if sp.Kind != "user" && sp.Ts+max(sp.Dur, 30_000) >= from {
+			out = append(out, workSpan{sp.Ts, sp.Dur, sp.Err})
+		}
+	}
+	return out
+}
+
+// nowWorkSpans reads the Now bars from the derived record; a miss builds once and keeps no trace copy.
+func nowWorkSpans(s *Session) []workSpan {
+	cachedSummary(s) // schedules a refresh when the transcript grew
+	if d := derivedFor(s.ID); d != nil {
+		return d.work
+	}
+	tr := traceFor(s, false)
+	if tr == nil {
+		return nil
+	}
+	d := deriveTrace(s.ID, tr)
+	if !traceViewed(s.ID) {
+		dropSnapshot(s.ID)
+	}
+	return d.work
 }
 
 // countErrors returns all failed tool calls and those not followed by a success of the same tool in the same turn.
@@ -1420,11 +1453,9 @@ func buildNow(now int64) NowResponse {
 			if s == nil || s.LastActivityAt < res.From {
 				continue
 			}
-			if tr := buildTrace(s); tr != nil {
-				for _, b := range workBars(tr, agentOf(s), res.From, now) {
-					if b.Kind != "idle" {
-						lane.Bars = append(lane.Bars, NowBar{From: b.From, To: min(b.To, now), Kind: b.Kind})
-					}
+			for _, b := range workBarsOf(nowWorkSpans(s), agentOf(s), res.From, now) {
+				if b.Kind != "idle" {
+					lane.Bars = append(lane.Bars, NowBar{From: b.From, To: min(b.To, now), Kind: b.Kind})
 				}
 			}
 			if waitIntervalsFn != nil {

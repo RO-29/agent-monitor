@@ -152,6 +152,7 @@ type traceCacheEntry struct {
 	mtime   int64
 	trace   *SessionTrace
 	lastUse time.Time
+	viewed  time.Time // last read by a view; summary and Now builds do not count
 }
 
 var traceCache = struct {
@@ -213,7 +214,10 @@ func buildClaudeTraceIncremental(sess *Session, st os.FileInfo) *SessionTrace {
 
 // buildTrace returns the trace for a session, reusing the cached copy while
 // the transcript file has not changed. Returns nil when the tool has no parser.
-func buildTrace(sess *Session) *SessionTrace {
+func buildTrace(sess *Session) *SessionTrace { return traceFor(sess, true) }
+
+// traceFor builds or reuses a trace; view=false is a background build whose copy the caller may drop.
+func traceFor(sess *Session, view bool) *SessionTrace {
 	if sess == nil || sess.TranscriptPath == "" {
 		return nil
 	}
@@ -223,8 +227,16 @@ func buildTrace(sess *Session) *SessionTrace {
 	}
 	traceCache.mu.Lock()
 	e, ok := traceCache.m[sess.ID]
+	var viewed time.Time
 	if ok {
 		e.lastUse = time.Now()
+		if view {
+			e.viewed = e.lastUse
+		}
+		viewed = e.viewed
+	}
+	if view {
+		viewed = time.Now()
 	}
 	traceCache.mu.Unlock()
 	if ok && e.size == st.Size() && e.mtime == st.ModTime().UnixMilli() && !claudeChildrenChanged(sess) {
@@ -245,7 +257,7 @@ func buildTrace(sess *Session) *SessionTrace {
 	}
 	tr.GeneratedAt = time.Now().UnixMilli()
 	traceCache.mu.Lock()
-	traceCache.m[sess.ID] = &traceCacheEntry{size: st.Size(), mtime: st.ModTime().UnixMilli(), trace: tr, lastUse: time.Now()}
+	traceCache.m[sess.ID] = &traceCacheEntry{size: st.Size(), mtime: st.ModTime().UnixMilli(), trace: tr, lastUse: time.Now(), viewed: viewed}
 	traceCache.mu.Unlock()
 	capTraces()
 	return tr
@@ -285,6 +297,21 @@ func capTraces() {
 		sort.Slice(ids, func(i, j int) bool { return m[ids[i]].lastUse.Before(m[ids[j]].lastUse) })
 		return ids[:max(0, len(ids)-traceCacheMax)]
 	}, time.Time{})
+}
+
+// traceViewed reports whether a view read id's trace within traceIdleTTL.
+func traceViewed(id string) bool {
+	traceCache.mu.Lock()
+	defer traceCache.mu.Unlock()
+	e := traceCache.m[id]
+	return e != nil && time.Since(e.viewed) <= traceIdleTTL
+}
+
+// dropSnapshot removes the cached copy and keeps the parser, so a later view only copies the parse state.
+func dropSnapshot(id string) {
+	traceCache.mu.Lock()
+	delete(traceCache.m, id)
+	traceCache.mu.Unlock()
 }
 
 // dropTrace evicts one trace and its parser, and keeps its derived values.
@@ -327,8 +354,8 @@ func evictTraces(pick func(map[string]*traceCacheEntry) []string, now time.Time)
 		if now.IsZero() && (cached || !evicted[id]) || !now.IsZero() && now.Sub(e.lastUse) <= traceIdleTTL || !e.mu.TryLock() {
 			continue
 		}
-		// A cached trace relies on its parser to notice live subagent growth.
-		if !cached || e.p == nil || !e.p.childrenLive(now) {
+		// A parser with live subagents stays, cached or not: it notices their growth.
+		if now.IsZero() || e.p == nil || !e.p.childrenLive(now) {
 			delete(claudeParsers.m, id)
 			parsers++
 		}
@@ -410,7 +437,7 @@ func shortHome(p string) string {
 func firstLine(s string) string {
 	s = strings.TrimSpace(s)
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return strings.TrimSpace(s[:i])
+		return strings.Clone(strings.TrimSpace(s[:i])) // a clone: a slice kept the whole heredoc alive
 	}
 	return s
 }
