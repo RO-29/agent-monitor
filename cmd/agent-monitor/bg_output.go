@@ -5,9 +5,12 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 )
 
 var reSafeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
@@ -111,4 +114,54 @@ func registerBgOutputRoute(mux *http.ServeMux) {
 		}
 		writeJSON(w, map[string]any{"text": txt, "size": size})
 	})
+	mux.HandleFunc("POST /api/bg/stop", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Session, Task string }
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&b) != nil {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "send {session, task}"})
+			return
+		}
+		p := bgOutputPath(b.Session, b.Task)
+		if p == "" {
+			writeJSONStatus(w, http.StatusNotFound, map[string]string{"error": "no output file for this task"})
+			return
+		}
+		n, _ := bgStop(p)
+		if n == 0 {
+			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "no running command holds this task; a background agent can only be stopped from its terminal"})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "stopped": n})
+	})
+}
+
+// bgStop ends a background command: each process that holds its output file, by its own process group when it leads one.
+// Claude Code never holds the file; names that look like an agent are skipped all the same, so a stop can never end the agent.
+func bgStop(path string) (int, error) {
+	out, err := exec.Command("lsof", "-t", path).Output()
+	if err != nil && len(out) == 0 {
+		return 0, nil
+	}
+	self := syscall.Getpgrp()
+	n := 0
+	for _, f := range strings.Fields(string(out)) {
+		pid, err := strconv.Atoi(f)
+		if err != nil || pid <= 1 || pid == os.Getpid() {
+			continue
+		}
+		comm, _ := exec.Command("ps", "-o", "comm=", "-p", f).Output()
+		name := strings.ToLower(filepath.Base(strings.TrimSpace(string(comm))))
+		if name == "" || strings.Contains(name, "claude") || strings.Contains(name, "node") || strings.Contains(name, "codex") || strings.Contains(name, "agent-monitor") {
+			continue
+		}
+		pg, err := syscall.Getpgid(pid)
+		if err == nil && pg == pid && pg != self {
+			err = syscall.Kill(-pg, syscall.SIGTERM)
+		} else {
+			err = syscall.Kill(pid, syscall.SIGTERM)
+		}
+		if err == nil {
+			n++
+		}
+	}
+	return n, nil
 }

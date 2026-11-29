@@ -68,6 +68,7 @@ enum Bio {
         let p = req.url?.path ?? ""
         if p.hasPrefix("/api/secrets/") { return "Give a secret to an agent" }
         if p == "/api/runs/start" { return "Run a command on the Mac" }
+        if p == "/api/bg/stop" { return "Stop a command on the Mac" }
         if p.hasPrefix("/api/logins/") { return p.hasSuffix("/callback") ? "Finish a sign-in on the Mac" : "Type into a terminal on the Mac" }
         if p.hasSuffix("/decide") || p.hasSuffix("/respond") || p.hasSuffix("/answer") || p.contains("/keys/") || p.contains("/send/") { return "Approve an agent request" }
         return "Change a setting on the Mac"

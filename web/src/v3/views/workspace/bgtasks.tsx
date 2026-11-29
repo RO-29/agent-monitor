@@ -15,6 +15,19 @@ export function BgOutput({ sid, task }: { sid: string; task?: string }) {
   const [txt, setTxt] = useState<string | null>(null);
   const [err, setErr] = useState("");
   const pre = useRef<HTMLPreElement>(null);
+  const [ask, setAsk] = useState(false);
+  const [note, setNote] = useState("");
+  const stopTask = async () => {
+    setAsk(false);
+    setNote("Stopping…");
+    try {
+      const r = await fetch("/api/bg/stop", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session: sid, task }) });
+      const d = await r.json().catch(() => null);
+      setNote(r.ok ? "Stopped. The agent gets a notice that the command ended." : d?.error || `HTTP ${r.status}`);
+    } catch (e) {
+      setNote((e as Error).message);
+    }
+  };
   useEffect(() => {
     if (!task) return;
     let stop = false;
@@ -46,10 +59,33 @@ export function BgOutput({ sid, task }: { sid: string; task?: string }) {
   if (!task) return <div className="xs muted wbg-out">The agent has not reported this task's id yet, so its output is not available.</div>;
   if (err) return <div className="xs muted wbg-out">{err}</div>;
   if (txt === null) return <div className="xs muted wbg-out">Loading output…</div>;
+  const canStop = task.startsWith("b");
   return (
-    <pre ref={pre} className="mono xs wbg-out">
-      {txt.trim() || "No output yet."}
-    </pre>
+    <>
+      <pre ref={pre} className="mono xs wbg-out">
+        {txt.trim() || "No output yet."}
+      </pre>
+      {canStop && (
+        <div className="row xs" style={{ gap: 8, alignItems: "center" }}>
+          {ask ? (
+            <>
+              <span>Stop this command?</span>
+              <button className="btn sm deny" onClick={() => void stopTask()}>
+                Stop it
+              </button>
+              <button className="btn sm ghost" onClick={() => setAsk(false)}>
+                Keep it running
+              </button>
+            </>
+          ) : (
+            <button className="btn sm ghost" onClick={() => setAsk(true)} title="Ends the command; the agent sees that it ended">
+              Stop
+            </button>
+          )}
+          {note && <span className="muted">{note}</span>}
+        </div>
+      )}
+    </>
   );
 }
 

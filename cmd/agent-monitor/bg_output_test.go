@@ -2,9 +2,12 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestBgOutputFindsTaskFileAndRefusesTraversal(t *testing.T) {
@@ -34,5 +37,35 @@ func TestBgOutputFindsTaskFileAndRefusesTraversal(t *testing.T) {
 		if bgOutputPath(bad[0], bad[1]) != "" {
 			t.Fatalf("%v gave a path", bad)
 		}
+	}
+}
+
+func TestBgStopEndsTheCommandThatHoldsTheFile(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "b1.output")
+	out, err := os.Create(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", "sleep 30; echo late")
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	out.Close()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	if n, _ := bgStop(f); n == 0 {
+		cmd.Process.Kill()
+		t.Fatal("bgStop found no process")
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		cmd.Process.Kill()
+		t.Fatal("the command still runs after a stop")
+	}
+	if b, _ := os.ReadFile(f); strings.Contains(string(b), "late") {
+		t.Fatal("the command finished instead of stopping")
 	}
 }

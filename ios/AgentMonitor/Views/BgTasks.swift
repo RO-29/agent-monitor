@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private struct BgOutputResponse: Decodable { var text: String }
 
@@ -53,6 +54,8 @@ struct BgOutputView: View {
     let task: String?
     @State private var text: String?
     @State private var error: String?
+    @State private var askStop = false
+    @State private var stopNote: String?
 
     var body: some View {
         Group {
@@ -74,6 +77,7 @@ struct BgOutputView: View {
                 }
                 .padding(8)
                 .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
+                if task?.hasPrefix("b") == true { stopRow }
             } else {
                 note("Loading output…")
             }
@@ -92,6 +96,31 @@ struct BgOutputView: View {
                 }
                 try? await Task.sleep(for: .seconds(2))
             }
+        }
+    }
+
+    @ViewBuilder private var stopRow: some View {
+        HStack(spacing: 10) {
+            if askStop {
+                Text("Stop this command?").font(.footnote)
+                Button("Stop it", role: .destructive) { Task { await stop() } }.buttonStyle(.am(.normal))
+                Button("Keep it") { askStop = false }.font(.footnote)
+            } else {
+                Button("Stop") { askStop = true }.font(.footnote).foregroundStyle(Tok.err)
+            }
+            if let stopNote { Text(stopNote).font(.caption).foregroundStyle(Tok.muted) }
+        }
+    }
+
+    private func stop() async {
+        askStop = false
+        stopNote = "Stopping…"
+        do {
+            _ = try await api.post("/api/bg/stop", body: ["session": sessionID, "task": task ?? ""])
+            stopNote = "Stopped. The agent gets a notice."
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            stopNote = error.localizedDescription
         }
     }
 
