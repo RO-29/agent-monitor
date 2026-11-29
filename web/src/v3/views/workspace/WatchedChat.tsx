@@ -210,7 +210,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const blocks = useMemo(() => (f ? blocksOf(f.items, f.runs) : []), [f]);
   const kidCtx = useMemo(() => childCtxOf(tab || latestSession(row), kids || null), [tab, row, kids]);
   // The items endpoint pages on the daemon; the legacy path holds the whole transcript and slices here.
-  const shownBlocks = more || feed.source === "items" ? blocks : blocks.slice(-MAX_RUNS);
+  const shownBlocks = useMemo(() => (more ? blocks : blocks.slice(-MAX_RUNS)), [more, blocks]);
   const hidden = blocks.length - shownBlocks.length;
   const [atBottom, setAtBottom] = useState(true);
   const sent = usePendingSends(f?.items, sid);
@@ -448,14 +448,14 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           </button>
         )}
         {feed.loadEarlier && (
-          <button className="wearlier" disabled={feed.earlierBusy} onClick={() => (keepPlace(), feed.loadEarlier?.())}>
+          <button className="wearlier" disabled={feed.earlierBusy} onClick={() => (keepPlace(), setMore(true), feed.loadEarlier?.())}>
             {feed.earlierBusy ? "Loading earlier turns…" : "Show earlier turns"}
           </button>
         )}
         {shownBlocks.map((b) => (
           <Fragment key={b.key}>
             {b.key === newMark && b !== shownBlocks[0] && <NewLine since={sinceText(f?.items, newMark)} />}
-            <RunBlock run={b.run} items={b.items} now={now} idle={!running || b !== shownBlocks[shownBlocks.length - 1]} />
+            <RunBlock boxed run={b.run} items={b.items} now={now} idle={!running || b !== shownBlocks[shownBlocks.length - 1]} />
           </Fragment>
         ))}
         {!oldTab && <PendingBubbles list={sent.list} drop={sent.drop} />}

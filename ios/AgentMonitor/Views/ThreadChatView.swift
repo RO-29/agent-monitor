@@ -14,6 +14,8 @@ struct ThreadChatView: View {
     private var fullscreen: Bool { store.chatFullscreen }
 
     @State private var items: [String: WItem] = [:]
+    @State private var sortedItems: [WItem] = []
+    @State private var tree: (top: [WItem], kids: [String: [WItem]]) = ([], [:])
     @State private var renamed: String?
     @State private var renaming = false
     @State private var renameText = ""
@@ -53,6 +55,7 @@ struct ThreadChatView: View {
     @State private var findAt = 0
     @State private var findHitIDs: [String] = []
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var scenePhase
     @FocusState private var findFocus: Bool
     private var sessionLive: Bool { [.running, .awaitingInput, .awaitingPermission, .idle].contains(session?.state ?? .unknown) }
 
@@ -89,20 +92,37 @@ struct ThreadChatView: View {
         }
         return session?.state == .running
     }
-    private var sorted: [WItem] {
-        (prior.isEmpty ? Array(items.values) : Array(items.values) + prior.values.filter { items[$0.id] == nil })
-            .sorted { $0.startedAt == $1.startedAt ? $0.id < $1.id : $0.startedAt < $1.startedAt }
-    }
+    private var sorted: [WItem] { sortedItems }
     /// Top rows and the tool calls of each Code Mode script, keyed by the script item's id.
-    private var scriptTree: (top: [WItem], kids: [String: [WItem]]) {
-        let all = WakeFold.fold(sorted)
+    private var scriptTree: (top: [WItem], kids: [String: [WItem]]) { tree }
+
+    /// Rebuilds the ordered list and the script tree; call after any change to the id set or order.
+    private func reindex() {
+        let merged = prior.isEmpty ? Array(items.values) : Array(items.values) + prior.values.filter { items[$0.id] == nil }
+        let ord = merged.sorted { $0.startedAt == $1.startedAt ? $0.id < $1.id : $0.startedAt < $1.startedAt }
+        let all = WakeFold.fold(ord)
         let ids = Set(all.map(\.id))
         var top: [WItem] = []
         var kids: [String: [WItem]] = [:]
         for it in all {
             if let p = it.parentId, ids.contains(p) { kids[p, default: []].append(it) } else { top.append(it) }
         }
-        return (top, kids)
+        sortedItems = ord
+        tree = (top, kids)
+    }
+
+    /// Streamed text changes one item in place, so no sort or fold runs per token.
+    private func patchItem(_ x: WItem) {
+        if let i = sortedItems.lastIndex(where: { $0.id == x.id }) { sortedItems[i] = x }
+        if let i = tree.top.lastIndex(where: { $0.id == x.id }) {
+            var y = x
+            y.wakeRuns = tree.top[i].wakeRuns
+            y.wakeSince = tree.top[i].wakeSince
+            tree.top[i] = y
+        } else if let p = x.parentId, var k = tree.kids[p], let j = k.lastIndex(where: { $0.id == x.id }) {
+            k[j] = x
+            tree.kids[p] = k
+        }
     }
     /// "Script ran N tool calls": tap to show the calls, indented under the script.
     @ViewBuilder private func scriptCalls(_ id: String, _ kids: [WItem]) -> some View {
@@ -731,6 +751,7 @@ struct ThreadChatView: View {
             earlier = r.earlier
         }
         for it in r.items ?? [] { items[it.id] = it }
+        if first || !(r.items ?? []).isEmpty { reindex() }
         cursor = r.cursor
         loaded = true
     }
@@ -738,9 +759,10 @@ struct ThreadChatView: View {
     /// First read retries every 2 s (a new session writes its transcript late); then reads after the cursor.
     private func feedLoop(_ sid: String) async {
         items = [:]; prior = [:]; priorSID = nil; cursor = 0; earlier = nil; loaded = false; feedError = nil
+        reindex()
         pending = []; newMark = nil; markSet = false
         #if DEBUG
-        if DebugRoute.sample { items = DebugRoute.sampleItems(); loaded = true; return }
+        if DebugRoute.sample { items = DebugRoute.sampleItems(); reindex(); loaded = true; return }
         #endif
         while !Task.isCancelled && !loaded {
             do {
@@ -754,14 +776,18 @@ struct ThreadChatView: View {
             }
             if !loaded { try? await Task.sleep(nanoseconds: 2_000_000_000) }
         }
+        var delay: UInt64 = 2
         while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
             if Task.isCancelled { return }
+            if scenePhase != .active { continue }
             do {
                 apply(try await api.watchedItems(sid, after: cursor), first: false)
                 feedError = nil
+                delay = 2
             } catch {
                 if !Task.isCancelled { feedError = error.localizedDescription }
+                delay = min(delay * 2, 30)
             }
         }
     }
@@ -783,12 +809,14 @@ struct ThreadChatView: View {
         // Keep the session even when this page holds only later turns: Load earlier reaches the older ones.
         guard !next.isEmpty || r.earlier != nil else { return }
         prior = next
+        reindex()
         priorSID = sid
         earlier = r.earlier
     }
 
     private func drivenLoop(_ id: String) async {
         items = [:]; prior = [:]; priorSID = nil; earlier = nil; loaded = false; feedError = nil
+        reindex()
         pending = []; newMark = nil; markSet = false; drivenKids = []
         var hasStream = true
         var wait: UInt64 = 1
@@ -842,7 +870,7 @@ struct ThreadChatView: View {
         if k != drivenKids { drivenKids = k }
         var next: [String: WItem] = [:]
         for it in d.items { next[it.id] = it }
-        if next != items { items = next }
+        if next != items { items = next; reindex() }
         loaded = true
     }
 
@@ -855,11 +883,12 @@ struct ThreadChatView: View {
             guard var it = d.item else { return }
             // A re-sent started item has no text; keep what the deltas built.
             if ev.type == "item.started", it.text.isEmpty, let was = items[it.id] { it.text = was.text }
-            if items[it.id] != it { items[it.id] = it }
+            if items[it.id] != it { items[it.id] = it; reindex() }
         case "item.delta":
             guard let iid = d.itemId, let text = d.text, var x = items[iid] else { return }
             if d.field == "output" { x.output = String(((x.output ?? "") + text).suffix(8192)) } else { x.text += text }
             items[iid] = x
+            patchItem(x)
         default:
             break
         }
@@ -874,8 +903,10 @@ struct ThreadChatView: View {
             if sid == priorSID {
                 let cut = driven?.createdAt ?? .max
                 for it in r.items ?? [] where it.startedAt < cut && prior["prior:" + it.id] == nil { prior["prior:" + it.id] = it.withID("prior:" + it.id) }
+                reindex()
             } else {
                 for it in r.items ?? [] where items[it.id] == nil { items[it.id] = it }
+                reindex()
             }
             earlier = r.earlier
         } catch {

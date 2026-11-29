@@ -21,6 +21,7 @@ type Store struct {
 	sessions  map[string]*Session
 	listeners map[int]Listener
 	nextID    int
+	seq       uint64
 
 	titlePath   string
 	titles      map[string]string // titles the user set; see session_titles.go
@@ -40,21 +41,69 @@ func sid(tool Tool, sessionID string) string {
 }
 
 func (s *Store) Subscribe(l Listener) func() {
+	o := &orderedListener{l: l, last: map[string]uint64{}}
+	o.mu.Lock() // events that arrive before the snapshot wait in o.held
 	s.mu.Lock()
 	id := s.nextID
 	s.nextID++
-	s.listeners[id] = l
+	s.listeners[id] = o.deliver
 	snap := make([]*Session, 0, len(s.sessions))
 	for _, v := range s.sessions {
 		snap = append(snap, v)
 	}
+	o.floor = s.seq
 	s.mu.Unlock()
-	l(ServerEvent{Kind: "snapshot", Sessions: slimSessions(snap)})
+	o.l(ServerEvent{Kind: "snapshot", Sessions: slimSessions(snap)})
+	held := o.held
+	o.held, o.ready = nil, true
+	for _, e := range held {
+		o.sendLocked(e)
+	}
+	o.mu.Unlock()
 	return func() {
 		s.mu.Lock()
 		delete(s.listeners, id)
 		s.mu.Unlock()
 	}
+}
+
+// orderedListener sends each session's events in store order; dispatch runs outside the store lock and can race.
+type orderedListener struct {
+	mu    sync.Mutex
+	l     Listener
+	ready bool
+	floor uint64 // the snapshot already holds every event up to here
+	held  []ServerEvent
+	last  map[string]uint64
+}
+
+func (o *orderedListener) deliver(e ServerEvent) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.ready {
+		o.held = append(o.held, e)
+		return
+	}
+	o.sendLocked(e)
+}
+
+func (o *orderedListener) sendLocked(e ServerEvent) {
+	if e.Seq != 0 {
+		if e.Seq <= o.floor {
+			return
+		}
+		k := e.ID
+		if e.Session != nil {
+			k = e.Session.ID
+		}
+		if k != "" {
+			if e.Seq <= o.last[k] {
+				return
+			}
+			o.last[k] = e.Seq
+		}
+	}
+	o.l(e)
 }
 
 // slimSessions drops the recent events of sessions that ended or went quiet (most of a multi-MB list);
@@ -71,6 +120,13 @@ func slimSessions(in []*Session) []*Session {
 		out[i] = v
 	}
 	return out
+}
+
+// Seq counts store changes; it moves on every broadcast.
+func (s *Store) Seq() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seq
 }
 
 func (s *Store) Get(id string) *Session {
@@ -120,6 +176,8 @@ func (s *Store) LoadHistorical(sessions []*Session) int {
 }
 
 func (s *Store) broadcastLocked(e ServerEvent) {
+	s.seq++
+	e.Seq = s.seq
 	ls := make([]Listener, 0, len(s.listeners))
 	for _, l := range s.listeners {
 		ls = append(ls, l)

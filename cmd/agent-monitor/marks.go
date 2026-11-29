@@ -107,6 +107,7 @@ func handleMark(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	applyMarks(req, time.Now().UnixMilli())
+	invalidateThreads()
 	if store != nil {
 		for _, id := range req.IDs {
 			store.Touch(id)

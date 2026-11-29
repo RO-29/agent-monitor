@@ -1114,7 +1114,7 @@ func registerOpsRoutes(mux *http.ServeMux) {
 	// ?all=1 children, ?driven=1 owned rows, ?compact=1 list fields only, ?since=<ms> lastAt floor, ?limit=<n> newest n.
 	mux.HandleFunc("/api/v3/threads", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		writeJSON(w, shapeThreads(threadsResponse(q.Get("all") == "1", q.Get("driven") == "1"), q))
+		writeJSON(w, shapeThreads(cachedThreadsResponse(q.Get("all") == "1", q.Get("driven") == "1"), q))
 	})
 	mux.HandleFunc("/api/v3/mark", handleMark)
 	mux.HandleFunc("/api/v3/now", func(w http.ResponseWriter, r *http.Request) {

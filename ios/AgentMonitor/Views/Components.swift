@@ -371,6 +371,17 @@ struct ErrorBanner: View {
 
 /// Inline markdown with code spans on a panel-3 tint and tappable links; bare URLs become links too.
 func markdown(_ s: String) -> AttributedString {
+    let key = s as NSString
+    if let hit = mdCache.object(forKey: key) { return hit.value }
+    let out = parseMarkdown(s)
+    mdCache.setObject(MDBox(out), forKey: key)
+    return out
+}
+
+private final class MDBox { let value: AttributedString; init(_ v: AttributedString) { value = v } }
+private let mdCache: NSCache<NSString, MDBox> = { let c = NSCache<NSString, MDBox>(); c.countLimit = 600; return c }()
+
+private func parseMarkdown(_ s: String) -> AttributedString {
     let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
     let src = s.contains("`") ? s : SlackFormat.sub(s, #"(?<![\(<\[])\b(https?://[^\s)<>\]]+[^\s)<>\].,;:!?])"#) { "<\($0[1])>" }
     var a = (try? AttributedString(markdown: src, options: opts)) ?? AttributedString(s)
@@ -393,11 +404,38 @@ struct Prose: View {
 
     enum Block: Hashable {
         case para(String), heading(String, Int), bullet(String, String, Int), code(String, String), rule, quote(String), table([[String]])
+
+        var kind: String {
+            switch self {
+            case .para: return "p"
+            case .heading: return "h"
+            case .bullet: return "b"
+            case .code: return "c"
+            case .rule: return "r"
+            case .quote: return "q"
+            case .table: return "t"
+            }
+        }
+    }
+
+    private struct IdentifiedBlock: Identifiable { let id: String; let block: Block }
+
+    private final class Box { let blocks: [Block]; init(_ b: [Block]) { blocks = b } }
+    private static let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 300; return c }()
+
+    /// Parsed blocks per text, so a re-render does not parse again.
+    static func cachedBlocks(_ text: String) -> [Block] {
+        let key = text as NSString
+        if let hit = cache.object(forKey: key) { return hit.blocks }
+        let b = blocks(text)
+        cache.setObject(Box(b), forKey: key)
+        return b
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: size * 0.6) {
-            ForEach(Array(Self.blocks(text).enumerated()), id: \.offset) { _, b in
+            ForEach(Self.cachedBlocks(text).enumerated().map { IdentifiedBlock(id: "\($0.element.kind)\($0.offset)", block: $0.element) }) { ib in
+                let b = ib.block
                 switch b {
                 case .para(let s):
                     Text(markdown(s)).font(Typo.ui(size)).lineSpacing(size * 0.3)

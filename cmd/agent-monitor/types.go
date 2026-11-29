@@ -123,4 +123,5 @@ type ServerEvent struct {
 	Sessions []*Session `json:"sessions,omitempty"`
 	Session  *Session   `json:"session,omitempty"`
 	ID       string     `json:"id,omitempty"`
+	Seq      uint64     `json:"-"` // store order; listeners drop an event older than one already sent
 }

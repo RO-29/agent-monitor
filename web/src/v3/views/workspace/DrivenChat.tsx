@@ -9,7 +9,7 @@ import { splitFileNote } from "../../../lib/fileNote";
 import { clearSent, useDraft } from "../../../lib/draft";
 import { useDocTitle } from "../../../lib/title";
 import { usd } from "../../components/Spend";
-import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { NewLine, PendingBubbles, sinceText, useNewMark, usePendingSends } from "./sendMarks";
 import { Link, useNavigate } from "react-router-dom";
 import { showToast } from "../../../app/toast";
@@ -76,7 +76,7 @@ export function MsgMeta({ it, mine }: { it: OItem; mine?: boolean }) {
   );
 }
 
-export function ItemRow({ it }: { it: OItem }) {
+export const ItemRow = memo(function ItemRow({ it }: { it: OItem }) {
   const hl = useContext(HitCtx) === it.id;
   if (isReviewItem(it)) return null;
   return (
@@ -85,7 +85,7 @@ export function ItemRow({ it }: { it: OItem }) {
       <ChildChips itemId={it.id} />
     </div>
   );
-}
+});
 
 function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
   const [open, setOpen] = useState(false);
@@ -401,7 +401,7 @@ function setCmdPref(v: boolean) {
 }
 const isSlash = (it: OItem) => it.by === "user" && it.text.startsWith("/");
 /** A ! command or slash command the user ran in the agent CLI, shown on the user side with its output. */
-function UserShell({ it }: { it: OItem }) {
+const UserShell = memo(function UserShell({ it }: { it: OItem }) {
   const [all, setAll] = useState(false);
   const hl = useContext(HitCtx) === it.id;
   const out = (it.output || "").replace(/\s+$/, "");
@@ -435,7 +435,7 @@ function UserShell({ it }: { it: OItem }) {
       </div>
     </div>
   );
-}
+});
 /** Finished turns show their steps unless the user chose to fold them. */
 export function useFoldPref(): boolean {
   const [v, setV] = useState(readFold);
@@ -527,7 +527,16 @@ function UserText({ text }: { text: string }) {
   );
 }
 
-export function RunBlock({ run, items, now, after, diff, onDiff, idle }: { run?: ORun; items: OItem[]; now: number; after?: React.ReactNode; diff?: DiffNav | null; onDiff?: (d: DiffNav) => void; idle?: boolean }) {
+type RunBlockProps = { run?: ORun; items: OItem[]; now: number; after?: React.ReactNode; diff?: DiffNav | null; onDiff?: (d: DiffNav) => void; idle?: boolean; boxed?: boolean };
+const sameItems = (a: OItem[], b: OItem[]) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
+const sameRun = (a?: ORun, b?: ORun) => a === b || (!!a && !!b && a.id === b.id && a.status === b.status && a.endedAt === b.endedAt && a.usage === b.usage);
+const sameDiff = (a?: DiffNav | null, b?: DiffNav | null) => a === b || (!!a && !!b && a.run === b.run && a.label === b.label && a.from === b.from && a.to === b.to);
+const blockLive = (p: RunBlockProps) => !p.idle && (p.run?.status === "running" || p.items.some((i) => i.status === "started"));
+// The 1 s tick only matters while a block is live; settled blocks skip it.
+const sameBlock = (a: RunBlockProps, b: RunBlockProps) =>
+  sameRun(a.run, b.run) && sameItems(a.items, b.items) && a.after === b.after && sameDiff(a.diff, b.diff) && a.onDiff === b.onDiff && a.idle === b.idle && a.boxed === b.boxed && (a.now === b.now || !(blockLive(a) || blockLive(b)));
+export const RunBlock = memo(RunBlockImpl, sameBlock);
+function RunBlockImpl({ run, items, now, after, diff, onDiff, idle, boxed }: RunBlockProps) {
   // idle: the session is not running, so a run with no end record must not show as working.
   const running = !idle && (run?.status === "running" || items.some((i) => i.status === "started" && !i.bg));
   const allUsers = items.filter((i) => i.kind === "user" && (i.text || i.attachments?.length));
@@ -605,8 +614,10 @@ export function RunBlock({ run, items, now, after, diff, onDiff, idle }: { run?:
     </div>
     );
   };
+  const Box = boxed ? "div" : Fragment;
+  const boxProps = boxed ? { className: `wrun${running || (!!hl && items.some((i) => i.id === hl)) ? " wrun-live" : ""}` } : {};
   return (
-    <>
+    <Box {...boxProps}>
       {lead.map((b) => (
         <UserShell key={b.id} it={b} />
       ))}
@@ -662,7 +673,7 @@ export function RunBlock({ run, items, now, after, diff, onDiff, idle }: { run?:
         </div>
       )}
       {after}
-    </>
+    </Box>
   );
 }
 
@@ -828,6 +839,11 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
   const [busy, setBusy] = useState(false);
 
   const blocks = useMemo(() => blocksOf(detail.items, detail.runs), [detail.items, detail.runs]);
+  const diffOk = git.status === "ok";
+  const viewBlocks = useMemo(
+    () => blocks.map((b) => ({ key: b.key, run: b.run, items: b.items.some(isReviewItem) ? b.items.filter((i) => !isReviewItem(i)) : b.items, diff: b.run && diffOk ? runDiff(cps, b.run, b.items.some((i) => i.kind === "fileChange" && i.status === "completed")) : null })),
+    [blocks, diffOk, git.data?.checkpoints], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const [atBottom, setAtBottom] = useState(true);
   const sent = usePendingSends(detail.items, t.id);
   const newMark = useNewMark(t.id, detail.items, atBottom);
@@ -1130,12 +1146,16 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
           ) : ho.terminal ? null : (
             <div className="state">{ho.sid ? "Send a message to continue this session." : "Send a message to start."}</div>
           ))}
-        {blocks.map((b, bi) => (
+        {viewBlocks.map((b, bi) => {
+          const card = b.run ? cardFor(b.run.id) : null;
+          const rev = reviewInBlock && b.run?.id === reviewRun ? reviewCard : null;
+          return (
           <Fragment key={b.key}>
           {b.key === newMark && bi > 0 && <NewLine since={sinceText(detail.items, newMark)} />}
-          <RunBlock run={b.run} items={b.items.filter((i) => !isReviewItem(i))} now={now} after={b.run ? <>{cardFor(b.run.id)}{reviewInBlock && b.run.id === reviewRun && reviewCard}</> : undefined} diff={b.run && git.status === "ok" ? runDiff(cps, b.run, b.items.some((i) => i.kind === "fileChange" && i.status === "completed")) : null} onDiff={dnav.open} />
+          <RunBlock boxed run={b.run} items={b.items} now={now} after={card || rev ? <>{card}{rev}</> : undefined} diff={b.diff} onDiff={dnav.open} />
           </Fragment>
-        ))}
+          );
+        })}
         <PendingBubbles list={sent.list} drop={sent.drop} />
         {t.error && t.status === "error" && !running && <ErrorCard t={t} runs={detail.runs} items={detail.items} />}
         {[...cards.keys()].filter((k) => !usedCards.has(k)).map((k) => (

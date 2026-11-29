@@ -3,10 +3,12 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"hash/fnv"
 	"log"
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -17,7 +19,9 @@ import (
 // snapshot every few minutes (and on shutdown) so session history survives for
 // far longer than the live store keeps it, and reload it on startup.
 type SessionDB struct {
-	db *sql.DB
+	db      *sql.DB
+	savedMu sync.Mutex
+	saved   map[string]uint64 // id to a hash of the last saved record
 }
 
 func sessionDBPath() string { return filepath.Join(stateDir(), "sessions.db") }
@@ -78,11 +82,24 @@ func (d *SessionDB) Save(sessions []*Session) (int, error) {
 	defer stmt.Close()
 	now := time.Now().UnixMilli()
 	n := 0
+	d.savedMu.Lock()
+	defer d.savedMu.Unlock()
+	if d.saved == nil {
+		d.saved = map[string]uint64{}
+	}
+	wrote := map[string]uint64{}
 	for _, s := range sessions {
 		blob, err := json.Marshal(s)
 		if err != nil {
 			continue
 		}
+		h := fnv.New64a()
+		h.Write(blob)
+		sum := h.Sum64()
+		if d.saved[s.ID] == sum {
+			continue // unchanged since the last save: each save rewrote every session
+		}
+		wrote[s.ID] = sum
 		if _, err := stmt.Exec(s.ID, string(s.Tool), s.SessionID, s.Cwd, string(s.State),
 			s.Title, s.StartedAt, s.LastActivityAt, s.MessageCount, now, string(blob)); err != nil {
 			_ = tx.Rollback()
@@ -90,7 +107,13 @@ func (d *SessionDB) Save(sessions []*Session) (int, error) {
 		}
 		n++
 	}
-	return n, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	for id, sum := range wrote {
+		d.saved[id] = sum
+	}
+	return n, nil
 }
 
 // LoadAll returns every persisted session, newest activity first.

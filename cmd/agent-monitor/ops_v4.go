@@ -58,6 +58,41 @@ const (
 	activityLen = 12
 )
 
+var thCache = struct {
+	sync.Mutex
+	m map[[2]bool]thCached
+}{m: map[[2]bool]thCached{}}
+
+type thCached struct {
+	at  time.Time
+	seq uint64
+	res map[string]any
+}
+
+// cachedThreadsResponse shares one build among clients: each web tab and the iPhone poll every few seconds.
+func cachedThreadsResponse(all, driven bool) map[string]any {
+	k := [2]bool{all, driven}
+	seq := store.Seq()
+	thCache.Lock()
+	c, ok := thCache.m[k]
+	thCache.Unlock()
+	if ok && (time.Since(c.at) < time.Second || (c.seq == seq && time.Since(c.at) < 5*time.Second)) {
+		return c.res
+	}
+	res := threadsResponse(all, driven)
+	thCache.Lock()
+	thCache.m[k] = thCached{at: time.Now(), seq: seq, res: res}
+	thCache.Unlock()
+	return res
+}
+
+// invalidateThreads makes the next list read build fresh, after a change the user waits to see.
+func invalidateThreads() {
+	thCache.Lock()
+	clear(thCache.m)
+	thCache.Unlock()
+}
+
 func threadsResponse(all, driven bool) map[string]any {
 	v := loadThreads()
 	out := threadsV3All(v)

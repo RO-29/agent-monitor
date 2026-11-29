@@ -948,3 +948,9 @@
 .v3 .ws .wbeside{display:flex;flex-direction:column;min-width:0;min-height:0;border-left:1px solid var(--line);background:var(--panel)}
 .v3 .ws .wbeside > .wchat{flex:1;min-height:0}
 .v3 .ws .wbeside-h{display:flex;align-items:center;gap:6px;padding:4px 10px;border-bottom:1px solid var(--line);background:var(--panel-2)}
+
+/* Off-screen turns skip layout and paint; the padding keeps the copy buttons above and below a message inside the paint box. */
+.v3 .ws .wfeed > .wrun{display:flex;flex-direction:column;gap:16px;content-visibility:auto;contain-intrinsic-size:auto 400px;padding:18px 0 24px;margin:-18px 0 -24px}
+.v3 .ws .wfeed > .wrun > *{flex:none;min-width:0}
+.v3 .ws .wfeed > .wrun.wrun-live{content-visibility:visible}
+.v3 .ws .wsearch .wfeed > .wrun{gap:10px}
