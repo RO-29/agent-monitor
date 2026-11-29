@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -210,6 +211,9 @@ func scanTaskOutputs(live map[string]bool, now time.Time) {
 	defer taskSeen.Unlock()
 	seen := map[string]bool{}
 	for _, p := range paths {
+		if !strings.HasPrefix(filepath.Base(p), "b") {
+			continue // "a…" files are subagent transcripts, not command output
+		}
 		st, err := os.Stat(p)
 		if err != nil || now.Sub(st.ModTime()) > taskOutputFresh || st.Size() == 0 {
 			continue
@@ -249,6 +253,9 @@ func taskOutputFlow(path string, size int64) *LoginFlow {
 		_, _ = fh.Seek(size-tail, io.SeekStart)
 	}
 	b, _ := io.ReadAll(io.LimitReader(fh, tail))
+	if size <= tail && bytes.HasPrefix(bytes.TrimSpace(b), []byte(`{"`)) {
+		return nil
+	}
 	f := detectLogin(string(b))
 	if f == nil || (f.Kind != "device" && f.Kind != "callback") {
 		return nil
@@ -256,11 +263,8 @@ func taskOutputFlow(path string, size int64) *LoginFlow {
 	f.NeedEnter = false
 	sessDir := filepath.Base(filepath.Dir(filepath.Dir(path)))
 	if store != nil {
-		for _, s := range store.All() {
-			if s.SessionID == sessDir {
-				f.SessionID, f.Agent, f.Cwd, f.Title = s.ID, string(s.Tool), s.Cwd, firstOf(s.Title, firstLine(s.FirstMessage))
-				break
-			}
+		if s := store.Get(sid(ToolClaude, sessDir)); s != nil {
+			f.SessionID, f.Agent, f.Cwd, f.Title = s.ID, string(s.Tool), s.Cwd, firstOf(s.Title, firstLine(s.FirstMessage))
 		}
 	}
 	return f

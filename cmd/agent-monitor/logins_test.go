@@ -32,6 +32,7 @@ func TestDetectLoginKinds(t *testing.T) {
 		{"done", "Opening a link in your default browser: " + wr + "\nSuccessfully logged in.\n$ ", "", "", 0, false},
 		{"prose url", "See https://developers.cloudflare.com/workers/ for docs.\n❯ ", "", "", 0, false},
 		{"password not last", "Password:\nok\n$ ", "", "", 0, false},
+		{"code word on a plain page", "When you mention a task use https://app.clickup.com/t/abc123 (exit code 20250219A)\n", "", "", 0, false},
 	}
 	for _, c := range cases {
 		f := detectLogin(c.screen)
@@ -137,6 +138,8 @@ func TestTaskOutputSignInOpensACard(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	_ = os.WriteFile(filepath.Join(dir, "a1.output"), []byte("Opening https://dash.cloudflare.com/oauth2/auth?response_type=code&client_id=c&redirect_uri=http%3A%2F%2Flocalhost%3A1%2Fcb\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "b2.output"), []byte(`{"type":"user","text":"https://dash.cloudflare.com/oauth2/auth?client_id=c&redirect_uri=http%3A%2F%2Flocalhost%3A2%2Fcb"}`+"\n"), 0o644)
 	out := filepath.Join(dir, "b1.output")
 	_ = os.WriteFile(out, []byte("Opening a link in your default browser: https://dash.cloudflare.com/oauth2/auth?response_type=code&client_id=c&redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Foauth%2Fcallback&state=s\n"), 0o644)
 	live := map[string]bool{}

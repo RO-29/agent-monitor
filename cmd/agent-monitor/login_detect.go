@@ -41,6 +41,7 @@ var (
 	rePastePrompt = regexp.MustCompile(`(?i)(paste|enter|type)\s+(the\s+|your\s+)?(authori[sz]ation\s+|verification\s+|auth\s+|one-time\s+)?code|code here`)
 	reLoginDone   = regexp.MustCompile(`(?i)(success|logged in|login complete|authenticated as|authentication complete|you are now|signed in|\berror\b|failed|denied|expired\b|timed out|cancel+ed|"tenantId")`)
 	rePressEnter  = regexp.MustCompile(`(?i)press enter to open`)
+	reDevicePage  = regexp.MustCompile(`(?i)device|activate|login|connect|verify|signin|oauth|auth`)
 )
 
 // detectLogin reads a screen; nil means nothing on it waits for the person.
@@ -76,7 +77,7 @@ func detectLogin(screen string) *LoginFlow {
 			return &LoginFlow{Kind: "callback", URL: u.url, Port: port, CLI: cli}
 		}
 		near := strings.Join(lines[max(0, u.start-8):min(len(lines), u.end+5)], "\n")
-		if code := deviceCode(near); code != "" {
+		if code := deviceCode(near, reDevicePage.MatchString(pu.Host+pu.Path)); code != "" {
 			return &LoginFlow{Kind: "device", URL: u.url, Code: code, CLI: cli, NeedEnter: rePressEnter.MatchString(after + "\n" + near)}
 		}
 		if (q.Get("response_type") == "code" || q.Get("client_id") != "") && rePastePrompt.MatchString(after+"\n"+near) {
@@ -132,7 +133,7 @@ func localPort(redirect string) int {
 
 func isLoopbackName(h string) bool { return h == "localhost" || h == "127.0.0.1" || h == "::1" }
 
-func deviceCode(near string) string {
+func deviceCode(near string, devicePage bool) string {
 	prev := false
 	for _, ln := range strings.Split(near, "\n") {
 		ln = reLoginURL.ReplaceAllString(ln, " ")
@@ -144,7 +145,7 @@ func deviceCode(near string) string {
 		if m := reDeviceCode.FindStringSubmatch(ln); m != nil {
 			return m[1]
 		}
-		if m := reCodeWord.FindStringSubmatch(ln); m != nil && strings.ContainsAny(m[1], "0123456789") {
+		if m := reCodeWord.FindStringSubmatch(ln); devicePage && m != nil && strings.ContainsAny(m[1], "0123456789") && strings.ContainsAny(m[1], "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
 			return m[1]
 		}
 	}
