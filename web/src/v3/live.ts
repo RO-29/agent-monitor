@@ -21,6 +21,9 @@ export interface V3State {
   threadsStatus: LoadStatus;
   threadsError: string;
   threadsV3: boolean;
+  threadsOlder: number; // threads the daemon left out of the list
+  threadsCutoff: number;
+  olderLoading: boolean;
   monitors: Map<string, Monitor>;
   drivenRowOf: Record<string, string>; // orchestrator thread id -> row id
   version: number;
@@ -36,6 +39,9 @@ const s: V3State = {
   threadsStatus: "loading",
   threadsError: "",
   threadsV3: false,
+  threadsOlder: 0,
+  threadsCutoff: 0,
+  olderLoading: false,
   monitors: new Map(),
   drivenRowOf: {},
   version: 0,
@@ -147,6 +153,10 @@ export async function loadApprovals() {
 // Driven rows from the daemon win; client-built rows fill in for daemons that do not list them yet.
 let serverThreads: V3Thread[] = [];
 let synthDriven: V3Thread[] = [];
+let recentThreads: V3Thread[] = [];
+let olderLoaded: V3Thread[] = [];
+let olderOf: Record<string, string> = {};
+let olderTotal = 0;
 function mergeThreads() {
   const have = new Set(serverThreads.filter((t) => t.kind === "driven").map((t) => t.drivenId || t.id));
   s.threads = [...serverThreads, ...synthDriven.filter((t) => !have.has(t.drivenId || t.id))];
@@ -169,6 +179,30 @@ export function addMockThreads(t: V3Thread[]) {
   emit();
 }
 
+/** Loads the next 200 threads older than those shown and keeps them across refreshes. */
+export async function loadOlderThreads() {
+  if (s.olderLoading || s.threadsOlder <= 0) return;
+  s.olderLoading = true;
+  emit();
+  try {
+    const before = olderLoaded.length ? Math.min(...olderLoaded.map((t) => t.lastAt)) : s.threadsCutoff;
+    const r = await v3.threadsBefore(before, 200);
+    const have = new Set(serverThreads.map((t) => t.id));
+    olderLoaded = [...olderLoaded, ...(r.threads || []).filter((t) => !have.has(t.id))];
+    olderOf = { ...olderOf, ...(r.threadOf || {}) };
+    s.threadsOlder = r.older || 0;
+    olderTotal = olderLoaded.length + s.threadsOlder;
+    serverThreads = [...recentThreads, ...olderLoaded];
+    s.threadOf = { ...olderOf, ...s.threadOf };
+    mergeThreads();
+  } catch (e) {
+    showToast("Could not load older threads", (e as Error).message, { kind: "alert" });
+  } finally {
+    s.olderLoading = false;
+    emit();
+  }
+}
+
 let thTimer: number | undefined;
 let thInflight = false;
 let thAgain = false;
@@ -181,9 +215,15 @@ export async function loadThreads() {
   window.clearTimeout(thTimer);
   try {
     try {
-      const r = await v3.threads();
-      serverThreads = r.threads || [];
-      s.threadOf = r.threadOf || {};
+      const r = await v3.threadsRecent(30);
+      recentThreads = r.threads || [];
+      olderTotal = r.older || 0;
+      s.threadsCutoff = r.cutoff || 0;
+      const ids = new Set(recentThreads.map((t) => t.id));
+      olderLoaded = olderLoaded.filter((t) => !ids.has(t.id));
+      s.threadsOlder = Math.max(0, olderTotal - olderLoaded.length);
+      serverThreads = [...recentThreads, ...olderLoaded];
+      s.threadOf = { ...olderOf, ...(r.threadOf || {}) };
       s.threadsV3 = true;
     } catch (e) {
       if (!isMissing(e)) throw e;
@@ -191,6 +231,7 @@ export async function loadThreads() {
       serverThreads = r.threads || [];
       s.threadOf = r.threadOf || {};
       s.threadsV3 = false;
+      s.threadsOlder = 0;
     }
     if (mockThreads.length) serverThreads = [...serverThreads.filter((x) => !mockThreads.some((y) => y.id === x.id)), ...mockThreads];
     mergeThreads();

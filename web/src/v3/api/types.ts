@@ -249,6 +249,8 @@ export interface V3ThreadsResponse {
   threads: V3Thread[];
   threadOf: Record<string, string>;
   stacks?: Stack[];
+  older?: number;
+  cutoff?: number;
 }
 export interface NowLane {
   threadId: string;

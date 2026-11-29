@@ -109,6 +109,8 @@ export const v3 = {
   graph: (q: { since?: string; repo?: string; agent?: string } = {}) => get<GraphResponse>(`/api/graph${qs(q)}`),
 
   threads: (all = false) => get<V3ThreadsResponse>(`/api/v3/threads${all ? "?all=1" : ""}`),
+  threadsRecent: (days = 30) => get<V3ThreadsResponse>(`/api/v3/threads${qs({ days })}`),
+  threadsBefore: (before: number, limit = 200) => get<V3ThreadsResponse>(`/api/v3/threads${qs({ before, limit })}`),
   children: (threadId: string) => get<ChildrenResponse>(`/api/v3/thread/${enc(threadId)}/children`),
   xtrace: (sessionId: string, turn: number | string) => get<XTraceResponse>(`/api/v3/trace/${enc(sessionId)}${qs({ turn })}`),
   timeline: (day: string, stacks = false) => get<TimelineResponse>(`/api/v3/timeline${qs({ day, stacks: stacks ? "1" : undefined })}`),

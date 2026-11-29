@@ -50,6 +50,90 @@ func compactThread(t ThreadV3) threadCompact {
 		Display: t.Display, Repo: t.Repo, OutcomeLine: t.OutcomeLine, ErrorsOpen: t.ErrorsOpen}
 }
 
+// keepAnyAge marks a thread the recent-only list never drops: pinned, needs the user, running, or open driven.
+func keepAnyAge(t ThreadV3) bool {
+	if t.Mark != nil && t.Mark.Pinned {
+		return true
+	}
+	if t.Phase == phaseNeedsYou || t.Phase == phaseWorking || t.Approvals > 0 || t.State == StateRunning {
+		return true
+	}
+	return t.Kind == "driven" && t.Group != "settled"
+}
+
+// pageThreads applies days=<n> (recent plus keepAnyAge rows) or before=<ms>&limit=<n> (older page) and adds older and cutoff.
+func pageThreads(res map[string]any, q url.Values, now int64) map[string]any {
+	days, _ := strconv.Atoi(q.Get("days"))
+	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
+	if days <= 0 && before <= 0 {
+		return res
+	}
+	threads, _ := res["threads"].([]ThreadV3)
+	var kept []ThreadV3
+	var older int
+	var cutoff int64
+	if before > 0 {
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		if limit <= 0 {
+			limit = 200
+		}
+		limit = min(limit, 500)
+		cutoff = before
+		var cand []ThreadV3
+		for _, t := range threads {
+			if t.LastAt < before {
+				cand = append(cand, t)
+			}
+		}
+		sort.SliceStable(cand, func(i, j int) bool { return cand[i].LastAt > cand[j].LastAt })
+		if len(cand) > limit {
+			older = len(cand) - limit
+			cand = cand[:limit]
+		}
+		kept = cand
+	} else {
+		cutoff = now - int64(days)*86_400_000
+		for _, t := range threads {
+			if t.LastAt >= cutoff || keepAnyAge(t) {
+				kept = append(kept, t)
+			} else {
+				older++
+			}
+		}
+	}
+	ids := make(map[string]bool, len(kept))
+	for _, t := range kept {
+		ids[t.ID] = true
+	}
+	out := map[string]any{}
+	for k, v := range res {
+		out[k] = v
+	}
+	if of, ok := res["threadOf"].(map[string]string); ok {
+		sub := map[string]string{}
+		for s, th := range of {
+			if ids[th] {
+				sub[s] = th
+			}
+		}
+		out["threadOf"] = sub
+	}
+	if stacks, ok := res["stacks"].([]Stack); ok {
+		sub := make([]Stack, 0, len(stacks))
+		for _, st := range stacks {
+			if ids[st.Parent] {
+				sub = append(sub, st)
+			}
+		}
+		out["stacks"] = sub
+	}
+	if kept == nil {
+		kept = []ThreadV3{}
+	}
+	out["threads"], out["older"], out["cutoff"] = kept, older, cutoff
+	return out
+}
+
 // shapeThreads applies compact=1, since=<ms> and limit=<n> to a threadsResponse; without them it returns res as is.
 func shapeThreads(res map[string]any, q url.Values) map[string]any {
 	compact := q.Get("compact") == "1"

@@ -10,7 +10,7 @@ import { typing } from "../../ctx";
 import { overlayOpen } from "../../keys";
 import { GROUPS, type WRow, type WTree } from "./rows";
 import { agentKey } from "../../components/AgentIcon";
-import { loadThreads, useV3 } from "../../live";
+import { loadOlderThreads, loadThreads, useV3 } from "../../live";
 import { v3 } from "../../api/client";
 import { ChipRow, groupHits, hitHref, markedTerms, SessionHitRow, typedChips, useTitleOf, useTranscriptSearch, withoutChips } from "./search";
 import { UsageMini } from "../../components/Usage";
@@ -526,6 +526,16 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
           <button className="wmore" onClick={flipEmpty}>
             {showEmpty ? `Hide ${emptyN} empty sessions` : `Show ${emptyN} empty sessions`}
           </button>
+        )}
+        {v.threadsOlder > 0 && !q && (
+          <button className="wmore" onClick={() => void loadOlderThreads()} disabled={v.olderLoading}>
+            {v.olderLoading ? "Loading older threads…" : `Show older threads (${v.threadsOlder})`}
+          </button>
+        )}
+        {v.threadsOlder > 0 && q.trim() && (
+          <div className="wnone">
+            Older threads are not loaded. <Link to={`/w/search?q=${encodeURIComponent(q.trim())}`}>Search covers them.</Link>
+          </div>
         )}
         {q.trim().length >= 2 && (
           <div className="wgrp-w wtrans" aria-busy={ts.loading}>

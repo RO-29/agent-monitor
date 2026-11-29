@@ -1153,10 +1153,15 @@ var searchStatusFn func() any
 func registerOpsRoutes(mux *http.ServeMux) {
 	startMonitorLoop()
 
-	// ?all=1 children, ?driven=1 owned rows, ?compact=1 list fields only, ?since=<ms> lastAt floor, ?limit=<n> newest n.
+	// ?all=1 children, ?driven=1 owned rows, ?compact=1 list fields only, ?since=<ms> lastAt floor, ?limit=<n> newest n,
+	// ?days=<n> recent plus pinned/open rows, ?before=<ms>&limit=<n> older page.
 	mux.HandleFunc("/api/v3/threads", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		writeJSON(w, shapeThreads(cachedThreadsResponse(q.Get("all") == "1", q.Get("driven") == "1"), q))
+		res := pageThreads(cachedThreadsResponse(q.Get("all") == "1", q.Get("driven") == "1"), q, time.Now().UnixMilli())
+		if q.Get("before") != "" {
+			q.Del("limit")
+		}
+		writeJSON(w, shapeThreads(res, q))
 	})
 	mux.HandleFunc("/api/v3/mark", handleMark)
 	mux.HandleFunc("/api/v3/now", func(w http.ResponseWriter, r *http.Request) {
