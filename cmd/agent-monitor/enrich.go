@@ -248,11 +248,15 @@ func refreshSummary(sess *Session) {
 	if err != nil {
 		return
 	}
+	had := peekTrace(sess.ID) != nil
 	tr := buildTrace(sess)
 	if tr == nil {
 		return
 	}
 	sum := summarizeTrace(tr)
+	if !had && time.Since(time.UnixMilli(sess.LastActivityAt)) > 10*time.Minute {
+		defer dropTrace(sess.ID) // a quiet session built only for its summary: do not keep tens of MB
+	}
 	summaryCache.mu.Lock()
 	prev := summaryCache.m[sess.ID]
 	summaryCache.m[sess.ID] = &summaryEntry{size: st.Size(), mtime: st.ModTime().UnixMilli(), sum: sum}

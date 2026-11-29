@@ -287,6 +287,11 @@ func capTraces() {
 	}, time.Time{})
 }
 
+// dropTrace evicts one trace and its parser, and keeps its derived values.
+func dropTrace(id string) {
+	evictTraces(func(map[string]*traceCacheEntry) []string { return []string{id} }, time.Time{})
+}
+
 // evictTraces drops the traces pick names and keeps their derived values; a zero now is the cap pass.
 func evictTraces(pick func(map[string]*traceCacheEntry) []string, now time.Time) (traces, parsers int) {
 	type gone struct {
