@@ -369,6 +369,9 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         <CostBadge cost={row.thread?.costUsd} est={row.thread?.costEstimated} tokens={row.thread?.tokens} />
         <span className="sp" />
         <div className="wbar-a">
+          <button className="btn sm ghost" onClick={() => shell.openPalette({ q: `thread:${row.id} `, scope: undefined })} title="Search only this thread (all its sessions)" aria-label="Search this thread">
+            ⌕ Find
+          </button>
           {row.cwd && (
             <button className="btn sm ghost wbar-diff" onClick={() => void openSessionDiff()} title="Changes to the files this session edited, since it started (committed or not)">
               Diff
