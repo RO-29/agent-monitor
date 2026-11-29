@@ -70,6 +70,10 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
     private var inflight = false
     private var again = false
     private var refreshQueued = false
+    // The daemon's /ws announces needs-you changes; while it does, the timer reads only every 30 s.
+    private var ws: URLSessionWebSocketTask?
+    private var pushed = false
+    private var tick = 0
     // Keys of GET /api/needs-you, and the item behind each key.
     private var current: Set<String> = []
     private var rows: [String: NeedsYouRow] = [:]
@@ -178,11 +182,47 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
 
     // MARK: watch
 
-    // start reads the list now and every 3 s; the notify stream also calls refreshSoon on each item.
+    // start reads the list now, on each needs-you event, and every 3 s while no event socket is open (30 s with one).
     func start() {
         refresh()
-        poll = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.refresh() }
+        listen()
+        poll = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.tick += 1
+            if !self.pushed || self.tick % 10 == 0 { self.refresh() }
+        }
         poll?.tolerance = 0.5
+    }
+
+    private func listen() {
+        guard let u = URL(string: "ws" + kBase.dropFirst(4) + "/ws") else { return }
+        var r = URLRequest(url: u)
+        authorized(&r)
+        let t = URLSession.shared.webSocketTask(with: r)
+        t.maximumMessageSize = 64 << 20 // the first message lists every session
+        ws = t
+        t.resume()
+        receive(t)
+    }
+
+    private func receive(_ t: URLSessionWebSocketTask) {
+        t.receive { [weak self] res in
+            DispatchQueue.main.async {
+                guard let self, self.ws === t else { return }
+                switch res {
+                case .success(let m):
+                    if case .string(let s) = m, s.hasPrefix(#"{"kind":"needs-you""#) {
+                        self.pushed = true
+                        self.refreshSoon()
+                    }
+                    self.receive(t)
+                case .failure:
+                    self.pushed = false
+                    self.ws = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.listen() }
+                }
+            }
+        }
     }
 
     func refreshSoon() {
