@@ -23,6 +23,7 @@ import { buildRows, counts } from "./model";
 import "./styles/v3.css";
 import "./styles/p6.css";
 import { sessionKey, useNeedsYou } from "./api/needsYou";
+import { LoginCards } from "./views/LoginCards";
 import { SecretCards } from "./views/SecretCards";
 
 export const VIEWS: { to: string; label: string; ic: string; key?: string }[] = [
@@ -334,9 +335,14 @@ export default function V3Shell() {
             <Boundary resetKey={path} what="This page">
               <Outlet />
             </Boundary>
-            <Boundary what="Secret requests">
-              <SecretCards dock />
-            </Boundary>
+            <div className="card-dock">
+              <Boundary what="Secret requests">
+                <SecretCards dock />
+              </Boundary>
+              <Boundary what="Sign-in requests">
+                <LoginCards dock />
+              </Boundary>
+            </div>
           </div>
         </div>
         <nav className="tabbar" aria-label="Places">

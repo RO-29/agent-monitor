@@ -15,6 +15,7 @@ struct PermissionsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if let error { InlineError(message: error).padding(.horizontal, 4) }
                     SecretCardsSection()
+                    LoginCardsSection()
                     ForEach(items) { it in
                         card(it)
                             .id(focusID(it))

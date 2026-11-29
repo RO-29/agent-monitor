@@ -157,6 +157,7 @@ func runServer() {
 	// idle for >7 days, so the terminal doesn't accumulate dead widgets.
 	const agentTmuxMaxIdle = 7 * 24 * time.Hour
 	sweepStaleAgentTmux(agentTmuxMaxIdle)
+	killStaleRuns() // an old daemon's run_interactive terminals: their agents no longer wait
 	go func() {
 		t := time.NewTicker(1 * time.Hour)
 		defer t.Stop()

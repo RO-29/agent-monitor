@@ -190,6 +190,7 @@ impl Mcp {
             "search_sessions" => return self.search_sessions(&args, id),
             "session_context" => return self.session_context(&args, id),
             "request_secret" => return self.request_secret(&args, id),
+            "run_interactive" => return self.run_interactive(&args, id),
             "permission_prompt" => {}
             _ => {
                 logf(format!("tools/call: unknown tool {}", go_quote(&name)));
@@ -285,6 +286,42 @@ impl Mcp {
             other => format!("The secret card ended ({}). Do not ask in chat.", if other.is_empty() { "no answer" } else { other }),
         };
         text(id, &msg, Some(m(vec![("state", s(&state)), ("file", s(&file))])), state != "saved")
+    }
+
+    // run_interactive: a command in a real terminal the person can answer from the phone (sign-in, password, y/n).
+    fn run_interactive(&self, args: &Json, id: &Json) {
+        let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if command.is_empty() {
+            return text(id, "run_interactive: 'command' is required, for example \"wrangler login\"", None, true);
+        }
+        let reason = args.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+        let secs = args.get("timeout_sec").and_then(|v| v.as_f64()).unwrap_or(900.0).clamp(10.0, 3600.0) as i64;
+        let body = m(vec![
+            ("command", s(&command)),
+            ("reason", s(reason)),
+            ("agent", s(&self.self_agent_id())),
+            ("cwd", s(&util::go_getwd())),
+            ("timeoutSec", Json::int(secs)),
+        ]);
+        let reg = match http::post_json(&(self.daemon.clone() + "/api/runs"), body.encode().as_bytes()) {
+            Ok(r) => r,
+            Err(e) => return text(id, &format!("run_interactive: {}", e), None, true),
+        };
+        let rid = reg.fstr("id");
+        let wr = match http::request("GET", &format!("{}/api/runs/{}/await", self.daemon, rid), None, Some(Duration::from_secs(secs as u64 + 60))) {
+            Ok(r) => r,
+            Err(e) => return text(id, &format!("run_interactive: wait failed: {}", e), None, true),
+        };
+        let dec = crate::json::parse(&wr.body, false).unwrap_or(Json::Null);
+        let state = dec.fstr("state");
+        let exit = dec.get("exit").and_then(|v| v.as_f64()).unwrap_or(-1.0) as i64;
+        let out = dec.fstr("output");
+        let head = match state.as_str() {
+            "exited" => format!("The command ended with exit code {}.", exit),
+            "timed_out" => format!("Nobody finished it in {} s, so agent-monitor stopped it with Ctrl-C.", secs),
+            other => format!("The run ended ({}).", if other.is_empty() { "no answer" } else { other }),
+        };
+        text(id, &format!("{}\nLast lines of the terminal:\n{}", head, out), Some(m(vec![("state", s(&state)), ("exit", Json::int(exit))])), state != "exited" || exit != 0)
     }
 
     // ── agent coordination tools ──
@@ -1094,6 +1131,21 @@ fn base_tools() -> Vec<Json> {
                     ("url", prop("string", "an https page where the user can get or make the secret (optional)")),
                 ],
                 &["name"],
+            ),
+        ),
+        tool(
+            "run_interactive",
+            "Run a shell command in a real terminal that the user can answer from their phone (agent-monitor shows a card). \
+             Use it for every command that waits for a person: CLI sign-ins that open a browser or show a device code \
+             (wrangler login, gcloud auth login, firebase login, gh auth login, atlas auth login, az login), sudo or ssh password prompts, \
+             and y/n questions. Never type a password yourself and never ask for one in chat. Blocks until the command ends; returns the exit code and the last lines.",
+            obj_schema(
+                vec![
+                    ("command", prop("string", "the shell command, for example \"wrangler login\"")),
+                    ("reason", prop("string", "one line for the user: why you run it")),
+                    ("timeout_sec", prop("number", "stop it after this many seconds (default 900, at most 3600)")),
+                ],
+                &["command"],
             ),
         ),
         tool("who_am_i", "Return this agent's registered id, alias, tool, and tmux pane id. Useful when you want to identify yourself before talking to other agents.", empty_schema()),

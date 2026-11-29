@@ -81,6 +81,7 @@ func startPanePromptWatcher(s *Store, pr *PaneRegistry) {
 				}
 				applyPaneScreen(s, sess, content)
 			}
+			scanLoginScreens(wts, screens)
 		}
 	}()
 }

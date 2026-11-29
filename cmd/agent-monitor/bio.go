@@ -306,7 +306,8 @@ func bioPolicy(r *http.Request, need Level) (bool, string, string) {
 		strings.HasPrefix(p, "/api/session/prompt/"),
 		p == "/api/orch/terminal",
 		strings.HasPrefix(p, "/api/orch/threads/") && strings.HasSuffix(p, "/allow-once"),
-		strings.HasPrefix(p, "/api/secrets/") && strings.HasSuffix(p, "/answer"):
+		strings.HasPrefix(p, "/api/secrets/") && strings.HasSuffix(p, "/answer"),
+		strings.HasPrefix(p, "/api/logins/") && !strings.HasSuffix(p, "/dismiss"):
 		return true, "high", ""
 	case strings.HasPrefix(p, "/api/session/keys/"):
 		return sessionWaitsForPermission(strings.TrimPrefix(p, "/api/session/keys/")), "high", ""

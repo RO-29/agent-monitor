@@ -56,7 +56,7 @@ export function SecretCards({ dock = false }: { dock?: boolean }) {
     setList((l) => l.filter((x) => x.id !== id));
   };
   return (
-    <div className={dock ? "secret-dock" : undefined} style={{ display: "grid", gap: 10, marginBottom: dock ? 0 : 12 }} onKeyDown={(e) => e.stopPropagation()} aria-live="polite">
+    <div className={dock ? "dock-item" : undefined} style={{ display: "grid", gap: 10, marginBottom: dock ? 0 : 12 }} onKeyDown={(e) => e.stopPropagation()} aria-live="polite">
       {list.map((s) => (
         <SecretCard key={s.id} s={s} onDone={() => finish(s.id)} />
       ))}

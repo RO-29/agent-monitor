@@ -64,6 +64,8 @@ var accessRules = []accessRule{
 	{"", "/events/", "", levelLocal},
 	{"", "/api/approvals/hook/", "", levelLocal},
 	{"POST", "/api/secrets/request$", "", levelLocal}, // only the MCP helper on this Mac opens a card
+	{"POST", "/api/runs$", "", levelLocal},            // run_interactive from the MCP helper on this Mac
+	{"GET HEAD", "/api/runs/", "/await", levelLocal},
 	{"GET HEAD", "/api/secrets/", "/await", levelLocal},
 	{"POST", "/api/secrets/", "/answer", LevelControl},
 	{"GET HEAD", "/api/secrets$", "", LevelView},
@@ -108,6 +110,7 @@ var accessRules = []accessRule{
 	// Driving the agents.
 	{"POST", "/api/approvals/", "/decide", LevelControl},
 	{"POST", "/api/session/prompt/", "", LevelControl},
+	{"POST", "/api/logins/", "", LevelControl},
 	{"POST", "/api/v3/mark$", "", LevelControl},
 	{"POST", "/api/session/end/", "", LevelControl},
 	{"POST", "/api/session/resume/", "", LevelControl},
@@ -132,6 +135,7 @@ var accessRules = []accessRule{
 	// Reading what agents do and ask.
 	{"GET HEAD", "/ws$", "", LevelView},
 	{"GET HEAD", "/api/needs-you$", "", LevelView},
+	{"GET HEAD", "/api/logins$", "", LevelView},
 	{"GET HEAD", "/api/sessions$", "", LevelView},
 	{"GET HEAD", "/api/threads$", "", LevelView},
 	{"GET HEAD", "/api/thread/", "", LevelView},

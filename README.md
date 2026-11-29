@@ -338,6 +338,25 @@ or 10 minutes, so it never goes into the chat, a transcript or the disk. The age
 command, best on stdin: `cmd --password-stdin < <pipe>`. An agent can still print what it reads, so
 give secrets only to agents you trust with them.
 
+**Sign-ins and passwords from the phone.** The pane watcher reads each watched terminal every 3 s. When
+it shows a CLI sign-in or a password prompt, a card opens on the Approvals page, in the iPhone app and
+in the Mac app, and an alert goes out:
+
+- Device code (gh, atlas, az): the card shows the code with *Copy* and a link to the page.
+- Localhost callback (wrangler, gcloud, firebase, codex): *Sign in here* in the iPhone app opens the
+  page in the app and catches the last redirect to `http://localhost:<port>`. The daemon sends that
+  request to the CLI on the Mac. From any browser, paste the address that did not load. The daemon only
+  sends to the port that the sign-in on screen named.
+- Paste code (Claude Code `/login`): type the code from the browser, and the daemon types it into the
+  terminal.
+- Password prompt (`sudo`, ssh passphrase, `Password:`): the value goes in through a tmux buffer, never
+  on a command line, in the chat or in a transcript.
+
+All actions except *Dismiss* need Face ID on a device that has it. An agent can also call the MCP tool
+`run_interactive` (command, reason, timeout): the command runs in a detached tmux terminal with a real
+TTY, the card shows its last lines with *Send*, *Enter* and *Stop*, and the tool returns the exit code
+and the last lines when it ends.
+
 **Phone alerts when you leave the Mac.** While the Mac screen is unlocked and you used it in the last
 2 minutes, web push and Bark alerts wait. They go out when the screen locks or the Mac is idle, unless
 you answered them first. Settings, Notifications, *Only when I leave the Mac* turns this off.
