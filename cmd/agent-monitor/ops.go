@@ -110,6 +110,9 @@ func codexCallsOf(s *Session) []codexCall {
 	if s.TranscriptPath == "" {
 		return nil
 	}
+	if tr := peekTrace(s.ID); tr != nil {
+		return codexCallsInTrace(tr) // a trace already in memory costs nothing more
+	}
 	files := []string{s.TranscriptPath}
 	sub, _ := filepath.Glob(filepath.Join(filepath.Dir(s.TranscriptPath), s.SessionID, "subagents", "*.jsonl"))
 	files = append(files, sub...)
@@ -144,6 +147,25 @@ func codexCallsOf(s *Session) []codexCall {
 		}
 	}
 	return sc.calls
+}
+
+func codexCallsInTrace(tr *SessionTrace) []codexCall {
+	var calls []codexCall
+	for _, sp := range tr.Spans {
+		if sp.Kind != "tool" || sp.Fam != "bash" {
+			continue
+		}
+		cmd := sp.Res
+		if !reCodexExec.MatchString(cmd) {
+			full := tr.io.args(sp.ID)
+			if !strings.Contains(full, "codex") || !reCodexExec.MatchString(full) {
+				continue
+			}
+			cmd = full
+		}
+		calls = append(calls, codexCall{spanID: sp.ID, ts: sp.Ts, cmd: strings.Clone(cmd)})
+	}
+	return calls
 }
 
 func rescanCodexCalls(files []string, sc *codexScan) []codexCall {
