@@ -571,7 +571,7 @@ final class AppStore {
             olderLoaded = keep
             threads = recent + keep
             threadOf = r.threadOf ?? [:]
-            olderCount = r.older ?? 0
+            olderCount = max(0, (r.older ?? 0) - keep.count)
             #if DEBUG
             if DebugRoute.sample { threads.insert(DebugRoute.sampleThread, at: 0) }
             #endif
