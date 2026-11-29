@@ -8,8 +8,6 @@ import { setTheme, useTheme } from "../../app/prefs";
 import { api } from "../../api/client";
 import { fmtAgo, projectName, shortCwd } from "../../lib/format";
 import { dropPerm, useLive } from "../../lib/ws";
-import { Link } from "react-router-dom";
-import { useNotify } from "../api/notify";
 import { ApiError } from "../api/client";
 import { dropNeedsYou, refreshNeedsYou, useNeedsYou, type NeedsYouItem } from "../api/needsYou";
 import { p7, type TermAnswerBody, type TermQuestion } from "../api/p7";
@@ -96,7 +94,6 @@ function toReq(it: NeedsYouItem, live: Map<string, Approval>): Req | null {
 
 /** embedded: inside the shell's Needs you page, which already runs the live feed and the secret dock. */
 export default function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
-  const unread = useNotify().unread;
   const peerFeed = usePeerFeed();
   useEffect(() => (embedded ? undefined : startV3Live()), [embedded]);
   const [theme, toggleTheme] = useTheme();
@@ -290,18 +287,13 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
         {ny.error && <div className="apv-warn xs">{ny.status === "ok" ? "Showing the last list; the daemon did not answer" : "Could not read the list"}: {ny.error}</div>}
         {cur ? (
           <Focus key={cur.key} req={cur} title={titleOf(cur)} pos={shown.indexOf(cur) + 1} total={shown.length} commit={commitFor(cur.key)} acts={acts} error={failed[cur.key]} />
-        ) : (
+        ) : embedded && !loading ? null : (
           <div className="apv-empty">
             <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
               <path d="M20 6 9 17l-5-5" />
             </svg>
             <b>{loading ? "Loading…" : "Nothing needs you"}</b>
             <span className="muted sm">{loading ? "" : "Requests from your agents show here as they arrive."}</span>
-            {!loading && unread > 0 && (
-              <Link to="/needs/recent" className="sm">
-                {unread} unread {unread === 1 ? "alert" : "alerts"} in Recent
-              </Link>
-            )}
           </div>
         )}
         <PeerNeedsBox feed={peerFeed} compact />

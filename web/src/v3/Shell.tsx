@@ -277,7 +277,6 @@ export default function V3Shell() {
     return () => window.removeEventListener("mousedown", off);
   }, [menu]);
   const need = ny.status === "loading" ? c["needs-you"] : ny.count;
-  const needsTo = need === 0 && nt.unread > 0 ? "/needs/recent" : "/needs"; // the dot means unread alerts, so open them
   useEffect(() => setNeedCount(need || 0), [need]);
   const placeOn = (p: "work" | "needs" | "settings") =>
     p === "needs"
@@ -298,7 +297,7 @@ export default function V3Shell() {
               <NavIcon name="threads" />
               Threads
             </Link>
-            <Link to={needsTo} className={`rb ${placeOn("needs") ? "on" : ""}`} title={`Needs you (g a)${need ? ` · ${need} waiting` : ""}${nt.unread ? ` · ${nt.unread} unread` : ""}`}>
+            <Link to="/needs" className={`rb ${placeOn("needs") ? "on" : ""}`} title={`Needs you (g a)${need ? ` · ${need} waiting` : ""}${nt.unread ? ` · ${nt.unread} unread` : ""}`}>
               <NavIcon name="needs" />
               Needs you{need > 0 ? <em className="un">{need > 99 ? "99+" : need}</em> : nt.unread > 0 && <i className="nd" aria-label={`${nt.unread} unread`} />}
             </Link>
@@ -344,7 +343,7 @@ export default function V3Shell() {
           <Link to="/w" className={placeOn("work") ? "on" : ""}>
             <span className="ti"><NavIcon name="threads" /></span>Threads
           </Link>
-          <Link to={needsTo} className={placeOn("needs") ? "on" : ""} aria-label={`Needs you${need ? `, ${need} waiting` : ""}`}>
+          <Link to="/needs" className={placeOn("needs") ? "on" : ""} aria-label={`Needs you${need ? `, ${need} waiting` : ""}`}>
             <span className="ti"><NavIcon name="needs" /></span>Needs you{need > 0 ? <span className="bd un">{need > 99 ? "99+" : need}</span> : nt.unread > 0 && <i className="nd" aria-label={`${nt.unread} unread`} />}
           </Link>
           <Link to="/w/search" className={path === "/w/search" ? "on" : ""}>
