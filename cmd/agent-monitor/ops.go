@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -90,89 +92,106 @@ type codexCall struct {
 	cmd    string
 }
 
-// claudeFiles fingerprints a Claude transcript and its subagent folder, which together decide its trace.
-type claudeFiles struct {
-	path              string
-	size, mtime       int64
-	subN              int
-	subSize, subMtime int64
-}
-
-func claudeFilesOf(s *Session) (claudeFiles, bool) {
-	st, err := os.Stat(s.TranscriptPath)
-	if err != nil {
-		return claudeFiles{}, false
-	}
-	fp := claudeFiles{path: s.TranscriptPath, size: st.Size(), mtime: st.ModTime().UnixNano()}
-	ents, _ := os.ReadDir(filepath.Join(filepath.Dir(s.TranscriptPath), s.SessionID, "subagents"))
-	for _, e := range ents {
-		if info, err := e.Info(); err == nil {
-			fp.subN++
-			fp.subSize += info.Size()
-			fp.subMtime = max(fp.subMtime, info.ModTime().UnixNano())
-		}
-	}
-	return fp, true
-}
-
-// codexCalls caches each session's codexCall list, so child links need no trace while its files are unchanged.
+// codexCalls keeps a scan of each session's files; a growing transcript costs only its new lines.
 var codexCalls = struct {
 	sync.Mutex
-	m map[string]codexCallsEnt
-}{m: map[string]codexCallsEnt{}}
+	m map[string]*codexScan
+}{m: map[string]*codexScan{}}
 
-type codexCallsEnt struct {
-	fp    claudeFiles
+type codexScan struct {
+	off   map[string]int64 // file to bytes read
+	seen  map[string]bool  // tool_use ids, since a forked subagent replays its parent's
 	calls []codexCall
 	at    int64
 }
 
+// codexCallsOf finds Bash calls that run codex exec without a full trace, which cost tens of MB per session.
 func codexCallsOf(s *Session) []codexCall {
 	if s.TranscriptPath == "" {
 		return nil
 	}
-	fp, ok := claudeFilesOf(s)
-	if !ok {
-		return nil
-	}
+	files := []string{s.TranscriptPath}
+	sub, _ := filepath.Glob(filepath.Join(filepath.Dir(s.TranscriptPath), s.SessionID, "subagents", "*.jsonl"))
+	files = append(files, sub...)
 	now := time.Now().UnixMilli()
 	codexCalls.Lock()
-	e, hit := codexCalls.m[s.ID]
-	if hit && e.fp == fp {
-		e.at = now
-		codexCalls.m[s.ID] = e
-		codexCalls.Unlock()
-		return e.calls
+	defer codexCalls.Unlock()
+	sc := codexCalls.m[s.ID]
+	if sc == nil {
+		sc = &codexScan{off: map[string]int64{}, seen: map[string]bool{}}
+		codexCalls.m[s.ID] = sc
 	}
-	codexCalls.Unlock()
-	tr := buildTrace(s)
-	if tr == nil {
-		return nil
-	}
-	var calls []codexCall
-	for _, sp := range tr.Spans {
-		if sp.Kind != "tool" || sp.Fam != "bash" {
+	sc.at = now
+	grew := false
+	for _, fp := range files {
+		st, err := os.Stat(fp)
+		if err != nil || st.Size() == sc.off[fp] {
 			continue
 		}
-		cmd := sp.Res
-		if !reCodexExec.MatchString(cmd) {
-			full := tr.io.args(sp.ID)
-			if !strings.Contains(full, "codex") || !reCodexExec.MatchString(full) {
-				continue
-			}
-			cmd = full
+		if st.Size() < sc.off[fp] { // rewritten: scan this session again
+			sc.off, sc.seen, sc.calls = map[string]int64{}, map[string]bool{}, nil
+			return rescanCodexCalls(files, sc)
 		}
-		calls = append(calls, codexCall{spanID: sp.ID, ts: sp.Ts, cmd: strings.Clone(cmd)})
+		grew = true
+		scanCodexCalls(fp, sc, st.Size())
 	}
-	codexCalls.Lock()
-	codexCalls.m[s.ID] = codexCallsEnt{fp: fp, calls: calls, at: now}
+	if grew {
+		sort.SliceStable(sc.calls, func(i, j int) bool { return sc.calls[i].ts < sc.calls[j].ts })
+	}
 	for id, e := range codexCalls.m {
 		if now-e.at > childLookback.Milliseconds() {
 			delete(codexCalls.m, id)
 		}
 	}
-	codexCalls.Unlock()
-	return calls
+	return sc.calls
+}
+
+func rescanCodexCalls(files []string, sc *codexScan) []codexCall {
+	for _, fp := range files {
+		if st, err := os.Stat(fp); err == nil {
+			scanCodexCalls(fp, sc, st.Size())
+		}
+	}
+	sort.SliceStable(sc.calls, func(i, j int) bool { return sc.calls[i].ts < sc.calls[j].ts })
+	return sc.calls
+}
+
+func scanCodexCalls(fp string, sc *codexScan, size int64) {
+	f, err := os.Open(fp)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	off, _ := forEachLine(f, sc.off[fp], size, func(_ int64, line []byte) {
+		if !bytes.Contains(line, []byte("codex")) || !bytes.Contains(line, []byte(`"tool_use"`)) {
+			return
+		}
+		var j struct {
+			Timestamp any `json:"timestamp"`
+			Message   struct {
+				Content []struct {
+					Type  string         `json:"type"`
+					ID    string         `json:"id"`
+					Name  string         `json:"name"`
+					Input map[string]any `json:"input"`
+				} `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(line, &j) != nil {
+			return
+		}
+		for _, b := range j.Message.Content {
+			if b.Type != "tool_use" || b.ID == "" || sc.seen[b.ID] || toolFamily(b.Name) != "bash" {
+				continue
+			}
+			sc.seen[b.ID] = true
+			cmd, _ := b.Input["command"].(string)
+			if reCodexExec.MatchString(cmd) {
+				sc.calls = append(sc.calls, codexCall{spanID: spanID("s", b.ID), ts: parseTimestamp(j.Timestamp), cmd: cmd})
+			}
+		}
+	})
+	sc.off[fp] = off
 }
 
 var reCdDir = regexp.MustCompile(`(?:^|&&|;)\s*cd\s+("[^"]+"|'[^']+'|\S+)|\s(?:-C|--cd)\s+("[^"]+"|'[^']+'|\S+)`)
