@@ -132,3 +132,6 @@ echo "$HEAD" > "$STAMP"
 rm -f "$STATE/waiting"
 if [[ -f "$RENEW" ]] && (( $(epoch "$END") * 1000 > $(tr -dc 0-9 <"$RENEW") )); then rm -f "$RENEW"; log "renew: done"; fi
 log "done; profile expires ${END:-unknown}"
+# Clear the "waits for your iPhone" alerts this install made old.
+curl -sf -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${AGENT_MONITOR_PORT:-7777}/api/notify/install" \
+  -d "{\"build\":\"$HEAD\",\"installed\":true}" >/dev/null || log "could not clear the install alerts"

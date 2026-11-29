@@ -608,6 +608,45 @@ func (n *Notifier) Resolve(key string) {
 	}
 }
 
+// iphoneInstallAlert matches the alerts that an install on the iPhone makes old.
+func iphoneInstallAlert(no ONotification) bool {
+	t := no.Title
+	return strings.HasPrefix(t, "Agent Monitor ") && (strings.HasSuffix(t, " waits for your iPhone") || strings.HasSuffix(t, " is ready") ||
+		t == "Agent Monitor needs a new build to keep opening")
+}
+
+// resolveMatching marks every unread alert that match picks as read and resolved, and returns how many.
+func (n *Notifier) resolveMatching(match func(ONotification) bool) int {
+	rows, err := n.db.Query(`SELECT id, json FROM notifications WHERE read=0`)
+	if err != nil {
+		return 0
+	}
+	var hits []ONotification
+	for rows.Next() {
+		var id int64
+		var raw string
+		var no ONotification
+		if rows.Scan(&id, &raw) != nil || json.Unmarshal([]byte(raw), &no) != nil || no.Resolved || !match(no) {
+			continue
+		}
+		no.ID = strconv.FormatInt(id, 10)
+		hits = append(hits, no)
+	}
+	rows.Close()
+	for _, no := range hits {
+		no.Read, no.Resolved = true, true
+		b, _ := json.Marshal(no)
+		if _, err := n.db.Exec(`UPDATE notifications SET read=1, json=? WHERE id=?`, string(b), no.ID); err != nil {
+			continue
+		}
+		n.publish(no)
+		if n.bark {
+			barkDelete(no.ID)
+		}
+	}
+	return len(hits)
+}
+
 // get reads one stored notification by id.
 func (n *Notifier) get(id string) (ONotification, bool) {
 	var raw string
@@ -832,11 +871,12 @@ func (n *Notifier) routes(mux *http.ServeMux) {
 			URL     string `json:"url"`
 			Waiting bool   `json:"waiting"`
 			Renew   bool   `json:"renew"`
-			Prompts string `json:"prompts"` // bin/prompt-check.sh: the Claude Code version it checked
+			Done    bool   `json:"installed"` // the build is on the iPhone: clear the alerts that wait for it
+			Prompts string `json:"prompts"`   // bin/prompt-check.sh: the Claude Code version it checked
 			Failed  string `json:"failed"`
 			NoLogin bool   `json:"nologin"`
 		}
-		if !localCaller(r) || json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) != nil || (!in.Waiting && in.Prompts == "" && !strings.HasPrefix(in.URL, "https://")) {
+		if !localCaller(r) || json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) != nil || (!in.Waiting && !in.Done && in.Prompts == "" && !strings.HasPrefix(in.URL, "https://")) {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "local callers only, with an https url or waiting"})
 			return
 		}
@@ -856,6 +896,10 @@ func (n *Notifier) routes(mux *http.ServeMux) {
 				n.deliver(ev)
 			}
 			writeJSON(w, map[string]any{"ok": true})
+			return
+		}
+		if in.Done {
+			writeJSON(w, map[string]any{"ok": true, "cleared": n.resolveMatching(iphoneInstallAlert)})
 			return
 		}
 		if in.Waiting { // the build Mac cannot reach the phone: it installs on the next run with the phone near

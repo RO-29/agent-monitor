@@ -542,6 +542,28 @@ func TestNotifyInstallWaiting(t *testing.T) {
 	}
 }
 
+func TestNotifyInstallClearsWaiting(t *testing.T) {
+	n := newTestNotifier(t, &NotifySettings{BatchSec: intPtr(0)})
+	mux := http.NewServeMux()
+	n.routes(mux)
+	post := func(body string) string {
+		r := httptest.NewRequest("POST", "/api/notify/install", strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:5000"
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w.Body.String()
+	}
+	post(`{"build":"abc1234","waiting":true}`)
+	post(`{"build":"def5678","waiting":true}`)
+	n.deliver(notifyEvent{Kind: "finished", Title: "Other alert"})
+	if got := post(`{"build":"def5678","installed":true}`); !strings.Contains(got, `"cleared":2`) {
+		t.Fatalf("install answer %s", got)
+	}
+	if u := n.unread(); u != 1 {
+		t.Fatalf("unread %d, want only the other alert", u)
+	}
+}
+
 func TestNotifyMarksTerminalPrompts(t *testing.T) {
 	n := newTestNotifier(t, &NotifySettings{BatchSec: intPtr(0)})
 	live, cancel := n.subscribe()
