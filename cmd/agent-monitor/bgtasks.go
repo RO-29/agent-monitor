@@ -19,6 +19,7 @@ type BgRun struct {
 	Label     string `json:"label"`
 	Tool      string `json:"tool"`
 	StartedAt int64  `json:"startedAt"`
+	Task      string `json:"task,omitempty"` // Claude Code task id; its output file is tasks/<task>.output
 }
 
 type bgState struct {
@@ -171,9 +172,11 @@ func bgLine(line []byte, st *bgState) {
 				continue
 			}
 			txt := strings.TrimSpace(resultText(b.Content))
-			if _, ok := st.open[b.ToolUseID]; ok {
+			if run, ok := st.open[b.ToolUseID]; ok {
 				if m := reTaskID.FindStringSubmatch(txt); m != nil {
 					st.byTask[m[1]] = b.ToolUseID
+					run.Task = m[1]
+					st.open[b.ToolUseID] = run
 				}
 				continue
 			}

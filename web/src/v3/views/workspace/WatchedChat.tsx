@@ -45,6 +45,7 @@ import { NewLine, PendingBubbles, sinceText, useNewMark, usePendingSends } from 
 import { useDocTitle } from "../../../lib/title";
 import { useUsageLimits } from "../../api/usage";
 import { creditsLine } from "../../components/Usage";
+import { BgLine } from "./bgtasks";
 
 export const latestSession = (row: Row) => row.thread?.sessions[row.thread.sessions.length - 1] || row.session?.id || "";
 
@@ -339,9 +340,10 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const status = asks.length || waitingInTerm || tqShown ? { cls: "need", l: "Needs you" } : running ? { cls: "run", l: quietMin >= 2 ? `Working · quiet ${quietMin} m` : "Working" } : null;
   const linked = useMemo<LinkedEntry[]>(() => {
     const out = sessionLinks(curTab, kids?.children || []);
+    if (!oldTab) for (const b of session?.bgRunning || []) out.unshift({ key: "bg:" + b.id, group: "Background", label: "running", title: b.label || b.tool, sub: fmtAgo(b.startedAt, ""), dot: "run", bg: { sid, task: b.task } });
     if (continued) out.unshift({ key: "cont:" + continued.id, group: "Threads", label: "thread", title: continued.title, sub: "continued in agent-monitor", href: `/w/${encodeURIComponent(continued.id)}` });
     return out;
-  }, [kids, curTab, continued]);
+  }, [kids, curTab, continued, oldTab, session?.bgRunning, sid]);
 
   const fillBox = (raw: string, lang: string) => {
     setText((cur: string) => insertFor(raw, lang, bashOk, cur));
@@ -473,15 +475,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           </div>
         )}
         {!oldTab && !!session?.bgRunning?.length && (
-          <div className="wactivity wbg" role="status" title="Commands and agents that run in the background; the agent continues when each one finishes">
-            <span className="wic run wpulse">●</span> {session.bgRunning.length === 1 ? "1 task runs" : `${session.bgRunning.length} tasks run`} in the background:{" "}
-            {session.bgRunning.map((b, i) => (
-              <span key={b.id}>
-                {i > 0 && " · "}
-                {b.label || b.tool} <span className="mute">{fmtAgo(b.startedAt, "")}</span>
-              </span>
-            ))}
-          </div>
+          <BgLine sid={sid} runs={session.bgRunning} />
         )}
         {!oldTab && <AskAnnouncer asks={asks} />}
         {!oldTab && asks.map((a) => (

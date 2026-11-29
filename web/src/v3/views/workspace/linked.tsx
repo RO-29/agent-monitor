@@ -5,10 +5,11 @@ import type { SessionChild } from "../../api/p7";
 import { agentName } from "../../live";
 import { fmtTok, fmtUsd, modelShort } from "../../../lib/format";
 import { SubTranscript } from "./children";
+import { BgOutput } from "./bgtasks";
 
 export interface LinkedEntry {
   key: string;
-  group: "Parent" | "Threads" | "Subagents" | "Agents" | "Messages";
+  group: "Background" | "Parent" | "Threads" | "Subagents" | "Agents" | "Messages";
   label: string; // the counted noun: "subagent", "Codex", "message", "parent", "thread"
   title: string;
   sub?: string;
@@ -17,6 +18,7 @@ export interface LinkedEntry {
   inline?: { sid: string; c: SessionChild }; // a subagent with a transcript but no session of its own
   status?: SessionChild["status"];
   meta?: string; // model · tokens · cost, shown on the full page
+  bg?: { sid: string; task?: string }; // a background task; its row opens the live output
 }
 
 const plural = (n: number, w: string) => (/^[a-z]/.test(w) && n !== 1 ? `${w}s` : w);
@@ -46,7 +48,7 @@ export function sessionLinks(sid: string, kids: SessionChild[]): LinkedEntry[] {
   });
 }
 
-const GROUPS: LinkedEntry["group"][] = ["Parent", "Threads", "Subagents", "Agents", "Messages"];
+const GROUPS: LinkedEntry["group"][] = ["Background", "Parent", "Threads", "Subagents", "Agents", "Messages"];
 
 // Running first, then waiting on you, failed, stopped, the rest; completed rows fold away.
 const rank = (e: LinkedEntry) =>
@@ -72,7 +74,7 @@ function LinkedList({ list, onPick, autoFocus, meta }: { list: LinkedEntry[]; on
           <span className="trunc">{e.title}</span>
         )}
         {e.sub && <small>{e.sub}</small>}
-        <span aria-hidden className="wlnk-go">{e.href ? "↗" : e.inline ? (inl === e.key ? "▾" : "▸") : ""}</span>
+        <span aria-hidden className="wlnk-go">{e.href ? "↗" : e.inline || e.bg ? (inl === e.key ? "▾" : "▸") : ""}</span>
       </>
     );
     return (
@@ -81,7 +83,7 @@ function LinkedList({ list, onPick, autoFocus, meta }: { list: LinkedEntry[]; on
           <Link className="wlnk-r" to={e.href} onClick={onPick}>
             {body}
           </Link>
-        ) : e.inline ? (
+        ) : e.inline || e.bg ? (
           <button className="wlnk-r" aria-expanded={inl === e.key} onClick={() => setInl(inl === e.key ? "" : e.key)}>
             {body}
           </button>
@@ -89,6 +91,7 @@ function LinkedList({ list, onPick, autoFocus, meta }: { list: LinkedEntry[]; on
           <div className="wlnk-r">{body}</div>
         )}
         {inl === e.key && e.inline && <SubTranscript sid={e.inline.sid} c={e.inline.c} />}
+        {inl === e.key && e.bg && <BgOutput sid={e.bg.sid} task={e.bg.task} />}
       </div>
     );
   };
