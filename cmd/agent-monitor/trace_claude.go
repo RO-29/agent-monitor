@@ -388,6 +388,9 @@ func (p *claudeTraceParser) parseFile(path, parentID string, depth int) bool {
 			continue
 		}
 		kind, _ := j["type"].(string)
+		if apiRequestLine(kind) {
+			continue
+		}
 		ts := parseTimestamp(j["timestamp"])
 		if ts > 0 && !isChild {
 			if tr.FirstTs == 0 || ts < tr.FirstTs {

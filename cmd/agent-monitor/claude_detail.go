@@ -82,6 +82,9 @@ func (agg *claudeAggregate) addLine(line []byte, detailOut *SessionDetail, pendi
 		return
 	}
 	kind, _ := j["type"].(string)
+	if apiRequestLine(kind) {
+		return
+	}
 	ts := parseTimestamp(j["timestamp"])
 	if ts > 0 && (agg.FirstActivityMs == 0 || ts < agg.FirstActivityMs) {
 		agg.FirstActivityMs = ts

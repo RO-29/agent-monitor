@@ -134,7 +134,7 @@ func bgLine(line []byte, st *bgState) {
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 	}
-	if json.Unmarshal(line, &j) != nil {
+	if json.Unmarshal(line, &j) != nil || apiRequestLine(j.Type) {
 		return
 	}
 	if done {
@@ -142,7 +142,7 @@ func bgLine(line []byte, st *bgState) {
 		if txt == "" {
 			_ = json.Unmarshal(j.Message.Content, &txt)
 		}
-		if strings.HasPrefix(strings.TrimSpace(txt), "<task-notification>") {
+		if strings.Contains(txt, "<task-notification>") {
 			for _, m := range reToolUseID.FindAllStringSubmatch(txt, -1) {
 				st.drop(m[1])
 			}
@@ -208,3 +208,6 @@ func bgLine(line []byte, st *bgState) {
 		st.open[b.ID] = BgRun{ID: b.ID, Label: label, Tool: b.Name, StartedAt: ts}
 	}
 }
+
+// apiRequestLine: Claude Code 2.1.332+ logs each API request with the whole history in it; replaying it would reopen old work.
+func apiRequestLine(kind string) bool { return strings.HasPrefix(kind, "api-request") }

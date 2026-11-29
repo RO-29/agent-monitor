@@ -50,3 +50,16 @@ func TestRunningBgDropsStoppedTask(t *testing.T) {
 
 // nowTS keeps starts inside bgMaxAge whenever the test runs.
 func nowTS() string { return time.Now().UTC().Format(time.RFC3339) }
+
+func TestRunningBgIgnoresAPIRequestReplay(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "s.jsonl")
+	start := `{"type":"assistant","timestamp":"` + nowTS() + `","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_a","name":"Bash","input":{"command":"sleep 9","run_in_background":true}}]}}` + "\n"
+	done := `{"type":"queue-operation","operation":"enqueue","content":"<task-notification>\n<tool-use-id>tu_a</tool-use-id>\n<status>completed</status></task-notification>"}` + "\n"
+	replay := `{"type":"api-request-blob","timestamp":"` + nowTS() + `","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_a","name":"Bash","input":{"command":"sleep 9","run_in_background":true}}]}}` + "\n"
+	if err := os.WriteFile(p, []byte(start+done+replay), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := runningBg(p); len(got) != 0 {
+		t.Fatalf("a replayed start reopened a finished task: %+v", got)
+	}
+}
