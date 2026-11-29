@@ -418,7 +418,9 @@ func TestBuildNow(t *testing.T) {
 	if n.Running == 0 || len(n.Lanes) == 0 || len(n.Lanes) > 8 || !hasLane(n.Lanes, parent) || n.From != now-nowWindowMs {
 		t.Fatalf("now %+v", n)
 	}
-	if n.SpendToday <= 0 || n.ErrorsPerHour == 0 {
+	// Just after midnight the fixture's spend falls on yesterday.
+	inToday := now-30*60_000 >= startOfDay(time.UnixMilli(now))
+	if (inToday && n.SpendToday <= 0) || n.ErrorsPerHour == 0 {
 		t.Fatalf("spendToday %v errorsPerHour %v", n.SpendToday, n.ErrorsPerHour)
 	}
 	for _, b := range n.Lanes[len(n.Lanes)-1].Bars {
