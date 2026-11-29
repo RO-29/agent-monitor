@@ -10,6 +10,9 @@ struct AgentsActivity: ActivityAttributes {
         var waiting: Int
         var oldestName: String
         var oldestSince: Date?
+        var background: Int?
+        var bgName: String?
+        var bgSince: Date?
     }
     var machine: String
 }
@@ -31,12 +34,12 @@ enum AgentsGlance {
         Task { await live(s) }
     }
 
-    /// One Live Activity while any agent works or waits; it ends when all are idle.
+    /// One Live Activity while any agent works, waits or runs a background task; it ends when all are idle.
     @MainActor static func live(_ s: AgentsActivity.ContentState) async {
         let on = UserDefaults.standard.object(forKey: liveKey) as? Bool ?? true
         let current = Activity<AgentsActivity>.activities
         let content = ActivityContent(state: s, staleDate: Date().addingTimeInterval(15 * 60))
-        if !on || (s.working == 0 && s.waiting == 0) {
+        if !on || (s.working == 0 && s.waiting == 0 && (s.background ?? 0) == 0) {
             for a in current { await a.end(content, dismissalPolicy: .immediate) }
             return
         }
@@ -53,8 +56,12 @@ extension AppStore {
     func glance() -> AgentsActivity.ContentState {
         let oldest = needsYouItems.min { $0.at < $1.at }
         let name = oldest.map { $0.title ?? (($0.cwd ?? "") as NSString).lastPathComponent } ?? ""
+        let bg = sessionsByID.values.filter { $0.state != .completed && $0.state != .abandoned }.flatMap { $0.bgRunning ?? [] }
+        let longest = bg.min { $0.startedAt < $1.startedAt }
         return .init(working: threads(in: .working).count, waiting: needsYouThreadCount, oldestName: name,
-                     oldestSince: oldest.map { Date(timeIntervalSince1970: TimeInterval($0.at) / 1000) })
+                     oldestSince: oldest.map { Date(timeIntervalSince1970: TimeInterval($0.at) / 1000) },
+                     background: bg.isEmpty ? nil : bg.count, bgName: longest.map { $0.label.isEmpty ? $0.tool : $0.label },
+                     bgSince: longest.map { Date(timeIntervalSince1970: TimeInterval($0.startedAt) / 1000) })
     }
 }
 

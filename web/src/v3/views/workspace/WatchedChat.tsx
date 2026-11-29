@@ -8,7 +8,7 @@ import { insertFor } from "../../../lib/insert";
 import { DetailsBtn, ListShowBtn, TopBarItem, TopReveal } from "./barToggles";
 import { clearSent, useDraft } from "../../../lib/draft";
 import { Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api/client";
 import type { Session } from "../../../api/types";
 import { showToast } from "../../../app/toast";
@@ -45,7 +45,8 @@ import { NewLine, PendingBubbles, sinceText, useNewMark, usePendingSends } from 
 import { useDocTitle } from "../../../lib/title";
 import { useUsageLimits } from "../../api/usage";
 import { creditsLine } from "../../components/Usage";
-import { BgLine } from "./bgtasks";
+import { BgLine, BgOutput } from "./bgtasks";
+import { useViewing } from "../../../lib/viewing";
 import { everyVisible } from "../../../lib/poll";
 
 export const latestSession = (row: Row) => row.thread?.sessions[row.thread.sessions.length - 1] || row.session?.id || "";
@@ -177,6 +178,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const lv = useLive();
   const orch = useOrch();
   const nav = useNavigate();
+  const [qp, setQp] = useSearchParams();
+  const endedTask = qp.get("bgtask") || "";
   const shell = useShell();
   const paneOf = useContext(PaneCtx);
   const dnav = useDiffNav();
@@ -239,6 +242,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const hlId = useHitFocus({ hit: hit || null, items: f?.items || [], runs: f?.runs || [], scroller, pinned, loadEarlier: feed.loadEarlier, earlierBusy: feed.earlierBusy, onReveal: () => setMore(true) });
 
   const drivable = row.agent === "claude" || row.agent === "codex";
+  useViewing([row.id, sid]);
   useEffect(() => {
     shell.setFind({ thread: row.id });
     return () => shell.setFind(undefined);
@@ -473,6 +477,15 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         {!oldTab && (q.activity || running) && (
           <div className="wactivity" role="status" aria-live="polite">
             <span className="wic run wpulse">●</span> {q.activity || `${cliName} is working…`}
+          </div>
+        )}
+        {!oldTab && endedTask && (
+          <div className="wactivity wbg" role="region" aria-label="Output of the task that ended">
+            <span>Output of the background task that ended</span>{" "}
+            <button className="btn sm ghost" onClick={() => setQp((p) => (p.delete("bgtask"), p), { replace: true })}>
+              Close
+            </button>
+            <BgOutput sid={qp.get("bgsession") || sid} task={endedTask} ended />
           </div>
         )}
         {!oldTab && !!session?.bgRunning?.length && (

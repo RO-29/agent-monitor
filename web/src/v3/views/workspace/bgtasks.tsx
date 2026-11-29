@@ -1,6 +1,7 @@
 // Background tasks of a Claude session: the running list, and each task's live output on demand.
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { everyVisible } from "../../../lib/poll";
 import { fmtAgo } from "../../../lib/format";
 
 export interface BgRun {
@@ -12,7 +13,7 @@ export interface BgRun {
 }
 
 /** The last lines a task wrote; polls every 2 s while shown. */
-export function BgOutput({ sid, task }: { sid: string; task?: string }) {
+export function BgOutput({ sid, task, base = "", ended = false }: { sid: string; task?: string; base?: string; ended?: boolean }) {
   const [txt, setTxt] = useState<string | null>(null);
   const [err, setErr] = useState("");
   const pre = useRef<HTMLPreElement>(null);
@@ -22,7 +23,7 @@ export function BgOutput({ sid, task }: { sid: string; task?: string }) {
     setAsk(false);
     setNote("Stopping…");
     try {
-      const r = await fetch("/api/bg/stop", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session: sid, task }) });
+      const r = await fetch(`${base}/api/bg/stop`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session: sid, task }) });
       const d = await r.json().catch(() => null);
       setNote(r.ok ? "Stopped. The agent gets a notice that the command ended." : d?.error || `HTTP ${r.status}`);
     } catch (e) {
@@ -34,7 +35,7 @@ export function BgOutput({ sid, task }: { sid: string; task?: string }) {
     let stop = false;
     const load = async () => {
       try {
-        const r = await fetch(`/api/bg/output?session=${encodeURIComponent(sid)}&task=${encodeURIComponent(task)}`, { credentials: "same-origin", cache: "no-store" });
+        const r = await fetch(`${base}/api/bg/output?session=${encodeURIComponent(sid)}&task=${encodeURIComponent(task)}`, { credentials: "same-origin", cache: "no-store" });
         const d = await r.json().catch(() => null);
         if (stop) return;
         if (!r.ok) setErr(d?.error || `HTTP ${r.status}`);
@@ -52,7 +53,7 @@ export function BgOutput({ sid, task }: { sid: string; task?: string }) {
       stop = true;
       clearInterval(t);
     };
-  }, [sid, task]);
+  }, [sid, task, base]);
   useEffect(() => {
     const el = pre.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -60,7 +61,7 @@ export function BgOutput({ sid, task }: { sid: string; task?: string }) {
   if (!task) return <div className="xs muted wbg-out">The agent has not reported this task's id yet, so its output is not available.</div>;
   if (err) return <div className="xs muted wbg-out">{err}</div>;
   if (txt === null) return <div className="xs muted wbg-out">Loading output…</div>;
-  const canStop = task.startsWith("b");
+  const canStop = !ended && task.startsWith("b");
   return (
     <>
       <pre ref={pre} className="mono xs wbg-out">
@@ -115,11 +116,13 @@ export function BgLine({ sid, runs }: { sid: string; runs: BgRun[] }) {
 export function BgAll({ rows }: { rows: { id: string; title: string; machine?: string; watched?: { session?: { id: string; state?: string; bgRunning?: BgRun[] } } }[] }) {
   const [open, setOpen] = useState("");
   const [hide, setHide] = useFoldState();
-  const all = rows.flatMap((r) => {
+  const peers = usePeerBg();
+  const local = rows.flatMap((r) => {
     const s = r.watched?.session;
     if (r.machine || !s || s.state === "completed" || s.state === "abandoned") return [];
-    return (s.bgRunning || []).map((b) => ({ b, sid: s.id, thread: r.id, title: r.title }));
+    return (s.bgRunning || []).map((b) => ({ b, sid: s.id, thread: r.id as string | undefined, title: r.title, machine: "", key: b.id }));
   });
+  const all = [...local, ...peers.flatMap((p) => p.items.flatMap((it) => it.runs.map((b) => ({ b, sid: it.session, thread: undefined, title: it.title || it.cwd.split("/").pop() || it.session, machine: p.name, key: p.name + b.id }))))];
   if (!all.length) return null;
   return (
     <div className="wbg-all">
@@ -127,15 +130,21 @@ export function BgAll({ rows }: { rows: { id: string; title: string; machine?: s
         <span className="wic run wpulse">●</span> Background · {all.length} <span aria-hidden>{hide ? "▸" : "▾"}</span>
       </button>
       {!hide &&
-        all.map(({ b, sid, thread, title }) => (
-          <div key={b.id} className="wbg-all-r">
-            <button className="wbg-t" aria-expanded={open === b.id} onClick={() => setOpen(open === b.id ? "" : b.id)} title="Show its output">
+        all.map(({ b, sid, thread, title, machine, key }) => (
+          <div key={key} className="wbg-all-r">
+            <button className="wbg-t" aria-expanded={open === key} onClick={() => setOpen(open === key ? "" : key)} title="Show its output">
               {b.label || b.tool} <span className="mute">{fmtAgo(b.startedAt, "")}</span>
             </button>
-            <Link className="xs muted trunc" to={`/w/${encodeURIComponent(thread)}`}>
-              {title}
-            </Link>
-            {open === b.id && <BgOutput sid={sid} task={b.task} />}
+            {thread ? (
+              <Link className="xs muted trunc" to={`/w/${encodeURIComponent(thread)}`}>
+                {title}
+              </Link>
+            ) : (
+              <span className="xs muted trunc">
+                {title} · {machine}
+              </span>
+            )}
+            {open === key && <BgOutput sid={sid} task={b.task} base={machine ? `/api/m/${encodeURIComponent(machine)}` : ""} />}
           </div>
         ))}
     </div>
@@ -161,4 +170,41 @@ function useFoldState(): [boolean, (v: boolean) => void] {
       }
     },
   ];
+}
+
+interface PeerBg {
+  name: string;
+  items: { session: string; title: string; cwd: string; runs: BgRun[] }[];
+}
+
+/** Running background tasks on the other machines, read through the peer link every 15 s while the tab shows. */
+function usePeerBg(): PeerBg[] {
+  const [list, setList] = useState<PeerBg[]>([]);
+  useEffect(() => {
+    let live = true;
+    const load = async () => {
+      try {
+        const r = await fetch("/api/peers", { credentials: "same-origin" });
+        if (!r.ok) return;
+        const names = (((await r.json()).peers || []) as { name: string; status?: string }[]).filter((p) => p.status === "online").map((p) => p.name);
+        const got = await Promise.all(
+          names.map(async (name) => {
+            const x = await fetch(`/api/m/${encodeURIComponent(name)}/api/bg/running`, { credentials: "same-origin" }).catch(() => null);
+            const d = x && x.ok ? await x.json().catch(() => null) : null;
+            return { name, items: (d?.running || []) as PeerBg["items"] };
+          }),
+        );
+        if (live) setList(got.filter((g) => g.items.length));
+      } catch {
+        /* the next round tries again */
+      }
+    };
+    void load();
+    const stop = everyVisible(() => void load(), 15_000);
+    return () => {
+      live = false;
+      stop();
+    };
+  }, []);
+  return list;
 }

@@ -161,7 +161,7 @@ var peerRoutes = []struct {
 	method string
 	re     *regexp.Regexp
 }{
-	{"GET", regexp.MustCompile(`^(needs-you|sessions|health|usage/limits|v3/threads|orch/threads)$`)},
+	{"GET", regexp.MustCompile(`^(needs-you|sessions|health|usage/limits|v3/threads|orch/threads|bg/running|bg/output)$`)},
 	{"GET", regexp.MustCompile(`^session/[A-Za-z0-9:._-]{1,120}/(items|place|cli-queue|children|question)$`)},
 	{"GET", regexp.MustCompile(`^session/[A-Za-z0-9:._-]{1,120}/children/[A-Za-z0-9:._-]{1,120}/items$`)},
 	{"GET", regexp.MustCompile(`^(queue|orch/threads)/[A-Za-z0-9:._-]{1,120}$`)},
@@ -171,6 +171,7 @@ var peerRoutes = []struct {
 	{"POST", regexp.MustCompile(`^session/[A-Za-z0-9:._-]{1,120}/(answer|cli-queue/send|cli-queue/clear-draft)$`)},
 	{"POST", regexp.MustCompile(`^queue/[A-Za-z0-9:._-]{1,120}$`)},
 	{"POST", regexp.MustCompile(`^orch/continue$`)},
+	{"POST", regexp.MustCompile(`^bg/stop$`)},
 	{"POST", regexp.MustCompile(`^orch/threads/[A-Za-z0-9:._-]{1,120}/interrupt$`)},
 }
 

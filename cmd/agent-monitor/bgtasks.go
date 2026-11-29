@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -275,5 +276,10 @@ func notifyBgEnd(s *Session, e bgEnd) {
 		kind, verb = "error", e.Status
 	}
 	took := time.Duration(time.Now().UnixMilli()-e.Run.StartedAt) * time.Millisecond
-	notifier.Emit(notifyEvent{Kind: kind, ThreadID: s.ID, Title: name + ": " + label + " " + verb, Body: clipString(firstOf(e.Summary, "after "+took.Round(time.Second).String()), 300)})
+	link := ""
+	if e.Run.Task != "" {
+		thread := firstOf(cachedThreadOf()[s.ID], s.ID)
+		link = "/w/" + url.PathEscape(thread) + "?bgtask=" + url.QueryEscape(e.Run.Task) + "&bgsession=" + url.QueryEscape(s.ID)
+	}
+	notifier.Emit(notifyEvent{Kind: kind, ThreadID: s.ID, URL: link, Title: name + ": " + label + " " + verb, Body: clipString(firstOf(e.Summary, "after "+took.Round(time.Second).String()), 300)})
 }

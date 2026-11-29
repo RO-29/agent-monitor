@@ -1,0 +1,72 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"sync"
+	"time"
+)
+
+// viewing: the threads that a web tab or the iPhone shows on screen now; each report lapses after 45 s.
+var viewing = struct {
+	sync.Mutex
+	by map[string]viewReport
+}{by: map[string]viewReport{}}
+
+type viewReport struct {
+	ids   []string
+	until time.Time
+}
+
+const viewTTL = 45 * time.Second
+
+func setViewing(client string, ids []string, now time.Time) {
+	viewing.Lock()
+	defer viewing.Unlock()
+	if len(ids) == 0 {
+		delete(viewing.by, client)
+		return
+	}
+	if len(ids) > 8 {
+		ids = ids[:8]
+	}
+	viewing.by[client] = viewReport{ids: ids, until: now.Add(viewTTL)}
+}
+
+// threadOnScreen is true when some device shows this thread or session now.
+func threadOnScreen(id string, now time.Time) bool {
+	if id == "" {
+		return false
+	}
+	root := cachedThreadOf()[id]
+	viewing.Lock()
+	defer viewing.Unlock()
+	for k, v := range viewing.by {
+		if now.After(v.until) {
+			delete(viewing.by, k)
+			continue
+		}
+		for _, x := range v.ids {
+			if x == id || (root != "" && x == root) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func registerViewingRoute(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/viewing", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Client string   `json:"client"`
+			IDs    []string `json:"ids"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&b) != nil || b.Client == "" || len(b.Client) > 80 {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "send {client, ids}"})
+			return
+		}
+		setViewing(b.Client, b.IDs, time.Now())
+		writeJSON(w, map[string]any{"ok": true})
+	})
+}

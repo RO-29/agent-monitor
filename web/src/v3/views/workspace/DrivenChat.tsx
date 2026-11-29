@@ -41,6 +41,7 @@ import { useWatchedFeed } from "./watched";
 import { CmdCopy, MsgCopy, OutCopy, ResumeChip, SelectBar, SelectBox, SelectCtx, useSelectCtx, useSelection } from "./MsgActions";
 import { handoverOf, nativeSid, serverDrivenRow, terminalTarget } from "./handover";
 import { useShell } from "../../ctx";
+import { useViewing } from "../../../lib/viewing";
 import { ChildChips } from "./children";
 import { AgentIcon, agentKey } from "../../components/AgentIcon";
 
@@ -839,6 +840,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
   useDocTitle(t.title);
   const shell = useShell();
   const findSid = nativeSid(t);
+  useViewing([t.id, findSid]);
   useEffect(() => {
     shell.setFind(findSid ? { thread: findSid, label: t.title } : undefined);
     return () => shell.setFind(undefined);

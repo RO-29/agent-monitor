@@ -20,6 +20,7 @@ func registerV3Routes(mux *http.ServeMux) {
 	registerLoginRoutes(mux)    // logins.go: sign-in, password and run cards
 	registerBgOutputRoute(mux)  // bg_output.go: live output of a background task
 	mux.HandleFunc("GET /api/debug/requests", handleReqStats)
+	registerViewingRoute(mux)
 	registerTermRoutes(mux)    // term.go: browser terminals on a pty
 	registerHostRoutes(mux)    // host_registry.go: session hosts and terminal sessions
 	registerUsageRoutes(mux)   // usage_limits.go: plan usage windows and local token totals

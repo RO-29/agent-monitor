@@ -243,6 +243,7 @@ struct ThreadChatView: View {
                 .presentationBackground(Tok.bg)
         }
         .task(id: sessionID) { await kidsLoop() }
+        .modifier(ViewingReport(api: api, ids: [threadID, sessionID].compactMap { $0 }, local: peer == nil))
         #if DEBUG
         .onAppear {
             let s = DebugRoute.screen ?? ""

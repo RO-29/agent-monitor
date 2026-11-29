@@ -204,3 +204,29 @@ struct SearchJump: Equatable {
     var ts: Int64
     var id = UUID()
 }
+
+/// Tells the Mac which thread is on screen, every 30 s while the app is active, so a finished turn there does not push.
+struct ViewingReport: ViewModifier {
+    let api: APIClient
+    let ids: [String]
+    let local: Bool
+    @Environment(\.scenePhase) private var phase
+    private static let client = "iphone-" + (UIDevice.current.identifierForVendor?.uuidString.prefix(8).description ?? "x")
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: "\(ids)|\(phase == .active)") {
+                guard local else { return }
+                guard phase == .active else { await send([]); return }
+                while !Task.isCancelled {
+                    await send(ids)
+                    try? await Task.sleep(for: .seconds(30))
+                }
+            }
+            .onDisappear { if local { Task { await send([]) } } }
+    }
+
+    private func send(_ list: [String]) async {
+        _ = try? await api.post("/api/viewing", body: ["client": Self.client, "ids": list])
+    }
+}

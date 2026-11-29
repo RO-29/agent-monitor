@@ -670,3 +670,28 @@ func TestNotifyNewAlertClosesARestoredOne(t *testing.T) {
 		t.Fatalf("the restored alert stayed open: %+v", list)
 	}
 }
+
+func TestFinishedNoticeOnScreenIsReadWithoutPush(t *testing.T) {
+	cfg := NotifySettings{}
+	n := newTestNotifier(t, &cfg)
+	now := time.Now()
+	setViewing("tab-1", []string{"claude:seen"}, now)
+	t.Cleanup(func() { setViewing("tab-1", nil, now) })
+	n.deliver(notifyEvent{Kind: "finished", ThreadID: "claude:seen", Title: "on screen"})
+	n.deliver(notifyEvent{Kind: "finished", ThreadID: "claude:away", Title: "away"})
+	n.deliver(notifyEvent{Kind: "needs-you", ThreadID: "claude:seen", Title: "asks"})
+	items, unread, err := n.List(0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := map[string]bool{}
+	for _, it := range items {
+		read[it.Title] = it.Read
+	}
+	if !read["on screen"] || read["away"] || read["asks"] || unread != 2 {
+		t.Fatalf("read %v unread %d", read, unread)
+	}
+	if threadOnScreen("claude:seen", now.Add(viewTTL+time.Second)) {
+		t.Fatal("a report must lapse")
+	}
+}

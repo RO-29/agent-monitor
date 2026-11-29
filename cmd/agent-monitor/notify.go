@@ -305,7 +305,7 @@ func (n *Notifier) deliver(ev notifyEvent) {
 	if ev.Count > 1 {
 		no.Count = ev.Count
 	}
-	if strings.HasPrefix(ev.URL, "https://") {
+	if strings.HasPrefix(ev.URL, "https://") || strings.HasPrefix(ev.URL, "/w/") {
 		no.URL = ev.URL
 	}
 	if ev.ThreadID == "" && ev.Kind == "spend" {
@@ -329,6 +329,9 @@ func (n *Notifier) deliver(ev notifyEvent) {
 		no.Prompt = no.Prompt || strings.HasPrefix(k, "tp:")
 	}
 	no.Quiet = cfg.quiet(now) && !(ev.Kind == "needs-you" && onOr(cfg.QuietAllowsNeedsYou))
+	// A finished turn of a thread that is on screen tells nothing new: keep it in the list, read, with no push.
+	seen := ev.Kind == "finished" && !ev.reminder && threadOnScreen(ev.ThreadID, now)
+	no.Read = no.Read || seen
 	no.AtMac = !no.Quiet && atMac()
 	b, _ := json.Marshal(no)
 	res, err := n.db.Exec(`INSERT INTO notifications(at, json, keys) VALUES(?, ?, ?)`, no.At, string(b), strings.Join(ev.Keys, "\n"))
@@ -338,6 +341,9 @@ func (n *Notifier) deliver(ev notifyEvent) {
 	}
 	id, _ := res.LastInsertId()
 	no.ID = strconv.FormatInt(id, 10)
+	if seen {
+		_, _ = n.db.Exec(`UPDATE notifications SET read=1 WHERE id=?`, id)
+	}
 	if len(ev.Keys) > 0 {
 		n.mu.Lock()
 		left := 0
@@ -368,6 +374,9 @@ func (n *Notifier) deliver(ev notifyEvent) {
 		n.prune(now)
 	}
 	n.publish(no)
+	if seen {
+		return
+	}
 	if no.AtMac {
 		n.mu.Lock()
 		if n.held == nil {

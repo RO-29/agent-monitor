@@ -114,6 +114,24 @@ func registerBgOutputRoute(mux *http.ServeMux) {
 		}
 		writeJSON(w, map[string]any{"text": txt, "size": size})
 	})
+	mux.HandleFunc("GET /api/bg/running", func(w http.ResponseWriter, r *http.Request) {
+		type item struct {
+			Session string  `json:"session"`
+			Title   string  `json:"title"`
+			Cwd     string  `json:"cwd"`
+			Runs    []BgRun `json:"runs"`
+		}
+		out := []item{}
+		for _, s := range store.All() {
+			if s.Tool != ToolClaude || s.State == StateCompleted || s.State == StateAbandoned || s.TranscriptPath == "" {
+				continue
+			}
+			if runs := runningBg(s.TranscriptPath); len(runs) > 0 {
+				out = append(out, item{Session: s.ID, Title: s.Title, Cwd: s.Cwd, Runs: runs})
+			}
+		}
+		writeJSON(w, map[string]any{"running": out})
+	})
 	mux.HandleFunc("POST /api/bg/stop", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Session, Task string }
 		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&b) != nil {

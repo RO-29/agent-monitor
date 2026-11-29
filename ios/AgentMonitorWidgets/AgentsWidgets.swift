@@ -10,6 +10,9 @@ struct AgentsActivity: ActivityAttributes {
         var waiting: Int
         var oldestName: String
         var oldestSince: Date?
+        var background: Int?
+        var bgName: String?
+        var bgSince: Date?
     }
     var machine: String
 }
@@ -86,16 +89,19 @@ struct AgentsWidget: Widget {
 struct AgentsLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: AgentsActivity.self) { ctx in
-            HStack(spacing: 16) {
-                label(ctx.state.waiting, "waiting", needColor)
-                label(ctx.state.working, "working", runColor)
-                Spacer()
-                if ctx.state.waiting > 0, let t = ctx.state.oldestSince {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(ctx.state.oldestName).font(.caption.weight(.semibold)).lineLimit(1)
-                        Text(t, style: .relative).font(.caption2).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 16) {
+                    label(ctx.state.waiting, "waiting", needColor)
+                    label(ctx.state.working, "working", runColor)
+                    Spacer()
+                    if ctx.state.waiting > 0, let t = ctx.state.oldestSince {
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(ctx.state.oldestName).font(.caption.weight(.semibold)).lineLimit(1)
+                            Text(t, style: .relative).font(.caption2).foregroundStyle(.secondary)
+                        }
                     }
                 }
+                bgRow(ctx.state)
             }
             .padding(14)
             .widgetURL(URL(string: "agentmonitor://approvals"))
@@ -105,6 +111,7 @@ struct AgentsLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.trailing) { label(ctx.state.working, "working", runColor) }
                 DynamicIslandExpandedRegion(.bottom) {
                     if ctx.state.waiting > 0 { Text(ctx.state.oldestName).font(.caption).lineLimit(1) }
+                    bgRow(ctx.state)
                 }
             } compactLeading: {
                 Text("\(ctx.state.waiting)").foregroundStyle(ctx.state.waiting > 0 ? needColor : .secondary).bold()
@@ -159,4 +166,17 @@ enum GlanceStore {
 struct GlanceSnapshot: Codable {
     var state: AgentsActivity.ContentState
     var at: Date
+}
+
+/// "2 in background · Build all · 4:12": the longest running task, with a live timer.
+@ViewBuilder private func bgRow(_ s: AgentsActivity.ContentState) -> some View {
+    if let n = s.background, n > 0 {
+        HStack(spacing: 6) {
+            Image(systemName: "gearshape.2").foregroundStyle(runColor)
+            Text(n == 1 ? "1 in background" : "\(n) in background").font(.caption.weight(.semibold))
+            if let name = s.bgName { Text(name).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            Spacer(minLength: 4)
+            if let t = s.bgSince { Text(t, style: .timer).font(.caption.monospacedDigit()).foregroundStyle(.secondary).multilineTextAlignment(.trailing).frame(maxWidth: 64) }
+        }
+    }
 }

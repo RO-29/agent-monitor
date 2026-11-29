@@ -141,6 +141,8 @@ var accessRules = []accessRule{
 	{"GET HEAD", "/api/bg/output$", "", LevelAdmin}, // command output, as sensitive as a pane
 	{"GET HEAD", "/api/debug/requests$", "", levelLocal},
 	{"POST", "/api/bg/stop$", "", LevelControl},
+	{"GET HEAD", "/api/bg/running$", "", LevelView},
+	{"POST", "/api/viewing$", "", LevelView}, // only marks a finished notice read while its thread is on screen
 	{"GET HEAD", "/api/threads$", "", LevelView},
 	{"GET HEAD", "/api/thread/", "", LevelView},
 	{"GET HEAD", "/api/v3/", "", LevelView},
