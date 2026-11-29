@@ -120,12 +120,12 @@ var termSent = struct {
 
 const transcriptTailBytes = 4 << 20
 
-var tqCache = struct {
+var ptCache = struct {
 	sync.Mutex
-	m map[string]tqEntry
-}{m: map[string]tqEntry{}}
+	m map[string]ptEntry
+}{m: map[string]ptEntry{}}
 
-type tqEntry struct {
+type ptEntry struct {
 	size  int64
 	mtime time.Time
 	q     *TermQuestion
@@ -137,21 +137,21 @@ func pendingTerminalTool(path string) (*TermQuestion, error) {
 	if err != nil {
 		return nil, err
 	}
-	tqCache.Lock()
-	e, ok := tqCache.m[path]
-	tqCache.Unlock()
+	ptCache.Lock()
+	e, ok := ptCache.m[path]
+	ptCache.Unlock()
 	if !ok || e.size != st.Size() || !e.mtime.Equal(st.ModTime()) {
 		q, err := readPendingTerminalTool(path)
 		if err != nil {
 			return nil, err
 		}
-		e = tqEntry{size: st.Size(), mtime: st.ModTime(), q: q}
-		tqCache.Lock()
-		if len(tqCache.m) > 500 {
-			clear(tqCache.m)
+		e = ptEntry{size: st.Size(), mtime: st.ModTime(), q: q}
+		ptCache.Lock()
+		if len(ptCache.m) > 500 {
+			clear(ptCache.m)
 		}
-		tqCache.m[path] = e
-		tqCache.Unlock()
+		ptCache.m[path] = e
+		ptCache.Unlock()
 	}
 	if e.q == nil {
 		return nil, nil
