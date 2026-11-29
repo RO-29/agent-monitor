@@ -5,7 +5,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -122,5 +124,32 @@ func TestRunInteractivePasswordRoundTrip(t *testing.T) {
 	}
 	if run.exit != 0 || !strings.Contains(run.output, "got hunter2") || strings.Contains(run.output, "Password: hunter2") {
 		t.Fatalf("exit %d output %q", run.exit, run.output)
+	}
+}
+
+func TestTaskOutputSignInOpensACard(t *testing.T) {
+	prevL, prevG := logins, taskOutputGlob
+	logins = &loginStore{flows: map[string]*LoginFlow{}, dismissed: map[string]time.Time{}, runs: map[string]*loginRun{}}
+	root := t.TempDir()
+	taskOutputGlob = func() string { return filepath.Join(root, "*", "*", "tasks", "*.output") }
+	t.Cleanup(func() { logins, taskOutputGlob = prevL, prevG })
+	dir := filepath.Join(root, "-Users-x", "sess-1", "tasks")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "b1.output")
+	_ = os.WriteFile(out, []byte("Opening a link in your default browser: https://dash.cloudflare.com/oauth2/auth?response_type=code&client_id=c&redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Foauth%2Fcallback&state=s\n"), 0o644)
+	live := map[string]bool{}
+	scanTaskOutputs(live, time.Now())
+	l := logins.list()
+	if len(l) != 1 || l[0].Kind != "callback" || l[0].Port != 8976 || !live["file:"+out] {
+		t.Fatalf("list = %+v live %v", l, live)
+	}
+	_ = os.Remove(out)
+	live = map[string]bool{}
+	scanTaskOutputs(live, time.Now())
+	logins.prune(live)
+	if len(logins.list()) != 0 {
+		t.Fatal("the card outlived its command")
 	}
 }

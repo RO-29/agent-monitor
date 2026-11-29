@@ -128,6 +128,10 @@ func (s *loginStore) observe(target string, base LoginFlow, screen string) {
 			f.Screen = lastNonEmpty(screen, 14)
 		}
 	}
+	s.observeFlow(target, f)
+}
+
+func (s *loginStore) observeFlow(target string, f *LoginFlow) {
 	changed, fresh := s.set(target, f)
 	if !changed {
 		return
@@ -180,9 +184,86 @@ func scanLoginScreens(wts []promptWatchTarget, screens map[string]string) {
 		}
 		logins.observe(wt.target, base, content)
 	}
+	scanTaskOutputs(live, time.Now())
 	if logins.prune(live) {
 		publishV3("login", "", nil)
 	}
+}
+
+// Claude Code writes a running command's output to <tmp>/claude-<uid>/<project>/<session>/tasks/<id>.output,
+// but its screen shows only a line count, so a sign-in from "!" or the Bash tool is read from there.
+var taskOutputGlob = func() string {
+	return filepath.Join("/tmp", fmt.Sprintf("claude-%d", os.Getuid()), "*", "*", "tasks", "*.output")
+}
+
+const taskOutputFresh = 15 * time.Minute
+
+var taskSeen = struct {
+	sync.Mutex
+	m map[string]string // path -> size/mtime read last
+	f map[string]*LoginFlow
+}{m: map[string]string{}, f: map[string]*LoginFlow{}}
+
+func scanTaskOutputs(live map[string]bool, now time.Time) {
+	paths, _ := filepath.Glob(taskOutputGlob())
+	taskSeen.Lock()
+	defer taskSeen.Unlock()
+	seen := map[string]bool{}
+	for _, p := range paths {
+		st, err := os.Stat(p)
+		if err != nil || now.Sub(st.ModTime()) > taskOutputFresh || st.Size() == 0 {
+			continue
+		}
+		seen[p] = true
+		stamp := fmt.Sprintf("%d/%d", st.Size(), st.ModTime().UnixNano())
+		if taskSeen.m[p] != stamp {
+			taskSeen.m[p] = stamp
+			taskSeen.f[p] = taskOutputFlow(p, st.Size())
+		}
+		f := taskSeen.f[p]
+		if f == nil {
+			continue
+		}
+		target := "file:" + p
+		live[target] = true
+		c := *f
+		logins.observeFlow(target, &c)
+	}
+	for p := range taskSeen.m {
+		if !seen[p] {
+			delete(taskSeen.m, p)
+			delete(taskSeen.f, p)
+		}
+	}
+}
+
+// taskOutputFlow reads the file's tail; only sign-ins finish without the terminal, so only those count.
+func taskOutputFlow(path string, size int64) *LoginFlow {
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer fh.Close()
+	const tail = 16 << 10
+	if size > tail {
+		_, _ = fh.Seek(size-tail, io.SeekStart)
+	}
+	b, _ := io.ReadAll(io.LimitReader(fh, tail))
+	f := detectLogin(string(b))
+	if f == nil || (f.Kind != "device" && f.Kind != "callback") {
+		return nil
+	}
+	f.NeedEnter = false
+	sessDir := filepath.Base(filepath.Dir(filepath.Dir(path)))
+	if store != nil {
+		for _, s := range store.All() {
+			if s.SessionID == sessDir {
+				f.SessionID, f.Agent, f.Cwd, f.Title = s.ID, string(s.Tool), s.Cwd, firstOf(s.Title, firstLine(s.FirstMessage))
+				break
+			}
+		}
+	}
+	return f
 }
 
 // ---- the localhost callback relay ----
@@ -295,6 +376,10 @@ func registerLoginRoutes(mux *http.ServeMux) {
 			bad(w, http.StatusBadRequest, "send {text}, at most 4000 characters")
 			return
 		}
+		if strings.HasPrefix(f.target, "file:") {
+			bad(w, http.StatusConflict, "this command runs with no terminal; finish the sign-in in the browser")
+			return
+		}
 		val := typedText(in.Text)
 		in.Text = ""
 		var err error
@@ -324,6 +409,10 @@ func registerLoginRoutes(mux *http.ServeMux) {
 		var in struct{ Key string }
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in) != nil || !loginKeys[in.Key] {
 			bad(w, http.StatusBadRequest, "key must be Enter, C-c, y, n, Up, Down, Escape or Tab")
+			return
+		}
+		if strings.HasPrefix(f.target, "file:") {
+			bad(w, http.StatusConflict, "this command runs with no terminal")
 			return
 		}
 		if err := targetKeys(f.target, []string{in.Key}); err != nil {
