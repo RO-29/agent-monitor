@@ -425,7 +425,7 @@ final class AppStore {
 
     // MARK: Needs you
 
-    /// Polls /api/needs-you every 3 s while active and connected, and every 12 s while the live socket is down
+    /// Polls /api/needs-you every 3 s while active and connected (30 s when the daemon pushes changes), and every 12 s while the live socket is down
     /// (REST can work when the socket does not); stops on a 404.
     private func startNeedsYouPoll() {
         needsYouPoll?.cancel()
@@ -435,13 +435,16 @@ final class AppStore {
                 guard let self else { return }
                 tick += 1
                 let live = self.connection == .connected
-                if self.appActive, self.needsYouSupported != false, live || tick % 4 == 0 { await self.loadNeedsYou() }
+                let due = live ? (!self.needsYouPush || tick % 10 == 0) : tick % 4 == 0
+                if self.appActive, self.needsYouSupported != false, due { await self.loadNeedsYou() }
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
         }
     }
 
     /// Load order: a response older than one already applied, or one that started before a local removal, is dropped.
+    /// Set when the daemon announces needs-you events; the poll then runs every 30 s as a fallback.
+    @ObservationIgnored private var needsYouPush = false
     @ObservationIgnored private var needsYouSeq = 0
     @ObservationIgnored private var needsYouApplied = 0
     @ObservationIgnored private var needsYouRemovals = 0
@@ -900,6 +903,7 @@ final class AppStore {
         switch ev {
         case .snapshot(let list):
             sessionsByID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
+            needsYouPush = false
             Task { await loadApprovals() }
             soonThreads()
             soonNeedsYou()
@@ -954,6 +958,10 @@ final class AppStore {
 
         case .unknown(let kind):
             if kind == "login" || kind == "secret" { cardsTick &+= 1 }
+            if kind == "needs-you" {
+                needsYouPush = true
+                soonNeedsYou()
+            }
         }
     }
 
