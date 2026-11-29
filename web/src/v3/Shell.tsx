@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, Suspense } from "react";
 import { NavIcon } from "./components/NavIcon";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import type { Session } from "../api/types";
@@ -163,12 +163,13 @@ export default function V3Shell() {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [toasts]);
-  const [pal, setPal] = useState<{ q?: string; scope?: string } | null>(null);
+  const [pal, setPal] = useState<{ q?: string; scope?: string; thread?: string; label?: string } | null>(null);
   const [pane, setPane] = useState<Session | null>(null);
   const [help, setHelp] = useState(false);
   const approveKeys = useApproveKeys();
   const [menu, setMenu] = useState<Menu>(null);
   const scopeRef = useRef<string | undefined>(undefined);
+  const findRef = useRef<{ thread: string; label?: string } | undefined>(undefined);
 
   const ny = useNeedsYou();
   const rows = useMemo(() => buildRows(st, live, ny), [st.version, live.version, ny.version]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -209,8 +210,8 @@ export default function V3Shell() {
     nav(hrefs[(hrefs.indexOf(loc.pathname) + 1) % hrefs.length]);
   };
 
-  const openPalette = useCallback((o?: { q?: string; scope?: string }) => setPal({ scope: scopeRef.current, ...(o || {}) }), []);
-  const ctx = useMemo(() => ({ openPalette, openPane: (s: Session) => setPane(s), setScope: (r: string | undefined) => (scopeRef.current = r) }), [openPalette]);
+  const openPalette = useCallback((o?: { q?: string; scope?: string; thread?: string; label?: string }) => setPal({ scope: scopeRef.current, ...(o || {}) }), []);
+  const ctx = useMemo(() => ({ openPalette, openPane: (s: Session) => setPane(s), setScope: (r: string | undefined) => (scopeRef.current = r), setFind: (f: { thread: string; label?: string } | undefined) => (findRef.current = f) }), [openPalette]);
 
   useEffect(() => {
     let g = false;
@@ -230,7 +231,7 @@ export default function V3Shell() {
       if (pal) return;
       if (e.key === "/") {
         e.preventDefault();
-        setPal({ scope: scopeRef.current });
+        setPal(findRef.current ? { ...findRef.current } : { scope: scopeRef.current });
       } else if (e.key === "?") setHelp((h) => !h);
       else if (e.key === "c" && !g && !e.shiftKey && !overlayOpen()) {
         e.preventDefault();
@@ -333,7 +334,9 @@ export default function V3Shell() {
               )}
             </header>
             <Boundary resetKey={path} what="This page">
-              <Outlet />
+              <Suspense fallback={<div className="state muted">Loading…</div>}>
+                <Outlet />
+              </Suspense>
             </Boundary>
             <div className="card-dock">
               <Boundary what="Secret requests">
@@ -378,7 +381,8 @@ export default function V3Shell() {
             <div className="help" onClick={(e) => e.stopPropagation()}>
               <h3>Keyboard</h3>
               <dl>
-                <dt><Kbd>⌘K</Kbd> <Kbd>/</Kbd></dt><dd>Search everything</dd>
+                <dt><Kbd>⌘K</Kbd></dt><dd>Search everything</dd>
+                <dt><Kbd>/</Kbd></dt><dd>Search this thread (everything when no thread is open)</dd>
                 <dt><Kbd>j</Kbd> <Kbd>k</Kbd></dt><dd>Move between requests and threads</dd>
                 <dt><Kbd>a</Kbd> <Kbd>A</Kbd></dt><dd>Allow, always allow the selected or highlighted request. High risk and plans need a second press.</dd>
                 <dt><Kbd>d</Kbd></dt><dd>Deny the selected or highlighted request</dd>

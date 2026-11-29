@@ -146,7 +146,7 @@ export function ThreadView({ threadId, embedded }: { threadId: string; embedded?
             Open ↵
           </Link>
         )}
-        <button className="btn sm ghost" title="Search only this thread (all its sessions)" onClick={() => shell.openPalette({ q: `thread:${threadId} `, scope: undefined })}>
+        <button className="btn sm ghost" title="Search only this thread (all its sessions)" onClick={() => shell.openPalette({ thread: threadId, scope: undefined })}>
           ⌕ in thread
         </button>
         <button className="btn sm ghost hidephone" onClick={() => shell.openPalette({ scope: repo })}>

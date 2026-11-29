@@ -29,6 +29,7 @@ type searchIndex struct {
 	throttle float64 // sleep this many times the work time (3 = 25% duty)
 
 	mu           sync.Mutex
+	prunedAt     time.Time
 	indexing     bool
 	lastRunAt    int64
 	firstPassMs  int64
@@ -194,6 +195,7 @@ func (ix *searchIndex) run() {
 		start := time.Now()
 		ix.pass()
 		ix.drivenPass()
+		ix.maybePrune(time.Now())
 		if first {
 			ix.mu.Lock()
 			ix.firstPassMs = time.Since(start).Milliseconds()

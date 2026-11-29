@@ -6,21 +6,21 @@ import { useV3 } from "./live";
 import V3Shell, { MorePage } from "./Shell";
 import Inbox from "./views/Inbox";
 import ThreadPage from "./views/thread/ThreadView";
-import Board from "./views/Board";
-import Timeline from "./views/Timeline";
-import TracePage from "./views/TracePage";
-import Explore from "./views/Explore";
-import Errors from "./views/Errors";
-import Tracing from "./views/Tracing";
-import Monitors from "./views/Monitors";
-import Intel from "./views/Intel";
-import Rules from "./views/Rules";
-import Menubar from "./views/Menubar";
-import Now from "./views/Now";
-import Control from "./views/Control";
-import Messages from "./views/Messages";
 import Workspace from "./views/workspace/Workspace";
 
+const Board = lazy(() => import("./views/Board"));
+const Timeline = lazy(() => import("./views/Timeline"));
+const TracePage = lazy(() => import("./views/TracePage"));
+const Explore = lazy(() => import("./views/Explore"));
+const Errors = lazy(() => import("./views/Errors"));
+const Tracing = lazy(() => import("./views/Tracing"));
+const Monitors = lazy(() => import("./views/Monitors"));
+const Intel = lazy(() => import("./views/Intel"));
+const Rules = lazy(() => import("./views/Rules"));
+const Menubar = lazy(() => import("./views/Menubar"));
+const Now = lazy(() => import("./views/Now"));
+const Control = lazy(() => import("./views/Control"));
+const Messages = lazy(() => import("./views/Messages"));
 const TVPage = lazy(() => import("./TvRoute"));
 const FloatPage = lazy(() => import("./views/Float"));
 const ApprovalsPage = lazy(() => import("./views/Approvals"));
@@ -72,7 +72,14 @@ export default function V3App() {
           </Suspense>
         }
       />
-      <Route path="/menubar" element={<Menubar />} />
+      <Route
+        path="/menubar"
+        element={
+          <Suspense fallback={null}>
+            <Menubar />
+          </Suspense>
+        }
+      />
       <Route
         path="/float"
         element={

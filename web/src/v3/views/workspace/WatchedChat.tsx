@@ -237,6 +237,10 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const hlId = useHitFocus({ hit: hit || null, items: f?.items || [], runs: f?.runs || [], scroller, pinned, loadEarlier: feed.loadEarlier, earlierBusy: feed.earlierBusy, onReveal: () => setMore(true) });
 
   const drivable = row.agent === "claude" || row.agent === "codex";
+  useEffect(() => {
+    shell.setFind({ thread: row.id });
+    return () => shell.setFind(undefined);
+  }, [row.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const continued = useMemo(() => [...orch.threads.values()].find((x) => x.nativeId && nativeSid(x) === sid), [orch.threads, sid]);
   const mode: "tmux" | "continue" | "off" = owned ? (pane.ok && pane.target ? "tmux" : "off") : drivable && orch.status !== "missing" ? "continue" : "off";
   const offWhy = owned
@@ -369,7 +373,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         <CostBadge cost={row.thread?.costUsd} est={row.thread?.costEstimated} tokens={row.thread?.tokens} />
         <span className="sp" />
         <div className="wbar-a">
-          <button className="btn sm ghost" onClick={() => shell.openPalette({ q: `thread:${row.id} `, scope: undefined })} title="Search only this thread (all its sessions)" aria-label="Search this thread">
+          <button className="btn sm ghost" onClick={() => shell.openPalette({ thread: row.id, scope: undefined })} title="Search only this thread (all its sessions)" aria-label="Search this thread">
             ⌕ Find
           </button>
           {row.cwd && (

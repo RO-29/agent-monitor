@@ -57,13 +57,15 @@ export function removeChip(text: string, c: Chip): string {
   return text;
 }
 
-export function Palette({ initial, onClose }: { initial: { q?: string; scope?: string }; onClose: () => void }) {
+export function Palette({ initial, onClose }: { initial: { q?: string; scope?: string; thread?: string; label?: string }; onClose: () => void }) {
   const nav = useNavigate();
   const st = useV3();
   const orch = useOrch();
   const drivenOf = (h: Hit) => h.drivenId || (h.threadId && orch.threads.has(h.threadId) ? h.threadId : undefined);
   const [text, setText] = useState(initial.q || "");
   const [scope, setScope] = useState<string | undefined>(initial.scope);
+  const [thread, setThread] = useState<string | undefined>(initial.thread);
+  const full = (thread ? `thread:${thread} ` : "") + text;
   const [kind, setKind] = useState("");
   const [res, setRes] = useState<SearchResponse | null>(null);
   const [err, setErr] = useState("");
@@ -84,7 +86,7 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
   }, []);
 
   useEffect(() => {
-    const q = text.trim();
+    const q = full.trim();
     if (!q) {
       setRes(null);
       setErr("");
@@ -117,7 +119,7 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
       alive = false;
       window.clearTimeout(t);
     };
-  }, [text, scope, kind]);
+  }, [full, scope, kind]);
 
   const hits = res?.hits || [];
   const hit: Hit | undefined = hits[sel];
@@ -144,7 +146,7 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
     nav(hitHref(h, markedTerms([h]), st.threadOf));
   };
   const runAsk = () => {
-    const q = text.trim();
+    const q = full.trim();
     if (!q) return;
     setAskState("busy");
     setAsk(null);
@@ -156,7 +158,7 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
       .catch((e) => setAskState(isMissing(e) ? "Ask is not available on this daemon yet." : (e as Error).message));
   };
 
-  const chips = res?.query.chips || [];
+  const chips = (res?.query.chips || []).filter((c) => !(c.key === "thread" && c.value === thread));
   const facet = res?.facets.kind || {};
   const kinds = Object.entries(facet).sort((a, b) => b[1] - a[1]);
   const docs: { d: ContextDoc; hit: boolean }[] = ctx
@@ -180,7 +182,8 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
       else if (hit) open(hit);
     } else if (e.key === "Backspace" && e.shiftKey) {
       e.preventDefault();
-      setScope(undefined);
+      if (thread) setThread(undefined);
+      else setScope(undefined);
     } else if (e.key === "Backspace" && !text && chips.length) {
       setText(removeChip(text, chips[chips.length - 1]));
     } else if (e.key === "Tab") {
@@ -199,6 +202,14 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
             <span className="chip t" title="Scope: results from this repo rank first. Shift+Backspace clears it.">
               scope:{scope}
               <button className="x" aria-label="Clear scope" onClick={() => setScope(undefined)}>
+                ×
+              </button>
+            </span>
+          )}
+          {thread && (
+            <span className="chip t" title="Only this thread, all its sessions. Shift+Backspace clears it.">
+              in: {(initial.label || titleOf.get(thread) || thread).slice(0, 40)}
+              <button className="x" aria-label="Search every thread" onClick={() => setThread(undefined)}>
                 ×
               </button>
             </span>
@@ -232,7 +243,7 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
           ))}
           <span className="ml-auto row xs">
             <span className="muted">Find ·</span>
-            <button className="btn sm" onClick={runAsk} disabled={!text.trim() || askState === "busy"} title="Ask Haiku over the top 20 hits (⌘↵)">
+            <button className="btn sm" onClick={runAsk} disabled={!full.trim() || askState === "busy"} title="Ask Haiku over the top 20 hits (⌘↵)">
               {askState === "busy" ? "Asking…" : "Ask"}
             </button>
           </span>
@@ -280,7 +291,7 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
                 <div className="mono xs">{err}</div>
               </div>
             )}
-            {!missing && !err && !text.trim() && (
+            {!missing && !err && !full.trim() && (
               <div className="state">
                 <b>Search every Claude and Codex transcript</b>
                 <div>

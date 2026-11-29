@@ -8,7 +8,14 @@ const T = process.env.AM_TARGET || "127.0.0.1:7778";
 export default defineConfig({
   plugins: [react()],
   base: "/",
-  build: { outDir: "dist", emptyOutDir: true, sourcemap: false, target: "es2020" },
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    sourcemap: false,
+    target: "es2020",
+    // React and the router change rarely; their own chunk stays cached across app builds.
+    rollupOptions: { output: { manualChunks: { vendor: ["react", "react-dom", "react-router-dom"] } } },
+  },
   server: {
     port: 5173,
     proxy: {

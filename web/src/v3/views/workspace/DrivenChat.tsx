@@ -39,7 +39,8 @@ import { HitCtx, useHitFocus, type HitReq } from "./hit";
 import { useLive } from "../../../lib/ws";
 import { useWatchedFeed } from "./watched";
 import { CmdCopy, MsgCopy, OutCopy, ResumeChip, SelectBar, SelectBox, SelectCtx, useSelectCtx, useSelection } from "./MsgActions";
-import { handoverOf, serverDrivenRow, terminalTarget } from "./handover";
+import { handoverOf, nativeSid, serverDrivenRow, terminalTarget } from "./handover";
+import { useShell } from "../../ctx";
 import { ChildChips } from "./children";
 import { AgentIcon, agentKey } from "../../components/AgentIcon";
 
@@ -836,6 +837,12 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
   const keepPlace = useKeepPlace(feed);
   const [text, setText] = useDraft("d:" + t.id);
   useDocTitle(t.title);
+  const shell = useShell();
+  const findSid = nativeSid(t);
+  useEffect(() => {
+    shell.setFind(findSid ? { thread: findSid, label: t.title } : undefined);
+    return () => shell.setFind(undefined);
+  }, [findSid, t.title]); // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, setBusy] = useState(false);
 
   const blocks = useMemo(() => blocksOf(detail.items, detail.runs), [detail.items, detail.runs]);
@@ -1043,6 +1050,11 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
         <CostBadge cost={detail.runs.reduce((n, r) => n + (r.usage?.costUsd || 0), 0)} />
         <span className="sp" />
         <div className="wbar-a">
+          {nativeSid(t) && (
+            <button className="btn sm ghost" onClick={() => shell.openPalette({ thread: nativeSid(t), label: t.title, scope: undefined })} title="Search only this thread" aria-label="Search this thread">
+              ⌕ Find
+            </button>
+          )}
           <button className="btn sm ghost wbar-diff" disabled={noGit} title={noGit ? (git.status === "missing" ? "This daemon has no git routes yet" : "Not a git repository") : "Everything this thread changed, from its start to the working tree"} onClick={() => dnav.open({ from: "base", to: "worktree", label: "Thread" })}>
             Diff
           </button>
