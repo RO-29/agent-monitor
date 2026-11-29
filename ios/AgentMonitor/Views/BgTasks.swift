@@ -1,7 +1,12 @@
 import SwiftUI
 import UIKit
 
-private struct BgOutputResponse: Decodable { var text: String }
+private struct BgOutputResponse: Decodable {
+    var text: String
+    var done: Bool?
+    var status: String?
+    var summary: String?
+}
 
 /// "2 tasks run in the background": a tap on a task shows its live output.
 struct BgRunsCard: View {
@@ -47,7 +52,7 @@ struct BgRunsCard: View {
     }
 }
 
-/// The last lines a task wrote; polls every 2 s while shown.
+/// The last lines a task wrote; polls every 2 s while shown, and stops when the task ends.
 struct BgOutputView: View {
     let api: APIClient
     let sessionID: String
@@ -56,6 +61,7 @@ struct BgOutputView: View {
     @State private var error: String?
     @State private var askStop = false
     @State private var stopNote: String?
+    @State private var end: (status: String, summary: String)?
 
     var body: some View {
         Group {
@@ -77,7 +83,10 @@ struct BgOutputView: View {
                 }
                 .padding(8)
                 .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
-                if task?.hasPrefix("b") == true { stopRow }
+                if let end {
+                    Text("Ended: \(end.status)\(end.summary.isEmpty ? "" : " · " + end.summary)")
+                        .font(.caption).foregroundStyle(end.status == "completed" ? Tok.muted : Tok.err)
+                } else if task?.hasPrefix("b") == true { stopRow }
             } else {
                 note("Loading output…")
             }
@@ -91,6 +100,10 @@ struct BgOutputView: View {
                     let t = r.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if t != text { text = t }
                     error = nil
+                    if r.done == true {
+                        end = (r.status ?? "completed", r.summary ?? "")
+                        return
+                    }
                 } catch {
                     self.error = error.localizedDescription
                 }
@@ -230,5 +243,31 @@ struct ViewingReport: ViewModifier {
 
     @discardableResult private func send(_ list: [String]) async -> Int {
         await api.postQuiet("/api/viewing", body: ["client": Self.client, "ids": list])
+    }
+}
+
+/// A session on another machine with background tasks, read through the primary server's peer link.
+struct PeerBgItem: Identifiable {
+    var machine: String
+    var session: String
+    var title: String
+    var runs: [BgRun]
+    var id: String { machine + "/" + session }
+
+    private struct Running: Decodable {
+        struct Item: Decodable { var session: String; var title: String?; var cwd: String?; var runs: [BgRun] }
+        var running: [Item]
+    }
+
+    static func load(_ machines: [FleetMachine]) async -> [PeerBgItem] {
+        var out: [PeerBgItem] = []
+        for m in machines where !m.isSelf && m.online {
+            guard let r = try? await APIClient.peer(m.name).get("/api/bg/running", as: Running.self) else { continue }
+            for it in r.running where !it.runs.isEmpty {
+                let name = (it.title?.isEmpty == false ? it.title : nil) ?? (it.cwd as NSString?)?.lastPathComponent ?? it.session
+                out.append(PeerBgItem(machine: m.name, session: it.session, title: name, runs: it.runs))
+            }
+        }
+        return out
     }
 }

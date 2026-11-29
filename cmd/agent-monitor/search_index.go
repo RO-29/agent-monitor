@@ -110,6 +110,7 @@ func (ix *searchIndex) migrate() error {
 		CREATE TABLE IF NOT EXISTS files (
 			path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, offset INTEGER, session TEXT,
 			agent TEXT, cwd TEXT, turn INTEGER);
+		CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 	`)
 	if err == nil {
 		_, _ = ix.w.Exec(`ALTER TABLE files ADD COLUMN head TEXT`) // fails harmlessly when present

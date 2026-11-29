@@ -60,3 +60,15 @@ func TestThreadJSONDropsColorCodes(t *testing.T) {
 		t.Fatalf("got %s", b)
 	}
 }
+
+func TestNeedsYouSigIgnoresActivityTime(t *testing.T) {
+	a := []NeedsYouItem{{Kind: "prompt", Key: "p1", At: 1, Message: "Allow?"}}
+	b := []NeedsYouItem{{Kind: "prompt", Key: "p1", At: 999, Message: "Allow?"}}
+	if needsYouSig(a) != needsYouSig(b) {
+		t.Fatal("an activity time alone changed the signature")
+	}
+	b[0].Answerable = true
+	if needsYouSig(a) == needsYouSig(b) {
+		t.Fatal("an answerable change kept the signature")
+	}
+}

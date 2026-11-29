@@ -112,7 +112,11 @@ func registerBgOutputRoute(mux *http.ServeMux) {
 			writeJSONStatus(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, map[string]any{"text": txt, "size": size})
+		out := map[string]any{"text": txt, "size": size}
+		if d, ok := bgTaskDone(transcriptOfSession(r.URL.Query().Get("session")), r.URL.Query().Get("task")); ok {
+			out["done"], out["status"], out["summary"] = true, d.Status, d.Summary
+		}
+		writeJSON(w, out)
 	})
 	mux.HandleFunc("GET /api/bg/running", func(w http.ResponseWriter, r *http.Request) {
 		type item struct {
@@ -182,4 +186,17 @@ func bgStop(path string) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// transcriptOfSession finds a Claude session's transcript by its id or its file name.
+func transcriptOfSession(id string) string {
+	if id == "" || store == nil {
+		return ""
+	}
+	for _, s := range store.All() {
+		if s.TranscriptPath != "" && (s.ID == id || s.SessionID == id || strings.TrimSuffix(filepath.Base(s.TranscriptPath), ".jsonl") == strings.TrimPrefix(id, "claude:")) {
+			return s.TranscriptPath
+		}
+	}
+	return ""
 }

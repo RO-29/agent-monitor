@@ -30,6 +30,46 @@ type bgState struct {
 	byTask    map[string]string // task id (b…/agent id) to tool-use id; TaskStop writes no finish notice
 	skipFirst bool              // a tail scan starts mid-line
 	ended     []bgEnd           // finished since the last takeBgEnded; old notices on a first scan never count
+	finished  map[string]bgDone // task id to how it ended, so an output view can stop polling
+}
+
+type bgDone struct {
+	Status  string `json:"status"`
+	Summary string `json:"summary,omitempty"`
+	At      int64  `json:"at"`
+}
+
+// finish records how a task ended; the record lives as long as the task could still show.
+func (st *bgState) finish(task, status, summary string, at int64) {
+	if task == "" {
+		return
+	}
+	if st.finished == nil {
+		st.finished = map[string]bgDone{}
+	}
+	cut := time.Now().Add(-bgMaxAge).UnixMilli()
+	for k, d := range st.finished {
+		if d.At < cut {
+			delete(st.finished, k)
+		}
+	}
+	st.finished[task] = bgDone{Status: status, Summary: summary, At: at}
+}
+
+// bgTaskDone reports how a task ended, or false while it runs or when the transcript does not say.
+func bgTaskDone(path, task string) (bgDone, bool) {
+	if path == "" {
+		return bgDone{}, false
+	}
+	runningBg(path)
+	bgScan.Lock()
+	defer bgScan.Unlock()
+	st := bgScan.m[path]
+	if st == nil {
+		return bgDone{}, false
+	}
+	d, ok := st.finished[task]
+	return d, ok
 }
 
 type bgEnd struct {
@@ -44,6 +84,7 @@ const bgNoticeMin = time.Minute
 var (
 	reTaskStatus  = regexp.MustCompile(`<status>([^<]+)</status>`)
 	reTaskSummary = regexp.MustCompile(`<summary>([^<]*)</summary>`)
+	reNoticeTask  = regexp.MustCompile(`<task-id>([A-Za-z0-9_-]+)</task-id>`)
 )
 
 // takeBgEnded hands over the long tasks that ended since the last call.
@@ -73,6 +114,15 @@ var (
 	reToolUseID = regexp.MustCompile(`<tool-use-id>([^<]+)</tool-use-id>`)
 	reTaskID    = regexp.MustCompile(`^(?:Command running in background with ID: |Async agent launched[^\n]*\nagentId: )([A-Za-z0-9_-]+)`)
 )
+
+func (st *bgState) taskOf(toolUseID string) string {
+	for t, u := range st.byTask {
+		if u == toolUseID {
+			return t
+		}
+	}
+	return ""
+}
 
 func (st *bgState) drop(toolUseID string) {
 	delete(st.open, toolUseID)
@@ -181,14 +231,22 @@ func bgLine(line []byte, st *bgState) {
 				if m == nil {
 					continue
 				}
-				if run, ok := st.open[m[1]]; ok && fresh && at.UnixMilli()-run.StartedAt >= bgNoticeMin.Milliseconds() {
-					e := bgEnd{Run: run, Status: "completed"}
-					if s := reTaskStatus.FindStringSubmatch(part); s != nil {
-						e.Status = strings.TrimSpace(s[1])
-					}
-					if s := reTaskSummary.FindStringSubmatch(part); s != nil {
-						e.Summary = strings.TrimSpace(s[1])
-					}
+				run, ok := st.open[m[1]]
+				e := bgEnd{Run: run, Status: "completed"}
+				if s := reTaskStatus.FindStringSubmatch(part); s != nil {
+					e.Status = strings.TrimSpace(s[1])
+				}
+				if s := reTaskSummary.FindStringSubmatch(part); s != nil {
+					e.Summary = strings.TrimSpace(s[1])
+				}
+				task := run.Task
+				if t := reNoticeTask.FindStringSubmatch(part); t != nil {
+					task = t[1]
+				} else if task == "" {
+					task = st.taskOf(m[1])
+				}
+				st.finish(task, e.Status, e.Summary, at.UnixMilli())
+				if ok && fresh && at.UnixMilli()-run.StartedAt >= bgNoticeMin.Milliseconds() {
 					st.ended = append(st.ended, e)
 				}
 				st.drop(m[1])
@@ -234,6 +292,7 @@ func bgLine(line []byte, st *bgState) {
 				if u, ok := st.byTask[stop.TaskID]; ok {
 					st.drop(u)
 				}
+				st.finish(stop.TaskID, "killed", "", time.Now().UnixMilli())
 			}
 		}
 		return

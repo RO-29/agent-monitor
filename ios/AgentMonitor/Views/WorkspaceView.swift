@@ -5,6 +5,7 @@ struct WorkspaceView: View {
     @Environment(AppStore.self) private var store
     @State private var query = ""
     @State private var settledLimit = 100
+    @State private var peerBg: [PeerBgItem] = []
 
     var body: some View {
         @Bindable var store = store
@@ -17,6 +18,7 @@ struct WorkspaceView: View {
                         .listRowBackground(Tok.bg)
                 }
                 StaleNotice()
+                ProfileExpiryBanner()
                 if query.isEmpty { needsYou(groups[.need] ?? []).id("needs") }
                 if query.isEmpty { backgroundSection }
                 let searching = !query.isEmpty
@@ -172,6 +174,7 @@ struct WorkspaceView: View {
                 // Threads of the other machines: every 15 s while the list shows.
                 while !Task.isCancelled {
                     await store.loadFleet()
+                    peerBg = await PeerBgItem.load(store.fleetMachines)
                     try? await Task.sleep(nanoseconds: 15_000_000_000)
                 }
             }
@@ -205,10 +208,19 @@ struct WorkspaceView: View {
         let live = store.sessionsByID.values
             .filter { $0.state != .completed && $0.state != .abandoned && !($0.bgRunning ?? []).isEmpty }
             .sorted { ($0.bgRunning?.first?.startedAt ?? 0) < ($1.bgRunning?.first?.startedAt ?? 0) }
-        if !live.isEmpty {
+        if !live.isEmpty || !peerBg.isEmpty {
             FoldSection("Background", key: "home.bg") {
-                Text("\(live.reduce(0) { $0 + ($1.bgRunning?.count ?? 0) })")
+                Text("\(live.reduce(0) { $0 + ($1.bgRunning?.count ?? 0) } + peerBg.reduce(0) { $0 + $1.runs.count })")
             } content: {
+                ForEach(peerBg) { p in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(p.title) · \(p.machine)").font(.footnote.weight(.semibold)).foregroundStyle(Tok.fg2).lineLimit(1)
+                        BgRunsCard(api: .peer(p.machine), sessionID: p.session, runs: p.runs)
+                    }
+                    .listRowBackground(Tok.bg)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                }
                 ForEach(live) { s in
                     VStack(alignment: .leading, spacing: 6) {
                         Button { store.openThread(store.threadOf[s.id] ?? s.id) } label: {

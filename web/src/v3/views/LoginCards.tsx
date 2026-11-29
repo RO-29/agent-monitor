@@ -55,7 +55,7 @@ export function LoginCards({ dock = false }: { dock?: boolean }) {
     let n = 0;
     const t = setInterval(() => {
       n++;
-      if (!document.hidden && (runShown.current || n % 8 === 0)) void load();
+      if (!document.hidden && (runShown.current || n % 30 === 0)) void load();
     }, 2_000);
     return () => {
       stop = true;

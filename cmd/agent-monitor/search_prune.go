@@ -2,6 +2,7 @@ package main
 
 import (
 	"log"
+	"strconv"
 	"time"
 )
 
@@ -74,11 +75,19 @@ func (ix *searchIndex) pruneDocBatch(cutoff int64, limit int) (int, error) {
 }
 
 // maybePrune runs at most once a day, after the index pass.
+// The time is kept in the meta table, so a daemon restart does not prune again.
 func (ix *searchIndex) maybePrune(now time.Time) {
+	if ix.prunedAt.IsZero() {
+		var ms int64
+		if ix.w.QueryRow(`SELECT CAST(v AS INTEGER) FROM meta WHERE k='prunedAt'`).Scan(&ms) == nil && ms > 0 {
+			ix.prunedAt = time.UnixMilli(ms)
+		}
+	}
 	if !ix.prunedAt.IsZero() && now.Sub(ix.prunedAt) < 24*time.Hour {
 		return
 	}
 	ix.prunedAt = now
+	_, _ = ix.w.Exec(`INSERT INTO meta(k, v) VALUES('prunedAt', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, strconv.FormatInt(now.UnixMilli(), 10))
 	d, s, err := ix.pruneOld(now.AddDate(0, 0, -searchKeepDays).UnixMilli())
 	if err != nil {
 		log.Printf("search: prune: %v", err)

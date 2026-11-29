@@ -4,7 +4,7 @@ import type { PermissionRequest } from "../../api/types";
 import { mockWanted } from "./orch";
 import type { TermQuestion } from "./p7";
 import type { Approval } from "./types";
-import { everyVisible } from "../../lib/poll";
+import { onLiveEvent, liveConnected } from "../../lib/ws";
 
 export type NeedsYouKind = "approval" | "mcp" | "question" | "prompt" | "error";
 export interface NeedsYouItem {
@@ -40,6 +40,7 @@ let stopTimer: (() => void) | undefined;
 let inflight = false;
 let again = false;
 let every = 3000;
+let offLive: (() => void) | undefined;
 // Keys answered on this page: a read that started before the answer must not bring the card back.
 const dropped = new Map<string, number>();
 
@@ -77,16 +78,31 @@ export async function refreshNeedsYou(): Promise<void> {
   }
 }
 
+// The daemon sends "needs-you" when the list changes; the timer is a fallback and runs fast only while the socket is down.
 function arm() {
   stopTimer?.();
-  stopTimer = undefined;
+  offLive?.();
+  stopTimer = offLive = undefined;
   if (users > 0 && paused === 0) {
     void refreshNeedsYou();
-    stopTimer = everyVisible(() => void refreshNeedsYou(), every);
+    let n = 0;
+    const t = window.setInterval(() => {
+      n++;
+      if (!document.hidden && (!liveConnected() || n % 10 === 0)) void refreshNeedsYou();
+    }, every);
+    const onVis = () => !document.hidden && void refreshNeedsYou();
+    document.addEventListener("visibilitychange", onVis);
+    stopTimer = () => {
+      window.clearInterval(t);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+    offLive = onLiveEvent((e) => {
+      if ((e as { kind: string }).kind === "needs-you" && !document.hidden) void refreshNeedsYou();
+    });
   }
 }
 
-/** The shared list, polled every 3 s while any component uses it (2 s with fast). */
+/** The shared list: read on each change event, and every 3 s (2 s with fast) while the socket is down. */
 export function useNeedsYou(opts: { fast?: boolean; paused?: boolean } = {}): NeedsYouState {
   const { fast = false, paused: off = false } = opts;
   useEffect(() => {

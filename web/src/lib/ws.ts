@@ -124,6 +124,8 @@ export function useLive(): LiveState {
   );
 }
 
+export const liveConnected = () => state.connected;
+
 /** Subscribe to raw WS events (segment, chapter, perm-add, …). Returns unsubscribe. */
 export function onLiveEvent(l: EventListener): () => void {
   eventListeners.add(l);

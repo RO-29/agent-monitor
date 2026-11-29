@@ -41,3 +41,19 @@ func TestSearchPruneDropsOnlyOldRows(t *testing.T) {
 	}
 	ix.maybePrune(now.Add(time.Hour)) // a second call within a day does nothing
 }
+
+func TestSearchPruneTimeSurvivesRestart(t *testing.T) {
+	ix, _ := newTestIndex(t)
+	now := time.Now()
+	ix.maybePrune(now)
+	ix.prunedAt = time.Time{} // a new daemon starts with no time in memory
+	if _, err := ix.w.Exec(`INSERT INTO spans(id, session, ts) VALUES('old', 'claude:s', ?)`, now.AddDate(0, 0, -100).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	ix.maybePrune(now.Add(time.Hour))
+	var n int
+	ix.w.QueryRow(`SELECT count(*) FROM spans`).Scan(&n)
+	if n != 1 || !ix.prunedAt.Equal(time.UnixMilli(now.UnixMilli())) {
+		t.Fatalf("restart pruned again: %d spans left, prunedAt %v", n, ix.prunedAt)
+	}
+}

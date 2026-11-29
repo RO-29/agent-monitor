@@ -12,13 +12,14 @@ export interface BgRun {
   task?: string;
 }
 
-/** The last lines a task wrote; polls every 2 s while shown. */
+/** The last lines a task wrote; polls every 2 s while shown, and stops when the task ends. */
 export function BgOutput({ sid, task, base = "", ended = false }: { sid: string; task?: string; base?: string; ended?: boolean }) {
   const [txt, setTxt] = useState<string | null>(null);
   const [err, setErr] = useState("");
   const pre = useRef<HTMLPreElement>(null);
   const [ask, setAsk] = useState(false);
   const [note, setNote] = useState("");
+  const [end, setEnd] = useState<{ status: string; summary?: string } | null>(null);
   const stopTask = async () => {
     setAsk(false);
     setNote("Stopping…");
@@ -33,6 +34,7 @@ export function BgOutput({ sid, task, base = "", ended = false }: { sid: string;
   useEffect(() => {
     if (!task) return;
     let stop = false;
+    let t = 0;
     const load = async () => {
       try {
         const r = await fetch(`${base}/api/bg/output?session=${encodeURIComponent(sid)}&task=${encodeURIComponent(task)}`, { credentials: "same-origin", cache: "no-store" });
@@ -42,13 +44,17 @@ export function BgOutput({ sid, task, base = "", ended = false }: { sid: string;
         else {
           setErr("");
           setTxt(d.text || "");
+          if (d.done) {
+            setEnd({ status: d.status || "completed", summary: d.summary });
+            window.clearInterval(t);
+          }
         }
       } catch (e) {
         if (!stop) setErr((e as Error).message);
       }
     };
     void load();
-    const t = setInterval(() => !document.hidden && void load(), 2_000);
+    t = window.setInterval(() => !document.hidden && void load(), 2_000);
     return () => {
       stop = true;
       clearInterval(t);
@@ -61,12 +67,18 @@ export function BgOutput({ sid, task, base = "", ended = false }: { sid: string;
   if (!task) return <div className="xs muted wbg-out">The agent has not reported this task's id yet, so its output is not available.</div>;
   if (err) return <div className="xs muted wbg-out">{err}</div>;
   if (txt === null) return <div className="xs muted wbg-out">Loading output…</div>;
-  const canStop = !ended && task.startsWith("b");
+  const canStop = !ended && !end && task.startsWith("b");
   return (
     <>
       <pre ref={pre} className="mono xs wbg-out">
         {txt.trim() || "No output yet."}
       </pre>
+      {end && (
+        <div className={`xs ${end.status === "completed" ? "muted" : "err-t"}`} role="status">
+          Ended: {end.status}
+          {end.summary ? ` · ${end.summary}` : ""}
+        </div>
+      )}
       {canStop && (
         <div className="row xs" style={{ gap: 8, alignItems: "center" }}>
           {ask ? (

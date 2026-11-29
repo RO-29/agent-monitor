@@ -83,3 +83,22 @@ func TestBgEndedOnlyForLongFreshTasks(t *testing.T) {
 		t.Fatalf("a second take returned %+v", again)
 	}
 }
+
+func TestBgTaskDoneRecordsStatus(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "s.jsonl")
+	ts := time.Now().UTC().Format(time.RFC3339Nano)
+	lines := `{"type":"assistant","timestamp":"` + ts + `","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu_a","name":"Bash","input":{"command":"make","run_in_background":true}}]}}
+{"type":"user","timestamp":"` + ts + `","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_a","content":"Command running in background with ID: bk1"}]}}
+`
+	os.WriteFile(p, []byte(lines), 0o644)
+	if _, ok := bgTaskDone(p, "bk1"); ok {
+		t.Fatal("a running task reads as done")
+	}
+	f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o644)
+	f.WriteString(`{"type":"queue-operation","timestamp":"` + ts + `","content":"<task-notification>\n<task-id>bk1</task-id>\n<tool-use-id>tu_a</tool-use-id>\n<status>failed</status>\n<summary>make failed with exit code 144</summary>\n</task-notification>"}` + "\n")
+	f.Close()
+	d, ok := bgTaskDone(p, "bk1")
+	if !ok || d.Status != "failed" || d.Summary != "make failed with exit code 144" {
+		t.Fatalf("done = %+v %v", d, ok)
+	}
+}
