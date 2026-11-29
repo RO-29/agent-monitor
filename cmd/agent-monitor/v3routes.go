@@ -19,10 +19,11 @@ func registerV3Routes(mux *http.ServeMux) {
 	registerSecretRoutes(mux)   // secrets.go: request_secret cards
 	registerLoginRoutes(mux)    // logins.go: sign-in, password and run cards
 	registerBgOutputRoute(mux)  // bg_output.go: live output of a background task
-	registerTermRoutes(mux)     // term.go: browser terminals on a pty
-	registerHostRoutes(mux)     // host_registry.go: session hosts and terminal sessions
-	registerUsageRoutes(mux)    // usage_limits.go: plan usage windows and local token totals
-	registerCommandRoutes(mux)  // session_cmds.go: ! command history across sessions
-	registerWiringRoutes(mux)   // wire_run.go: agent wiring status, first-run confirmation, agent registry
-	registerVoiceRoutes(mux)    // voice.go: dictation cleanup through ~/voice-dictation/clean.sh
+	mux.HandleFunc("GET /api/debug/requests", handleReqStats)
+	registerTermRoutes(mux)    // term.go: browser terminals on a pty
+	registerHostRoutes(mux)    // host_registry.go: session hosts and terminal sessions
+	registerUsageRoutes(mux)   // usage_limits.go: plan usage windows and local token totals
+	registerCommandRoutes(mux) // session_cmds.go: ! command history across sessions
+	registerWiringRoutes(mux)  // wire_run.go: agent wiring status, first-run confirmation, agent registry
+	registerVoiceRoutes(mux)   // voice.go: dictation cleanup through ~/voice-dictation/clean.sh
 }

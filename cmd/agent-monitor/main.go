@@ -905,7 +905,7 @@ func runServer() {
 	// Password-gate non-loopback traffic. Loopback (local agents, hooks, MCP,
 	// CLI) is always exempt, so this only affects LAN/Tailscale/public access.
 	initAuth(remoteExposed)
-	handler := hostGuard(originGuard(authMiddleware(gzipJSON(mux))))
+	handler := hostGuard(originGuard(authMiddleware(countRequests(gzipJSON(mux)))))
 	// Ctrl-C / SIGTERM (agent-monitor stop): stop driven children, which run in their own
 	// process groups, then flush session history and the orchestrator store.
 	sigCh := make(chan os.Signal, 1)

@@ -39,6 +39,15 @@ struct RecentEvent: Codable, Hashable, Identifiable {
     var id: String { "\(ts)-\(kind)-\(text.hashValue)" }
 }
 
+/// A background command or agent of a Claude session that has not finished; task names its output file.
+struct BgRun: Codable, Hashable, Identifiable {
+    var id: String
+    var label: String
+    var tool: String
+    var startedAt: Int64
+    var task: String?
+}
+
 struct Session: Codable, Identifiable, Hashable {
     var id: String
     var tool: String
@@ -67,6 +76,7 @@ struct Session: Codable, Identifiable, Hashable {
     var subagentCount: Int?
     var filesTouched: Int?
     var bgTasksCount: Int?
+    var bgRunning: [BgRun]?
     var transcriptPath: String?
     var recentEvents: [RecentEvent]?
 

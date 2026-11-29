@@ -32,6 +32,7 @@ struct ThreadChatView: View {
     @State private var expanded: Set<String> = []
     @State private var showDetails = false
     @State private var showLinked = false
+    @State private var showThreadSearch = false
     @State private var kids: [SessionChild] = []
     @State private var driven: ODriven?
     @State private var drivenKids: [ODriven] = []
@@ -231,6 +232,12 @@ struct ThreadChatView: View {
             .presentationDragIndicator(.visible)
             .presentationBackground(Tok.bg)
         }
+        .sheet(isPresented: $showThreadSearch) {
+            ThreadSearchSheet(api: api, threadID: threadID, query: findText.trimmingCharacters(in: .whitespaces))
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Tok.bg)
+        }
         .task(id: sessionID) { await kidsLoop() }
         #if DEBUG
         .onAppear {
@@ -413,6 +420,9 @@ struct ThreadChatView: View {
                 .disabled(hits.count < 2).accessibilityLabel("Earlier match")
             Button { findAt = (findAt + 1) % max(hits.count, 1) } label: { Image(systemName: "chevron.down").frame(width: 36, height: 44).contentShape(Rectangle()) }
                 .disabled(hits.count < 2).accessibilityLabel("Later match")
+            Button { showThreadSearch = true } label: { Image(systemName: "text.magnifyingglass").frame(width: 36, height: 44).contentShape(Rectangle()) }
+                .disabled(findText.trimmingCharacters(in: .whitespaces).count < 2)
+                .accessibilityLabel("Search every session of this thread")
             Button("Done") { withAnimation(.snappy) { finding = false; findText = ""; findAt = 0 } }
             }
         }
@@ -594,6 +604,9 @@ struct ThreadChatView: View {
                             .foregroundStyle(Tok.muted)
                             .padding(.leading, 4)
                             .accessibilityElement(children: .combine)
+                    }
+                    if case .watched(let sid) = target, let runs = session?.bgRunning, !runs.isEmpty {
+                        BgRunsCard(api: api, sessionID: sid, runs: runs)
                     }
                     if let e = driven?.error, !e.isEmpty, driven?.status == "error" {
                         InlineError(message: e)

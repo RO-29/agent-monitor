@@ -139,6 +139,7 @@ var accessRules = []accessRule{
 	{"GET HEAD", "/api/logins$", "", LevelView},
 	{"GET HEAD", "/api/sessions$", "", LevelView},
 	{"GET HEAD", "/api/bg/output$", "", LevelAdmin}, // command output, as sensitive as a pane
+	{"GET HEAD", "/api/debug/requests$", "", levelLocal},
 	{"GET HEAD", "/api/threads$", "", LevelView},
 	{"GET HEAD", "/api/thread/", "", LevelView},
 	{"GET HEAD", "/api/v3/", "", LevelView},
