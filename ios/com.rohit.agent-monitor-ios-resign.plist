@@ -14,7 +14,7 @@
 	<key>RunAtLoad</key>
 	<true/>
 	<key>ProcessType</key>
-	<string>Background</string>
+	<string>Standard</string>
 	<key>StandardOutPath</key>
 	<string>/Users/rohit/Library/Logs/agent-monitor/ios-resign.log</string>
 	<key>StandardErrorPath</key>
