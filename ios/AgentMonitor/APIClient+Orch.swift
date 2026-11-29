@@ -126,7 +126,19 @@ extension APIClient {
 
     /// all=1 keeps child threads, which the daemon drops otherwise; the home list filters them out.
     func threadsCompact() async throws -> ThreadsResponse {
-        try await get("/api/v3/threads?compact=1&all=1", as: ThreadsResponse.self)
+        try await get(threadsPath([("compact", "1"), ("all", "1"), ("days", "30")]), as: ThreadsResponse.self)
+    }
+
+    /// One page of threads older than `before` (ms), newest first.
+    func threadsOlder(before: Int64, limit: Int) async throws -> ThreadsResponse {
+        try await get(threadsPath([("compact", "1"), ("all", "1"), ("before", String(before)), ("limit", String(limit))]), as: ThreadsResponse.self)
+    }
+
+    private func threadsPath(_ items: [(String, String)]) -> String {
+        var c = URLComponents()
+        c.path = "/api/v3/threads"
+        c.queryItems = items.map { URLQueryItem(name: $0.0, value: $0.1) }
+        return c.string ?? "/api/v3/threads"
     }
 
     /// Multipart POST /api/orch/uploads with progress; threadId only for a driven thread (ot_...).

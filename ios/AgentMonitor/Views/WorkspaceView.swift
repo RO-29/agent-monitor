@@ -87,6 +87,22 @@ struct WorkspaceView: View {
                     .listRowBackground(Tok.bg)
                     .listRowSeparator(.hidden)
                 }
+                if !searching && store.olderCount > 0 {
+                    Section {
+                        Button {
+                            Task { await store.loadOlderThreads() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if store.loadingOlder { ProgressView() }
+                                Text("Show older threads (\(store.olderCount))")
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .disabled(store.loadingOlder)
+                        .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                    }
+                    .listRowBackground(Tok.bg)
+                }
                 if searching {
                     MessageSearchRows(query: query)
                 }

@@ -87,6 +87,10 @@ final class AppStore {
     var threads: [V3Thread] = [] { didSet { recomputeNeedThreads() } }
     var threadOf: [String: String] = [:] { didSet { recomputeNeedThreads() } }
     var threadsError: String?
+    /// Threads left out of the recent load, and the older pages loaded so far (merged into `threads`).
+    var olderCount = 0
+    var loadingOlder = false
+    private var olderLoaded: [V3Thread] = []
     /// True after the first thread list load that succeeded; before it, an empty list means "not loaded yet".
     var threadsLoaded = false
     /// Threads on the primary server's peers (ids "@<machine>:<id>") and every machine with its status.
@@ -561,8 +565,13 @@ final class AppStore {
         lastThreadsLoad = Date()
         do {
             let r = try await APIClient.shared.threadsCompact()
-            threads = r.threads ?? []
+            let recent = r.threads ?? []
+            let ids = Set(recent.map(\.id))
+            let keep = olderLoaded.filter { !ids.contains($0.id) }
+            olderLoaded = keep
+            threads = recent + keep
             threadOf = r.threadOf ?? [:]
+            olderCount = r.older ?? 0
             #if DEBUG
             if DebugRoute.sample { threads.insert(DebugRoute.sampleThread, at: 0) }
             #endif
@@ -580,6 +589,24 @@ final class AppStore {
             #if DEBUG
             if DebugRoute.sample, thread(DebugRoute.sampleThread.id) == nil { threads.insert(DebugRoute.sampleThread, at: 0); threadsError = nil }
             #endif
+        }
+    }
+
+    func loadOlderThreads() async {
+        guard !loadingOlder, olderCount > 0 else { return }
+        guard let before = threads.map(\.lastAt).min() else { return }
+        loadingOlder = true
+        defer { loadingOlder = false }
+        do {
+            let r = try await APIClient.shared.threadsOlder(before: before, limit: 200)
+            let have = Set(threads.map(\.id))
+            let page = (r.threads ?? []).filter { !have.contains($0.id) }
+            olderLoaded += page
+            threads += page
+            if let m = r.threadOf { threadOf.merge(m) { _, new in new } }
+            olderCount = page.isEmpty ? 0 : (r.older ?? 0)
+        } catch {
+            threadsError = error.localizedDescription
         }
     }
 

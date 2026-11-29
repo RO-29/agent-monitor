@@ -246,12 +246,16 @@ struct V3Thread: Decodable, Identifiable, Hashable {
 struct ThreadsResponse: Decodable {
     var threads: [V3Thread]?
     var threadOf: [String: String]?
+    var older: Int?
+    var cutoff: Int64?
 
-    private enum K: String, CodingKey { case threads, threadOf }
+    private enum K: String, CodingKey { case threads, threadOf, older, cutoff }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: K.self)
         threads = try c.decodeIfPresent([Lossy<V3Thread>].self, forKey: .threads)?.compactMap(\.value)
         threadOf = try c.decodeIfPresent([String: String].self, forKey: .threadOf)
+        older = try? c.decodeIfPresent(Int.self, forKey: .older)
+        cutoff = try? c.decodeIfPresent(Int64.self, forKey: .cutoff)
     }
 }
 
