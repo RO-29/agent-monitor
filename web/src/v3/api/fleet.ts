@@ -51,7 +51,7 @@ function subscribe(f: () => void) {
   subs.add(f);
   if (subs.size === 1) {
     void poll();
-    timer = window.setInterval(poll, 15_000);
+    timer = window.setInterval(() => !document.hidden && void poll(), 15_000);
   }
   return () => {
     subs.delete(f);

@@ -4,6 +4,7 @@ import type { PermissionRequest } from "../../api/types";
 import { mockWanted } from "./orch";
 import type { TermQuestion } from "./p7";
 import type { Approval } from "./types";
+import { everyVisible } from "../../lib/poll";
 
 export type NeedsYouKind = "approval" | "mcp" | "question" | "prompt" | "error";
 export interface NeedsYouItem {
@@ -35,7 +36,7 @@ let st: NeedsYouState = { items: [], count: 0, status: "loading", error: "", ver
 const subs = new Set<() => void>();
 let users = 0;
 let paused = 0;
-let timer: number | undefined;
+let stopTimer: (() => void) | undefined;
 let inflight = false;
 let again = false;
 let every = 3000;
@@ -77,11 +78,11 @@ export async function refreshNeedsYou(): Promise<void> {
 }
 
 function arm() {
-  window.clearInterval(timer);
-  timer = undefined;
+  stopTimer?.();
+  stopTimer = undefined;
   if (users > 0 && paused === 0) {
     void refreshNeedsYou();
-    timer = window.setInterval(() => void refreshNeedsYou(), every);
+    stopTimer = everyVisible(() => void refreshNeedsYou(), every);
   }
 }
 

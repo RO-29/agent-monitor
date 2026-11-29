@@ -46,6 +46,7 @@ import { useDocTitle } from "../../../lib/title";
 import { useUsageLimits } from "../../api/usage";
 import { creditsLine } from "../../components/Usage";
 import { BgLine } from "./bgtasks";
+import { everyVisible } from "../../../lib/poll";
 
 export const latestSession = (row: Row) => row.thread?.sessions[row.thread.sessions.length - 1] || row.session?.id || "";
 
@@ -80,10 +81,10 @@ export function usePane(sessionId: string, on: boolean): PaneInfo {
       }
     };
     void look();
-    const t = window.setInterval(look, 15_000);
+    const stop = everyVisible(() => void look(), 15_000);
     return () => {
       alive = false;
-      window.clearInterval(t);
+      stop();
     };
   }, [sessionId, on]);
   return p;

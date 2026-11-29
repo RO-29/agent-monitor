@@ -20,6 +20,7 @@ import type { SessionChildren } from "../../api/p7";
 import { settingsApi } from "../../api/settings";
 import { SpendBar } from "../../components/Spend";
 import { FoldBox } from "../../components/fold";
+import { everyVisible } from "../../../lib/poll";
 
 function KV({ k, v, mono }: { k: string; v?: string; mono?: boolean }) {
   return (
@@ -245,8 +246,8 @@ function TermKV({ row }: { row: Row }) {
         .then((j) => live && j && setP(j as SessionPlace))
         .catch(() => {});
     void load();
-    const t = window.setInterval(load, 10000);
-    return () => ((live = false), window.clearInterval(t));
+    const stop = everyVisible(load, 30_000);
+    return () => ((live = false), stop());
   }, [sid]);
   if (!p) return <KV k="Runs in" v="…" />;
   return (

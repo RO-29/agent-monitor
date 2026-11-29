@@ -8,6 +8,7 @@ import { showToast } from "../app/toast";
 import { onLiveEvent } from "../lib/ws";
 import { isMissing, v3 } from "./api/client";
 import type { Approval, Monitor, V3Thread } from "./api/types";
+import { whenVisible } from "../lib/poll";
 
 export type LoadStatus = "loading" | "ok" | "missing" | "error";
 
@@ -147,7 +148,7 @@ export async function loadApprovals() {
     apprAgain = false;
     return void loadApprovals();
   }
-  apprTimer = window.setTimeout(loadApprovals, s.apprStatus === "ok" ? 20_000 : 30_000);
+  apprTimer = window.setTimeout(() => whenVisible(() => void loadApprovals()), s.apprStatus === "ok" ? 20_000 : 30_000);
 }
 
 // Driven rows from the daemon win; client-built rows fill in for daemons that do not list them yet.
@@ -248,7 +249,7 @@ export async function loadThreads() {
     thAgain = false;
     return void loadThreads();
   }
-  thTimer = window.setTimeout(loadThreads, 30_000);
+  thTimer = window.setTimeout(() => whenVisible(() => void loadThreads()), 30_000);
 }
 // A throttle, not a debounce: steady events from many agents must not push the reload out forever.
 let debounce: number | undefined;

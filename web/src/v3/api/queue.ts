@@ -1,6 +1,7 @@
 // Per-thread message queue (GET/POST/PATCH/DELETE /api/queue/{thread}); live through queue.updated on the orch stream.
 import { useEffect, useSyncExternalStore } from "react";
 import { mockWanted, queueSink, req, sendMessage } from "./orch";
+import { everyVisible } from "../../lib/poll";
 
 export type QState = "queued" | "sending" | "sent" | "failed";
 export interface QItem {
@@ -189,8 +190,7 @@ export function useQueue(threadId: string, session?: string, poll = false, opts:
     void queueApi.load(threadId, session, cliAll);
     // The orch stream carries changes; a watched thread also polls for the terminal's own queue.
     if (!poll) return;
-    const t = window.setInterval(() => void queueApi.load(threadId, session, cliAll), 5000);
-    return () => window.clearInterval(t);
+    return everyVisible(() => void queueApi.load(threadId, session, cliAll), 5000);
   }, [threadId, session, poll, cliAll, bump]);
   const view = useSyncExternalStore(
     (f) => (subs.add(f), () => subs.delete(f)),
@@ -200,8 +200,7 @@ export function useQueue(threadId: string, session?: string, poll = false, opts:
   const running = fast || !!view.activity || !!view.cli?.items?.some((i) => i.kind === "bash" && i.status === "running");
   useEffect(() => {
     if (!threadId || !poll || !running) return;
-    const t = window.setInterval(() => void queueApi.load(threadId, session, cliAll), 1500);
-    return () => window.clearInterval(t);
+    return everyVisible(() => void queueApi.load(threadId, session, cliAll), 1500);
   }, [threadId, session, poll, cliAll, running]);
   return view;
 }
