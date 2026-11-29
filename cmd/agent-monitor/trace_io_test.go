@@ -79,8 +79,12 @@ func TestEvictIdleTracesKeepsDerived(t *testing.T) {
 	if evictIdleTraces(now); !hasParser() {
 		t.Fatal("parser with live subagents evicted while its trace is cached")
 	}
-	if evictIdleTraces(now.Add(traceIdleTTL + time.Minute)); hasParser() {
-		t.Fatal("idle parser kept after its trace left")
+	// Live subagents keep the parser after its trace left; it goes once they are stale.
+	if evictIdleTraces(now.Add(traceIdleTTL + time.Minute)); !hasParser() {
+		t.Fatal("parser with live subagents evicted after its trace left")
+	}
+	if evictIdleTraces(now.Add(childStaleAfter + time.Minute)); hasParser() {
+		t.Fatal("idle parser kept after its subagents went stale")
 	}
 	if peekTrace(sess.ID) != nil {
 		t.Fatal("trace still cached")
