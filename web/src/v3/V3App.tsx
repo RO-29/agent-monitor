@@ -4,13 +4,10 @@ import { Navigate, Route, Routes, useLocation, useParams } from "react-router-do
 import { useOrch } from "./api/orch";
 import { useV3 } from "./live";
 import V3Shell, { MorePage } from "./Shell";
-import Inbox from "./views/Inbox";
 import ThreadPage from "./views/thread/ThreadView";
 import Workspace from "./views/workspace/Workspace";
 
-const Board = lazy(() => import("./views/Board"));
 const Tasks = lazy(() => import("./views/Tasks"));
-const Timeline = lazy(() => import("./views/Timeline"));
 const TracePage = lazy(() => import("./views/TracePage"));
 const Explore = lazy(() => import("./views/Explore"));
 const Errors = lazy(() => import("./views/Errors"));
@@ -19,9 +16,6 @@ const Monitors = lazy(() => import("./views/Monitors"));
 const Intel = lazy(() => import("./views/Intel"));
 const Rules = lazy(() => import("./views/Rules"));
 const Menubar = lazy(() => import("./views/Menubar"));
-const Now = lazy(() => import("./views/Now"));
-const Control = lazy(() => import("./views/Control"));
-const Messages = lazy(() => import("./views/Messages"));
 const TVPage = lazy(() => import("./TvRoute"));
 const FloatPage = lazy(() => import("./views/Float"));
 const ApprovalsPage = lazy(() => import("./views/Approvals"));
@@ -114,25 +108,21 @@ export default function V3App() {
       <Route path="/learnings" element={<ToWorkspace />} />
       <Route element={<V3Shell />}>
         <Route path="/" element={<Navigate to="/w" replace />} />
-        <Route path="/desk" element={<Now />} />
-        <Route path="/threads" element={<Inbox />} />
-        <Route path="/control" element={<Control />} />
+        {/* Removed layouts: old links open Threads. */}
+        {["/desk", "/threads", "/control", "/messages", "/messages/:threadId", "/inbox/:list", "/board", "/timeline"].map((p) => (
+          <Route key={p} path={p} element={<Navigate to="/w" replace />} />
+        ))}
         <Route path="/w" element={<Workspace />} />
         <Route path="/w/new" element={<Workspace />} />
         <Route path="/w/search" element={<Workspace />} />
         <Route path="/w/:threadId" element={<Workspace />} />
         <Route path="/w/:threadId/linked" element={<Workspace />} />
-        <Route path="/messages" element={<Messages />} />
-        <Route path="/messages/:threadId" element={<Messages />} />
         <Route path="/inbox" element={<Navigate to="/w" replace />} />
-        <Route path="/inbox/:list" element={<Inbox />} />
         <Route path="/t/:threadId" element={<ThreadOrWork />} />
         <Route path="/needs" element={<Suspense fallback={null}><NeedsPage /></Suspense>} />
         <Route path="/needs/recent" element={<Suspense fallback={null}><NeedsPage /></Suspense>} />
         <Route path="/notifications" element={<Navigate to="/needs/recent" replace />} />
-        <Route path="/board" element={<Board />} />
         <Route path="/tasks" element={<Tasks />} />
-        <Route path="/timeline" element={<Timeline />} />
         <Route path="/traces/:sessionId/:turn" element={<TracePage />} />
         <Route path="/explore" element={<Explore />} />
         <Route path="/errors" element={<Errors />} />

@@ -27,7 +27,6 @@ import { LoginCards } from "./views/LoginCards";
 import { SecretCards } from "./views/SecretCards";
 
 export const VIEWS: { to: string; label: string; ic: string; key?: string }[] = [
-  { to: "/board", label: "Board", ic: "▦", key: "b" },
   { to: "/tasks", label: "Tasks", ic: "☑", key: "k" },
   { to: "/explore", label: "Explore spans", ic: "⌕", key: "x" },
   { to: "/errors", label: "Errors", ic: "!", key: "e" },
@@ -35,20 +34,11 @@ export const VIEWS: { to: string; label: string; ic: string; key?: string }[] = 
   { to: "/monitors", label: "Monitors", ic: "◉", key: "m" },
   { to: "/intel", label: "Intelligence", ic: "✦", key: "n" },
 ];
-export const LOOKS: { to: string; label: string; note: string }[] = [
-  { to: "/desk", label: "Desk", note: "overview" },
-  { to: "/control", label: "Control room", note: "dark, dense" },
-  { to: "/messages", label: "Messages", note: "chat" },
-  { to: "/timeline", label: "Timeline", note: "g t" },
-];
 
 function titleOf(path: string): string {
-  if (path === "/desk") return "Desk";
-  if (path.startsWith("/threads") || path.startsWith("/inbox")) return "Threads";
   if (path.startsWith("/t/")) return "Trace";
   if (path === "/w/search") return "Search";
   if (path === "/" || path === "/w" || path.startsWith("/w/")) return "Threads";
-  if (path.startsWith("/timeline")) return "Timeline";
   if (path.startsWith("/traces/")) return "Trace";
   if (path === "/more") return "More";
   if (path.startsWith("/commands")) return "History";
@@ -60,25 +50,16 @@ function titleOf(path: string): string {
   if (path.startsWith("/settings/limits")) return "Limits";
   if (path.startsWith("/settings/templates")) return "Templates";
   if (path.startsWith("/settings/schedules")) return "Schedules";
-  return [...VIEWS, ...LOOKS].find((v) => v.to !== "/" && path.startsWith(v.to))?.label || "agent-monitor";
+  return VIEWS.find((v) => v.to !== "/" && path.startsWith(v.to))?.label || "agent-monitor";
 }
 
 type Menu = "more" | "phone" | null;
 
-function MenuBody({ path, onTheme, theme, notifyOn, onNotify, part = "all" }: { path: string; onTheme: () => void; theme: string; notifyOn: boolean; onNotify: () => void; part?: "views" | "more" | "all" }) {
-  const lookOn = (to: string) => path.startsWith(to);
-  const views = part !== "more";
-  const more = part !== "views";
+function MenuBody({ path, onTheme, theme, notifyOn, onNotify }: { path: string; onTheme: () => void; theme: string; notifyOn: boolean; onNotify: () => void }) {
+  const more = true;
   return (
     <>
       {more && <SettingsLinks path={path} />}
-      {views && <div className="mh">Other views</div>}
-      {views && LOOKS.map((l) => (
-        <Link key={l.to} to={l.to} className={lookOn(l.to) ? "on" : ""}>
-          {l.label}
-          <small>{l.note}</small>
-        </Link>
-      ))}
       {more && <div className="mh">Advanced tools</div>}
       {more && VIEWS.map((v) => (
         <Link key={v.to} to={v.to} className={path.startsWith(v.to) ? "on" : ""}>
@@ -249,9 +230,6 @@ export default function V3Shell() {
         e.stopImmediatePropagation();
         const v = VIEWS.find((x) => x.key === e.key);
         if (e.key === "i" || e.key === "h") nav("/w");
-        else if (e.key === "d") nav("/desk");
-        else if (e.key === "l") nav("/threads");
-        else if (e.key === "t") nav("/timeline");
         else if (e.key === "w") nav("/w");
         else if (e.key === "a") nav("/needs");
         else if (e.key === "u") nav("/rules");
@@ -285,8 +263,8 @@ export default function V3Shell() {
     p === "needs"
       ? path.startsWith("/needs") || path.startsWith("/notifications")
       : p === "work"
-        ? path === "/" || path === "/w" || (path.startsWith("/w/") && path !== "/w/search") || path.startsWith("/threads") || path.startsWith("/t/")
-        : path.startsWith("/settings") || path === "/more" || path.startsWith("/commands") || [...LOOKS, ...VIEWS].some((v) => path.startsWith(v.to));
+        ? path === "/" || path === "/w" || (path.startsWith("/w/") && path !== "/w/search") || path.startsWith("/t/")
+        : path.startsWith("/settings") || path === "/more" || path.startsWith("/commands") || VIEWS.some((v) => path.startsWith(v.to));
   const toggleNotify = notifyToggle(notifyOn, setNotify);
   const menuBody = <MenuBody path={path} theme={theme} onTheme={toggleTheme} notifyOn={notifyOn} onNotify={toggleNotify} />;
 
@@ -392,10 +370,8 @@ export default function V3Shell() {
                 <dt><Kbd>enter</Kbd></dt><dd>Open the thread</dd>
                 <dt><Kbd>e</Kbd></dt><dd>Next error in Transcript</dd>
                 <dt><Kbd>g</Kbd> then <Kbd>h</Kbd></dt><dd>Threads</dd>
-                <dt><Kbd>g</Kbd> then <Kbd>d</Kbd> <Kbd>l</Kbd> <Kbd>t</Kbd></dt><dd>Desk, thread table, timeline</dd>
                 <dt><Kbd>e</Kbd> <Kbd>p</Kbd> <Kbd>z</Kbd></dt><dd>Settle, pin, snooze the open driven thread</dd>
                 <dt><Kbd>g</Kbd> then <Kbd>a</Kbd></dt><dd>Notifications</dd>
-                <dt><Kbd>g</Kbd> then <Kbd>b</Kbd></dt><dd>Board</dd>
                 <dt><Kbd>g</Kbd> then <Kbd>k</Kbd></dt><dd>Tasks</dd>
                 <dt><Kbd>g</Kbd> then <Kbd>r</Kbd> <Kbd>x</Kbd> <Kbd>e</Kbd></dt><dd>Tracing, explore, errors</dd>
                 <dt><Kbd>g</Kbd> then <Kbd>m</Kbd> <Kbd>n</Kbd> <Kbd>u</Kbd></dt><dd>Monitors, intelligence, rules</dd>

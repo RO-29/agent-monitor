@@ -198,9 +198,9 @@ Routes:
   (Needs you / Working / Ready / Settled, driven and watched rows), chat, right panel (workspace, Git
   box, changes, lineage, usage, spend).
 - `/t/{threadId}`: thread view (Story, Transcript, Errors). Driven ids open in the Workspace.
-- Under More: `/desk` (Desk), `/control` (Control room), `/messages[/{id}]` (Messages), `/timeline`,
-  `/threads` and `/inbox/{list}`, `/board`, `/explore`, `/errors`, `/tracing`,
-  `/traces/{sessionId}/{turn}`, `/monitors`, `/intel`, `/rules`.
+- Under More: `/tasks` (task board), `/explore`, `/errors`, `/tracing`,
+  `/traces/{sessionId}/{turn}`, `/monitors`, `/intel`, `/rules`. `/desk`, `/control`, `/messages`,
+  `/timeline`, `/board`, `/threads` and `/inbox/{list}` were removed and redirect to `/w`.
 - `/notifications`, `/settings/devices`, `/settings/notifications`, `/settings/limits`,
   `/settings/templates`, `/settings/schedules`.
 - `/pair` (no credentials needed), `/menubar` (AgentBar popover), `/float` (AgentFloat panel),

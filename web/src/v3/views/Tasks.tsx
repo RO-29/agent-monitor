@@ -5,6 +5,7 @@ import { onLiveEvent } from "../../lib/ws";
 import { showToast } from "../../app/toast";
 import { ProjectIcon } from "../components/ProjectIcon";
 import { useRecentFolders } from "./workspace/NewThread";
+import "../styles/workspace.css";
 
 export interface BTask {
   id: string;

@@ -37,8 +37,7 @@ func openExternal(_ u: URL) {
 }
 
 // The web rail's More menu as native menus: (title, path) pairs.
-let kOtherViews: [(String, String)] = [("Desk", "/desk"), ("Control Room", "/control"), ("Messages", "/messages"), ("Timeline", "/timeline")]
-let kTools: [(String, String)] = [("Board", "/board"), ("Explore Spans", "/explore"), ("Errors", "/errors"), ("Tracing", "/tracing"),
+let kTools: [(String, String)] = [("Tasks", "/tasks"), ("Explore Spans", "/explore"), ("Errors", "/errors"), ("Tracing", "/tracing"),
                                   ("Monitors", "/monitors"), ("Intelligence", "/intel"), ("Rules", "/rules")]
 let kSettingsPages: [(String, String)] = [("Devices", "/settings/devices"), ("Notification Rules", "/settings/notifications"), ("Limits", "/settings/limits"), ("Voice", "/settings/voice"),
                                           ("Templates", "/settings/templates"), ("Schedules", "/settings/schedules")]
@@ -283,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case .more:
             let keys = NSMenuItem(title: "Single-Key Approvals (a, d)", action: #selector(toggleApproveKeys), keyEquivalent: "")
             keys.target = self
-            return [header("Other Views")] + kOtherViews.map(path) + [.separator(), header("Tools")] + kTools.map(path)
+            return [header("Tools")] + kTools.map(path)
                 + [.separator(), header("Settings")] + kSettingsPages.map(path)
                 + [.separator(), keys]
         }

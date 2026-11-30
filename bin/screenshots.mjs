@@ -9,7 +9,7 @@ const SHOTS = [
   { name: "workspace", path: "/w/cmt" },
   { name: "approval", path: "/w/tok" },
   { name: "error", path: "/w/bad" },
-  { name: "desk", path: "/desk" },
+  { name: "tasks", path: "/tasks" },
   { name: "split", path: "/w/cmt?beside=bad" },
 ];
 const SIZES = [

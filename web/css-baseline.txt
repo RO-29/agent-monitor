@@ -28,8 +28,6 @@ dup: .v3 .stack::after x2
 dup: .v3 .stack::before x2
 dup: .v3 .sx-copy-r .inp x2
 dup: .v3 .tbl th x2
-dup: .v3 .tl4 .tax x2
-dup: .v3 .tl4 .tln x2
 dup: .v3 .wask x2
 dup: .v3 .wcpy x2
 dup: .v3 .wqchip .k x2
@@ -119,7 +117,7 @@ dup: @media (max-width:760px) | .v3 .ws .wfeed x2
 dup: @media (max-width:760px) | .v3 .ws.no-side x2
 dup: @media (min-width:761px) | .v3 .ws .wlay-edge:focus-visible x2
 dup: body x2
-leak: .ag x7
+leak: .ag x6
 leak: .agicon x2
 leak: .appr x3
 leak: .ask x5
@@ -137,33 +135,21 @@ leak: .diff x4
 leak: .dmenu x2
 leak: .dot x10
 leak: .drail x3
-leak: .ell x7
-leak: .f-agent x2
-leak: .f-bash x2
-leak: .f-edit x2
-leak: .f-mcp x2
-leak: .f-model x2
-leak: .f-other x2
-leak: .f-read x2
-leak: .f-web x2
+leak: .ell x6
 leak: .fg2 x2
 leak: .hamb x3
 leak: .inp x17
-leak: .k x16
+leak: .k x13
 leak: .kbd x7
-leak: .lane x4
-leak: .legend x2
 leak: .live x2
 leak: .main x5
 leak: .md x3
 leak: .mono x12
 leak: .muted x9
 leak: .need-t x3
-leak: .now x2
 leak: .nt-ic x6
 leak: .num x9
 leak: .p7-run x3
-leak: .pill x5
 leak: .prev x4
 leak: .rail x5
 leak: .res x6
@@ -176,7 +162,7 @@ leak: .sec x2
 leak: .shell x3
 leak: .sm x3
 leak: .spb x2
-leak: .state x4
+leak: .state x3
 leak: .stream x4
 leak: .sx-col x3
 leak: .sx-confirm x2
@@ -185,7 +171,6 @@ leak: .sx-switch x5
 leak: .sx-track x7
 leak: .tabbar x3
 leak: .tc x2
-leak: .ticks x2
 leak: .toast x4
 leak: .tr-dim x2
 leak: .trail x2

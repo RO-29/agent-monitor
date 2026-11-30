@@ -215,8 +215,9 @@ You can start a session in two places:
 **Continue here** turns an ended watched session into a driven thread. It keeps the session id, the
 folder and the model, so the agent resumes with its full history.
 
-Other views stay under **More**: Desk (an overview), Control room (dense and dark), Messages (chat
-style), Timeline, Board, Explore spans, Errors, Tracing, Monitors, Intelligence and Rules. The classic
+Other views stay under **More**: Tasks (the task board agents claim work from), Explore spans,
+Errors, Tracing, Monitors, Intelligence and Rules. Old links to Desk, Control room, Messages,
+Timeline, Board, `/threads` and `/inbox` open the Workspace. The classic
 UI is at `/classic`. `⌘K` or `/` opens the quick search.
 
 ## Search
