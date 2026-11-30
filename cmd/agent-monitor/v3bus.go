@@ -32,6 +32,10 @@ func publishV3(kind, key string, payload any) {
 	if key != "" {
 		e[key] = payload
 	}
+	publishV3Event(e)
+}
+
+func publishV3Event(e V3Event) {
 	v3Bus.mu.Lock()
 	ls := make([]func(V3Event), 0, len(v3Bus.listeners))
 	for _, l := range v3Bus.listeners {

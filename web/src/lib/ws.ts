@@ -33,6 +33,10 @@ function emit() {
 // Only a change to sessions, prompts or talks re-renders live views; other kinds go to event listeners alone.
 function handle(e: WsEvent) {
   let changed = true;
+  // A new socket sends the snapshot, then a hello saying whether the daemon pushes open-thread changes.
+  const k = (e as { kind: string; threads?: boolean }).kind;
+  if (k === "snapshot") threadPush = false;
+  else if (k === "needs-you" && (e as { threads?: boolean }).threads) threadPush = true;
   switch (e.kind) {
     case "snapshot":
       state.sessions = new Map(e.sessions.map((s) => [s.id, s]));
@@ -125,6 +129,9 @@ export function useLive(): LiveState {
 }
 
 export const liveConnected = () => state.connected;
+let threadPush = false;
+/** True while the socket is open to a daemon that pushes open-thread changes. */
+export const threadPushOn = () => threadPush && state.connected;
 
 /** Subscribe to raw WS events (segment, chapter, perm-add, …). Returns unsubscribe. */
 export function onLiveEvent(l: EventListener): () => void {

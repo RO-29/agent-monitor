@@ -1,4 +1,5 @@
 // A question or plan that Claude Code shows in its terminal pane, answered from here by keys sent to that pane.
+import { onThreadChange, PUSHED_POLL_MS, threadPushOn } from "../../../lib/threadPush";
 import { useEffect, useRef, useState } from "react";
 import { showToast } from "../../../app/toast";
 import { p7, type TermAnswer, type TermAnswerBody, type TermQuestion } from "../../api/p7";
@@ -34,10 +35,17 @@ export function useTermQuestion(sessionId: string, on: boolean, machine?: string
         () => alive && ++fails >= 5 && setQ(null),
       );
     void look();
-    const t = window.setInterval(look, 3000);
+    let last = Date.now();
+    const t = window.setInterval(() => {
+      if (!machine && threadPushOn() && Date.now() - last < PUSHED_POLL_MS) return;
+      last = Date.now();
+      void look();
+    }, 3000);
+    const off = machine ? () => {} : onThreadChange([sessionId], ["question"], () => void look());
     return () => {
       alive = false;
       window.clearInterval(t);
+      off();
     };
   }, [sessionId, live, tick]);
   return { q: live ? q : null, refresh: () => setTick((n) => n + 1) };

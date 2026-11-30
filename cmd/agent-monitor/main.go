@@ -154,6 +154,7 @@ func runServer() {
 	startTurnNotifier() // turn_notify.go: finished, asking and interrupted turns, and terminal prompts
 	startNeedsYouPush()
 	startBoard()
+	startThreadPush()
 
 	// Auto-kill agent tmux sessions (claude-…/codex-… from the zsh wrappers)
 	// idle for >7 days, so the terminal doesn't accumulate dead widgets.
@@ -1032,8 +1033,8 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 	unsubTalk := talkStore.Subscribe(func(e TalkEvent) { send(e) })
 	unsubTrace := traceBus.subscribe(func(e TraceEvent) { send(e) })
 	unsubV3 := v3Bus.subscribe(func(e V3Event) { send(e) })
-	// Tells a new client that this daemon pushes needs-you changes, and makes it read the list once.
-	send(V3Event{"kind": "needs-you", "push": true})
+	// Tells a new client that this daemon pushes needs-you and open-thread changes, and makes it read the list once.
+	send(V3Event{"kind": "needs-you", "push": true, "threads": true})
 	go func() {
 		defer func() {
 			unsubV3()

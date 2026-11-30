@@ -1,4 +1,5 @@
 // Turns a watched session (trace + full detail) into the OItem/ORun shapes the driven chat renders.
+import { onThreadChange, PUSHED_POLL_MS, threadPushOn } from "../../../lib/threadPush";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../../api/client";
 import type { DetailTool, SessionDetail, Span, TraceFull } from "../../../api/types";
@@ -337,15 +338,22 @@ export function useWatchedFeed(sessionId: string, threadId: string, running: boo
         inflight.current = false;
       }
     };
-    // ! commands and turns that fire no hook still land in the transcript, so idle sessions poll too.
-    const t = window.setInterval(poll, live ? 2000 : 5000);
+    // ! commands and turns that fire no hook still land in the transcript, so idle sessions poll too; a pushing daemon reports each write.
+    let last = Date.now();
+    const t = window.setInterval(() => {
+      if (!machine && threadPushOn() && Date.now() - last < PUSHED_POLL_MS) return;
+      last = Date.now();
+      void poll();
+    }, live ? 2000 : 5000);
     const off = onLiveEvent((e) => {
       if (e.kind === "upsert" && e.session.id === sessionId) void poll();
     });
+    const offPush = machine ? () => {} : onThreadChange([sessionId, threadId], ["items"], () => void poll());
     return () => {
       alive = false;
       window.clearInterval(t);
       off();
+      offPush();
     };
   }, [mode, sessionId, live]);
 
