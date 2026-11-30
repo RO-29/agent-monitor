@@ -63,3 +63,21 @@ func TestProjectIconRefusesEscapeAndUnknown(t *testing.T) {
 		t.Fatalf("known folder: code %d, headers %v", rec.Code, rec.Header())
 	}
 }
+
+func TestProjectIconInlineData(t *testing.T) {
+	root := t.TempDir()
+	page := `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20fill='%23120'%3E%3C/svg%3E">`
+	if err := os.WriteFile(filepath.Join(root, "index.html"), []byte(page), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, ct, ok := decodeIconData(findProjectIcon(root))
+	if !ok || ct != "image/svg+xml" || string(b) != `<svg fill='#120'></svg>` {
+		t.Fatalf("inline svg: %q %q %v", b, ct, ok)
+	}
+	if _, _, ok := decodeIconData("data:text/html;base64,PGI+"); ok {
+		t.Fatal("html data URI accepted as an icon")
+	}
+	if b, _, ok := decodeIconData("data:image/png;base64,iVBORw=="); !ok || len(b) == 0 {
+		t.Fatal("base64 png refused")
+	}
+}

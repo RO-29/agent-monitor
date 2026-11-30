@@ -38,14 +38,14 @@ struct BEvent: Codable, Hashable {
 
 private struct BList: Decodable { var tasks: [BTask]? }
 private struct BOne: Decodable { var task: BTask; var events: [BEvent]? }
-private struct BCreate: Encodable { var title: String; var body: String; var cwd: String; var agent: String }
+private struct BCreate: Encodable { var title: String; var body: String; var cwd: String; var agent: String; var after: [String] }
 private struct BText: Encodable { var text: String }
 
 extension APIClient {
     func boardTasks() async throws -> [BTask] { try await get("/api/board/tasks", as: BList.self).tasks ?? [] }
     fileprivate func boardTask(_ id: String) async throws -> BOne { try await get("/api/board/tasks/\(enc(id))", as: BOne.self) }
-    func boardCreate(title: String, body: String, cwd: String, agent: String) async throws {
-        try await postJSON("/api/board/tasks", BCreate(title: title, body: body, cwd: cwd, agent: agent))
+    func boardCreate(title: String, body: String, cwd: String, agent: String, after: [String]) async throws {
+        try await postJSON("/api/board/tasks", BCreate(title: title, body: body, cwd: cwd, agent: agent, after: after))
     }
     func boardAct(_ id: String, _ action: String, text: String = "") async throws {
         try await postJSON("/api/board/tasks/\(enc(id))/\(action)", BText(text: text))
@@ -124,9 +124,12 @@ struct TasksSheet: View {
                 }
             }
             .refreshable { await reload() }
-            .sheet(isPresented: $showNew) {
-                NewTaskForm { await reload() }.presentationDragIndicator(.visible).presentationBackground(Tok.bg)
+            .sheet(isPresented: $showNew, onDismiss: { store.taskDraft = nil }) {
+                NewTaskForm(tasks: tasks ?? [], draft: store.taskDraft) { await reload() }
+                    .presentationDragIndicator(.visible).presentationBackground(Tok.bg)
             }
+            .onAppear { if store.taskDraft != nil { showNew = true } }
+            .onChange(of: store.taskDraft) { _, d in if d != nil { showNew = true } }
         }
         // The socket sends {kind:"board"} on each change; a slow read covers a missed event.
         .task(id: "\(store.boardTick)|\(phase == .active)") {
@@ -293,7 +296,10 @@ private struct TaskDetail: View {
 private struct NewTaskForm: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    let tasks: [BTask]
+    let draft: TaskDraft?
     let onSaved: () async -> Void
+    @State private var after: Set<String> = []
     @State private var title = ""
     @State private var body_ = ""
     @State private var cwd = ""
@@ -304,7 +310,9 @@ private struct NewTaskForm: View {
     /// Folders of recent local threads, newest first.
     private var folders: [String] {
         var seen = Set<String>()
-        return store.threads.sorted { $0.lastAt > $1.lastAt }.compactMap { t in
+        let first = (draft?.cwd).map { $0.isEmpty ? [] : [$0] } ?? []
+        if let f = first.first { seen.insert(f) }
+        return first + store.threads.sorted { $0.lastAt > $1.lastAt }.compactMap { t in
             guard t.machine == nil, !t.cwd.isEmpty, seen.insert(t.cwd).inserted else { return nil }
             return t.cwd
         }.prefix(15).map { $0 }
@@ -332,10 +340,27 @@ private struct NewTaskForm: View {
                     Text(agent.isEmpty ? "With no agent, the task waits on the board until someone claims it."
                          : "The Mac starts \(agent) in this folder when the task is ready.")
                 }
+                let open = tasks.filter { ["open", "claimed", "review"].contains($0.status) }.sorted { $0.updatedAt > $1.updatedAt }
+                if !open.isEmpty {
+                    Section {
+                        ForEach(open) { t in
+                            Toggle(isOn: Binding(get: { after.contains(t.id) }, set: { on in
+                                if on { after.insert(t.id) } else { after.remove(t.id) }
+                            })) { Text(t.title).lineLimit(2) }
+                        }
+                    } header: { Text("Waits for") } footer: {
+                        Text("The task becomes ready when every chosen task is done.")
+                    }
+                }
                 if let error { Text(error).foregroundStyle(Tok.err) }
             }
             .scrollContentBackground(.hidden)
             .background(Tok.bg)
+            .onAppear {
+                guard let d = draft, title.isEmpty else { return }
+                title = d.title; body_ = d.body
+                cwd = d.cwd
+            }
             .navigationTitle("New task")
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: cwd) { _, c in
@@ -355,7 +380,7 @@ private struct NewTaskForm: View {
         busy = true
         Task {
             do {
-                try await APIClient.shared.boardCreate(title: title, body: body_, cwd: cwd, agent: cwd.isEmpty ? "" : agent)
+                try await APIClient.shared.boardCreate(title: title, body: body_, cwd: cwd, agent: cwd.isEmpty ? "" : agent, after: Array(after))
                 await onSaved()
                 dismiss()
             } catch {

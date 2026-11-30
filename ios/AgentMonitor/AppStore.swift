@@ -116,6 +116,8 @@ final class AppStore {
     var showSearch = false
     var showAlerts = false
     var showTasks = false
+    /// Prefill for the new-task form, set by "Add as task" on a thread.
+    var taskDraft: TaskDraft?
     /// Tasks whose agent stopped and that wait for a person to look at the result.
     var reviewTasks = 0
     /// Counts "login" and "secret" events, so those cards reload at once instead of polling fast.
@@ -993,6 +995,13 @@ final class AppStore {
         permissionsByID.removeValue(forKey: id)
         pruneNeedsYou { $0.key == "perm:" + id }
     }
+}
+
+struct TaskDraft: Identifiable, Equatable {
+    let id = UUID()
+    var title: String
+    var body: String
+    var cwd: String
 }
 
 /// Waits until an open thread changes or a time limit passes.

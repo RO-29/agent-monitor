@@ -274,6 +274,12 @@ struct WorkspaceView: View {
             .listRowSeparatorTint(Tok.line)
             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 16))
             .swipeActions(edge: .trailing) {
+                if t.machine == nil {
+                    Button {
+                        store.taskDraft = TaskDraft(title: t.name, body: "Follow-up of the thread \"\(t.name)\" (\(t.id)).", cwd: t.cwd)
+                        store.showTasks = true
+                    } label: { Label("Add as Task…", systemImage: "checklist") }
+                }
                 if let resume {
                     Button { copyToPasteboard(resume, label: "Resume command copied") } label: {
                         Label("Resume", systemImage: "terminal")

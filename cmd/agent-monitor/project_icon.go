@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/base64"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,6 +27,7 @@ var projectIconPages = []string{"index.html", "public/index.html", "web/index.ht
 
 var reIconLink = regexp.MustCompile(`(?is)<link[^>]+rel=["'](?:shortcut )?icon["'][^>]*>`)
 var reHref = regexp.MustCompile(`(?is)href=["']([^"'?#]+)`)
+var reDataHref = regexp.MustCompile(`(?is)href=(?:"(data:[^"]+)"|'(data:[^']+)')`)
 
 const projectIconMax = 256 << 10
 
@@ -78,6 +81,13 @@ func findProjectIcon(root string) string {
 			continue
 		}
 		for _, tag := range reIconLink.FindAll(b, 4) {
+			if d := reDataHref.FindSubmatch(tag); d != nil {
+				uri := string(d[1]) + string(d[2])
+				if _, _, ok := decodeIconData(uri); ok {
+					return uri
+				}
+				continue
+			}
 			m := reHref.FindSubmatch(tag)
 			if m == nil || strings.Contains(string(m[1]), "://") || strings.HasPrefix(string(m[1]), "//") || strings.HasPrefix(string(m[1]), "data:") {
 				continue
@@ -92,6 +102,36 @@ func findProjectIcon(root string) string {
 		}
 	}
 	return ""
+}
+
+// decodeIconData decodes an inline data: icon of a known image type.
+func decodeIconData(uri string) ([]byte, string, bool) {
+	meta, data, ok := strings.Cut(strings.TrimPrefix(uri, "data:"), ",")
+	if !ok || !strings.HasPrefix(uri, "data:") {
+		return nil, "", false
+	}
+	ct, params, _ := strings.Cut(meta, ";")
+	ct = strings.ToLower(strings.TrimSpace(ct))
+	known := false
+	for _, t := range iconTypes {
+		known = known || t == ct
+	}
+	if !known {
+		return nil, "", false
+	}
+	var b []byte
+	var err error
+	if strings.Contains(strings.ToLower(params), "base64") {
+		b, err = base64.StdEncoding.DecodeString(data)
+	} else {
+		var t string
+		t, err = url.PathUnescape(data)
+		b = []byte(t)
+	}
+	if err != nil || len(b) == 0 || len(b) > projectIconMax {
+		return nil, "", false
+	}
+	return b, ct, true
 }
 
 func readHead(p string, n int64) ([]byte, error) {
@@ -138,13 +178,18 @@ func registerProjectIconRoute(mux *http.ServeMux) {
 			return
 		}
 		p := projectIconFor(cwd)
-		ct := iconTypes[strings.ToLower(filepath.Ext(p))]
-		if p == "" || ct == "" {
+		var b []byte
+		var ct string
+		var err error
+		if inline, t, ok := decodeIconData(p); ok {
+			b, ct = inline, t
+		} else if ct = iconTypes[strings.ToLower(filepath.Ext(p))]; p != "" && ct != "" {
+			b, err = os.ReadFile(p)
+		} else {
 			w.Header().Set("Cache-Control", "private, max-age=600")
 			writeJSONStatus(w, http.StatusNotFound, map[string]string{"error": "no icon"})
 			return
 		}
-		b, err := os.ReadFile(p)
 		if err != nil || len(b) > projectIconMax {
 			writeJSONStatus(w, http.StatusNotFound, map[string]string{"error": "no icon"})
 			return
