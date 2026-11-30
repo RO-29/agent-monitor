@@ -19,7 +19,6 @@ dup: .v3 .grow x2
 dup: .v3 .md pre.mdcode x2
 dup: .v3 .md td x3
 dup: .v3 .md th x3
-dup: .v3 .msgv .mopts input x2
 dup: .v3 .nt .viewhead x2
 dup: .v3 .nt-g x2
 dup: .v3 .p7-run x2
@@ -117,7 +116,7 @@ dup: @media (max-width:760px) | .v3 .ws .wfeed x2
 dup: @media (max-width:760px) | .v3 .ws.no-side x2
 dup: @media (min-width:761px) | .v3 .ws .wlay-edge:focus-visible x2
 dup: body x2
-leak: .ag x6
+leak: .ag x4
 leak: .agicon x2
 leak: .appr x3
 leak: .ask x5
@@ -125,7 +124,7 @@ leak: .backbtn x3
 leak: .bd x3
 leak: .body x3
 leak: .brand-mark x2
-leak: .btn x34
+leak: .btn x31
 leak: .chip x5
 leak: .col x2
 leak: .composer x4
@@ -135,13 +134,12 @@ leak: .diff x4
 leak: .dmenu x2
 leak: .dot x10
 leak: .drail x3
-leak: .ell x6
+leak: .ell x5
 leak: .fg2 x2
 leak: .hamb x3
 leak: .inp x17
 leak: .k x13
 leak: .kbd x7
-leak: .live x2
 leak: .main x5
 leak: .md x3
 leak: .mono x12

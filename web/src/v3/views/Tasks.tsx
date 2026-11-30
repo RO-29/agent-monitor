@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { fmtAgo, projectName } from "../../lib/format";
 import { onLiveEvent } from "../../lib/ws";
+import { useDocTitle } from "../../lib/title";
 import { showToast } from "../../app/toast";
 import { ProjectIcon } from "../components/ProjectIcon";
 import { useRecentFolders } from "./workspace/NewThread";
@@ -74,6 +75,7 @@ function useTasks() {
 
 export default function Tasks() {
   const { tasks, err, load } = useTasks();
+  useDocTitle("Tasks");
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState("");
@@ -85,7 +87,7 @@ export default function Tasks() {
     <div className="view tk-view">
       <div className="bbar">
         <b style={{ fontSize: 14 }}>Tasks</b>
-        <span className="xs muted hidephone">Agents claim these with the board_claim tool, or the daemon starts an agent on them.</span>
+        <span className="xs muted hidephone">A shared to-do list for your agents.</span>
         {labels.length > 0 && (
           <select className="tk-sel" value={label} onChange={(e) => setLabel(e.target.value)} aria-label="Only this label">
             <option value="">All labels</option>
@@ -100,7 +102,19 @@ export default function Tasks() {
       </div>
       {adding && <NewTask tasks={tasks || []} onDone={() => { setAdding(false); load(); }} />}
       {err && <div className="tk-err">The task board does not answer: {err}</div>}
-      <div className="tk-body">
+      {tasks && tasks.length === 0 && !adding && (
+        <div className="tk-empty">
+          <b>No tasks yet</b>
+          <p>A task is a piece of work for an agent, for example "Fix the failing login test in agent-monitor".</p>
+          <ol>
+            <li>Add a task with <b>New task</b>. Pick a project folder and "Start Claude when ready", and agent-monitor starts Claude on it.</li>
+            <li>Or leave the agent empty. Any running agent can take it: tell the agent "take the next task from the board".</li>
+            <li>The agent writes notes on the task and marks it done with a result. "Waits for" holds a task until another task is done.</li>
+          </ol>
+          <button className="btn sm tk-empty-go" onClick={() => setAdding(true)}>New task</button>
+        </div>
+      )}
+      <div className="tk-body" hidden={!!tasks && tasks.length === 0}>
         <div className="cols tk-cols">
           {COLS.map((c) => {
             const list = shown.filter(c.has).sort((a, b) => (c.key === "done" ? b.updatedAt - a.updatedAt : a.createdAt - b.createdAt));
