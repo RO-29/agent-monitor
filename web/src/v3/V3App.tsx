@@ -9,6 +9,7 @@ import ThreadPage from "./views/thread/ThreadView";
 import Workspace from "./views/workspace/Workspace";
 
 const Board = lazy(() => import("./views/Board"));
+const Tasks = lazy(() => import("./views/Tasks"));
 const Timeline = lazy(() => import("./views/Timeline"));
 const TracePage = lazy(() => import("./views/TracePage"));
 const Explore = lazy(() => import("./views/Explore"));
@@ -130,6 +131,7 @@ export default function V3App() {
         <Route path="/needs/recent" element={<Suspense fallback={null}><NeedsPage /></Suspense>} />
         <Route path="/notifications" element={<Navigate to="/needs/recent" replace />} />
         <Route path="/board" element={<Board />} />
+        <Route path="/tasks" element={<Tasks />} />
         <Route path="/timeline" element={<Timeline />} />
         <Route path="/traces/:sessionId/:turn" element={<TracePage />} />
         <Route path="/explore" element={<Explore />} />

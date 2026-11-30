@@ -19,6 +19,7 @@ func registerV3Routes(mux *http.ServeMux) {
 	registerSecretRoutes(mux)     // secrets.go: request_secret cards
 	registerLoginRoutes(mux)      // logins.go: sign-in, password and run cards
 	registerBgOutputRoute(mux)    // bg_output.go: live output of a background task
+	registerBoardRoutes(mux)      // board.go: task board that agents claim and complete
 	registerProjectIconRoute(mux) // project_icon.go: a project's own favicon for the sidebar
 	mux.HandleFunc("GET /api/debug/requests", handleReqStats)
 	registerViewingRoute(mux)

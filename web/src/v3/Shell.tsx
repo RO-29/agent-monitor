@@ -28,6 +28,7 @@ import { SecretCards } from "./views/SecretCards";
 
 export const VIEWS: { to: string; label: string; ic: string; key?: string }[] = [
   { to: "/board", label: "Board", ic: "▦", key: "b" },
+  { to: "/tasks", label: "Tasks", ic: "☑", key: "k" },
   { to: "/explore", label: "Explore spans", ic: "⌕", key: "x" },
   { to: "/errors", label: "Errors", ic: "!", key: "e" },
   { to: "/tracing", label: "Tracing", ic: "⌁", key: "r" },
@@ -395,6 +396,7 @@ export default function V3Shell() {
                 <dt><Kbd>e</Kbd> <Kbd>p</Kbd> <Kbd>z</Kbd></dt><dd>Settle, pin, snooze the open driven thread</dd>
                 <dt><Kbd>g</Kbd> then <Kbd>a</Kbd></dt><dd>Notifications</dd>
                 <dt><Kbd>g</Kbd> then <Kbd>b</Kbd></dt><dd>Board</dd>
+                <dt><Kbd>g</Kbd> then <Kbd>k</Kbd></dt><dd>Tasks</dd>
                 <dt><Kbd>g</Kbd> then <Kbd>r</Kbd> <Kbd>x</Kbd> <Kbd>e</Kbd></dt><dd>Tracing, explore, errors</dd>
                 <dt><Kbd>g</Kbd> then <Kbd>m</Kbd> <Kbd>n</Kbd> <Kbd>u</Kbd></dt><dd>Monitors, intelligence, rules</dd>
                 <dt><Kbd>⇧⌫</Kbd></dt><dd>Clear search scope</dd>
