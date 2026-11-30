@@ -15,6 +15,9 @@ struct APIClient {
     /// A peer of the primary server, reached through its /api/m/<name> proxy.
     var via: String? = nil
 
+    /// The primary server: the one whose socket this app follows.
+    var isPrimary: Bool { machine == nil && via == nil }
+
     static func peer(_ name: String?) -> APIClient { name.map { APIClient(via: $0) } ?? .shared }
 
     /// One shared session, so requests reuse connections instead of a new handshake each time.

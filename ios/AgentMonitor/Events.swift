@@ -26,7 +26,13 @@ enum WSEvent {
     case approval(Approval)
     case approvalDone(Approval)
 
+    // needs-you: the hello (threads true) or a change; thread: an open thread changed (parts: items, queue, question).
+    case needsYou(threads: Bool)
+    case thread(String, [String])
+
     case unknown(String)
+
+    private struct ThreadEvent: Decodable { let id: String?; let parts: [String]?; let threads: Bool? }
 
     private struct KindPeek: Codable { let kind: String }
 
@@ -91,6 +97,11 @@ enum WSEvent {
         case "approval-done":
             guard let a = (try? dec.decode(ApprovalEvent.self, from: data))?.approval else { return nil }
             self = .approvalDone(a)
+        case "needs-you":
+            self = .needsYou(threads: (try? dec.decode(ThreadEvent.self, from: data))?.threads ?? false)
+        case "thread":
+            guard let e = try? dec.decode(ThreadEvent.self, from: data), let id = e.id else { return nil }
+            self = .thread(id, e.parts ?? [])
         default:
             self = .unknown(peek.kind)
         }

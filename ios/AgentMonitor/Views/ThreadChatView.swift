@@ -797,7 +797,11 @@ struct ThreadChatView: View {
         }
         var delay: UInt64 = 2
         while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            if store.threadPush && peer == nil && delay == 2 {
+                await store.threadWake.wait([sid], ["items"], seconds: 20)
+            } else {
+                try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            }
             if Task.isCancelled { return }
             if scenePhase != .active { continue }
             do {

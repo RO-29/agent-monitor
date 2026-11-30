@@ -273,9 +273,19 @@ function RowMenu({ r, x, y, onClose }: { r: WRow; x: number; y: number; onClose:
   };
   const { threadId } = useParams();
   const openBeside = useOpenBeside();
+  const navTo = useNavigate();
   const rid = r.openId || r.id;
+  const asTask = () => {
+    onClose();
+    const q = new URLSearchParams({ new: "1", title: r.title, body: `Follow-up of the thread "${r.title}" (${rid}).` });
+    if (r.cwd) q.set("cwd", r.cwd);
+    navTo(`/tasks?${q}`);
+  };
   return (
     <div className="wmenu" role="menu" ref={ref} style={pos} aria-label={`Actions for ${r.title}`}>
+      <button role="menuitem" onClick={asTask}>
+        Add as task…
+      </button>
       {threadId && threadId !== rid && (
         <button role="menuitem" onClick={() => (onClose(), openBeside(rid))}>
           Open beside <span className="kbd">⌥ click</span>

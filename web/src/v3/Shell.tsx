@@ -23,6 +23,7 @@ import { buildRows, counts } from "./model";
 import "./styles/v3.css";
 import "./styles/p6.css";
 import { sessionKey, useNeedsYou } from "./api/needsYou";
+import { useReviewCount } from "./api/board";
 import { LoginCards } from "./views/LoginCards";
 import { SecretCards } from "./views/SecretCards";
 
@@ -61,7 +62,7 @@ function MenuBody({ path, onTheme, theme, notifyOn, onNotify }: { path: string; 
     <>
       {more && <SettingsLinks path={path} />}
       {more && <div className="mh">Advanced tools</div>}
-      {more && VIEWS.map((v) => (
+      {more && VIEWS.filter((v) => v.to !== "/tasks").map((v) => (
         <Link key={v.to} to={v.to} className={path.startsWith(v.to) ? "on" : ""}>
           {v.label}
           {v.key && <small>g {v.key}</small>}
@@ -154,6 +155,7 @@ export default function V3Shell() {
   const findRef = useRef<{ thread: string; label?: string } | undefined>(undefined);
 
   const ny = useNeedsYou();
+  const review = useReviewCount();
   const rows = useMemo(() => buildRows(st, live, ny), [st.version, live.version, ny.version]); // eslint-disable-line react-hooks/exhaustive-deps
   const c = useMemo(() => counts(rows), [rows]);
   const liveCount = [...live.sessions.values()].filter((s) => s.state === "running" || s.state.startsWith("awaiting")).length;
@@ -282,6 +284,10 @@ export default function V3Shell() {
               <NavIcon name="needs" />
               Needs you{need > 0 ? <em className="un">{need > 99 ? "99+" : need}</em> : nt.unread > 0 && <i className="nd" aria-label={`${nt.unread} unread`} />}
             </Link>
+            <Link to="/tasks" className={`rb ${path.startsWith("/tasks") ? "on" : ""}`} title={`Tasks (g k)${review ? ` · ${review} to review` : ""}`}>
+              <NavIcon name="tasks" />
+              Tasks{review > 0 && <em className="un">{review > 99 ? "99+" : review}</em>}
+            </Link>
             <Link to="/w/search" className={`rb ${path === "/w/search" ? "on" : ""}`} title="Search every transcript (⌘K for the quick search)">
               <NavIcon name="search" />
               Search
@@ -333,6 +339,9 @@ export default function V3Shell() {
           </Link>
           <Link to="/needs" className={placeOn("needs") ? "on" : ""} aria-label={`Needs you${need ? `, ${need} waiting` : ""}`}>
             <span className="ti"><NavIcon name="needs" /></span>Needs you{need > 0 ? <span className="bd un">{need > 99 ? "99+" : need}</span> : nt.unread > 0 && <i className="nd" aria-label={`${nt.unread} unread`} />}
+          </Link>
+          <Link to="/tasks" className={path.startsWith("/tasks") ? "on" : ""} aria-label={`Tasks${review ? `, ${review} to review` : ""}`}>
+            <span className="ti"><NavIcon name="tasks" /></span>Tasks{review > 0 && <span className="bd un">{review > 99 ? "99+" : review}</span>}
           </Link>
           <Link to="/w/search" className={path === "/w/search" ? "on" : ""}>
             <span className="ti"><NavIcon name="search" /></span>Search

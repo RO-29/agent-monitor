@@ -40,6 +40,11 @@ func bgOutputTail(path string, n int64) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
+	// A subagent's JSONL holds lines of 100 KB and more, so its tail must be far longer than a log's.
+	head := make([]byte, 1)
+	if _, err := f.ReadAt(head, 0); err == nil && head[0] == '{' {
+		n = max(n, 4<<20)
+	}
 	off := max(0, fi.Size()-n)
 	b := make([]byte, fi.Size()-off)
 	if _, err := f.ReadAt(b, off); err != nil && err != io.EOF {
@@ -91,6 +96,10 @@ func agentReplies(jsonl string) string {
 					d, _ = b.Input["command"].(string)
 				}
 				out = append(out, "→ "+b.Name+" "+clipString(d, 160))
+				// A hand-back or a message to the parent carries the agent's report: show it whole.
+				if m, _ := b.Input["message"].(string); strings.TrimSpace(m) != "" && (strings.Contains(b.Name, "Handback") || b.Name == "SendMessage") {
+					out = append(out, strings.TrimSpace(m))
+				}
 			}
 		}
 	}

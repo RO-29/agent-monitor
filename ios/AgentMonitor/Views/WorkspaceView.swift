@@ -120,6 +120,8 @@ struct WorkspaceView: View {
                 }
             }
             .listStyle(.plain)
+            // Room under the last row, so the compose button and the search field never cover a thread.
+            .contentMargins(.bottom, 88, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .background(Tok.bg)
             .onChange(of: store.focusApproval) { _, id in
@@ -127,7 +129,7 @@ struct WorkspaceView: View {
             }
             }
             .overlay(alignment: .bottomTrailing) {
-                if store.workspacePath.isEmpty { composeFAB }
+                if store.workspacePath.isEmpty && query.isEmpty { composeFAB }
             }
 
             .searchable(text: $query, prompt: "Search threads")
@@ -136,6 +138,15 @@ struct WorkspaceView: View {
                 ToolbarItem(placement: .topBarLeading) { ConnectionChip(onlyWhenDown: true) }
                 if store.manyMachines {
                     ToolbarItem(placement: .topBarTrailing) { MachineFilterMenu() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { store.showTasks = true } label: {
+                        Image(systemName: store.reviewTasks > 0 ? "checklist.checked" : "checklist")
+                            .overlay(alignment: .topTrailing) {
+                                if store.reviewTasks > 0 { Circle().fill(Tok.need).frame(width: 7, height: 7).offset(x: 3, y: -2) }
+                            }
+                    }
+                    .accessibilityLabel(store.reviewTasks > 0 ? "Tasks, \(store.reviewTasks) to review" : "Tasks")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { store.showAlerts = true } label: {

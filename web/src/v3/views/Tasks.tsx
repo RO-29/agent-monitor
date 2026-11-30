@@ -1,93 +1,122 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { fmtAgo, projectName } from "../../lib/format";
-import { onLiveEvent } from "../../lib/ws";
 import { useDocTitle } from "../../lib/title";
 import { showToast } from "../../app/toast";
 import { ProjectIcon } from "../components/ProjectIcon";
 import { useRecentFolders } from "./workspace/NewThread";
+import { useOrch, type OThreadStatus } from "../api/orch";
+import { boardApi, reloadTasks, useTaskEvents, useTasks, type BTask } from "../api/board";
 import "../styles/workspace.css";
 
-export interface BTask {
-  id: string;
-  title: string;
-  body?: string;
-  labels: string[];
-  after: string[];
-  status: "open" | "claimed" | "review" | "done" | "failed" | "cancelled";
-  claimer?: string;
-  leaseUntil?: number;
-  result?: string;
-  cwd?: string;
-  agent?: string;
-  workspace?: string;
-  threadId?: string;
-  createdAt: number;
-  updatedAt: number;
-  blocked: boolean;
-}
-interface BEvent {
-  seq: number;
-  at: number;
-  who: string;
-  kind: string;
-  text?: string;
-}
-
-async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const r = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error((j as { error?: string }).error || `HTTP ${r.status}`);
-  return j as T;
-}
-const act = (id: string, action: string, text = "") => call<{ task: BTask }>("POST", `/api/board/tasks/${encodeURIComponent(id)}/${action}`, { text });
-
-const COLS: { key: string; label: string; dot: string; has: (t: BTask) => boolean }[] = [
+type ColKey = "wait" | "ready" | "work" | "review" | "done";
+const COLS: { key: ColKey; label: string; dot: string; has: (t: BTask) => boolean; drop?: string }[] = [
   { key: "wait", label: "Waiting", dot: "", has: (t) => t.status === "open" && t.blocked },
-  { key: "ready", label: "Ready", dot: "need", has: (t) => t.status === "open" && !t.blocked },
+  { key: "ready", label: "Ready", dot: "need", has: (t) => t.status === "open" && !t.blocked, drop: "reopen" },
   { key: "work", label: "Working", dot: "run", has: (t) => t.status === "claimed" },
   { key: "review", label: "Review", dot: "need", has: (t) => t.status === "review" },
-  { key: "done", label: "Done", dot: "ok", has: (t) => t.status === "done" || t.status === "failed" || t.status === "cancelled" },
+  { key: "done", label: "Done", dot: "ok", has: (t) => t.status === "done" || t.status === "failed" || t.status === "cancelled", drop: "complete" },
 ];
 
-function useTasks() {
-  const [tasks, setTasks] = useState<BTask[] | null>(null);
-  const [err, setErr] = useState("");
-  const load = useCallback(() => {
-    call<{ tasks: BTask[] }>("GET", "/api/board/tasks")
-      .then((r) => {
-        setTasks(r.tasks);
-        setErr("");
-      })
-      .catch((e: Error) => setErr(e.message));
-  }, []);
+const AGENT_STATE: Partial<Record<OThreadStatus, { text: string; cls: string }>> = {
+  starting: { text: "Agent starting", cls: "run" },
+  running: { text: "Agent working", cls: "run" },
+  waiting: { text: "Agent needs you", cls: "need" },
+  error: { text: "Agent error", cls: "err" },
+  idle: { text: "Agent stopped", cls: "" },
+  closed: { text: "Agent closed", cls: "" },
+};
+
+const firstLine = (s?: string) => (s || "").trim().split("\n").find((l) => l.trim()) || "";
+const typing = (e: KeyboardEvent) => {
+  const t = e.target as HTMLElement | null;
+  return !!t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
+};
+
+function useNarrow() {
+  const q = "(max-width: 760px)";
+  const [n, setN] = useState(() => window.matchMedia(q).matches);
   useEffect(() => {
-    load();
-    const off = onLiveEvent((e) => (e as { kind: string }).kind === "board" && load());
-    const t = setInterval(load, 60_000);
-    return () => {
-      off();
-      clearInterval(t);
-    };
-  }, [load]);
-  return { tasks, err, load };
+    const m = window.matchMedia(q);
+    const on = () => setN(m.matches);
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, []);
+  return n;
+}
+
+async function run(p: Promise<unknown>) {
+  try {
+    await p;
+    await reloadTasks();
+    return true;
+  } catch (e) {
+    showToast((e as Error).message);
+    return false;
+  }
 }
 
 export default function Tasks() {
-  const { tasks, err, load } = useTasks();
   useDocTitle("Tasks");
+  const { tasks, err } = useTasks();
+  const [sp, setSp] = useSearchParams();
   const [open, setOpen] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(() => sp.get("new") === "1");
   const [label, setLabel] = useState("");
+  const [tab, setTab] = useState<ColKey>("ready");
+  const narrow = useNarrow();
   const labels = useMemo(() => [...new Set((tasks || []).flatMap((t) => t.labels))].sort(), [tasks]);
   const shown = (tasks || []).filter((t) => !label || t.labels.includes(label));
   const byId = useMemo(() => new Map((tasks || []).map((t) => [t.id, t])), [tasks]);
+  const cols = COLS.map((c) => ({ ...c, list: shown.filter(c.has).sort((a, b) => (c.key === "done" ? b.updatedAt - a.updatedAt : a.createdAt - b.createdAt)).slice(0, c.key === "done" ? 30 : 200) }));
   const sel = open ? byId.get(open) : undefined;
+
+  // n adds a task, Esc closes, arrow keys move between cards.
+  const colsRef = useRef(cols);
+  colsRef.current = cols;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "n") {
+        e.preventDefault();
+        setAdding(true);
+      } else if (e.key === "Escape") {
+        setOpen(null);
+        setAdding(false);
+      } else if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
+        const cs = colsRef.current.filter((c) => c.list.length);
+        if (!cs.length) return;
+        e.preventDefault();
+        let ci = cs.findIndex((c) => c.list.some((t) => t.id === open));
+        let ri = ci >= 0 ? cs[ci].list.findIndex((t) => t.id === open) : -1;
+        if (ci < 0) {
+          ci = 0;
+          ri = 0;
+        } else if (e.key === "ArrowDown") ri = Math.min(ri + 1, cs[ci].list.length - 1);
+        else if (e.key === "ArrowUp") ri = Math.max(ri - 1, 0);
+        else {
+          ci = Math.max(0, Math.min(cs.length - 1, ci + (e.key === "ArrowRight" ? 1 : -1)));
+          ri = Math.min(ri, cs[ci].list.length - 1);
+        }
+        const id = cs[ci].list[ri].id;
+        setOpen(id);
+        document.querySelector<HTMLElement>(`[data-task="${id}"]`)?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  const closeForm = () => {
+    setAdding(false);
+    if (sp.get("new")) setSp({}, { replace: true });
+  };
+  const empty = !!tasks && tasks.length === 0;
   return (
     <div className="view tk-view">
       <div className="bbar">
         <b style={{ fontSize: 14 }}>Tasks</b>
-        <span className="xs muted hidephone">A shared to-do list for your agents.</span>
+        <span className="xs muted hidephone">A shared to-do list for your agents. Drag a card to Done or back to Ready.</span>
         {labels.length > 0 && (
           <select className="tk-sel" value={label} onChange={(e) => setLabel(e.target.value)} aria-label="Only this label">
             <option value="">All labels</option>
@@ -96,61 +125,119 @@ export default function Tasks() {
             ))}
           </select>
         )}
-        <button className="btn sm ml-auto" onClick={() => setAdding(!adding)} aria-expanded={adding}>
+        <button className="btn sm ml-auto" onClick={() => (adding ? closeForm() : setAdding(true))} aria-expanded={adding} title="New task (n)">
           {adding ? "Close" : "New task"}
         </button>
       </div>
-      {adding && <NewTask tasks={tasks || []} onDone={() => { setAdding(false); load(); }} />}
+      {adding && <TaskForm tasks={tasks || []} init={{ title: sp.get("title") || "", body: sp.get("body") || "", cwd: sp.get("cwd") || "" }} onDone={closeForm} />}
       {err && <div className="tk-err">The task board does not answer: {err}</div>}
-      {tasks && tasks.length === 0 && !adding && (
+      {empty && !adding && (
         <div className="tk-empty">
           <b>No tasks yet</b>
           <p>A task is a piece of work for an agent, for example "Fix the failing login test in agent-monitor".</p>
           <ol>
-            <li>Add a task with <b>New task</b>. Pick a project folder and "Start Claude when ready", and agent-monitor starts Claude on it.</li>
-            <li>Or leave the agent empty. Any running agent can take it: tell the agent "take the next task from the board".</li>
+            <li>Add a task with <b>New task</b> (or press n). Pick a project folder, and agent-monitor starts Claude on it.</li>
+            <li>Or choose "Any agent claims it". Any running agent can take it: tell the agent "take the next task from the board".</li>
             <li>The agent writes notes on the task and marks it done with a result. "Waits for" holds a task until another task is done.</li>
+            <li>From a thread: open its ⋯ menu and choose "Add as task".</li>
           </ol>
           <button className="btn sm tk-empty-go" onClick={() => setAdding(true)}>New task</button>
         </div>
       )}
-      <div className="tk-body" hidden={!!tasks && tasks.length === 0}>
-        <div className="cols tk-cols">
-          {COLS.map((c) => {
-            const list = shown.filter(c.has).sort((a, b) => (c.key === "done" ? b.updatedAt - a.updatedAt : a.createdAt - b.createdAt));
-            return (
-              <div className="col" key={c.key}>
-                <div className="colh">
-                  {c.dot && <span className={`tk-dot ${c.dot}`} />}
-                  <span>{c.label}</span> <span className="c">{list.length}</span>
-                </div>
-                {list.length === 0 && <div className="xs muted" style={{ paddingLeft: 4 }}>empty</div>}
-                {list.slice(0, c.key === "done" ? 30 : 200).map((t) => (
-                  <TaskCard key={t.id} t={t} sel={t.id === open} byId={byId} onOpen={() => setOpen(t.id === open ? null : t.id)} />
-                ))}
-              </div>
-            );
-          })}
+      {!empty && narrow && (
+        <div className="tk-tabs" role="tablist" aria-label="Task columns">
+          {cols.map((c) => (
+            <button key={c.key} role="tab" aria-selected={tab === c.key} className={tab === c.key ? "on" : ""} onClick={() => setTab(c.key)}>
+              {c.label} <span className="c">{c.list.length}</span>
+            </button>
+          ))}
         </div>
-        {sel && <TaskDetail t={sel} byId={byId} onClose={() => setOpen(null)} onChange={load} />}
+      )}
+      <div className="tk-body" hidden={empty}>
+        <div className={`cols tk-cols ${narrow ? "one" : ""}`}>
+          {cols
+            .filter((c) => !narrow || c.key === tab)
+            .map((c) => (
+              <Column key={c.key} c={c} list={c.list} open={open} byId={byId} setOpen={setOpen} />
+            ))}
+        </div>
+        {sel && <TaskDetail key={sel.id} t={sel} tasks={tasks || []} byId={byId} onClose={() => setOpen(null)} />}
       </div>
     </div>
   );
 }
 
+function Column({ c, list, open, byId, setOpen }: { c: (typeof COLS)[number]; list: BTask[]; open: string | null; byId: Map<string, BTask>; setOpen: (id: string | null) => void }) {
+  const [over, setOver] = useState(false);
+  return (
+    <div
+      className={`col tk-col ${over ? "over" : ""}`}
+      onDragOver={(e) => {
+        if (!c.drop) return;
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        setOver(false);
+        const id = e.dataTransfer.getData("text/x-task");
+        const t = byId.get(id);
+        if (!c.drop || !t || c.has(t)) return;
+        e.preventDefault();
+        if (c.drop === "reopen" && t.status === "open") return;
+        void run(boardApi.act(id, c.drop));
+      }}
+    >
+      <div className="colh">
+        {c.dot && <span className={`tk-dot ${c.dot}`} />}
+        <span>{c.label}</span> <span className="c">{list.length}</span>
+      </div>
+      {list.length === 0 && <div className="xs muted" style={{ paddingLeft: 4 }}>{c.drop ? "empty (drop a card here)" : "empty"}</div>}
+      {list.map((t) => (
+        <TaskCard key={t.id} t={t} sel={t.id === open} byId={byId} onOpen={() => setOpen(t.id === open ? null : t.id)} />
+      ))}
+    </div>
+  );
+}
+
+function AgentState({ t }: { t: BTask }) {
+  const orch = useOrch();
+  const st = t.threadId ? orch.threads.get(t.threadId)?.status : undefined;
+  const s = st && AGENT_STATE[st];
+  if (!s) return t.claimer && t.status === "claimed" ? <span className="tk-who">{t.claimer}</span> : null;
+  return (
+    <span className={`tk-ag ${s.cls}`}>
+      <span className={`tk-dot ${s.cls}`} />
+      {s.text}
+    </span>
+  );
+}
+
 function TaskCard({ t, sel, byId, onOpen }: { t: BTask; sel: boolean; byId: Map<string, BTask>; onOpen: () => void }) {
   const waits = t.after.map((a) => byId.get(a)).filter((x): x is BTask => !!x && x.status !== "done");
+  const res = (t.status === "review" || t.status === "done" || t.status === "failed") && firstLine(t.result);
   return (
-    <button className={`tc tk-card ${sel ? "on" : ""}`} onClick={onOpen} aria-pressed={sel}>
+    <button
+      className={`tc tk-card ${sel ? "on" : ""}`}
+      data-task={t.id}
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData("text/x-task", t.id);
+        e.dataTransfer.effectAllowed = "move";
+      }}
+      onClick={onOpen}
+      aria-pressed={sel}
+    >
       <div className="tk-row">
         {t.cwd && <ProjectIcon name={projectName(t.cwd)} cwd={t.cwd} size={14} />}
         <span className="tk-title">{t.title}</span>
       </div>
+      {res && <div className="tk-res">{res}</div>}
       <div className="tk-meta">
         {t.status === "failed" && <span className="pill p-err">failed</span>}
         {t.status === "cancelled" && <span className="pill">cancelled</span>}
         {t.agent && t.status === "open" && <span className="pill p-run">starts {t.agent}</span>}
-        {t.claimer && t.status === "claimed" && <span className="tk-who">{t.claimer}</span>}
+        {t.status === "claimed" && <AgentState t={t} />}
         {t.labels.map((l) => (
           <span key={l} className="tk-label">{l}</span>
         ))}
@@ -161,45 +248,40 @@ function TaskCard({ t, sel, byId, onOpen }: { t: BTask; sel: boolean; byId: Map<
   );
 }
 
-function TaskDetail({ t, byId, onClose, onChange }: { t: BTask; byId: Map<string, BTask>; onClose: () => void; onChange: () => void }) {
-  const [events, setEvents] = useState<BEvent[]>([]);
+function TaskDetail({ t, tasks, byId, onClose }: { t: BTask; tasks: BTask[]; byId: Map<string, BTask>; onClose: () => void }) {
+  const events = useTaskEvents(t.id, t.updatedAt);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    let live = true;
-    call<{ events: BEvent[] }>("GET", `/api/board/tasks/${encodeURIComponent(t.id)}`)
-      .then((r) => live && setEvents(r.events))
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [t.id, t.updatedAt]);
-  const run = async (action: string, text = "") => {
+  const [editing, setEditing] = useState(false);
+  const act = async (action: string, text = "") => {
     setBusy(true);
-    try {
-      await act(t.id, action, text);
-      onChange();
-      if (action === "post") setNote("");
-    } catch (e) {
-      showToast((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    if ((await run(boardApi.act(t.id, action, text))) && action === "post") setNote("");
+    setBusy(false);
   };
   const ready = t.status === "open" && !t.blocked;
+  if (editing)
+    return (
+      <aside className="tk-detail" aria-label={`Edit task ${t.title}`}>
+        <TaskForm tasks={tasks} edit={t} onDone={() => setEditing(false)} />
+      </aside>
+    );
   return (
     <aside className="tk-detail" aria-label={`Task ${t.title}`}>
       <div className="tk-dh">
         <b>{t.title}</b>
-        <button className="btn sm ml-auto" onClick={onClose} aria-label="Close the task">
+        <button className="btn sm ml-auto" onClick={() => setEditing(true)}>
+          Edit
+        </button>
+        <button className="btn sm" onClick={onClose} aria-label="Close the task (Esc)">
           ✕
         </button>
       </div>
       <div className="xs muted">
-        {t.id} · {t.status}
+        {t.status}
         {t.blocked ? " · waits for another task" : ""}
         {t.cwd ? ` · ${t.cwd}` : ""}
       </div>
+      {t.status === "claimed" && <AgentState t={t} />}
       {t.body && <pre className="tk-pre">{t.body}</pre>}
       {t.after.length > 0 && (
         <div className="xs">
@@ -223,18 +305,35 @@ function TaskDetail({ t, byId, onClose, onChange }: { t: BTask; byId: Map<string
         </>
       )}
       <div className="tk-acts">
-        {ready && t.cwd && <button className="btn sm" disabled={busy} onClick={() => run("start")}>Start {t.agent || "claude"} on it</button>}
-        {(t.status === "review" || t.status === "claimed" || ready) && <button className="btn sm" disabled={busy} onClick={() => run("complete")}>Mark done</button>}
-        {(t.status === "claimed" || t.status === "review" || t.status === "failed" || t.status === "cancelled" || t.status === "done") && (
-          <button className="btn sm" disabled={busy} onClick={() => run("reopen")}>Reopen</button>
+        {ready && t.cwd && (
+          <button className="btn sm" disabled={busy} onClick={() => act("start")}>
+            Start {t.agent || "claude"} on it
+          </button>
         )}
-        {t.status !== "cancelled" && t.status !== "done" && <button className="btn sm" disabled={busy} onClick={() => run("cancel")}>Cancel</button>}
+        {(t.status === "review" || t.status === "claimed" || ready) && (
+          <button className="btn sm" disabled={busy} onClick={() => act("complete")}>
+            Mark done
+          </button>
+        )}
+        {(t.status === "claimed" || t.status === "review" || t.status === "failed" || t.status === "cancelled" || t.status === "done") && (
+          <button className="btn sm" disabled={busy} onClick={() => act("reopen")}>
+            Reopen
+          </button>
+        )}
+        {t.status !== "cancelled" && t.status !== "done" && (
+          <button className="btn sm" disabled={busy} onClick={() => act("cancel")}>
+            Cancel
+          </button>
+        )}
       </div>
       <div className="tk-sub">Activity</div>
       <ol className="tk-events">
         {events.map((e) => (
           <li key={e.seq}>
-            <span className="xs muted">{fmtAgo(e.at, "")} · {e.who}</span> <b className="xs">{e.kind}</b>
+            <span className="xs muted">
+              {fmtAgo(e.at, "")} · {e.who}
+            </span>{" "}
+            <b className="xs">{e.kind}</b>
             {e.text && <div className="tk-etext">{e.text}</div>}
           </li>
         ))}
@@ -243,66 +342,105 @@ function TaskDetail({ t, byId, onClose, onChange }: { t: BTask; byId: Map<string
         className="tk-post"
         onSubmit={(e) => {
           e.preventDefault();
-          if (note.trim()) void run("post", note.trim());
+          if (note.trim()) void act("post", note.trim());
         }}
       >
         <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note" aria-label="Add a note" />
-        <button className="btn sm" disabled={busy || !note.trim()}>Post</button>
+        <button className="btn sm" disabled={busy || !note.trim()}>
+          Post
+        </button>
       </form>
     </aside>
   );
 }
 
-function NewTask({ tasks, onDone }: { tasks: BTask[]; onDone: () => void }) {
+/** New task, or edit of one: title, text, labels, folder, agent and the tasks it waits for. */
+function TaskForm({ tasks, edit, init, onDone }: { tasks: BTask[]; edit?: BTask; init?: { title: string; body: string; cwd: string }; onDone: () => void }) {
   const folders = useRecentFolders(20);
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [labels, setLabels] = useState("");
-  const [cwd, setCwd] = useState("");
-  const [agent, setAgent] = useState("");
-  const [after, setAfter] = useState<string[]>([]);
+  const [title, setTitle] = useState(edit?.title || init?.title || "");
+  const [body, setBody] = useState(edit?.body || init?.body || "");
+  const [labels, setLabels] = useState((edit?.labels || []).join(", "));
+  const [cwd, setCwd] = useState(edit?.cwd || init?.cwd || "");
+  const [agent, setAgent] = useState(init?.cwd ? "claude" : "");
+  const [after, setAfter] = useState<string[]>(edit?.after || []);
   const [busy, setBusy] = useState(false);
-  const pending = tasks.filter((t) => t.status !== "done" && t.status !== "cancelled");
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const pending = tasks.filter((t) => t.id !== edit?.id && t.status !== "done" && t.status !== "cancelled");
+  const folderList = cwd && !folders.includes(cwd) ? [cwd, ...folders] : folders;
+  const save = async () => {
+    if (!title.trim() || busy) return;
     setBusy(true);
-    try {
-      await call("POST", "/api/board/tasks", { title, body, labels: labels.split(",").map((l) => l.trim()).filter(Boolean), cwd, agent, after });
-      onDone();
-    } catch (er) {
-      showToast((er as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    const ls = labels
+      .split(",")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const ok = await run(edit ? boardApi.edit(edit.id, { title, body, labels: ls, after }) : boardApi.create({ title, body, labels: ls, cwd, agent, after }));
+    setBusy(false);
+    if (ok) onDone();
   };
   return (
-    <form className="tk-new" onSubmit={submit}>
-      <input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" aria-label="Title" />
-      <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="What to do (the agent sees this)" aria-label="Task text" rows={3} />
+    <form
+      className="tk-new"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          void save();
+        }
+      }}
+    >
+      <input required autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" aria-label="Title" />
+      <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="What to do (the agent sees this)" aria-label="Task text" rows={4} />
       <div className="tk-newrow">
         <input value={labels} onChange={(e) => setLabels(e.target.value)} placeholder="Labels, comma separated" aria-label="Labels" />
-        <select value={cwd} onChange={(e) => setCwd(e.target.value)} aria-label="Project folder">
-          <option value="">No project folder</option>
-          {folders.map((f) => (
-            <option key={f} value={f}>{projectName(f)} · {f}</option>
-          ))}
-        </select>
-        <select value={agent} onChange={(e) => setAgent(e.target.value)} aria-label="Agent" disabled={!cwd}>
-          <option value="">Any agent claims it</option>
-          <option value="claude">Start Claude when ready</option>
-          <option value="codex">Start Codex when ready</option>
-        </select>
+        {!edit && (
+          <select
+            value={cwd}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v && !cwd && !agent) setAgent("claude");
+              if (!v) setAgent("");
+              setCwd(v);
+            }}
+            aria-label="Project folder"
+          >
+            <option value="">No project folder</option>
+            {folderList.map((f) => (
+              <option key={f} value={f}>
+                {projectName(f)} · {f}
+              </option>
+            ))}
+          </select>
+        )}
+        {!edit && (
+          <select value={agent} onChange={(e) => setAgent(e.target.value)} aria-label="Agent" disabled={!cwd}>
+            <option value="">Any agent claims it</option>
+            <option value="claude">Start Claude when ready</option>
+            <option value="codex">Start Codex when ready</option>
+          </select>
+        )}
       </div>
       {pending.length > 0 && (
-        <select multiple value={after} onChange={(e) => setAfter([...e.target.selectedOptions].map((o) => o.value))} aria-label="Waits for these tasks" className="tk-after">
+        <fieldset className="tk-after">
+          <legend className="xs muted">Waits for</legend>
           {pending.map((t) => (
-            <option key={t.id} value={t.id}>Waits for: {t.title}</option>
+            <label key={t.id}>
+              <input type="checkbox" checked={after.includes(t.id)} onChange={(e) => setAfter(e.target.checked ? [...after, t.id] : after.filter((x) => x !== t.id))} />
+              {t.title}
+            </label>
           ))}
-        </select>
+        </fieldset>
       )}
       <div className="tk-newrow">
-        <button className="btn sm" disabled={busy || !title.trim()}>Add task</button>
-        {agent && <span className="xs muted">agent-monitor starts {agent} in {projectName(cwd)} as soon as the task is ready (at most 3 at a time).</span>}
+        <button className="btn sm" disabled={busy || !title.trim()}>
+          {edit ? "Save" : "Add task"} <span className="kbd">⌘↵</span>
+        </button>
+        <button type="button" className="btn sm" onClick={onDone}>
+          Cancel
+        </button>
+        {!edit && agent && <span className="xs muted">agent-monitor starts {agent} in {projectName(cwd)} when the task is ready (at most 3 at a time).</span>}
       </div>
     </form>
   );

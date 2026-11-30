@@ -332,6 +332,53 @@ func (b *boardStore) act(id, action, who, text string, lease int64) (*BTask, err
 	return t, nil
 }
 
+// boardEdit holds the fields a person may change; nil leaves a field as it is.
+type boardEdit struct {
+	Title  *string   `json:"title"`
+	Body   *string   `json:"body"`
+	Labels *[]string `json:"labels"`
+	After  *[]string `json:"after"`
+}
+
+func (b *boardStore) edit(id, who string, e boardEdit) (*BTask, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	t, err := b.get(id)
+	if err != nil {
+		return nil, err
+	}
+	if e.Title != nil {
+		if strings.TrimSpace(*e.Title) == "" {
+			return nil, orchBadRequest("title is required")
+		}
+		t.Title = bclip(strings.TrimSpace(*e.Title), 200)
+	}
+	if e.Body != nil {
+		t.Body = bclip(*e.Body, 20000)
+	}
+	if e.Labels != nil {
+		t.Labels = cleanLabels(*e.Labels)
+	}
+	if e.After != nil {
+		after := []string{}
+		for _, a := range *e.After {
+			if a == id {
+				return nil, orchBadRequest("a task cannot wait for itself")
+			}
+			if _, err := b.get(a); err != nil {
+				return nil, orchBadRequest("after: no task " + a)
+			}
+			after = append(after, a)
+		}
+		t.After = after
+	}
+	if err := b.put(t); err != nil {
+		return nil, err
+	}
+	b.event(t.ID, whoOr(who), "edited", "")
+	return t, nil
+}
+
 // boardTick starts agents on ready auto tasks and moves finished agent runs to review.
 func (b *boardStore) tick() bool {
 	if orchMgr == nil {
@@ -547,9 +594,20 @@ func registerBoardRoutes(mux *http.ServeMux) {
 			Who      string `json:"who"`
 			Text     string `json:"text"`
 			LeaseSec int64  `json:"leaseSec"`
+			boardEdit
 		}
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in)
 		id, action := r.PathValue("id"), r.PathValue("action")
+		if action == "edit" {
+			t, err := board.edit(id, in.Who, in.boardEdit)
+			if err != nil {
+				orchWriteErr(w, err)
+				return
+			}
+			changed()
+			writeJSON(w, map[string]any{"task": t})
+			return
+		}
 		if action == "start" {
 			if err := board.start(id, in.Who); err != nil {
 				orchWriteErr(w, err)

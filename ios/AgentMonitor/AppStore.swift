@@ -115,6 +115,9 @@ final class AppStore {
     var showSettings = false
     var showSearch = false
     var showAlerts = false
+    var showTasks = false
+    /// Tasks whose agent stopped and that wait for a person to look at the result.
+    var reviewTasks = 0
     /// Counts "login" and "secret" events, so those cards reload at once instead of polling fast.
     var cardsTick = 0
 
@@ -359,6 +362,7 @@ final class AppStore {
         showSettings = false
         showSearch = false
         showAlerts = false
+        showTasks = false
         chatFullscreen = false
         approvalSheet = nil
         tab = .threads
@@ -445,6 +449,11 @@ final class AppStore {
     /// Load order: a response older than one already applied, or one that started before a local removal, is dropped.
     /// Set when the daemon announces needs-you events; the poll then runs every 30 s as a fallback.
     @ObservationIgnored private var needsYouPush = false
+    /// The daemon sends {kind:"thread"} for open threads; loops then wait for it instead of polling.
+    @ObservationIgnored private(set) var threadPush = false
+    @ObservationIgnored let threadWake = ThreadWake()
+    /// Bumped on each {kind:"board"} event; the Tasks screen reloads on it.
+    var boardTick = 0
     @ObservationIgnored private var needsYouSeq = 0
     @ObservationIgnored private var needsYouApplied = 0
     @ObservationIgnored private var needsYouRemovals = 0
@@ -897,6 +906,11 @@ final class AppStore {
         spawnChildren = r.spawnChildren ?? [:]
     }
 
+    func loadReviewTasks() async {
+        guard let t = try? await APIClient.shared.boardTasks() else { return }
+        reviewTasks = t.filter { $0.status == "review" }.count
+    }
+
     // MARK: Event application
 
     private func apply(_ ev: WSEvent) {
@@ -904,7 +918,9 @@ final class AppStore {
         case .snapshot(let list):
             sessionsByID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
             needsYouPush = false
+            threadPush = false
             Task { await loadApprovals() }
+            Task { await loadReviewTasks() }
             soonThreads()
             soonNeedsYou()
         case .upsert(let s):
@@ -958,10 +974,16 @@ final class AppStore {
 
         case .unknown(let kind):
             if kind == "login" || kind == "secret" { cardsTick &+= 1 }
-            if kind == "needs-you" {
-                needsYouPush = true
-                soonNeedsYou()
+            if kind == "board" {
+                boardTick &+= 1
+                Task { await loadReviewTasks() }
             }
+        case .needsYou(let threads):
+            needsYouPush = true
+            if threads { threadPush = true }
+            soonNeedsYou()
+        case .thread(let id, let parts):
+            threadWake.fire(id, parts)
         }
     }
 
@@ -971,6 +993,32 @@ final class AppStore {
         permissionsByID.removeValue(forKey: id)
         pruneNeedsYou { $0.key == "perm:" + id }
     }
+}
+
+/// Waits until an open thread changes or a time limit passes.
+@MainActor
+final class ThreadWake {
+    private var waiters: [UUID: (ids: Set<String>, parts: Set<String>, cont: CheckedContinuation<Void, Never>)] = [:]
+
+    func fire(_ id: String, _ parts: [String]) {
+        for (k, w) in waiters where w.ids.contains(id) && !w.parts.isDisjoint(with: parts) { resume(k) }
+    }
+
+    func wait(_ ids: [String], _ parts: Set<String>, seconds: Double) async {
+        let key = UUID()
+        let timer = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            self.resume(key)
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { c in waiters[key] = (Set(ids), parts, c) }
+        } onCancel: {
+            Task { @MainActor in self.resume(key) }
+        }
+        timer.cancel()
+    }
+
+    private func resume(_ k: UUID) { waiters.removeValue(forKey: k)?.cont.resume() }
 }
 
 struct PendingDecision {

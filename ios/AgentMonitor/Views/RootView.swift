@@ -12,6 +12,9 @@ struct RootView: View {
         .sheet(isPresented: $store.showSearch) {
             SearchTabView().presentationDragIndicator(.visible).presentationBackground(Tok.bg)
         }
+        .sheet(isPresented: $store.showTasks) {
+            TasksSheet().presentationDragIndicator(.visible).presentationBackground(Tok.bg)
+        }
         .sheet(isPresented: $store.showAlerts) {
             AlertsSheet().presentationDetents([.medium, .large]).presentationDragIndicator(.visible).presentationBackground(Tok.bg)
         }

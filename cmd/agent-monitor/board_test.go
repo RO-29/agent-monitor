@@ -83,3 +83,25 @@ func TestBoardAgentTaskNeedsFolder(t *testing.T) {
 		t.Fatalf("claimNext gave agent task %s", tk.ID)
 	}
 }
+
+func TestBoardEdit(t *testing.T) {
+	b, err := openBoard(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := b.create(boardCreateIn{Title: "a"})
+	c, _ := b.create(boardCreateIn{Title: "c"})
+	title, labels, after := "  new title ", []string{"UI"}, []string{a.ID}
+	got, err := b.edit(c.ID, "you", boardEdit{Title: &title, Labels: &labels, After: &after})
+	if err != nil || got.Title != "new title" || got.Labels[0] != "ui" || got.After[0] != a.ID {
+		t.Fatalf("edit = %+v, %v", got, err)
+	}
+	self := []string{c.ID}
+	if _, err := b.edit(c.ID, "you", boardEdit{After: &self}); err == nil {
+		t.Fatal("a task could wait for itself")
+	}
+	empty := " "
+	if _, err := b.edit(c.ID, "you", boardEdit{Title: &empty}); err == nil {
+		t.Fatal("an empty title was accepted")
+	}
+}

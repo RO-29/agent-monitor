@@ -69,3 +69,20 @@ func TestBgStopEndsTheCommandThatHoldsTheFile(t *testing.T) {
 		t.Fatal("the command finished instead of stopping")
 	}
 }
+
+func TestBgOutputAgentLongLinesAndHandback(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "a1.output")
+	big := strings.Repeat("x", 200<<10)
+	lines := []string{
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash","input":{"command":"gh api repos/x"}}]}}`,
+		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"` + big + `"}]}}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"SubagentHandback","input":{"message":"Findings: the sidebar groups by project."}}]}}`,
+	}
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	txt, _, err := bgOutputTail(p, 24<<10)
+	if err != nil || !strings.Contains(txt, "→ Bash gh api repos/x") || !strings.Contains(txt, "Findings: the sidebar groups by project.") {
+		t.Fatalf("agent tail = %q, %v", txt, err)
+	}
+}

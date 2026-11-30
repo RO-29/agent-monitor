@@ -1,0 +1,122 @@
+// Task board: GET/POST /api/board/tasks; the socket sends {kind:"board"} on each change.
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { onLiveEvent } from "../../lib/ws";
+
+export type BStatus = "open" | "claimed" | "review" | "done" | "failed" | "cancelled";
+export interface BTask {
+  id: string;
+  title: string;
+  body?: string;
+  labels: string[];
+  after: string[];
+  status: BStatus;
+  claimer?: string;
+  leaseUntil?: number;
+  result?: string;
+  cwd?: string;
+  agent?: string;
+  workspace?: string;
+  threadId?: string;
+  createdAt: number;
+  updatedAt: number;
+  blocked: boolean;
+}
+export interface BEvent {
+  seq: number;
+  at: number;
+  who: string;
+  kind: string;
+  text?: string;
+}
+export interface BEdit {
+  title?: string;
+  body?: string;
+  labels?: string[];
+  after?: string[];
+}
+
+async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const r = await fetch(url, { method, credentials: "same-origin", headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((j as { error?: string }).error || `HTTP ${r.status}`);
+  return j as T;
+}
+
+export const boardApi = {
+  list: () => call<{ tasks: BTask[] }>("GET", "/api/board/tasks").then((r) => r.tasks || []),
+  get: (id: string) => call<{ task: BTask; events: BEvent[] }>("GET", `/api/board/tasks/${encodeURIComponent(id)}`),
+  create: (b: { title: string; body?: string; labels?: string[]; after?: string[]; cwd?: string; agent?: string }) => call<{ task: BTask }>("POST", "/api/board/tasks", b),
+  act: (id: string, action: string, text = "") => call<{ task: BTask }>("POST", `/api/board/tasks/${encodeURIComponent(id)}/${action}`, { text }),
+  edit: (id: string, e: BEdit) => call<{ task: BTask }>("POST", `/api/board/tasks/${encodeURIComponent(id)}/edit`, e),
+};
+
+// One shared copy of the list for the Tasks view and the top bar count.
+let tasks: BTask[] | null = null;
+let err = "";
+const subs = new Set<() => void>();
+let users = 0;
+let stop: (() => void) | null = null;
+const emit = () => subs.forEach((f) => f());
+
+export function reloadTasks() {
+  return boardApi.list().then(
+    (t) => {
+      tasks = t;
+      err = "";
+      emit();
+    },
+    (e: Error) => {
+      err = e.message;
+      emit();
+    },
+  );
+}
+
+function arm() {
+  void reloadTasks();
+  const off = onLiveEvent((e) => (e as { kind: string }).kind === "board" && void reloadTasks());
+  // The socket can miss a change while it reconnects; one slow read covers that.
+  const t = window.setInterval(() => !document.hidden && void reloadTasks(), 120_000);
+  return () => {
+    off();
+    window.clearInterval(t);
+  };
+}
+
+export function useTasks(): { tasks: BTask[] | null; err: string } {
+  useEffect(() => {
+    if (users++ === 0) stop = arm();
+    return () => {
+      if (--users === 0) {
+        stop?.();
+        stop = null;
+      }
+    };
+  }, []);
+  const snap = useSyncExternalStore(
+    (f) => (subs.add(f), () => subs.delete(f)),
+    () => tasks,
+  );
+  return { tasks: snap, err };
+}
+
+/** Tasks that wait for a person: an agent stopped and its result needs a look. */
+export function useReviewCount(): number {
+  const { tasks: t } = useTasks();
+  return (t || []).filter((x) => x.status === "review").length;
+}
+
+export function useTaskEvents(id: string, ver: number): BEvent[] {
+  const [ev, setEv] = useState<BEvent[]>([]);
+  useEffect(() => {
+    let live = true;
+    boardApi.get(id).then(
+      (r) => live && setEv(r.events),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [id, ver]);
+  return ev;
+}
