@@ -29,6 +29,7 @@ struct Composer: View {
     @State private var editingReplies = false
     @State private var tray = AttachmentTray()
     @FocusState private var focused: Bool
+    @State private var fullEditor = false
     @State private var sentCount = 0
     @State private var dictation = Dictation()
     @State private var restoredKey: String?
@@ -242,6 +243,14 @@ struct Composer: View {
                         .disabled(!reachable)
                         .padding(.leading, 14).padding(.vertical, 10)
                         .frame(minHeight: 44)
+                    if reachable && (focused || !text.isEmpty) {
+                        Button { focused = false; fullEditor = true } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Tok.fg2).frame(width: 32, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open full editor")
+                    }
                     MicButton(dictation: dictation, text: $text, size: 40)
                         .disabled(!reachable)
                         .padding(.trailing, 2).padding(.bottom, 2)
@@ -295,6 +304,13 @@ struct Composer: View {
         .sensoryFeedback(.selection, trigger: bashMode)
         .task(id: bashMode) { if bashMode { await loadHistory() } else if histBash { histIdx = -1 } }
         .task(id: focused) { if focused { await loadPrompts() } }
+        .sheet(isPresented: $fullEditor) {
+            FullEditor(text: $text, title: placeholder, mono: bashMode, canSend: canSend) {
+                fullEditor = false
+                Task { await send() }
+            }
+            .presentationDragIndicator(.visible).presentationBackground(Tok.bg)
+        }
         .sheet(item: $slashPanel) { p in
             NavigationStack {
                 ScrollView {
@@ -891,6 +907,43 @@ extension Notification.Name {
 }
 
 /// After 20 s with the answer not taken: look at the terminal; after 90 s (the daemon's resend lock) answer again.
+/// The composer text in a full-height editor, for long prompts.
+private struct FullEditor: View {
+    @Binding var text: String
+    let title: String
+    let mono: Bool
+    let canSend: Bool
+    let onSend: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            TextEditor(text: $text)
+                .font(mono ? .body.monospaced() : .body)
+                .foregroundStyle(Tok.fg)
+                .scrollContentBackground(.hidden)
+                .padding(.horizontal, 12)
+                .focused($focused)
+                .overlay(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text(title).foregroundStyle(Tok.muted).padding(.horizontal, 17).padding(.top, 8).allowsHitTesting(false)
+                    }
+                }
+                .background(Tok.bg)
+                .navigationTitle("Message")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Send", action: onSend).disabled(!canSend)
+                    }
+                }
+                .onAppear { focused = true }
+        }
+    }
+}
+
 private struct SentLate: View {
     let sentAt: Int64
     let retry: () -> Void
