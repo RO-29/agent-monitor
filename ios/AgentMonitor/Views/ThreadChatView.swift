@@ -243,7 +243,7 @@ struct ThreadChatView: View {
                 .presentationBackground(Tok.bg)
         }
         .task(id: sessionID) { await kidsLoop() }
-        .modifier(ViewingReport(api: api, ids: [threadID, sessionID].compactMap { $0 }, local: peer == nil))
+        .modifier(ViewingReport(api: .shared, ids: [threadID, sessionID].compactMap { $0 }.map { api.pushKey($0) }, local: true))
         #if DEBUG
         .onAppear {
             let s = DebugRoute.screen ?? ""
@@ -797,8 +797,8 @@ struct ThreadChatView: View {
         }
         var delay: UInt64 = 2
         while !Task.isCancelled {
-            if store.threadPush && peer == nil && delay == 2 {
-                await store.threadWake.wait([sid], ["items"], seconds: 20)
+            if store.threadPush && api.pushes && delay == 2 {
+                await store.threadWake.wait([api.pushKey(sid)], ["items"], seconds: 20)
             } else {
                 try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
             }

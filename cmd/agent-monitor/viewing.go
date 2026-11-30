@@ -57,6 +57,7 @@ func threadOnScreen(id string, now time.Time) bool {
 }
 
 func registerViewingRoute(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/thread-wait", serveThreadWait)
 	mux.HandleFunc("POST /api/viewing", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
 			Client string   `json:"client"`

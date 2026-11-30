@@ -142,7 +142,8 @@ var accessRules = []accessRule{
 	{"GET HEAD", "/api/debug/requests$", "", levelLocal},
 	{"POST", "/api/bg/stop$", "", LevelControl},
 	{"GET HEAD", "/api/bg/running$", "", LevelView},
-	{"POST", "/api/viewing$", "", LevelView}, // only marks a finished notice read while its thread is on screen
+	{"POST", "/api/viewing$", "", LevelView},     // only marks a finished notice read while its thread is on screen
+	{"POST", "/api/thread-wait$", "", LevelView}, // a peer waits for changes to threads it shows
 	{"GET HEAD", "/api/threads$", "", LevelView},
 	{"GET HEAD", "/api/thread/", "", LevelView},
 	{"GET HEAD", "/api/v3/", "", LevelView},

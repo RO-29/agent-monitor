@@ -47,7 +47,7 @@ import { useUsageLimits } from "../../api/usage";
 import { creditsLine } from "../../components/Usage";
 import { BgLine, BgOutput } from "./bgtasks";
 import { useViewing } from "../../../lib/viewing";
-import { everyVisible } from "../../../lib/poll";
+import { pollUnlessPushed } from "../../../lib/threadPush";
 
 export const latestSession = (row: Row) => row.thread?.sessions[row.thread.sessions.length - 1] || row.session?.id || "";
 
@@ -56,7 +56,7 @@ export interface PaneInfo {
   paneId?: string;
   ok: boolean;
 }
-/** GET /api/session/{id}/pane, re-read every 15 s; an older daemon falls back to the pane status route. */
+/** GET /api/session/{id}/pane, re-read every 15 s (60 s with thread push); an older daemon falls back to the pane status route. */
 export function usePane(sessionId: string, on: boolean): PaneInfo {
   const [p, setP] = useState<PaneInfo>({ ok: false });
   useEffect(() => {
@@ -82,7 +82,8 @@ export function usePane(sessionId: string, on: boolean): PaneInfo {
       }
     };
     void look();
-    const stop = everyVisible(() => void look(), 15_000);
+    // Reachability changes rarely; with thread push on, other parts signal activity.
+    const stop = pollUnlessPushed(() => void look(), 15_000, 60_000);
     return () => {
       alive = false;
       stop();

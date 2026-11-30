@@ -15,8 +15,10 @@ struct APIClient {
     /// A peer of the primary server, reached through its /api/m/<name> proxy.
     var via: String? = nil
 
-    /// The primary server: the one whose socket this app follows.
-    var isPrimary: Bool { machine == nil && via == nil }
+    /// The primary server or one of its peers: this app's socket carries their thread events.
+    var pushes: Bool { machine == nil }
+    /// The key thread events use for id: "@<peer>:<id>" for a peer.
+    func pushKey(_ id: String) -> String { via.map { "@\($0):\(id)" } ?? id }
 
     static func peer(_ name: String?) -> APIClient { name.map { APIClient(via: $0) } ?? .shared }
 

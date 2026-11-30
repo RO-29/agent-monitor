@@ -7,8 +7,8 @@ export type ThreadPart = "items" | "queue" | "question";
 /** Safety read interval while push is on. */
 export const PUSHED_POLL_MS = 20_000;
 
-/** Calls fn when the daemon reports a change in one of parts for any of ids, at most once per gap ms (the last change always runs). */
-export function onThreadChange(ids: (string | undefined)[], parts: ThreadPart[], fn: () => void, gap = 500): () => void {
+/** Calls fn when the daemon reports a change in one of parts for any of ids (on machine, or here), at most once per gap ms (the last change always runs). */
+export function onThreadChange(ids: (string | undefined)[], parts: ThreadPart[], fn: () => void, gap = 500, machine?: string): () => void {
   const want = new Set(ids.filter(Boolean));
   let last = 0;
   let timer = 0;
@@ -18,8 +18,9 @@ export function onThreadChange(ids: (string | undefined)[], parts: ThreadPart[],
     fn();
   };
   const off = onLiveEvent((e) => {
-    const ev = e as { kind: string; id?: string; parts?: string[] };
-    if (ev.kind !== "thread" || !ev.id || !want.has(ev.id) || !ev.parts?.some((p) => parts.includes(p as ThreadPart))) return;
+    const ev = e as { kind: string; id?: string; machine?: string; parts?: string[] };
+    // A peer's thread comes through this daemon's relay with its machine name.
+    if (ev.kind !== "thread" || !ev.id || !want.has(ev.id) || (ev.machine || "") !== (machine || "") || !ev.parts?.some((p) => parts.includes(p as ThreadPart))) return;
     const wait = last + gap - Date.now();
     if (wait <= 0) fire();
     else if (!timer) timer = window.setTimeout(fire, wait);
@@ -30,12 +31,12 @@ export function onThreadChange(ids: (string | undefined)[], parts: ThreadPart[],
   };
 }
 
-/** everyVisible, except that while push is on it runs at most every PUSHED_POLL_MS. */
-export function pollUnlessPushed(fn: () => void, ms: number): () => void {
+/** everyVisible, except that while push is on it runs at most every pushedMs. */
+export function pollUnlessPushed(fn: () => void, ms: number, pushedMs = PUSHED_POLL_MS): () => void {
   let last = 0;
   const run = () => {
     if (document.hidden) return;
-    if (threadPushOn() && Date.now() - last < PUSHED_POLL_MS) return;
+    if (threadPushOn() && Date.now() - last < pushedMs) return;
     last = Date.now();
     fn();
   };

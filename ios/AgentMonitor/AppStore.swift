@@ -118,6 +118,8 @@ final class AppStore {
     var showTasks = false
     /// Prefill for the new-task form, set by "Add as task" on a thread.
     var taskDraft: TaskDraft?
+    /// A task a tapped alert asks the Tasks sheet to open.
+    var openTaskID: String?
     /// Tasks whose agent stopped and that wait for a person to look at the result.
     var reviewTasks = 0
     /// Counts "login" and "secret" events, so those cards reload at once instead of polling fast.
@@ -410,6 +412,11 @@ final class AppStore {
             tab = .approvals
         case .web(let u):
             UIApplication.shared.open(u)
+        case .task(let id):
+            showNewThread = false
+            approvalSheet = nil
+            openTaskID = id
+            showTasks = true
         }
     }
 
@@ -984,8 +991,8 @@ final class AppStore {
             needsYouPush = true
             if threads { threadPush = true }
             soonNeedsYou()
-        case .thread(let id, let parts):
-            threadWake.fire(id, parts)
+        case .thread(let id, let machine, let parts):
+            threadWake.fire(machine.map { "@\($0):\(id)" } ?? id, parts)
         }
     }
 

@@ -393,6 +393,7 @@ func (b *boardStore) tick() bool {
 	ts = b.derive(ts)
 	changed := false
 	running := 0
+	var reviewed []BTask
 	for i := range ts {
 		t := &ts[i]
 		if t.Status != "claimed" || t.ThreadID == "" {
@@ -414,6 +415,7 @@ func (b *boardStore) tick() bool {
 		}
 		_ = b.put(t)
 		b.event(t.ID, "thread:"+t.ThreadID, "post", "The agent stopped. Review its result, then mark the task done or reopen it.")
+		reviewed = append(reviewed, *t)
 		changed = true
 	}
 	var start []BTask
@@ -423,6 +425,9 @@ func (b *boardStore) tick() bool {
 		}
 	}
 	b.mu.Unlock()
+	for _, t := range reviewed {
+		orchMgr.notify(notifyEvent{Kind: "task", Title: "Task to review: " + t.Title, Body: clipString(firstLine(t.Result), 300), URL: "/tasks?open=" + t.ID})
+	}
 	for _, t := range start {
 		if b.start(t.ID, "board") == nil {
 			changed = true

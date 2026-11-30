@@ -60,10 +60,15 @@ export default function Tasks() {
   useDocTitle("Tasks");
   const { tasks, err } = useTasks();
   const [sp, setSp] = useSearchParams();
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(() => sp.get("open"));
   const [adding, setAdding] = useState(() => sp.get("new") === "1");
   const [label, setLabel] = useState("");
-  const [tab, setTab] = useState<ColKey>("ready");
+  const [tab, setTab] = useState<ColKey>(() => (sp.get("open") ? "review" : "ready"));
+  // A task alert links to /tasks?open=<id>.
+  const openParam = sp.get("open");
+  useEffect(() => {
+    if (openParam) setOpen(openParam);
+  }, [openParam]);
   const narrow = useNarrow();
   const labels = useMemo(() => [...new Set((tasks || []).flatMap((t) => t.labels))].sort(), [tasks]);
   const shown = (tasks || []).filter((t) => !label || t.labels.includes(label));

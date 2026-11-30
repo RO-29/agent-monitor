@@ -90,9 +90,14 @@ enum NotifyRoute: Equatable {
     case approvals(String?)
     case alerts
     case web(URL) // an https page, such as the install page of a new build; it opens in Safari
+    case task(String?) // a task to review; nil opens the task list
 
     init?(_ info: [AnyHashable: Any]) {
         if let s = info["url"] as? String, s.hasPrefix("https://"), let u = URL(string: s) { self = .web(u); return }
+        if let s = info["url"] as? String, s.hasPrefix("/tasks") {
+            let id = URLComponents(string: s)?.queryItems?.first { $0.name == "open" }?.value
+            self = .task(id); return
+        }
         if let t = info["threadId"] as? String, !t.isEmpty { self = .thread(t); return }
         if let s = info["sessionId"] as? String, !s.isEmpty { self = .thread(s); return }
         if info["approvals"] != nil { self = .approvals(info["approvalId"] as? String); return }
@@ -107,6 +112,7 @@ enum NotifyRoute: Equatable {
         case "thread": guard let id, !id.isEmpty else { return nil }; self = .thread(id)
         case "approvals": self = .approvals(id)
         case "alerts": self = .alerts
+        case "task": self = .task(id.flatMap { $0.isEmpty ? nil : $0 })
         default: return nil
         }
     }

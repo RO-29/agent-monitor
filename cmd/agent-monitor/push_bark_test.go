@@ -188,3 +188,12 @@ func TestBarkLabelHeadsTitleAndOpensApprovals(t *testing.T) {
 		t.Fatalf("payload %v", p)
 	}
 }
+
+func TestBarkLinkOpensTask(t *testing.T) {
+	if got := barkLink(ONotification{Kind: "task", URL: "/tasks?open=tk_1"}); got != "agentmonitor://task/tk_1" {
+		t.Fatalf("task link = %q", got)
+	}
+	if got := barkLink(ONotification{Kind: "task", URL: "/tasks"}); got != "agentmonitor://task/" {
+		t.Fatalf("folded task link = %q", got)
+	}
+}

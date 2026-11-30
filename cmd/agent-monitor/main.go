@@ -155,6 +155,7 @@ func runServer() {
 	startNeedsYouPush()
 	startBoard()
 	startThreadPush()
+	startPeerThreadRelay()
 
 	// Auto-kill agent tmux sessions (claude-…/codex-… from the zsh wrappers)
 	// idle for >7 days, so the terminal doesn't accumulate dead widgets.

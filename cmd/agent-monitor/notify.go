@@ -82,7 +82,7 @@ func onOr(b *bool) bool { return b == nil || *b }
 
 func (s NotifySettings) enabled(kind string) bool {
 	switch kind {
-	case "needs-you":
+	case "needs-you", "task":
 		return onOr(s.NeedsYou)
 	case "finished":
 		return onOr(s.Finished)
@@ -287,7 +287,7 @@ func foldEvents(kind string, held []notifyEvent) notifyEvent {
 		titles = append(titles, e.Title)
 	}
 	head := map[string]string{"needs-you": "%d requests need you", "finished": "%d threads finished", "error": "%d threads stopped with an error",
-		"spend": "%d spend limit notices"}[kind]
+		"spend": "%d spend limit notices", "task": "%d tasks to review"}[kind]
 	if head == "" {
 		head = "%d notifications"
 	}
@@ -295,7 +295,11 @@ func foldEvents(kind string, held []notifyEvent) notifyEvent {
 	for _, e := range held {
 		keys = append(keys, e.Keys...)
 	}
-	return notifyEvent{Kind: kind, ThreadID: thread, Title: fmt.Sprintf(head, total), Body: clipString(strings.Join(titles, "; "), 400), Count: total, Keys: keys}
+	url := ""
+	if kind == "task" {
+		url = "/tasks"
+	}
+	return notifyEvent{Kind: kind, ThreadID: thread, Title: fmt.Sprintf(head, total), Body: clipString(strings.Join(titles, "; "), 400), Count: total, Keys: keys, URL: url}
 }
 
 func (n *Notifier) deliver(ev notifyEvent) {
@@ -305,7 +309,7 @@ func (n *Notifier) deliver(ev notifyEvent) {
 	if ev.Count > 1 {
 		no.Count = ev.Count
 	}
-	if strings.HasPrefix(ev.URL, "https://") || strings.HasPrefix(ev.URL, "/w/") {
+	if strings.HasPrefix(ev.URL, "https://") || strings.HasPrefix(ev.URL, "/w/") || strings.HasPrefix(ev.URL, "/tasks") {
 		no.URL = ev.URL
 	}
 	if ev.ThreadID == "" && ev.Kind == "spend" {

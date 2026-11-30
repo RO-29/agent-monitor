@@ -121,6 +121,8 @@ func barkLink(no ONotification) string {
 	switch {
 	case strings.HasPrefix(no.URL, "https://"):
 		return no.URL // the iPhone install page opens in Safari
+	case strings.HasPrefix(no.URL, "/tasks"):
+		return "agentmonitor://task/" + url.PathEscape(strings.TrimPrefix(strings.TrimPrefix(no.URL, "/tasks"), "?open="))
 	case no.ThreadID != "":
 		return "agentmonitor://thread/" + url.PathEscape(no.ThreadID)
 	case no.Kind == "needs-you":

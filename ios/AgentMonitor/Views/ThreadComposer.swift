@@ -637,8 +637,12 @@ struct Composer: View {
     /// Queue every 5 s, pane reachability every 15 s, while the chat is visible.
     private func refreshLoop(_ sid: String) async {
         var n = 0
+        var paneAt = Date.distantPast
         while !Task.isCancelled {
-            if n % 3 == 0 || store.threadPush { pane = try? await api.watchedPane(sid) }
+            if store.threadPush && api.pushes ? paneAt.timeIntervalSinceNow < -60 : n % 3 == 0 {
+                paneAt = Date()
+                pane = try? await api.watchedPane(sid)
+            }
             if n % 12 == 0, let u = try? await api.usageLimits() {
                 credits = u.agents?.first { $0.agent == agentKey(agent) }?.creditsLine
             }
@@ -646,8 +650,8 @@ struct Composer: View {
             n += 1
             // A running turn or ! command refreshes faster.
             let live = queue?.activity?.isEmpty == false || (queue?.items?.contains { $0.kind == "bash" && $0.status == "running" } ?? false)
-            if store.threadPush && api.isPrimary {
-                await store.threadWake.wait([sid], ["queue"], seconds: 15)
+            if store.threadPush && api.pushes {
+                await store.threadWake.wait([api.pushKey(sid)], ["queue"], seconds: 15)
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             } else {
                 try? await Task.sleep(nanoseconds: live ? 1_500_000_000 : 5_000_000_000)
@@ -698,8 +702,8 @@ struct TermQuestionCard: View {
             guard item == nil else { return }
             while !Task.isCancelled {
                 if let q = try? await api.termQuestion(sessionID) { polled = q }
-                if store.threadPush && api.isPrimary {
-                    await store.threadWake.wait([sessionID], ["question"], seconds: 20)
+                if store.threadPush && api.pushes {
+                    await store.threadWake.wait([api.pushKey(sessionID)], ["question"], seconds: 20)
                 } else {
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
                 }

@@ -28,11 +28,11 @@ enum WSEvent {
 
     // needs-you: the hello (threads true) or a change; thread: an open thread changed (parts: items, queue, question).
     case needsYou(threads: Bool)
-    case thread(String, [String])
+    case thread(String, machine: String?, [String])
 
     case unknown(String)
 
-    private struct ThreadEvent: Decodable { let id: String?; let parts: [String]?; let threads: Bool? }
+    private struct ThreadEvent: Decodable { let id: String?; let machine: String?; let parts: [String]?; let threads: Bool? }
 
     private struct KindPeek: Codable { let kind: String }
 
@@ -101,7 +101,7 @@ enum WSEvent {
             self = .needsYou(threads: (try? dec.decode(ThreadEvent.self, from: data))?.threads ?? false)
         case "thread":
             guard let e = try? dec.decode(ThreadEvent.self, from: data), let id = e.id else { return nil }
-            self = .thread(id, e.parts ?? [])
+            self = .thread(id, machine: e.machine, e.parts ?? [])
         default:
             self = .unknown(peek.kind)
         }

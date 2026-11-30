@@ -2,7 +2,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { showToast } from "../../../app/toast";
 import { useDraft, clearSent } from "../../../lib/draft";
-import { canAct, levelText, machineBase } from "../../api/fleet";
+import { canAct, levelText, machineBase, peerKey } from "../../api/fleet";
+import { useViewing } from "../../../lib/viewing";
 import { req } from "../../api/orch";
 import { agentName } from "../../live";
 import { Boundary } from "../../components/Boundary";
@@ -24,6 +25,8 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
   const running = t.state === "running";
   const feed = useWatchedFeed(sid, t.id, running, true, machine);
   const tq = useTermQuestion(sid, true, machine);
+  // The daemon relays this machine's change events for the threads reported here.
+  useViewing([peerKey(machine, t.id), peerKey(machine, sid)]);
   const now = useTick(running);
   const f = feed.feed;
   const blocks = useMemo(() => (f ? blocksOf(f.items, f.runs) : []), [f]);

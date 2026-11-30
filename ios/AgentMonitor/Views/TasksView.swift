@@ -74,9 +74,10 @@ struct TasksSheet: View {
     @State private var error: String?
     @State private var showNew = false
     @State private var allDone = false
+    @State private var path: [BTask] = []
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if let error { Text(error).font(.footnote).foregroundStyle(Tok.err).listRowBackground(Tok.bg) }
                 if let tasks, tasks.isEmpty {
@@ -130,6 +131,7 @@ struct TasksSheet: View {
             }
             .onAppear { if store.taskDraft != nil { showNew = true } }
             .onChange(of: store.taskDraft) { _, d in if d != nil { showNew = true } }
+            .onChange(of: store.openTaskID) { _, id in if id != nil { Task { await reload() } } }
         }
         // The socket sends {kind:"board"} on each change; a slow read covers a missed event.
         .task(id: "\(store.boardTick)|\(phase == .active)") {
@@ -147,6 +149,10 @@ struct TasksSheet: View {
         do {
             tasks = try await APIClient.shared.boardTasks()
             error = nil
+            if let id = store.openTaskID, let t = tasks?.first(where: { $0.id == id }) {
+                store.openTaskID = nil
+                path = [t]
+            }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }

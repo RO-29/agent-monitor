@@ -37,11 +37,11 @@ export function useTermQuestion(sessionId: string, on: boolean, machine?: string
     void look();
     let last = Date.now();
     const t = window.setInterval(() => {
-      if (!machine && threadPushOn() && Date.now() - last < PUSHED_POLL_MS) return;
+      if (threadPushOn() && Date.now() - last < PUSHED_POLL_MS) return;
       last = Date.now();
       void look();
     }, 3000);
-    const off = machine ? () => {} : onThreadChange([sessionId], ["question"], () => void look());
+    const off = onThreadChange([sessionId], ["question"], () => void look(), 500, machine);
     return () => {
       alive = false;
       window.clearInterval(t);

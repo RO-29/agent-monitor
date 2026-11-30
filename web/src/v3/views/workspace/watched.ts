@@ -341,14 +341,14 @@ export function useWatchedFeed(sessionId: string, threadId: string, running: boo
     // ! commands and turns that fire no hook still land in the transcript, so idle sessions poll too; a pushing daemon reports each write.
     let last = Date.now();
     const t = window.setInterval(() => {
-      if (!machine && threadPushOn() && Date.now() - last < PUSHED_POLL_MS) return;
+      if (threadPushOn() && Date.now() - last < PUSHED_POLL_MS) return;
       last = Date.now();
       void poll();
     }, live ? 2000 : 5000);
     const off = onLiveEvent((e) => {
       if (e.kind === "upsert" && e.session.id === sessionId) void poll();
     });
-    const offPush = machine ? () => {} : onThreadChange([sessionId, threadId], ["items"], () => void poll());
+    const offPush = onThreadChange([sessionId, threadId], ["items"], () => void poll(), 500, machine);
     return () => {
       alive = false;
       window.clearInterval(t);
