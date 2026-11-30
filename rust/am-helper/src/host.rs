@@ -16,6 +16,7 @@ const SCREEN_LINES: i64 = 50;
 const MAX_LINE: usize = 1 << 20;
 const KEY_GAP: Duration = Duration::from_millis(25);
 const REGISTER_EVERY: Duration = Duration::from_secs(10);
+const REGISTER_RESEND: Duration = Duration::from_secs(60);
 
 /// Threads here only relay bytes, so a small stack keeps RSS low.
 pub fn spawn_small<F: FnOnce() + Send + 'static>(f: F) {
@@ -356,8 +357,7 @@ impl Host {
         Json::obj(p)
     }
 
-    fn post_registration(&self) -> Result<(), String> {
-        let body = self.registration().encode();
+    fn post_body(&self, body: &str) -> Result<(), String> {
         let r = crate::http::request("POST", &(daemon_url() + "/api/hosts"), Some(body.as_bytes()), Some(Duration::from_secs(1)))?;
         if r.status != 200 {
             return Err(format!("register: {}", r.status_line));
@@ -843,8 +843,19 @@ fn run_host(argv: &[String], tmux_pane: &str) -> i32 {
         let h = h.clone();
         spawn_small(move || {
             let mut delay = Duration::from_millis(500);
+            let mut sent = String::new();
+            let mut sent_at = std::time::Instant::now();
             loop {
-                let err = h.post_registration().is_err();
+                // The daemon checks liveness by pid and keeps hosts across restarts, so an unchanged body is resent once a minute.
+                let body = h.registration().encode();
+                let mut err = false;
+                if body != sent || sent_at.elapsed() >= REGISTER_RESEND {
+                    err = h.post_body(&body).is_err();
+                    if !err {
+                        sent = body;
+                        sent_at = std::time::Instant::now();
+                    }
+                }
                 let mut wait = REGISTER_EVERY;
                 if err && delay < REGISTER_EVERY {
                     wait = delay;

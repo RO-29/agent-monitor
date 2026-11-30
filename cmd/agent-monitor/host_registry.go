@@ -127,10 +127,13 @@ func (hr *HostRegistry) Register(in hostRegistration) (*HostInfo, error) {
 	hr.mu.Lock()
 	defer hr.mu.Unlock()
 	h := hr.hosts[in.HostID]
+	changed := h == nil
 	if h == nil {
 		h = &HostInfo{HostID: in.HostID, RegisteredAt: now}
 		hr.hosts[in.HostID] = h
 	}
+	changed = changed || h.Pid != in.Pid || h.AgentPid != in.AgentPid || h.Agent != in.Agent || h.Cwd != in.Cwd ||
+		h.Tty != in.Tty || h.TmuxPane != in.TmuxPane || h.Socket != in.Socket
 	h.Pid, h.AgentPid, h.Agent, h.Cwd, h.Tty, h.TmuxPane, h.Socket = in.Pid, in.AgentPid, in.Agent, in.Cwd, in.Tty, in.TmuxPane, in.Socket
 	if h.Tool == "" {
 		h.Tool = toolFromAgentName(in.Agent)
@@ -139,8 +142,12 @@ func (hr *HostRegistry) Register(in hostRegistration) (*HostInfo, error) {
 	if l, ok := hr.pending[in.HostID]; ok {
 		delete(hr.pending, in.HostID)
 		hr.linkLocked(h, l.Tool, l.SessionID)
+		changed = true
 	}
-	hr.persistLocked()
+	// A heartbeat with no change does not rewrite the file.
+	if changed {
+		hr.persistLocked()
+	}
 	c := *h
 	return &c, nil
 }
