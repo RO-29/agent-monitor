@@ -16,6 +16,8 @@ export interface WRow {
   title: string;
   agent: string;
   repo: string;
+  // Project folder on this machine; the sidebar reads its icon from it.
+  cwd?: string;
   branch: string;
   status: string;
   at: number;
@@ -150,6 +152,7 @@ export function buildWRows(orch: OrchState, watched: Row[], needIds: Set<string>
       title: t.title || projectName(t.cwd),
       agent: t.agent,
       repo: t.repo || projectName(t.cwd),
+      cwd: t.cwd,
       branch: t.worktree?.branch || t.branch,
       status: ((l) => (l === "Ready" && t.parentId ? "Done" : l))(drivenLabel(t, open + (needIds.has(t.id) ? 1 : 0), kidState, now)),
       at: toMs(t.updatedAt),
@@ -178,6 +181,7 @@ export function buildWRows(orch: OrchState, watched: Row[], needIds: Set<string>
       title: r.title,
       agent: agentKey(r.id) || r.agent,
       repo: r.thread?.repo || projectName(r.cwd),
+      cwd: r.cwd,
       branch: r.thread?.ref || "",
       status: group === "need" ? "Needs you" : group === "working" ? "Working" : r.bucket === "idle-today" ? "Ready" : "Done",
       at: r.lastAt,

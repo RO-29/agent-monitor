@@ -959,3 +959,14 @@
 .v3 .ws .wfeed > .wrun > *{flex:none;min-width:0}
 .v3 .ws .wfeed > .wrun.wrun-live{content-visibility:visible}
 .v3 .ws .wsearch .wfeed > .wrun{gap:10px}
+/* Project icon: the project's own favicon, else a monogram tinted by a hue from its name. */
+.ws .pjic{flex:none;border-radius:25%;display:inline-grid;place-items:center;vertical-align:middle}
+.ws .pjimg{object-fit:contain}
+.ws .pjmono{--pj-l:68%;color:hsl(var(--pjh) 70% var(--pj-l));background:hsl(var(--pjh) 70% var(--pj-l) / .16);font:700 7.5px/1 var(--f-mono, ui-monospace, monospace);letter-spacing:-.02em}
+:root[data-theme="light"] .ws .pjmono{--pj-l:38%}
+.ws .wgroupby{margin-top:6px}
+.ws .wgrp.wproj{text-transform:none;letter-spacing:0;color:var(--fg-2)}
+.ws .wproj-h{display:inline-flex;align-items:center;gap:7px;min-width:0;font-weight:600}
+.ws .wproj-h .wsd{margin-left:2px}
+.ws .wth-w.wrecede .wth{opacity:.62}
+.ws .wth-w.wrecede:hover .wth,.ws .wth-w.wrecede:focus-within .wth{opacity:1}

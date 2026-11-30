@@ -1,3 +1,4 @@
+import { ProjectIcon } from "../../components/ProjectIcon";
 import { AgentIcon } from "../../components/AgentIcon";
 // Left column: driven and watched threads grouped as Needs you, Working, Ready, Settled, with subagents nested.
 import { ListHideBtn } from "./barToggles";
@@ -156,7 +157,7 @@ function useOpenBeside(): (id: string) => boolean {
   };
 }
 
-function RowBtn({ r, sel, child, onMenu }: { r: WRow; sel: boolean; child?: boolean; onMenu: (r: WRow, x: number, y: number, anchor?: HTMLElement) => void }) {
+function RowBtn({ r, sel, child, inProj, onMenu }: { r: WRow; sel: boolean; child?: boolean; inProj?: boolean; onMenu: (r: WRow, x: number, y: number, anchor?: HTMLElement) => void }) {
   const cost = useContext(CostCtx).get(r.id);
   const note = noteOf(r);
   const dc = dotCls(r);
@@ -187,7 +188,7 @@ function RowBtn({ r, sel, child, onMenu }: { r: WRow; sel: boolean; child?: bool
   const keep = sp.get("beside");
   const to = keep && keep !== rid ? `/w/${enc(rid)}?beside=${enc(keep)}` : `/w/${enc(rid)}`;
   return (
-    <div className={`wth-w ${child ? "wsubrow" : ""} ${!r.peer ? "has-menu" : ""}`}>
+    <div className={`wth-w ${child ? "wsubrow" : ""} ${!r.peer ? "has-menu" : ""} ${inProj && r.group === "settled" && !sel ? "wrecede" : ""}`}>
       <Link to={to} className={`wth ${child ? "wsubrow" : ""}`} role="option" aria-selected={sel} data-id={r.id} onContextMenu={ctx} onClick={(e) => e.altKey && openBeside(rid) && e.preventDefault()} title={`${r.title} · ${status}${sel ? "" : " (⌥-click opens it beside)"}`}>
         <span className={`wsd ${dc} ${dc === "run" ? "wpulse" : ""}`} aria-hidden />
         <span className="ti">{r.title}</span>
@@ -199,7 +200,8 @@ function RowBtn({ r, sel, child, onMenu }: { r: WRow; sel: boolean; child?: bool
             {placeText(r) && placeText(r) !== "Terminal" && <span className={`wplace p-${(r.watched?.session?.entrypoint || (r.driven ? "thread" : "")).replace(/[^a-z-]/g, "")}`}>{placeText(r)}</span>}
             {r.pinned && <PinIcon />}
             {r.machine && <span className="wmach-r peer" title={`Runs on ${r.machine}`}>{r.machine}</span>}
-            <span className="trunc">{r.repo || "no project"}</span>
+            {!inProj && <ProjectIcon name={r.repo} cwd={r.peer ? undefined : r.cwd} size={13} />}
+            {!inProj && <span className="trunc">{r.repo || "no project"}</span>}
             {r.branch && !note && <span className="trunc br">{r.branch}</span>}
             {note && <span className={`nt ${note.cls}`}>{note.text}</span>}
             {cost != null && cost >= 0.1 && <span className="wrcost" title="Spent in this thread">{fmtUsd(cost)}</span>}
@@ -212,7 +214,7 @@ function RowBtn({ r, sel, child, onMenu }: { r: WRow; sel: boolean; child?: bool
   );
 }
 
-function Subtree({ r, tree, sel, depth, open, setOpen, onMenu }: { r: WRow; tree: WTree; sel?: string; depth: number; open: Set<string>; setOpen: (id: string) => void; onMenu: (r: WRow, x: number, y: number, a?: HTMLElement) => void }) {
+function Subtree({ r, tree, sel, depth, open, setOpen, onMenu, inProj }: { r: WRow; tree: WTree; sel?: string; depth: number; open: Set<string>; setOpen: (id: string) => void; onMenu: (r: WRow, x: number, y: number, a?: HTMLElement) => void; inProj?: boolean }) {
   const kids = depth < 3 ? tree.kids.get(r.id) || [] : [];
   const expanded = open.has(r.id) || kids.length <= 3 || r.id === sel;
   // Collapsed: still show children that need you and the open thread's branch.
@@ -221,7 +223,7 @@ function Subtree({ r, tree, sel, depth, open, setOpen, onMenu }: { r: WRow; tree
   const hidden = kids.length - shown.length;
   return (
     <>
-      <RowBtn r={r} sel={r.id === sel || (!!r.openId && r.openId === sel)} child={depth > 0} onMenu={onMenu} />
+      <RowBtn r={r} sel={r.id === sel || (!!r.openId && r.openId === sel)} child={depth > 0} inProj={inProj} onMenu={onMenu} />
       {kids.length > 0 && (
         <div className="wkids" role="group" aria-label={`Subagents of ${r.title}`}>
           {shown.map((k) => (
@@ -351,10 +353,67 @@ function byMachine(tree: WTree, m: string, self: string): WTree {
 }
 
 const TRANSCRIPT_SHOWN = 20;
+const RANK: Record<string, number> = { need: 0, working: 1, ready: 2, settled: 3 };
+const PROJ_DONE_SHOWN = 3;
+
+type Proj = { name: string; cwd?: string; peer: boolean; rows: WRow[]; at: number; dot: string };
+
+/** Top rows folded into one group per project: needs-you projects first, then the latest activity. */
+function byProject(tree: WTree): Proj[] {
+  const m = new Map<string, Proj>();
+  for (const g of GROUPS) {
+    for (const r of tree.top.get(g.key) || []) {
+      const name = r.repo || "no project";
+      const p = m.get(name) || { name, cwd: undefined, peer: true, rows: [], at: 0, dot: "" };
+      if (!r.peer && r.cwd && !p.cwd) p.cwd = r.cwd;
+      if (!r.peer) p.peer = false;
+      p.rows.push(r);
+      p.at = Math.max(p.at, r.at);
+      m.set(name, p);
+    }
+  }
+  for (const p of m.values()) {
+    p.rows.sort((a, b) => RANK[a.group] - RANK[b.group] || b.at - a.at);
+    p.dot = p.rows.some((r) => r.group === "need") ? "need" : p.rows.some((r) => r.status === "Error") ? "err" : p.rows.some((r) => r.group === "working") ? "run" : "";
+  }
+  const urgent = (p: Proj) => (p.dot === "need" ? 0 : p.dot === "err" ? 1 : 2);
+  return [...m.values()].sort((a, b) => urgent(a) - urgent(b) || b.at - a.at);
+}
+
+function ProjGroup({ p, sel, q, tree, open, setOpen, onMenu }: { p: Proj; sel?: string; q: string; tree: WTree; open: Set<string>; setOpen: (id: string) => void; onMenu: (r: WRow, x: number, y: number, a?: HTMLElement) => void }) {
+  const [more, setMore] = useState(false);
+  const live = p.rows.filter((r) => r.group !== "settled");
+  const done = p.rows.filter((r) => r.group === "settled");
+  const cut = !q && !more && done.length > PROJ_DONE_SHOWN + 1;
+  const list = cut ? [...live, ...done.filter((r, i) => i < PROJ_DONE_SHOWN || r.id === sel)] : p.rows;
+  const label = (
+    <span className="wproj-h">
+      <ProjectIcon name={p.name} cwd={p.peer ? undefined : p.cwd} size={15} />
+      <span className="trunc">{p.name}</span>
+      {p.dot && <span className={`wsd ${p.dot} ${p.dot === "run" ? "wpulse" : ""}`} aria-label={p.dot === "need" ? "needs you" : p.dot === "err" ? "error" : "working"} />}
+    </span>
+  );
+  return (
+    <Group gkey="wproj" foldKey={`proj:${p.name}`} label={label} count={p.rows.length} filtering={!!q} keep={p.rows.filter((r) => r.id === sel || r.openId === sel)}>
+      {(rowsIn) => (
+        <>
+          {(rowsIn || list).map((r) => (
+            <Subtree key={r.id} r={r} tree={tree} sel={sel} depth={0} open={open} setOpen={setOpen} onMenu={onMenu} inProj />
+          ))}
+          {cut && !rowsIn && (
+            <button className="wmore" onClick={() => setMore(true)}>
+              Show {done.length - PROJ_DONE_SHOWN} more done
+            </button>
+          )}
+        </>
+      )}
+    </Group>
+  );
+}
 
 /** A thread group whose header folds it; closed keeps the open thread in view. A filter opens every group. */
-function Group({ gkey, label, count, filtering, keep, defClosed, children }: { gkey: string; label: string; count: number; filtering: boolean; keep: WRow[]; defClosed?: boolean; children: (only: WRow[] | null) => React.ReactNode }) {
-  const [stored, toggle] = useFold(`threads:${gkey}`, defClosed);
+function Group({ gkey, foldKey, label, count, filtering, keep, defClosed, children }: { gkey: string; foldKey?: string; label: React.ReactNode; count: number; filtering: boolean; keep: WRow[]; defClosed?: boolean; children: (only: WRow[] | null) => React.ReactNode }) {
+  const [stored, toggle] = useFold(`threads:${foldKey || gkey}`, defClosed);
   const closed = stored && !filtering;
   return (
     <div className={`wgrp-w ${closed ? "fold-c" : ""}`}>
@@ -390,6 +449,21 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
       /* private mode */
     }
   };
+  const [groupBy, setGroupBy] = useState<"state" | "project">(() => {
+    try {
+      return localStorage.getItem("threads:groupby") === "project" ? "project" : "state";
+    } catch {
+      return "state";
+    }
+  });
+  const pickGroupBy = (g: "state" | "project") => {
+    setGroupBy(g);
+    try {
+      localStorage.setItem("threads:groupby", g);
+    } catch {
+      /* private mode */
+    }
+  };
   const selfName = fleet.machines.find((m) => m.self)?.name || "";
   const mFilter = fleet.machines.length > 1 && fleet.machines.some((m) => m.name === onlyM) ? onlyM : "";
   const [showEmpty, setShowEmpty] = useState(() => {
@@ -411,6 +485,7 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
   const lean = useMemo(() => (showEmpty ? { tree: mtree, n: 0 } : dropEmpty(mtree, sel)), [mtree, showEmpty, sel]);
   const emptyN = useMemo(() => (showEmpty ? dropEmpty(mtree, sel).n : lean.n), [mtree, showEmpty, sel, lean.n]);
   const shown = useMemo(() => filterTree(lean.tree, q), [lean.tree, q]);
+  const projs = useMemo(() => (groupBy === "project" ? byProject(shown) : []), [groupBy, shown]);
   const active = (shown.top.get("need")?.length || 0) + (shown.top.get("working")?.length || 0) > 0;
   const nav = useNavigate();
   const v = useV3();
@@ -496,13 +571,21 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
             ))}
           </div>
         )}
+        <div className="wmachs wgroupby" role="radiogroup" aria-label="Group threads by">
+          {(["state", "project"] as const).map((g) => (
+            <button key={g} role="radio" aria-checked={groupBy === g} className={`wmach-f ${groupBy === g ? "on" : ""}`} onClick={() => pickGroupBy(g)}>
+              {g === "state" ? "By state" : "By project"}
+            </button>
+          ))}
+        </div>
       </div>
       {notice}
       <BgAll rows={rows} />
       <div className="wlist" role="listbox" aria-label="Threads">
         {total === 0 && !q && <div className="wnone">{orchStatus === "loading" ? "Loading threads…" : "No threads yet. Start one with the + button."}</div>}
         {total === 0 && q && <div className="wnone">No thread title matches.</div>}
-        {GROUPS.map((g) => {
+        {groupBy === "project" && projs.map((p) => <ProjGroup key={p.name} p={p} sel={sel} q={q} tree={shown} open={open} setOpen={toggle} onMenu={(r, x, y, anchor) => setMenu({ r, x, y, anchor })} />)}
+        {groupBy === "state" && GROUPS.map((g) => {
           const all = shown.top.get(g.key) || [];
           if (!all.length) return null;
           const cut = g.key === "settled" && !q && all.length > settledShown + 2;

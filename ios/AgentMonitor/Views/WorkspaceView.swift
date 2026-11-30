@@ -410,6 +410,7 @@ struct ThreadRow: View {
                 }
                 HStack(spacing: 6) {
                     AgentGlyph(agent: t.agent, size: 13)
+                    ProjectGlyph(name: t.repoName, cwd: t.machine == nil ? t.cwd : nil, size: 13)
                     if let m = t.machine {
                         Text(m)
                             .font(.caption2.weight(.semibold))
