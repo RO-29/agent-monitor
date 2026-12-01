@@ -732,31 +732,39 @@ func typeFirstPrompt(h *HostInfo, prompt string) (bool, error) {
 		}
 		return cliInputBox(scr), err == nil
 	}
+	typed := false
 	if checked {
-		if b, ok := box(); !ok || b == "" {
+		b, ok := box()
+		if !ok || b == "" {
 			return false, nil
 		}
+		typed = promptInBox(b, prompt) // typed before a menu covered the box
 	}
-	if asPaste(prompt) && h.Agent == "claude" {
-		if err := typeAsKeys(prompt, func(t string) error { _, err := hostCall(h, hostRequest{Op: "input", Data: t}); return err },
-			func(k []string) error { return hostSendKeys(h, k) }); err != nil {
-			return false, err
-		}
-	} else {
-		data := prompt
-		if asPaste(prompt) {
-			data = "\x1b[200~" + prompt + "\x1b[201~"
-		}
-		if _, err := hostCall(h, hostRequest{Op: "input", Data: data}); err != nil {
-			return false, err
+	if !typed {
+		if asPaste(prompt) && h.Agent == "claude" {
+			if err := typeAsKeys(prompt, func(t string) error { _, err := hostCall(h, hostRequest{Op: "input", Data: t}); return err },
+				func(k []string) error { return hostSendKeys(h, k) }); err != nil {
+				return false, err
+			}
+		} else {
+			data := prompt
+			if asPaste(prompt) {
+				data = "\x1b[200~" + prompt + "\x1b[201~"
+			}
+			if _, err := hostCall(h, hostRequest{Op: "input", Data: data}); err != nil {
+				return false, err
+			}
 		}
 	}
 	if checked {
-		landed := false
+		landed, covered := typed, false
 		for end := time.Now().Add(hostTypedWithin); !landed && time.Now().Before(end); {
 			time.Sleep(hostReadyPoll)
 			b, ok := box()
-			landed = ok && promptInBox(b, prompt)
+			landed, covered = ok && promptInBox(b, prompt), ok && b == ""
+		}
+		if !landed && covered && h.Agent == "codex" {
+			return false, nil // a menu hides the box; the next try types again or sends what it kept
 		}
 		if !landed {
 			return true, errors.New("the prompt was typed but the input box does not show it; check the terminal before sending it again")

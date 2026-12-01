@@ -16,6 +16,7 @@ func TestTerminalFlagsAllowList(t *testing.T) {
 		{terminalStart{Agent: "claude", Model: "opus", PermissionMode: "acceptEdits"}, []string{"--model", "opus", "--permission-mode", "acceptEdits"}},
 		{terminalStart{Agent: "claude", PermissionMode: "manual"}, nil},
 		{terminalStart{Agent: "codex", Model: "gpt-5.5", Sandbox: "read-only", ApprovalPolicy: "never"}, []string{"--model", "gpt-5.5", "-s", "read-only", "-a", "never"}},
+		{terminalStart{Agent: "codex", Prompt: "hi"}, []string{"-c", "check_for_update_on_startup=false"}},
 	}
 	for _, c := range ok {
 		got, err := terminalFlags(c.in)

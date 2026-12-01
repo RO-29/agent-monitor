@@ -91,6 +91,9 @@ func terminalFlags(in terminalStart) ([]string, error) {
 		default:
 			return nil, errors.New("approvalPolicy must be untrusted, on-request or never")
 		}
+		if strings.TrimSpace(in.Prompt) != "" { // the update menu can cover the box after the prompt is typed
+			out = append(out, "-c", "check_for_update_on_startup=false")
+		}
 	default:
 		return nil, errors.New("agent must be claude or codex")
 	}

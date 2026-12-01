@@ -26,6 +26,7 @@ type boxHost struct {
 	onExit   func() // run when "/exit" is entered
 	codex    bool   // draw Codex's input box
 	newlines int    // this many Enters add a new line instead of sending (Codex paste burst)
+	cover    bool   // a menu covers the box right after the first input
 }
 
 func (b *boxHost) screen() string {
@@ -67,6 +68,9 @@ func (b *boxHost) handle(req hostRequest) hostResponse {
 		b.inputs = append(b.inputs, req.Data)
 		if b.echo {
 			b.box += req.Data
+		}
+		if b.cover {
+			b.cover, b.drawn = false, false
 		}
 		return hostResponse{OK: true}
 	case "keys":
@@ -188,6 +192,25 @@ func TestTypeFirstPromptCodexWaitsAndResendsEnter(t *testing.T) {
 	defer b.mu.Unlock()
 	if b.box != "" {
 		t.Fatalf("prompt not sent: box %q", b.box)
+	}
+}
+
+func TestTypeFirstPromptCodexMenuCoversTheBox(t *testing.T) {
+	withBoxRegistry(t)
+	b := &boxHost{codex: true, drawn: true, echo: true, cover: true}
+	h := serveBoxHost(t, b, os.Getpid(), "")
+	h.Agent = "codex"
+	if done, err := typeFirstPrompt(h, "fix the build"); done || err != nil {
+		t.Fatalf("covered box: done %v err %v, want a later try", done, err)
+	}
+	b.mu.Lock()
+	b.drawn = true // the menu closed and the box kept the text
+	b.mu.Unlock()
+	if done, err := typeFirstPrompt(h, "fix the build"); !done || err != nil {
+		t.Fatalf("box back: done %v err %v", done, err)
+	}
+	if in, keys := b.got(); len(in) != 1 || len(keys) != 1 {
+		t.Fatalf("typed twice or no Enter: inputs %v keys %v", in, keys)
 	}
 }
 
