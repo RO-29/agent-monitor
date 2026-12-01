@@ -721,14 +721,18 @@ func typeWhenReady(hostID, prompt string) error {
 	return errors.New("the agent did not show its input box")
 }
 
-// typeFirstPrompt types once Claude draws its input box, and presses Enter only when the box shows the
+// typeFirstPrompt types once the agent draws its input box, and presses Enter only when the box shows the
 // prompt; false means the box is not drawn yet. It never types twice: without proof it reports an error.
 func typeFirstPrompt(h *HostInfo, prompt string) (bool, error) {
+	checked := h.Agent == "claude" || h.Agent == "codex"
 	box := func() (string, bool) {
 		scr, err := hostScreen(h, 0)
+		if h.Agent == "codex" {
+			return codexComposer(scr), err == nil
+		}
 		return cliInputBox(scr), err == nil
 	}
-	if h.Agent == "claude" {
+	if checked {
 		if b, ok := box(); !ok || b == "" {
 			return false, nil
 		}
@@ -747,7 +751,7 @@ func typeFirstPrompt(h *HostInfo, prompt string) (bool, error) {
 			return false, err
 		}
 	}
-	if h.Agent == "claude" {
+	if checked {
 		landed := false
 		for end := time.Now().Add(hostTypedWithin); !landed && time.Now().Before(end); {
 			time.Sleep(hostReadyPoll)
@@ -759,13 +763,33 @@ func typeFirstPrompt(h *HostInfo, prompt string) (bool, error) {
 		}
 	}
 	time.Sleep(hostEnterDelay)
-	return true, hostSendKeys(h, []string{"Enter"})
+	if err := hostSendKeys(h, []string{"Enter"}); err != nil || h.Agent != "codex" {
+		return true, err
+	}
+	// Codex can take an Enter that follows fast input as a new line; one more Enter sends the prompt.
+	for try := 0; ; try++ {
+		sent := false
+		for end := time.Now().Add(hostTypedWithin); !sent && time.Now().Before(end); {
+			time.Sleep(hostReadyPoll)
+			b, ok := box()
+			sent = ok && !promptInBox(b, prompt)
+		}
+		if sent {
+			return true, nil
+		}
+		if try == 1 {
+			return true, errors.New("the prompt is in the input box but Codex did not send it; press Enter in the terminal")
+		}
+		if err := hostSendKeys(h, []string{"Enter"}); err != nil {
+			return true, err
+		}
+	}
 }
 
-// promptInBox is true when Claude's input box shows the start or the end of the prompt (a long prompt scrolls
+// promptInBox is true when the input box shows the start or the end of the prompt (a long prompt scrolls
 // its start above "↑ N more"), or its marker for pasted text.
 func promptInBox(box, prompt string) bool {
-	if strings.Contains(box, "[Pasted text") {
+	if strings.Contains(box, "[Pasted text") || strings.Contains(box, "[Pasted Content") {
 		return true
 	}
 	want := strings.Join(strings.Fields(prompt), " ")

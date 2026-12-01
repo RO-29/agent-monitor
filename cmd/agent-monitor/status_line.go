@@ -114,3 +114,32 @@ func codexStatusLine(screen string) []string {
 	}
 	return statusClean(rev)
 }
+
+var reCodexMenuRow = regexp.MustCompile(`^›\s*[1-9]\.`)
+
+// codexComposer is the text of Codex's input box ("› ..." above a blank line and the footer); "" when not drawn.
+func codexComposer(screen string) string {
+	screen = reStatusANSI.ReplaceAllString(screen, "")
+	if panePromptOpen(screen) {
+		return ""
+	}
+	lines := strings.Split(strings.TrimRight(screen, " \n\t"), "\n")
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-20; i-- {
+		t := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(t, "›") {
+			continue
+		}
+		if reCodexMenuRow.MatchString(t) {
+			return ""
+		}
+		out := []string{strings.TrimSpace(strings.TrimPrefix(t, "›"))}
+		for _, ln := range lines[i+1:] {
+			if strings.TrimSpace(ln) == "" {
+				return strings.Join(out, "\n")
+			}
+			out = append(out, strings.TrimSpace(ln))
+		}
+		return "" // no blank line and footer below: a menu row, not the input box
+	}
+	return ""
+}

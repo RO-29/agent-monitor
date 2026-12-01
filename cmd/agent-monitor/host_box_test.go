@@ -24,9 +24,21 @@ type boxHost struct {
 	inputs   []string
 	keys     []string
 	onExit   func() // run when "/exit" is entered
+	codex    bool   // draw Codex's input box
+	newlines int    // this many Enters add a new line instead of sending (Codex paste burst)
 }
 
 func (b *boxHost) screen() string {
+	if b.codex {
+		if !b.drawn {
+			return "› 1. Trust and continue\n  2. Back\n  enter continue · esc back"
+		}
+		line := b.box
+		if line == "" {
+			line = "Ask Codex to do anything"
+		}
+		return "› earlier prompt\n\n• Done\n\n› " + line + "\n\n  gpt · Context 100% left\n  ? for shortcuts"
+	}
 	if !b.drawn {
 		return " ▐▛███▜▌   Claude Code\n starting…"
 	}
@@ -63,6 +75,11 @@ func (b *boxHost) handle(req hostRequest) hostResponse {
 			if k == "Enter" {
 				if strings.TrimSpace(b.box) == "/exit" && b.onExit != nil {
 					b.onExit()
+				}
+				if b.newlines > 0 {
+					b.newlines--
+					b.box += "\n"
+					continue
 				}
 				b.box = ""
 			}
@@ -146,6 +163,45 @@ func TestTypeFirstPromptWaitsForTheBox(t *testing.T) {
 	in, keys := b.got()
 	if len(in) != 1 || in[0] != "fix the build" || len(keys) != 1 || keys[0] != "Enter" {
 		t.Fatalf("inputs %v keys %v", in, keys)
+	}
+}
+
+func TestTypeFirstPromptCodexWaitsAndResendsEnter(t *testing.T) {
+	withBoxRegistry(t)
+	b := &boxHost{codex: true, echo: true, newlines: 1}
+	h := serveBoxHost(t, b, os.Getpid(), "")
+	h.Agent = "codex"
+	if done, err := typeFirstPrompt(h, "fix the build"); done || err != nil {
+		t.Fatalf("trust menu is not the input box: done %v err %v", done, err)
+	}
+	b.mu.Lock()
+	b.drawn = true
+	b.mu.Unlock()
+	if done, err := typeFirstPrompt(h, "fix the build"); !done || err != nil {
+		t.Fatalf("box drawn: done %v err %v", done, err)
+	}
+	in, keys := b.got()
+	if len(in) != 1 || in[0] != "fix the build" || len(keys) != 2 {
+		t.Fatalf("want one input and a second Enter: inputs %v keys %v", in, keys)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.box != "" {
+		t.Fatalf("prompt not sent: box %q", b.box)
+	}
+}
+
+func TestCodexComposer(t *testing.T) {
+	if got := codexComposer(screenFixture(t, "codex-draft.txt")); got != "line one\nline two" {
+		t.Fatalf("draft: %q", got)
+	}
+	if got := codexComposer(screenFixture(t, "codex-idle.txt")); got != "Ask Codex to do anything" {
+		t.Fatalf("idle: %q", got)
+	}
+	for _, f := range []string{"codex-0.169-trust.txt", "codex-0.169-update.txt"} {
+		if got := codexComposer(screenFixture(t, f)); got != "" {
+			t.Fatalf("%s: menu read as the input box: %q", f, got)
+		}
 	}
 }
 
