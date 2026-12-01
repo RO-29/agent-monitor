@@ -18,11 +18,11 @@ import (
 // Clients keep the card and show the message for 423.
 const statusRefused = http.StatusLocked
 
-var rePromptEnd = regexp.MustCompile(`(?i)esc to cancel|enter to confirm|enter to select|enter continue · esc|^\s*❯?\s*[1-9]\.\s`)
+var rePromptEnd = regexp.MustCompile(`(?i)esc to cancel|enter to confirm|enter to select|enter continue · esc|enter confirm|enter submit|\((?:esc or n|n or esc|y)\)\s*$|^\s*❯?\s*[1-9]\.\s`)
 
 // promptKey fingerprints the open prompt: the lines up to its last choice or footer, so the status bar below does not count.
 func promptKey(screen string) string {
-	if !panePromptOpen(screen) {
+	if !promptOrMenuOpen(screen) {
 		return ""
 	}
 	lines := strings.Split(lastLines(screen, 40), "\n")
@@ -172,7 +172,7 @@ func answerPrompt(id, answer, key, option string) (int, error) {
 		case err != nil:
 			code = http.StatusBadGateway
 			return err
-		case !panePromptOpen(scr):
+		case !promptOrMenuOpen(scr):
 			code = http.StatusConflict
 			return errors.New("the prompt is no longer open")
 		case key == "":
@@ -212,20 +212,34 @@ func screenMenu(scr string) *hostPrompt {
 	return detectStartPrompt(scr, "")
 }
 
+func promptOrMenuOpen(scr string) bool { return panePromptOpen(scr) || screenMenu(scr) != nil }
+
+// readScreenMenu reads the menu on a terminal; a row menu also gets its selection from a capture with colours.
+func readScreenMenu(t string) (*hostPrompt, error) {
+	s, err := targetCapture(t, 0, true)
+	if err != nil {
+		return nil, err
+	}
+	p := screenMenu(s)
+	if p != nil && p.row {
+		if ansi, err := targetCapture(t, 0, false); err == nil {
+			p.cursor = rowSelected(ansi, p)
+		}
+	}
+	return p, nil
+}
+
 // answerScreenMenu picks option on the menu of a session's terminal; code is set for a refusal.
 func answerScreenMenu(t, scr, option string, code *int) error {
 	p := screenMenu(scr)
+	if p != nil && p.row {
+		p, _ = readScreenMenu(t)
+	}
 	if p == nil {
 		*code = statusRefused
 		return errors.New("agent-monitor cannot read the choices of this prompt; answer it in the terminal")
 	}
-	_, err := answerMenu(p, option, func(k []string) error { return targetKeys(t, k) }, func() (*hostPrompt, error) {
-		s, err := targetCapture(t, 0, true)
-		if err != nil {
-			return nil, err
-		}
-		return screenMenu(s), nil
-	})
+	_, err := answerMenu(p, option, func(k []string) error { return targetKeys(t, k) }, func() (*hostPrompt, error) { return readScreenMenu(t) })
 	if errors.As(err, new(errTerminalBadRequest)) {
 		*code = http.StatusBadRequest
 	}

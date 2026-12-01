@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // hostPrompt is a first-run question the agent shows before it starts a session.
@@ -21,8 +22,10 @@ type hostPrompt struct {
 	Text    string             `json:"text"`
 	Options []hostPromptOption `json:"options"`
 
-	cursor int   // option index under the cursor, -1 when the screen shows none
-	digits []int // option numbers as drawn, 0 when unnumbered
+	cursor int      // option index under the cursor, -1 when the screen shows none
+	digits []int    // option numbers as drawn, 0 when unnumbered
+	keys   []string // a key that picks the option at once (Cursor's "(y)"), "" when none
+	row    bool     // options side by side (OpenCode); the selection shows only in colour
 }
 
 type hostPromptOption struct {
@@ -59,7 +62,7 @@ var (
 	trustGenericHeader = regexp.MustCompile(`(?i)\btrust\b.*\b(folder|directory|project)\b|\b(folder|directory|project)\b.*\btrust`)
 	promptCursorRunes  = "❯›>▶➜→"
 	promptNumbered     = regexp.MustCompile(`^(\d{1,2})[.)]\s+`)
-	promptFooter       = regexp.MustCompile(`(?i)enter (to )?(confirm|continue|select)|esc to (cancel|exit)|press enter`)
+	promptFooter       = regexp.MustCompile(`(?i)enter (to )?(confirm|continue|select|submit)|esc to (cancel|exit)|press enter`)
 	trustDenyWords     = regexp.MustCompile(`(?i)\b(exit|quit|cancel)\b|\bdo(n't|n’t| not) trust\b`)
 	hostAnswerSettle   = 200 * time.Millisecond
 	hostAnswerQuiet    = 4 * time.Second
@@ -241,12 +244,233 @@ func detectTrustPrompt(screen, agent string) *hostPrompt {
 	return p
 }
 
-// detectStartPrompt finds any first-run menu: the folder trust dialog first, then any other menu.
+// detectStartPrompt finds any menu: the folder trust dialog first, then a cursor or numbered menu,
+// then Cursor's keyed choices, then OpenCode's row of choices.
 func detectStartPrompt(screen, agent string) *hostPrompt {
 	if p := detectTrustPrompt(screen, agent); p != nil {
 		return p
 	}
-	return detectMenuPrompt(screen, agent)
+	if p := detectMenuPrompt(screen, agent); p != nil {
+		return p
+	}
+	if p := detectKeyedMenu(screen, agent); p != nil {
+		return p
+	}
+	return detectRowMenu(screen, agent)
+}
+
+var (
+	reKeyHint  = regexp.MustCompile(`(?i)^(.*?\S)\s+\(((?:esc|enter|tab|shift\+tab|[a-z])(?:\s+or\s+(?:esc|enter|tab|shift\+tab|[a-z]))*)\)\s*$`)
+	reRowFoot  = regexp.MustCompile(`(?i)\s{2,}(?:ctrl\+\S+|⇆|enter )`)
+	reRowSplit = regexp.MustCompile(`\s{3,}`)
+)
+
+// hintKey maps a Cursor hint such as "esc or n" to the key that picks the option, preferring a letter.
+func hintKey(hint string) string {
+	parts := strings.Split(strings.ToLower(hint), " or ")
+	for _, h := range parts {
+		if len(h) == 1 {
+			return h
+		}
+	}
+	switch parts[0] {
+	case "esc":
+		return "Escape"
+	case "tab":
+		return "Tab"
+	case "shift+tab":
+		return "BTab"
+	case "enter":
+		return "Enter"
+	}
+	return ""
+}
+
+// menuText is the title and text above a menu, from up to 8 lines: the nearest question line is the title
+// and its text ends after blocks blank-separated blocks, else the top line is the title.
+func menuText(lines []string, first, from, blocks int) (string, string) {
+	var text []string
+	q := -1
+	for i := first - 1; i >= from && i >= first-8; i-- {
+		t := strings.TrimSpace(strings.Trim(lines[i], "│┃║ "))
+		if isBoxRule(t) {
+			break
+		}
+		if t == "" {
+			if q >= 0 && len(text) > 0 && text[0] != "" {
+				if blocks--; blocks <= 0 {
+					break
+				}
+				text = append([]string{""}, text...)
+				q++
+			}
+			continue
+		}
+		text = append([]string{t}, text...)
+		if q < 0 && strings.HasSuffix(t, "?") {
+			q = 0
+		} else if q >= 0 {
+			q++
+		}
+	}
+	if len(text) == 0 {
+		return "", ""
+	}
+	if q < 0 {
+		return text[0], strings.Join(text[1:], " ")
+	}
+	t := q // q counts the lines added above the question line
+	var rest []string
+	for k, x := range text {
+		if k != t && x != "" {
+			rest = append(rest, x)
+		}
+	}
+	return text[t], strings.Join(rest, " ")
+}
+
+// detectKeyedMenu finds Cursor's choices: rows that end with their key, such as "→ Run (once) (y)".
+func detectKeyedMenu(screen, agent string) *hostPrompt {
+	lines := strings.Split(strings.TrimRight(screen, "\n "), "\n")
+	from := max(0, len(lines)-hostPromptHeaderWindow)
+	last := -1
+	for i := len(lines) - 1; i >= from && i >= len(lines)-6; i-- {
+		if reKeyHint.MatchString(strings.TrimSpace(lines[i])) {
+			last = i
+			break
+		}
+	}
+	if last < 0 {
+		return nil
+	}
+	first := last
+	for first-1 >= from && reKeyHint.MatchString(strings.TrimSpace(lines[first-1])) {
+		first--
+	}
+	if last-first < 1 {
+		return nil
+	}
+	p := &hostPrompt{Kind: "menu", Agent: agent, cursor: -1}
+	p.Title, p.Text = menuText(lines, first, from, 2)
+	seen := false
+	for i := first; i <= last; i++ {
+		pl, _ := parsePromptLine(lines[i])
+		m := reKeyHint.FindStringSubmatch(pl.label)
+		id := "option" + strconv.Itoa(i-first+1)
+		if !seen && (strings.Contains(strings.ToLower(m[2]), "esc") || menuDenyLabel.MatchString(m[1]) || strings.HasPrefix(m[1], "Reject")) {
+			id, seen = "deny", true
+		}
+		if pl.cursor {
+			p.cursor = i - first
+		}
+		p.Options = append(p.Options, hostPromptOption{ID: id, Label: m[1]})
+		p.digits = append(p.digits, pl.num)
+		p.keys = append(p.keys, hintKey(m[2]))
+	}
+	return p
+}
+
+// detectRowMenu finds OpenCode's permission choices: one row such as "Allow once   Allow always   Reject"
+// followed on the same line by "⇆ select  enter confirm".
+func detectRowMenu(screen, agent string) *hostPrompt {
+	lines := strings.Split(strings.TrimRight(screen, "\n "), "\n")
+	from := max(0, len(lines)-hostPromptHeaderWindow)
+	for i := len(lines) - 1; i >= from; i-- {
+		ln := strings.TrimSpace(strings.Trim(lines[i], "│┃║ "))
+		low := strings.ToLower(ln)
+		if !strings.Contains(low, "enter confirm") || !strings.Contains(low, "select") {
+			continue
+		}
+		loc := reRowFoot.FindStringIndex(ln)
+		if loc == nil {
+			return nil
+		}
+		labels := reRowSplit.Split(strings.TrimSpace(ln[:loc[0]]), -1)
+		if len(labels) < 2 {
+			return nil
+		}
+		p := &hostPrompt{Kind: "menu", Agent: agent, cursor: -1, row: true}
+		p.Title, p.Text = menuText(lines, i, from, 1)
+		seen := false
+		for k, l := range labels {
+			id := "option" + strconv.Itoa(k+1)
+			if !seen && (menuDenyLabel.MatchString(l) || strings.HasPrefix(l, "Reject")) {
+				id, seen = "deny", true
+			}
+			p.Options = append(p.Options, hostPromptOption{ID: id, Label: l})
+			p.digits = append(p.digits, 0)
+		}
+		return p
+	}
+	return nil
+}
+
+// rowSelected finds which option of a row menu is drawn on a different background, from a screen with colours.
+func rowSelected(ansi string, p *hostPrompt) int {
+	for _, ln := range strings.Split(ansi, "\n") {
+		var plain strings.Builder
+		var bgs []string
+		bg := ""
+		for i := 0; i < len(ln); {
+			if m := reStatusANSI.FindStringIndex(ln[i:]); m != nil && m[0] == 0 {
+				if seq := ln[i : i+m[1]]; strings.HasSuffix(seq, "m") && strings.HasPrefix(seq, "\x1b[") {
+					bg = sgrBackground(seq[2:len(seq)-1], bg)
+				}
+				i += m[1]
+				continue
+			}
+			r, n := utf8.DecodeRuneInString(ln[i:])
+			plain.WriteRune(r)
+			bgs = append(bgs, bg)
+			i += n
+		}
+		text := plain.String()
+		var at []string
+		for _, o := range p.Options {
+			k := strings.Index(text, o.Label)
+			if k < 0 {
+				break
+			}
+			at = append(at, bgs[utf8.RuneCountInString(text[:k])])
+		}
+		if len(at) != len(p.Options) || len(at) < 2 {
+			continue
+		}
+		count := map[string]int{}
+		for _, b := range at {
+			count[b]++
+		}
+		for k, b := range at {
+			if count[b] == 1 {
+				return k
+			}
+		}
+		return -1
+	}
+	return -1
+}
+
+// sgrBackground applies one SGR parameter list to the current background colour.
+func sgrBackground(params, bg string) string {
+	ps := strings.Split(params, ";")
+	for i := 0; i < len(ps); i++ {
+		switch v := ps[i]; {
+		case v == "" || v == "0" || v == "49":
+			bg = ""
+		case v == "48" || v == "38":
+			n := 2
+			if i+1 < len(ps) && ps[i+1] == "2" {
+				n = 4
+			}
+			if v == "48" {
+				bg = strings.Join(ps[i:min(len(ps), i+1+n)], ";")
+			}
+			i += n
+		case len(v) == 2 && v[0] == '4' && v[1] >= '0' && v[1] <= '7', len(v) == 3 && v[:2] == "10":
+			bg = v
+		}
+	}
+	return bg
 }
 
 var menuDenyLabel = regexp.MustCompile(`(?i)^(no\b|continue without|skip\b|don.t\b|do not\b)`)
@@ -274,7 +498,7 @@ func detectMenuPrompt(screen, agent string) *hostPrompt {
 		}
 	}
 	if cur < 0 {
-		return nil
+		return detectNumberedMenu(lines, foot, from, agent)
 	}
 	pc, _ := parsePromptLine(lines[cur])
 	first, last := cur, cur
@@ -322,6 +546,45 @@ func detectMenuPrompt(screen, agent string) *hostPrompt {
 		seen[id] = true
 		if pl.cursor {
 			p.cursor = i - first
+		}
+		p.Options = append(p.Options, hostPromptOption{ID: id, Label: pl.label})
+		p.digits = append(p.digits, pl.num)
+	}
+	return p
+}
+
+// detectNumberedMenu reads a menu with no cursor mark: numbered rows from 1 just above the footer (OpenCode questions).
+func detectNumberedMenu(lines []string, foot, from int, agent string) *hostPrompt {
+	last := foot - 1
+	for last >= from && strings.TrimSpace(strings.Trim(lines[last], "│┃║ ")) == "" {
+		last--
+	}
+	first := last
+	for first >= from {
+		pl, ok := parsePromptLine(lines[first])
+		if !ok || pl.num == 0 {
+			break
+		}
+		first--
+	}
+	first++
+	if last-first < 1 {
+		return nil
+	}
+	if pl, _ := parsePromptLine(lines[first]); pl.num != 1 {
+		return nil
+	}
+	p := &hostPrompt{Kind: "menu", Agent: agent, cursor: -1}
+	p.Title, p.Text = menuText(lines, first, from, 1)
+	if p.Title == "" {
+		return nil
+	}
+	seen := false
+	for i := first; i <= last; i++ {
+		pl, _ := parsePromptLine(lines[i])
+		id := "option" + strconv.Itoa(i-first+1)
+		if !seen && menuDenyLabel.MatchString(pl.label) {
+			id, seen = "deny", true
 		}
 		p.Options = append(p.Options, hostPromptOption{ID: id, Label: pl.label})
 		p.digits = append(p.digits, pl.num)
@@ -557,12 +820,25 @@ func answerMenu(p *hostPrompt, option string, send func([]string) error, reread 
 		return hostAnswer{}, errTerminalBadRequest{"unknown option " + option}
 	}
 	done := hostAnswer{Option: option, Key: "Enter"}
+	if target < len(p.keys) && p.keys[target] != "" {
+		return hostAnswer{Option: option, Key: p.keys[target]}, send([]string{p.keys[target]})
+	}
 	if p.cursor < 0 {
+		if p.row {
+			return hostAnswer{}, errors.New("agent-monitor cannot see which choice is selected; answer it in the terminal")
+		}
 		if p.digits[target] == 0 {
 			return hostAnswer{}, errors.New("the prompt shows no cursor and no option numbers")
 		}
-		if err := send([]string{string(rune('0' + p.digits[target]%10)), "Enter"}); err != nil {
+		// A digit picks at once in most menus; Enter follows only when the same menu still shows.
+		if err := send([]string{string(rune('0' + p.digits[target]%10))}); err != nil {
 			return hostAnswer{}, err
+		}
+		time.Sleep(hostAnswerSettle)
+		if q, err := reread(); err == nil && q != nil && sameOptions(p, q) {
+			if err := send([]string{"Enter"}); err != nil {
+				return hostAnswer{}, err
+			}
 		}
 		return done, nil
 	}
@@ -570,6 +846,9 @@ func answerMenu(p *hostPrompt, option string, send func([]string) error, reread 
 		key := "Down"
 		if d < 0 {
 			key, d = "Up", -d
+		}
+		if p.row {
+			key = map[string]string{"Down": "Right", "Up": "Left"}[key]
 		}
 		keys := make([]string, d)
 		for i := range keys {
@@ -591,6 +870,18 @@ func answerMenu(p *hostPrompt, option string, send func([]string) error, reread 
 		return hostAnswer{}, err
 	}
 	return done, nil
+}
+
+func sameOptions(a, b *hostPrompt) bool {
+	if len(a.Options) != len(b.Options) {
+		return false
+	}
+	for i := range a.Options {
+		if a.Options[i].Label != b.Options[i].Label {
+			return false
+		}
+	}
+	return true
 }
 
 func markAnswered(h *HostInfo, err error) error {

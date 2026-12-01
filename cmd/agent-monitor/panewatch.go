@@ -112,7 +112,7 @@ func applyPaneScreen(s *Store, sess *Session, content string) {
 
 // Cursor and OpenCode permission prompts: a card that says to answer in the terminal (no keys are known).
 var reOtherPrompt = regexp.MustCompile(`(?i)(\(y/n\)|\[y/n\]|run (this )?command\?|permission required|allow once|allow always|` +
-	`\(esc or n\)|skip \(esc|reject \(|approve\?|do you want to (run|allow|proceed))`)
+	`\(esc or n\)|skip \(esc|reject \(|approve\?|do you want to (run|allow|proceed)|enter confirm|enter submit)`)
 
 var otherAgentNames = map[Tool]string{ToolCursor: "Cursor", ToolCursorAgent: "Cursor", ToolOpencode: "OpenCode"}
 

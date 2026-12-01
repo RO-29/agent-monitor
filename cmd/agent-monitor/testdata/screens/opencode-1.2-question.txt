@@ -1,0 +1,40 @@
+
+  ┃
+  ┃  Read the file /etc/hosts with your read tool and tell me its first line.
+  ┃
+
+     + Thought: 687ms
+
+     → Read /etc/hosts
+
+  ┃
+  ┃  se your question tool to ask me one question: which color do I want, with the choices red, green and
+  ┃  blue. Do nothing else.
+  ┃
+
+     → Asked 1 question
+
+     ▣  Build · DeepSeek V4.1 Flash Free
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃  Which color do you want?
+  ┃
+  ┃  1. Red
+  ┃     Choose red
+  ┃  2. Green
+  ┃     Choose green
+  ┃  3. Blue
+  ┃     Choose blue
+  ┃  4. Type your own answer
+  ┃
+  ┃  ↑↓ select  enter submit  esc dismiss
+  ┃
+
