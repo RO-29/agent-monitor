@@ -798,6 +798,8 @@ struct NeedsYouItem: Decodable, Identifiable {
     var question: TermQuestion?
     var message: String?
     var promptKey: String?
+    /// A menu on the terminal screen, answered with one of its options.
+    var menu: OHostPrompt?
     /// Built on the phone from the older endpoints when the daemon has no /api/needs-you.
     var legacy: Bool?
 

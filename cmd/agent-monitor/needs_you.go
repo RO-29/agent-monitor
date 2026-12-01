@@ -30,6 +30,7 @@ type NeedsYouItem struct {
 	Question   *TermQuestion      `json:"question,omitempty"`
 	Message    string             `json:"message,omitempty"`   // a "prompt" item's text from the agent
 	PromptKey  string             `json:"promptKey,omitempty"` // the open prompt's fingerprint; POST /api/session/prompt/{id} checks it
+	Menu       *hostPrompt        `json:"menu,omitempty"`      // a "prompt" item's menu choices, answered with answer "option"
 }
 
 // needsYou builds the list: held approvals, MCP prompts, then waiting sessions with an open form or a terminal prompt.
@@ -91,9 +92,15 @@ func needsYouSession(s *Session) (NeedsYouItem, bool) {
 	it.Answerable = pane.Sendable
 	if !it.Answerable {
 		it.Why = "agent-monitor cannot reach this terminal. Answer it in the terminal on the Mac, or dismiss this card if it is already answered."
-	} else if scr, err := targetCapture(pane.Target(), 0, true); err == nil && promptAnswerKeys(scr, "yes") != nil {
-		// A menu with no Yes row (a Codex start menu) gets no key, so no surface offers Yes for it.
-		it.PromptKey = promptKey(scr)
+	} else if scr, err := targetCapture(pane.Target(), 0, true); err == nil {
+		// A menu with no Yes row (a Codex update menu) is answered by its options, never by Yes.
+		if m := screenMenu(scr); m != nil {
+			m.Agent = string(s.Tool)
+			it.Menu = m
+			it.PromptKey = promptKey(scr)
+		} else if promptAnswerKeys(scr, "yes") != nil {
+			it.PromptKey = promptKey(scr)
+		}
 	}
 	if it.Answerable && it.PromptKey == "" {
 		it.Answerable, it.Why = false, "agent-monitor cannot read this prompt; answer it in the terminal"

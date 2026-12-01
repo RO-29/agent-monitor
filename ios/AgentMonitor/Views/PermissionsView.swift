@@ -52,7 +52,8 @@ struct NeedsCards: View {
                     onKeys: { keys in await sendKeys(sid, keys) },
                     onAnswer: { yes in await answerPrompt(sid, yes: yes, key: it.promptKey) },
                     onReply: { text in await replyPane(sid, text: text) },
-                    onDismiss: { await dismissPrompt(sid) }
+                    onDismiss: { await dismissPrompt(sid) },
+                    onOption: { opt in await answerOption(sid, option: opt, key: it.promptKey) }
                 )
             }
         }
@@ -109,6 +110,13 @@ struct NeedsCards: View {
     private func answerPrompt(_ sid: String, yes: Bool, key: String?) async {
         working.insert(sid); defer { working.remove(sid) }
         do { try await APIClient.shared.answerPrompt(sid, yes: yes, key: key); error = nil }
+        catch { self.error = error.localizedDescription }
+        await store.loadNeedsYou()
+    }
+
+    private func answerOption(_ sid: String, option: String, key: String?) async {
+        working.insert(sid); defer { working.remove(sid) }
+        do { try await APIClient.shared.answerPromptOption(sid, option: option, key: key); error = nil }
         catch { self.error = error.localizedDescription }
         await store.loadNeedsYou()
     }
@@ -207,6 +215,7 @@ struct SessionApprovalCard: View {
     let onAnswer: (Bool) async -> Void
     let onReply: (String) async -> Void
     var onDismiss: (() async -> Void)? = nil
+    var onOption: ((String) async -> Void)? = nil
 
     @State private var reply = ""
     @State private var capture = ""
@@ -248,6 +257,9 @@ struct SessionApprovalCard: View {
                 // The bottom of the terminal: the prompt and its numbered options.
                 promptBox(capture.isEmpty ? (item.message ?? "…") : cleanTail(capture, 16), mono: !capture.isEmpty)
 
+                if let menu = item.menu, !menu.options.isEmpty, let onOption {
+                    menuButtons(menu, onOption)
+                } else {
                 // A digit picks and confirms an option, so no Enter follows it.
                 optionButtons
                     .disabled(working)
@@ -266,6 +278,7 @@ struct SessionApprovalCard: View {
                     }.buttonStyle(.am(.deny))
                 }
                 .disabled(working)
+                }
 
                 // Free text answers "No, and tell the agent what to do instead".
                 HStack(spacing: 8) {
@@ -287,6 +300,21 @@ struct SessionApprovalCard: View {
         .task(id: sid) { if item.answerable && !sid.isEmpty { await pollCapture() } }
         .onChange(of: item.promptKey) { movedCursor = false } // a new prompt starts at choice 1
         .onDisappear { polling = false }
+    }
+
+    /// The menu's own choices; the daemon moves the cursor, checks it, then confirms.
+    private func menuButtons(_ menu: OHostPrompt, _ pick: @escaping (String) async -> Void) -> some View {
+        VStack(spacing: 6) {
+            ForEach(Array(menu.options.enumerated()), id: \.element.id) { i, o in
+                Button { tapped += 1; Task { await pick(o.id) } } label: {
+                    Text(o.label).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.am(o.id == "deny" ? .deny : i == 0 ? .allow : .normal, big: true, full: true))
+                .accessibilityLabel("Option \(i + 1): \(o.label)")
+            }
+        }
+        .disabled(working)
+        .sensoryFeedback(.impact(weight: .medium), trigger: tapped)
     }
 
     /// The numbered choices on screen, with their words; plain 1 to 4 when the screen shows none.

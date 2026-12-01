@@ -45,13 +45,13 @@ func TestDismissPrompt(t *testing.T) {
 	store = NewStore()
 	t.Cleanup(func() { store = prev })
 	store.Upsert(UpsertInput{Tool: ToolClaude, SessionID: "d1", State: StateAwaitingPermission, HasState: true})
-	if code, err := answerPrompt("claude:d1", "dismiss", ""); err != nil || code != 200 {
+	if code, err := answerPrompt("claude:d1", "dismiss", "", ""); err != nil || code != 200 {
 		t.Fatalf("code %d err %v", code, err)
 	}
 	if st := store.Get("claude:d1").State; st != StateRunning {
 		t.Fatalf("state %s, want running", st)
 	}
-	if code, _ := answerPrompt("claude:none", "dismiss", ""); code != 404 {
+	if code, _ := answerPrompt("claude:none", "dismiss", "", ""); code != 404 {
 		t.Fatalf("missing session: code %d", code)
 	}
 }

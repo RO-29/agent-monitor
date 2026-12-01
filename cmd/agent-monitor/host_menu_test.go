@@ -49,3 +49,30 @@ func TestStartMenuKeepsTrustDialog(t *testing.T) {
 		t.Fatalf("trust dialog: %+v", p)
 	}
 }
+
+func TestStartMenuCodexUpdateWrapped(t *testing.T) {
+	for _, f := range []string{"codex-0.169-update.txt", "codex-0.169-update-wrapped.txt"} {
+		p := detectStartPrompt(readScreen(t, f), "codex")
+		if p == nil || len(p.Options) != 3 || p.cursor != 0 {
+			t.Fatalf("%s: %+v", f, p)
+		}
+		if !strings.HasSuffix(p.Options[0].Label, `eval "$s"'`+"`)") || p.Options[1].ID != "deny" || !strings.HasPrefix(p.Title, "Update available") {
+			t.Fatalf("%s: title %q options %+v", f, p.Title, p.Options)
+		}
+	}
+}
+
+func TestAnswerMenuMovesChecksAndConfirms(t *testing.T) {
+	p := detectStartPrompt(readScreen(t, "codex-0.169-update-wrapped.txt"), "codex")
+	var sent [][]string
+	moved := *p
+	moved.cursor = 1
+	got, err := answerMenu(p, "deny", func(k []string) error { sent = append(sent, k); return nil }, func() (*hostPrompt, error) { return &moved, nil })
+	if err != nil || got.Option != "deny" || len(sent) != 2 || sent[0][0] != "Down" || sent[1][0] != "Enter" {
+		t.Fatalf("answer %+v err %v sent %v", got, err, sent)
+	}
+	sent = nil
+	if _, err := answerMenu(p, "option3", func(k []string) error { sent = append(sent, k); return nil }, func() (*hostPrompt, error) { return p, nil }); err == nil || len(sent) != 1 {
+		t.Fatalf("a stuck cursor must not confirm: err %v sent %v", err, sent)
+	}
+}

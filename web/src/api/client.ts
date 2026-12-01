@@ -113,8 +113,8 @@ export const api = {
   sendText: (sessionId: string, text: string, enter: boolean) =>
     send<{ ok: boolean; pane: string; session: string }>("POST", `/api/session/send/${enc(sessionId)}`, { text, enter }),
   /** Answers the open terminal prompt; the daemon reads the screen and refuses a changed prompt. */
-  answerPrompt: (sessionId: string, answer: "yes" | "no" | "dismiss", key?: string) =>
-    send<{ ok: boolean }>("POST", `/api/session/prompt/${enc(sessionId)}`, { answer, key }),
+  answerPrompt: (sessionId: string, answer: "yes" | "no" | "option" | "dismiss", key?: string, option?: string) =>
+    send<{ ok: boolean }>("POST", `/api/session/prompt/${enc(sessionId)}`, { answer, key, option }),
   /** Stops the turn, types /exit, then Ctrl-C twice if needed; ended is false when the agent still runs. */
   endSession: (sessionId: string) => send<{ ok: boolean; ended: boolean }>("POST", `/api/session/end/${enc(sessionId)}`),
   /** Resumes an ended Claude or Codex session in a new terminal; prompt is its first message. */

@@ -189,6 +189,12 @@ struct APIClient {
         if let key { body["key"] = key }
         try await post("/api/session/prompt/\(enc(id))", body: body)
     }
+    /// Picks a menu option on the open terminal prompt; the daemon moves the cursor and checks it first.
+    func answerPromptOption(_ id: String, option: String, key: String?) async throws {
+        var body: [String: Any] = ["answer": "option", "option": option]
+        if let key { body["key"] = key }
+        try await post("/api/session/prompt/\(enc(id))", body: body)
+    }
     /// Clears a prompt card answered elsewhere; a prompt still on a watched screen comes back.
     func dismissPrompt(_ id: String) async throws {
         try await post("/api/session/prompt/\(enc(id))", body: ["answer": "dismiss"])

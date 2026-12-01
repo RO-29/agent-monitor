@@ -71,9 +71,9 @@ async function sendTerm(sid: string, q: TermQuestion, b: TermAnswerBody): Promis
     return resultOf(e);
   }
 }
-async function answerPrompt(sid: string, answer: "yes" | "no" | "dismiss", key?: string): Promise<Result> {
+async function answerPrompt(sid: string, answer: "yes" | "no" | "option" | "dismiss", key?: string, option?: string): Promise<Result> {
   try {
-    await api.answerPrompt(sid, answer, key);
+    await api.answerPrompt(sid, answer, key, option);
     return "ok";
   } catch (e) {
     return resultOf(e);
@@ -587,11 +587,24 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
   const yes = () => commit("Yes", () => answerPrompt(sid, "yes", it.promptKey));
   const no = () => commit("No", () => answerPrompt(sid, "no", it.promptKey));
   const dismiss = () => commit("Dismissed", () => answerPrompt(sid, "dismiss"));
-  acts.current = on ? { primary: yes, deny: no } : { deny: dismiss };
+  const menu = it.menu?.options.length ? it.menu : undefined;
+  const pick = (o: { id: string; label: string }) => commit(o.label, () => answerPrompt(sid, "option", it.promptKey, o.id));
+  const deny = menu && menu.options.find((o) => o.id === "deny");
+  acts.current = !on ? { deny: dismiss } : menu ? { primary: () => pick(menu.options[0]), deny: deny ? () => pick(deny) : undefined } : { primary: yes, deny: no };
+  const text = it.message || (menu ? [menu.title, menu.text].filter(Boolean).join("\n") : "");
   return (
     <>
       <Head agent={agentOf(req)} verb="asks in the terminal" title={title} at={req.at} pos={pos} total={total} />
-      {it.message && <pre className="apv-cmd soft">{it.message.slice(0, 1200)}</pre>}
+      {text && <pre className="apv-cmd soft">{text.slice(0, 1200)}</pre>}
+      {menu ? (
+        <div className="apv-acts menu-opts">
+          {menu.options.map((o, i) => (
+            <button key={o.id} className={`apv-btn ${o.id === "deny" ? "no" : i === 0 ? "yes" : ""}`} disabled={!on} onClick={() => pick(o)}>
+              {o.label}
+            </button>
+          ))}
+        </div>
+      ) : (
       <div className="apv-acts">
         <button className="apv-btn yes" disabled={!on} onClick={yes}>
           Yes <span className="kbd">↵</span>
@@ -600,6 +613,7 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
           No <span className="kbd">D</span>
         </button>
       </div>
+      )}
       {!on && <div className="apv-note xs">{it.why || "Answer it in the terminal."}</div>}
       {!on && (
         <div className="apv-acts">

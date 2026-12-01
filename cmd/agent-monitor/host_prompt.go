@@ -59,7 +59,7 @@ var (
 	trustGenericHeader = regexp.MustCompile(`(?i)\btrust\b.*\b(folder|directory|project)\b|\b(folder|directory|project)\b.*\btrust`)
 	promptCursorRunes  = "❯›>▶➜→"
 	promptNumbered     = regexp.MustCompile(`^(\d{1,2})[.)]\s+`)
-	promptFooter       = regexp.MustCompile(`(?i)enter to (confirm|continue|select)|esc to (cancel|exit)|press enter`)
+	promptFooter       = regexp.MustCompile(`(?i)enter (to )?(confirm|continue|select)|esc to (cancel|exit)|press enter`)
 	trustDenyWords     = regexp.MustCompile(`(?i)\b(exit|quit|cancel)\b|\bdo(n't|n’t| not) trust\b`)
 	hostAnswerSettle   = 200 * time.Millisecond
 	hostAnswerQuiet    = 4 * time.Second
@@ -110,6 +110,25 @@ func parsePromptLine(s string) (promptLine, bool) {
 	return pl, pl.label != ""
 }
 
+// joinWrapped joins a numbered option's wrapped lines (unnumbered, at or past its label column) onto it.
+func joinWrapped(lines []string) []string {
+	out := make([]string, 0, len(lines))
+	col := -1 // label column of the last numbered option, -1 after any other line
+	for _, ln := range lines {
+		pl, ok := parsePromptLine(ln)
+		if ok && col >= 0 && !pl.cursor && pl.num == 0 && pl.col >= col && !promptFooter.MatchString(pl.label) {
+			out[len(out)-1] = strings.TrimRight(out[len(out)-1], " ") + " " + pl.label
+			continue
+		}
+		col = -1
+		if ok && pl.num > 0 {
+			col = pl.col
+		}
+		out = append(out, ln)
+	}
+	return out
+}
+
 func classifyTrustOption(label string) string {
 	l := strings.ToLower(label)
 	switch {
@@ -123,7 +142,7 @@ func classifyTrustOption(label string) string {
 
 // detectTrustPrompt finds a folder trust dialog on a rendered screen; nil when none is visible.
 func detectTrustPrompt(screen, agent string) *hostPrompt {
-	lines := strings.Split(strings.TrimRight(screen, "\n "), "\n")
+	lines := joinWrapped(strings.Split(strings.TrimRight(screen, "\n "), "\n"))
 	from := max(0, len(lines)-hostPromptHeaderWindow)
 	head, who := -1, ""
 	for i := from; i < len(lines); i++ {
@@ -235,7 +254,7 @@ var menuDenyLabel = regexp.MustCompile(`(?i)^(no\b|continue without|skip\b|don.t
 // detectMenuPrompt finds a menu with a cursor row and an "Enter to confirm" or "Esc to cancel" footer,
 // such as Claude's "New MCP server found" dialog. Its title is the first line above the options.
 func detectMenuPrompt(screen, agent string) *hostPrompt {
-	lines := strings.Split(strings.TrimRight(screen, "\n "), "\n")
+	lines := joinWrapped(strings.Split(strings.TrimRight(screen, "\n "), "\n"))
 	from := max(0, len(lines)-hostPromptHeaderWindow)
 	foot := -1
 	for i := len(lines) - 1; i >= from; i-- {
@@ -508,9 +527,28 @@ func answerHostPrompt(h *HostInfo, option string) (hostAnswer, error) {
 	if p == nil {
 		return hostAnswer{}, errNoHostPrompt
 	}
+	sent, err := answerMenu(p, option, func(k []string) error { return hostSendKeys(h, k) }, func() (*hostPrompt, error) {
+		q, err := currentHostPrompt(h)
+		if errors.Is(err, errNoHostPrompt) {
+			return nil, nil
+		}
+		return q, err
+	})
+	if err != nil {
+		return sent, err
+	}
+	return sent, markAnswered(h, nil)
+}
+
+// answerMenu picks option on menu p: a digit when no cursor shows, else arrows, a re-read that the cursor
+// is on it, then Enter. "cancel" picks the deny option, or presses Escape. A failed send returns no Key.
+func answerMenu(p *hostPrompt, option string, send func([]string) error, reread func() (*hostPrompt, error)) (hostAnswer, error) {
 	if option == "cancel" {
 		if p.index("deny") < 0 {
-			return hostAnswer{Key: "Escape"}, markAnswered(h, hostSendKeys(h, []string{"Escape"}))
+			if err := send([]string{"Escape"}); err != nil {
+				return hostAnswer{}, err
+			}
+			return hostAnswer{Key: "Escape"}, nil
 		}
 		option = "deny"
 	}
@@ -523,7 +561,10 @@ func answerHostPrompt(h *HostInfo, option string) (hostAnswer, error) {
 		if p.digits[target] == 0 {
 			return hostAnswer{}, errors.New("the prompt shows no cursor and no option numbers")
 		}
-		return done, markAnswered(h, hostSendKeys(h, []string{string(rune('0' + p.digits[target]%10)), "Enter"}))
+		if err := send([]string{string(rune('0' + p.digits[target]%10)), "Enter"}); err != nil {
+			return hostAnswer{}, err
+		}
+		return done, nil
 	}
 	if d := target - p.cursor; d != 0 {
 		key := "Down"
@@ -534,19 +575,22 @@ func answerHostPrompt(h *HostInfo, option string) (hostAnswer, error) {
 		for i := range keys {
 			keys[i] = key
 		}
-		if err := hostSendKeys(h, keys); err != nil {
+		if err := send(keys); err != nil {
 			return hostAnswer{}, err
 		}
 		time.Sleep(hostAnswerSettle)
-		q, err := currentHostPrompt(h)
-		if err != nil && !errors.Is(err, errNoHostPrompt) {
+		q, err := reread()
+		if err != nil {
 			return hostAnswer{}, err
 		}
-		if q == nil || q.cursor != target || q.Options[target].Label != p.Options[target].Label {
+		if q == nil || q.cursor != target || len(q.Options) <= target || q.Options[target].Label != p.Options[target].Label {
 			return hostAnswer{}, errors.New("the cursor did not reach the option; nothing was confirmed")
 		}
 	}
-	return done, markAnswered(h, hostSendKeys(h, []string{"Enter"}))
+	if err := send([]string{"Enter"}); err != nil {
+		return hostAnswer{}, err
+	}
+	return done, nil
 }
 
 func markAnswered(h *HostInfo, err error) error {

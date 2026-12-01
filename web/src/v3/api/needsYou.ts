@@ -1,7 +1,7 @@
 // GET /api/needs-you: the one list of things that wait for the user. Every count and list on the web reads it.
 import { useEffect, useSyncExternalStore } from "react";
 import type { PermissionRequest } from "../../api/types";
-import { mockWanted } from "./orch";
+import { mockWanted, type OHostPrompt } from "./orch";
 import type { TermQuestion } from "./p7";
 import type { Approval } from "./types";
 import { onLiveEvent, liveConnected } from "../../lib/ws";
@@ -23,6 +23,8 @@ export interface NeedsYouItem {
   question?: TermQuestion;
   message?: string;
   promptKey?: string;
+  /** A menu on the terminal screen: answer with one of its options. */
+  menu?: OHostPrompt;
 }
 export interface NeedsYouState {
   items: NeedsYouItem[];
@@ -64,7 +66,7 @@ export async function refreshNeedsYou(): Promise<void> {
     const d = (await r.json()) as { items?: NeedsYouItem[]; count?: number };
     for (const [k, at] of dropped) if (t0 - at > 30_000) dropped.delete(k);
     const items = (d.items || []).filter((i) => !((dropped.get(i.key) ?? 0) > t0));
-    const sig = (l: NeedsYouItem[]) => l.map((i) => `${i.key}:${i.answerable ? 1 : 0}:${i.question?.step ?? ""}:${i.question?.sentAt ?? ""}:${i.message ?? ""}`).join("|");
+    const sig = (l: NeedsYouItem[]) => l.map((i) => `${i.key}:${i.answerable ? 1 : 0}:${i.question?.step ?? ""}:${i.question?.sentAt ?? ""}:${i.message ?? ""}:${i.promptKey ?? ""}`).join("|");
     if (st.status !== "ok" || st.error || sig(items) !== sig(st.items)) emit({ items, count: items.length < (d.items || []).length ? items.length : (d.count ?? items.length), status: "ok", error: "" });
   } catch (e) {
     // A failed read keeps the last list, so a short daemon hiccup does not empty every badge; error marks it as old.

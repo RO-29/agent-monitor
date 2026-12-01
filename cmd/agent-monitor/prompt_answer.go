@@ -147,13 +147,16 @@ func cursorMenuKeys(screen, want string) []string {
 
 var reMenuNum = regexp.MustCompile(`^[1-9]\.\s`)
 
-// answerPrompt types yes or no into the prompt a card showed, after checking that the screen still shows it.
-func answerPrompt(id, answer, key string) (int, error) {
+// answerPrompt types yes, no or a menu option into the prompt a card showed, after checking that the screen still shows it.
+func answerPrompt(id, answer, key, option string) (int, error) {
 	if answer == "dismiss" {
 		return dismissPrompt(id)
 	}
-	if answer != "yes" && answer != "no" {
-		return http.StatusBadRequest, errors.New(`answer must be "yes", "no" or "dismiss"`)
+	if answer != "yes" && answer != "no" && answer != "option" {
+		return http.StatusBadRequest, errors.New(`answer must be "yes", "no", "option" or "dismiss"`)
+	}
+	if answer == "option" && option == "" {
+		return http.StatusBadRequest, errors.New("option required")
 	}
 	// Two answers to one prompt (banner and card) must not both send: the second would hit the next prompt.
 	sentKey := id + "\x00" + key
@@ -179,6 +182,9 @@ func answerPrompt(id, answer, key string) (int, error) {
 			code = statusRefused
 			return errors.New("the terminal shows a different prompt now; check it again")
 		}
+		if answer == "option" {
+			return answerScreenMenu(t, scr, option, &code)
+		}
 		keys := promptAnswerKeys(scr, answer)
 		if keys == nil {
 			code = statusRefused
@@ -201,6 +207,31 @@ func answerPrompt(id, answer, key string) (int, error) {
 	return http.StatusOK, nil
 }
 
+// screenMenu is the menu a session's screen shows (any agent, any time), nil when none.
+func screenMenu(scr string) *hostPrompt {
+	return detectStartPrompt(scr, "")
+}
+
+// answerScreenMenu picks option on the menu of a session's terminal; code is set for a refusal.
+func answerScreenMenu(t, scr, option string, code *int) error {
+	p := screenMenu(scr)
+	if p == nil {
+		*code = statusRefused
+		return errors.New("agent-monitor cannot read the choices of this prompt; answer it in the terminal")
+	}
+	_, err := answerMenu(p, option, func(k []string) error { return targetKeys(t, k) }, func() (*hostPrompt, error) {
+		s, err := targetCapture(t, 0, true)
+		if err != nil {
+			return nil, err
+		}
+		return screenMenu(s), nil
+	})
+	if errors.As(err, new(errTerminalBadRequest)) {
+		*code = http.StatusBadRequest
+	}
+	return err
+}
+
 var (
 	promptAnswerMu sync.Mutex
 	promptAnswered = map[string]time.Time{}
@@ -221,18 +252,19 @@ func dismissPrompt(id string) (int, error) {
 	return http.StatusOK, nil
 }
 
-// POST /api/session/prompt/{id}: {answer: "yes"|"no"|"dismiss", key: promptKey from the needs-you item}.
+// POST /api/session/prompt/{id}: {answer: "yes"|"no"|"option"|"dismiss", key: promptKey from the needs-you item, option: a menu option id}.
 func registerPromptAnswerRoute(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/session/prompt/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Answer string `json:"answer"`
 			Key    string `json:"key"`
+			Option string `json:"option"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
 			return
 		}
-		if code, err := answerPrompt(r.PathValue("id"), in.Answer, in.Key); err != nil {
+		if code, err := answerPrompt(r.PathValue("id"), in.Answer, in.Key, in.Option); err != nil {
 			writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 			return
 		}

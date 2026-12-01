@@ -122,3 +122,5 @@
 .v3.apv .apv-card .wask{background:transparent;border:0;padding:0}
 .v3.apv .apv-card .wask .btns{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:8px}
 .v3.apv .apv-card .wask .btns .btn{padding:9px 12px;font-size:14px;justify-content:center}
+.apv .menu-opts{flex-direction:column}
+.apv .menu-opts .apv-btn{white-space:normal;justify-content:flex-start;text-align:left;flex:none}

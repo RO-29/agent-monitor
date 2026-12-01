@@ -211,11 +211,12 @@ const PROMPT_ANSWERS: { label: string; answer: "yes" | "no"; cls: string }[] = [
 export function PromptCard({ item, onOpenPane, compact, onSent }: { item: NeedsYouItem; onOpenPane?: () => void; compact?: boolean; onSent?: (r: "ok" | string) => void }) {
   const [busy, setBusy] = useState(false);
   const sid = item.sessionId || "";
-  const go = async (answer: "yes" | "no") => {
+  const menu = item.menu?.options.length ? item.menu : undefined;
+  const go = async (answer: "yes" | "no" | "option", option?: string) => {
     if (!item.answerable || !sid) return;
     setBusy(true);
     try {
-      await api.answerPrompt(sid, answer, item.promptKey);
+      await api.answerPrompt(sid, answer, item.promptKey, option);
       dropNeedsYou(item.key);
       onSent?.("ok");
     } catch (e) {
@@ -245,14 +246,20 @@ export function PromptCard({ item, onOpenPane, compact, onSent }: { item: NeedsY
         <span className="risk md">Needs you</span>
         <span>{agentName(item.agent || "claude")} asks in the terminal</span>
       </div>
-      {item.message && <pre>{item.message.slice(0, 600)}</pre>}
+      {(item.message || menu) && <pre>{(item.message || [menu?.title, menu?.text].filter(Boolean).join("\n")).slice(0, 600)}</pre>}
       {!item.answerable && <div className="muted xs">{item.why || "Answer it in the terminal."}</div>}
-      <div className="acts">
-        {PROMPT_ANSWERS.map((k) => (
-          <button key={k.label} className={`btn ${k.cls}`} disabled={busy || !item.answerable} onClick={() => void go(k.answer)}>
-            {k.label}
-          </button>
-        ))}
+      <div className={`acts${menu ? " col" : ""}`}>
+        {menu
+          ? menu.options.map((o, i) => (
+              <button key={o.id} className={`btn ${o.id === "deny" ? "deny" : i === 0 ? "allow" : "ghost"}`} disabled={busy || !item.answerable} onClick={() => void go("option", o.id)}>
+                {o.label}
+              </button>
+            ))
+          : PROMPT_ANSWERS.map((k) => (
+              <button key={k.label} className={`btn ${k.cls}`} disabled={busy || !item.answerable} onClick={() => void go(k.answer)}>
+                {k.label}
+              </button>
+            ))}
         {onOpenPane && (
           <button className="btn ghost" onClick={onOpenPane}>
             Open terminal
