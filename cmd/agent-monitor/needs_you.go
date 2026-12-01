@@ -219,7 +219,7 @@ func needsYouHosts() []NeedsYouItem {
 		}
 		m.Agent, m.Folder = hostAgentName(&h), h.Cwd
 		out = append(out, NeedsYouItem{Kind: "prompt", Key: "hp:" + h.HostID, SessionID: t, Agent: m.Agent, Cwd: h.Cwd,
-			Title: firstOf(m.Title, "A question in the terminal"), At: h.RegisteredAt, Answerable: true,
+			Title: firstOf(m.Title, clipString(m.Text, 80), "A question in the terminal"), At: h.RegisteredAt, Answerable: true,
 			Message: strings.TrimSpace(m.Title + "\n" + m.Text), PromptKey: key, Menu: m})
 	}
 	return out
