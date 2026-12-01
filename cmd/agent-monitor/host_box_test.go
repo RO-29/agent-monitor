@@ -27,9 +27,13 @@ type boxHost struct {
 	codex    bool   // draw Codex's input box
 	newlines int    // this many Enters add a new line instead of sending (Codex paste burst)
 	cover    bool   // a menu covers the box right after the first input
+	raw      string // a fixed screen, when set
 }
 
 func (b *boxHost) screen() string {
+	if b.raw != "" {
+		return b.raw
+	}
 	if b.codex {
 		if !b.drawn {
 			return "› 1. Trust and continue\n  2. Back\n  enter continue · esc back"
@@ -343,5 +347,25 @@ func TestTargetCapturePrefersTmuxForHost(t *testing.T) {
 	tmuxCaptureFn = func(string, int, bool) (string, error) { return "", errors.New("no pane") }
 	if s, _ := targetCapture(hostTargetPrefix+h.HostID, 40, true); !strings.Contains(s, "Claude Code") {
 		t.Fatalf("fallback got %q", s)
+	}
+}
+
+func TestNeedsYouHostMenuAnswered(t *testing.T) {
+	withBoxRegistry(t)
+	b := &boxHost{raw: screenFixture(t, "opencode-1.2-question.txt")}
+	h := serveBoxHost(t, b, os.Getpid(), "")
+	items := needsYouHosts()
+	if len(items) != 1 || items[0].Menu == nil || len(items[0].Menu.Options) != 4 || items[0].SessionID != "host:"+h.HostID || items[0].PromptKey == "" {
+		t.Fatalf("items %+v", items)
+	}
+	if code, err := answerPrompt(items[0].SessionID, "option", items[0].PromptKey, "option2"); err != nil {
+		t.Fatalf("answer: %d %v", code, err)
+	}
+	in, keys := b.got()
+	if len(in) != 0 || strings.Join(keys, ",") != "2,Enter" {
+		t.Fatalf("inputs %v keys %v", in, keys)
+	}
+	if len(needsYouHosts()) != 0 {
+		t.Fatal("an answered host card came back at once")
 	}
 }

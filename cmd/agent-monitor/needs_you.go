@@ -61,6 +61,7 @@ func needsYou() []NeedsYouItem {
 			}
 		}
 	}
+	out = append(out, needsYouHosts()...)
 	if orchMgr != nil && orchMgr.store != nil {
 		if ths, _, err := orchMgr.store.Threads(); err == nil {
 			out = append(out, needsYouErrors(ths)...)
@@ -193,4 +194,33 @@ func registerNeedsYouRoutes(mux *http.ServeMux) {
 		items := needsYou()
 		writeJSON(w, map[string]any{"items": items, "count": len(items)})
 	})
+}
+
+// needsYouHosts lists menus on session hosts that have no session yet (OpenCode never links one).
+// The item's session id is "host:<id>", which the prompt answer route accepts.
+func needsYouHosts() []NeedsYouItem {
+	if hostRegistry == nil {
+		return nil
+	}
+	var out []NeedsYouItem
+	for _, h := range hostRegistry.List() {
+		if h.AgentID != "" || recentlyAnswered(h.HostID) {
+			continue
+		}
+		t := hostTargetPrefix + h.HostID
+		scr, err := targetCapture(t, 0, true)
+		if err != nil {
+			continue
+		}
+		m := screenMenu(scr)
+		key := promptKey(scr)
+		if m == nil || key == "" {
+			continue
+		}
+		m.Agent, m.Folder = hostAgentName(&h), h.Cwd
+		out = append(out, NeedsYouItem{Kind: "prompt", Key: "hp:" + h.HostID, SessionID: t, Agent: m.Agent, Cwd: h.Cwd,
+			Title: firstOf(m.Title, "A question in the terminal"), At: h.RegisteredAt, Answerable: true,
+			Message: strings.TrimSpace(m.Title + "\n" + m.Text), PromptKey: key, Menu: m})
+	}
+	return out
 }

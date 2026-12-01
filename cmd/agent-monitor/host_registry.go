@@ -398,6 +398,9 @@ func hostForSession(agentID string) *HostInfo {
 	if hostRegistry == nil || agentID == "" {
 		return nil
 	}
+	if id, ok := strings.CutPrefix(agentID, hostTargetPrefix); ok { // a host with no session yet
+		return hostRegistry.Get(id)
+	}
 	return hostRegistry.ForSession(agentID)
 }
 

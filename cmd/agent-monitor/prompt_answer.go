@@ -204,6 +204,11 @@ func answerPrompt(id, answer, key, option string) (int, error) {
 		}
 	}
 	promptAnswered[sentKey] = time.Now()
+	if hid, ok := strings.CutPrefix(id, hostTargetPrefix); ok && hostRegistry != nil {
+		if h := hostRegistry.Get(hid); h != nil {
+			_ = markAnswered(h, nil)
+		}
+	}
 	return http.StatusOK, nil
 }
 
@@ -253,6 +258,9 @@ var (
 
 // dismissPrompt clears a prompt card the user answered elsewhere; a prompt still on a watched screen comes back.
 func dismissPrompt(id string) (int, error) {
+	if strings.HasPrefix(id, hostTargetPrefix) {
+		return http.StatusOK, nil // a host card lasts while its menu shows
+	}
 	if store == nil {
 		return http.StatusServiceUnavailable, errors.New("no session store")
 	}
