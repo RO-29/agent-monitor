@@ -2,7 +2,10 @@
 import { Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { FillCtx } from "../../components/Markdown";
 import { showToast } from "../../../app/toast";
-import { gitApi, type ODiff, type ODiffFile } from "../../api/orch";
+import { ApiError } from "../../api/client";
+import { gitApi, sendMessage, spendBlockOf, type ODiff, type ODiffFile } from "../../api/orch";
+import { commentKey, composeComments, useDiffComments, type DiffComment } from "./diffComments";
+import "./diffComments.css";
 import { gitErrorToast, shortSha, type DiffNav } from "./git";
 import { IconBtn } from "../../components/ui";
 
@@ -89,14 +92,15 @@ export function statusInfo(s: string) {
   return STATUS[k] || STATUS.modified;
 }
 
-function DiffBody({ f, wrap, onRevert }: { f: ODiffFile; wrap: boolean; onRevert?: (hunk: string) => Promise<void> }) {
+type Drafts = { list: DiffComment[]; put: (c: DiffComment) => void; remove: (path: string, line: number, old?: boolean) => void };
+
+function DiffBody({ f, wrap, onRevert, drafts }: { f: ODiffFile; wrap: boolean; onRevert?: (hunk: string) => Promise<void>; drafts: Drafts }) {
   const rows = useMemo(() => (f.binary ? [] : parsePatch(f.patch || "")), [f]);
   const hunks = useMemo(() => rawHunks(f.patch || ""), [f]);
   const [open, setOpen] = useState<Set<number>>(new Set());
   const [armed, setArmed] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<{ key: string; line: number; old?: boolean; text: string } | null>(null);
-  const fill = useContext(FillCtx);
+  const [note, setNote] = useState<{ key: string; line: number; old?: boolean; quote: string; text: string } | null>(null);
   useEffect(() => {
     setOpen(new Set());
     setArmed(null);
@@ -104,20 +108,24 @@ function DiffBody({ f, wrap, onRevert }: { f: ODiffFile; wrap: boolean; onRevert
   }, [f]);
   const st = statusInfo(f.status);
   const canRevert = !!onRevert && f.status === "modified" && !!f.hash && !f.truncated;
+  const mine = useMemo(() => new Map(drafts.list.filter((c) => c.path === f.path).map((c) => [commentKey(c.path, c.line, c.old), c])), [drafts.list, f.path]);
+  const openNote = (line: number, old: boolean | undefined, quote: string) => setNote({ key: commentKey(f.path, line, old), line, old, quote, text: mine.get(commentKey(f.path, line, old))?.text || "" });
   const saveNote = () => {
-    if (!note || !note.text.trim() || !fill) return;
-    fill(`${f.path}:${note.line}${note.old ? " (removed line)" : ""}: ${note.text.trim()}`, "text");
-    showToast("Comment added to the message", "It goes to the agent with your next message.");
+    if (!note || !note.text.trim()) return;
+    drafts.put({ path: f.path, line: note.line, old: note.old, quote: note.quote, text: note.text.trim() });
     setNote(null);
     requestAnimationFrame(() => document.querySelector<HTMLElement>(".wdiff")?.focus());
   };
-  const lineBtn = (key: string, line: number | undefined, old?: boolean) =>
-    line != null && fill ? (
-      <button className="ln lnc" onClick={() => setNote({ key, line, old, text: "" })} title={`Comment on line ${line}`} aria-label={`Comment on line ${line}`}>
-        {line}
+  const lineBtn = (line: number | undefined, old: boolean | undefined, quote: string) =>
+    line != null ? (
+      <button className="ln lnc" onClick={() => openNote(line, old, quote)} title={`Comment on line ${line}`} aria-label={`Comment on line ${line}`}>
+        <span className="dcm-plus" aria-hidden>
+          +
+        </span>
+        <span className="dcm-n">{line}</span>
       </button>
     ) : (
-      <span className="ln">{line ?? ""}</span>
+      <span className="ln" />
     );
   const renderRow = (r: Row, i: number): React.ReactNode => {
     if (r.t === "hunk") {
@@ -181,24 +189,47 @@ function DiffBody({ f, wrap, onRevert }: { f: ODiffFile; wrap: boolean; onRevert
         </button>
       );
     }
-    const key = `${r.o ?? ""}:${r.n ?? ""}`;
+    const cLine = r.t === "del" ? r.o : r.n;
+    const key = cLine != null ? commentKey(f.path, cLine, r.t === "del") : "";
+    const saved = key ? mine.get(key) : undefined;
     return (
       <Fragment key={i}>
-        <div className={`dl ${r.t}`}>
-          {r.t === "del" ? lineBtn(key, r.o, true) : <span className="ln">{r.o ?? ""}</span>}
-          {lineBtn(key, r.n)}
+        <div
+          className={`dl ${r.t}`}
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === "c" && e.target === e.currentTarget && !e.metaKey && !e.ctrlKey && !e.altKey && cLine != null) {
+              e.preventDefault();
+              e.stopPropagation();
+              openNote(cLine, r.t === "del", r.text);
+            }
+          }}
+        >
+          {r.t === "del" ? lineBtn(r.o, true, r.text) : <span className="ln">{r.o ?? ""}</span>}
+          {r.t === "del" ? <span className="ln" /> : lineBtn(r.n, false, r.text)}
           <span className="tx">
             <i aria-hidden>{r.t === "add" ? "+" : r.t === "del" ? "-" : " "}</i>
             {r.text}
           </span>
         </div>
-        {note?.key === key && (
+        {saved && note?.key !== key && (
+          <div className="dcm-c">
+            <span className="dcm-t">{saved.text}</span>
+            <button className="btn sm ghost" onClick={() => openNote(saved.line, saved.old, saved.quote)}>
+              Edit
+            </button>
+            <button className="btn sm ghost" onClick={() => drafts.remove(saved.path, saved.line, saved.old)}>
+              Delete
+            </button>
+          </div>
+        )}
+        {key && note?.key === key && (
           <div className="dnote-c">
             <textarea
               autoFocus
               rows={2}
               value={note.text}
-              placeholder={`Comment on ${f.path}:${note.line} for the agent`}
+              placeholder={`Comment on ${f.path}:${note.line}. Sent to the agent with the other comments.`}
               onChange={(e) => setNote({ ...note, text: e.target.value })}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
@@ -212,7 +243,7 @@ function DiffBody({ f, wrap, onRevert }: { f: ODiffFile; wrap: boolean; onRevert
             />
             <div className="dnote-c-a">
               <button className="btn sm" disabled={!note.text.trim()} onClick={saveNote}>
-                Add to message
+                Save comment
               </button>
               <button className="btn sm ghost" onClick={() => setNote(null)}>
                 Cancel
@@ -311,6 +342,13 @@ export function DiffView({ threadId, nav, onClose, onFile }: { threadId: string;
   const box = useRef<HTMLDivElement>(null);
   const pathKey = nav.paths?.join("\n") || "";
   const [reload, setReload] = useState(0);
+  const drafts = useDiffComments(threadId);
+  const fill = useContext(FillCtx);
+  const watched = threadId.startsWith("cwd:");
+  const [sending, setSending] = useState(false);
+  const [prOpen, setPrOpen] = useState(false);
+  const [prTitle, setPrTitle] = useState("");
+  const [prBusy, setPrBusy] = useState(false);
   const lastReload = useRef(reload);
 
   useEffect(() => {
@@ -410,6 +448,41 @@ export function DiffView({ threadId, nav, onClose, onFile }: { threadId: string;
       setReload((n) => n + 1);
     }
   };
+  const sendComments = async () => {
+    if (sending || !drafts.list.length) return;
+    const msg = composeComments(drafts.list);
+    const n = drafts.list.length;
+    setSending(true);
+    try {
+      if (watched) {
+        if (!fill) throw new Error("The message box is not open.");
+        fill(msg, "text");
+        showToast(`${n} ${n === 1 ? "comment" : "comments"} added to the message`, "Send the message to deliver them.");
+      } else {
+        await sendMessage(threadId, msg);
+        showToast(`${n} ${n === 1 ? "comment" : "comments"} sent to the agent`);
+      }
+      drafts.clear();
+    } catch (e) {
+      if (!spendBlockOf(e)) showToast("Could not send the comments", (e as Error).message, { kind: "alert" });
+    }
+    setSending(false);
+  };
+  const createPr = async () => {
+    if (prBusy || !prTitle.trim()) return;
+    setPrBusy(true);
+    try {
+      const r = await gitApi().pr(threadId, { title: prTitle.trim() });
+      const ok = !!r.url && /^https?:\/\//.test(r.url);
+      showToast("Draft pull request created", r.url ? `${r.url} (click to open)` : undefined, { onClick: ok ? () => window.open(r.url, "_blank", "noopener") : undefined, ms: 15000 });
+      setPrOpen(false);
+      setPrTitle("");
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) showToast("Push the branch first", "Use the Git panel to push, then create the pull request.", { kind: "alert" });
+      else gitErrorToast("Could not create the pull request", e);
+    }
+    setPrBusy(false);
+  };
   const toggleWrap = () => {
     setWrap((w) => {
       try {
@@ -435,11 +508,50 @@ export function DiffView({ threadId, nav, onClose, onFile }: { threadId: string;
           </span>
         )}
         <span className="sp" />
+        <span className="dcm-bar">
+          {drafts.list.length > 0 && (
+            <>
+              <button className="btn sm pri" disabled={sending} onClick={sendComments}>
+                {sending ? "Sending…" : watched ? `Add ${drafts.list.length} ${drafts.list.length === 1 ? "comment" : "comments"} to the message` : `Send ${drafts.list.length} ${drafts.list.length === 1 ? "comment" : "comments"} to the agent`}
+              </button>
+              <button className="btn sm ghost" disabled={sending} onClick={drafts.clear}>
+                Discard
+              </button>
+            </>
+          )}
+          {!watched && (
+            <button className={`btn sm ${prOpen ? "on" : ""}`} aria-expanded={prOpen} onClick={() => setPrOpen(!prOpen)} title="gh pr create">
+              Create PR
+            </button>
+          )}
+        </span>
         <label className="wwrap" title="Wrap long lines (w)">
           <input type="checkbox" checked={wrap} onChange={toggleWrap} /> Wrap
         </label>
-        <span className="kbdhint hidephone">j/k file · Esc close</span>
+        <span className="kbdhint hidephone">j/k file · c comment · Esc close</span>
       </div>
+      {prOpen && !watched && (
+        <div className="dcm-pr">
+          <input
+            className="inp"
+            autoFocus
+            value={prTitle}
+            placeholder="Pull request title"
+            aria-label="Pull request title"
+            onChange={(e) => setPrTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) void createPr();
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                setPrOpen(false);
+              }
+            }}
+          />
+          <button className="btn sm pri" disabled={prBusy || !prTitle.trim()} onClick={createPr}>
+            {prBusy ? "Creating…" : "Create draft PR"}
+          </button>
+        </div>
+      )}
       {diff?.truncated && <div className="dnote warn top">The diff is cut at 400 KB. Some files show no patch. Open a single file to see more of it.</div>}
       {err && !diff ? (
         <div className="state">
@@ -481,7 +593,7 @@ export function DiffView({ threadId, nav, onClose, onFile }: { threadId: string;
           </nav>
           <div className="dright" ref={right}>
             {cur ? (
-              <DiffBody f={cur} wrap={wrap} onRevert={diff?.to === "worktree" ? revert : undefined} />
+              <DiffBody f={cur} wrap={wrap} onRevert={diff?.to === "worktree" ? revert : undefined} drafts={drafts} />
             ) : (
               <div className="state">
                 <b>{nav.file} is not in this diff</b>

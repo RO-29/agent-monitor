@@ -27,6 +27,13 @@ import type {
 } from "./types";
 import type { UsageLimits } from "./usage";
 
+export interface SetupResponse {
+  checks: { name: string; ok: boolean; required: boolean; detail?: string; fix?: string }[];
+  sessions: number;
+  paired: boolean;
+  ready: boolean;
+}
+
 export class ApiError extends Error {
   status: number;
   body: unknown;
@@ -132,6 +139,7 @@ export const v3 = {
   monitors: () => get<MonitorsResponse>("/api/v3/monitors"),
   intel: (range: string) => get<IntelResponse>(`/api/v3/intel${qs({ range })}`),
   health: () => get<V3Health>("/api/v3/health"),
+  setup: () => get<SetupResponse>("/api/setup"),
   usageLimits: () => get<UsageLimits>("/api/usage/limits"),
   budgetStatus: () => get<{ budgets: BudgetStatus[] }>("/api/budgets/status"),
   saveBudget: (b: Omit<Budget, "id">) => req<Budget>("POST", "/api/budgets", b),

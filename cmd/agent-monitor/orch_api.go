@@ -278,6 +278,7 @@ func (m *OrchManager) routes(mux *http.ServeMux) {
 	m.continueRoute(mux)
 	m.agentRoutes(mux)
 	m.gitRoutes(mux)
+	m.compareRoutes(mux)
 	m.fixRoutes(mux)
 	m.hunkRoutes(mux)
 	m.spendRoutes(mux)

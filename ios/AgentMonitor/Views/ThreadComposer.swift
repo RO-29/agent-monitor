@@ -290,6 +290,8 @@ struct Composer: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
+                .keyboardShortcut(.return, modifiers: .command)
+                .hoverEffect(.lift)
                 .accessibilityLabel(busyCLI && drivenID == nil ? "Queue" : "Send")
             }
             .opacity(reachable ? 1 : 0.6)

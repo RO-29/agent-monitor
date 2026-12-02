@@ -29,6 +29,7 @@ type BTask struct {
 	Agent     string   `json:"agent,omitempty"` // set: the daemon starts this agent when the task is ready
 	Workspace string   `json:"workspace,omitempty"`
 	ThreadID  string   `json:"threadId,omitempty"`
+	Ext       string   `json:"ext,omitempty"` // external key, for example gh:owner/name#123
 	CreatedAt int64    `json:"createdAt"`
 	UpdatedAt int64    `json:"updatedAt"`
 	// Derived on read.

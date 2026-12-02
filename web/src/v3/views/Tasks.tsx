@@ -7,7 +7,7 @@ import { ConfirmInline } from "../components/Confirm";
 import { ProjectIcon } from "../components/ProjectIcon";
 import { useRecentFolders } from "./workspace/NewThread";
 import { useOrch, type OThreadStatus } from "../api/orch";
-import { boardApi, reloadTasks, useTaskEvents, useTasks, type BTask } from "../api/board";
+import { boardApi, ghIssueUrl, reloadTasks, useTaskEvents, useTasks, type BTask } from "../api/board";
 import { useClaimKeys } from "../keys";
 import "../styles/workspace.css";
 import { IconBtn } from "../components/ui";
@@ -66,6 +66,7 @@ export default function Tasks() {
   const [open, setOpen] = useState<string | null>(() => sp.get("open"));
   const [adding, setAdding] = useState(() => sp.get("new") === "1");
   const [label, setLabel] = useState("");
+  const [importing, setImporting] = useState(false);
   const [tab, setTab] = useState<ColKey>(() => (sp.get("open") ? "review" : "ready"));
   // A task alert links to /tasks?open=<id>.
   const openParam = sp.get("open");
@@ -134,10 +135,14 @@ export default function Tasks() {
             ))}
           </select>
         )}
-        <button className="btn sm ml-auto" onClick={() => (adding ? closeForm() : setAdding(true))} aria-expanded={adding} title="New task (n)">
+        <button className="btn sm ml-auto" onClick={() => setImporting(!importing)} aria-expanded={importing}>
+          Import from GitHub
+        </button>
+        <button className="btn sm" onClick={() => (adding ? closeForm() : setAdding(true))} aria-expanded={adding} title="New task (n)">
           {adding ? "Close" : "New task"}
         </button>
       </div>
+      {importing && <GhImport onDone={() => setImporting(false)} />}
       {adding && <TaskForm tasks={tasks || []} init={{ title: sp.get("title") || "", body: sp.get("body") || "", cwd: sp.get("cwd") || "" }} onDone={closeForm} />}
       {err && <div className="tk-err">The task board does not answer: {err}</div>}
       {empty && !adding && (
@@ -250,6 +255,7 @@ function TaskCard({ t, sel, byId, onOpen }: { t: BTask; sel: boolean; byId: Map<
         {t.labels.map((l) => (
           <span key={l} className="tk-label">{l}</span>
         ))}
+        {t.ext?.startsWith("gh:") && <span className="tk-label">{t.ext.slice(3)}</span>}
         <span className="xs muted ml-auto">{fmtAgo(t.updatedAt, "")}</span>
       </div>
       {waits.length > 0 && <div className="xs muted tk-wait">Waits for: {waits.map((w) => w.title).join(", ")}</div>}
@@ -300,6 +306,11 @@ function TaskDetail({ t, tasks, byId, onClose }: { t: BTask; tasks: BTask[]; byI
           ))}
         </div>
       )}
+      {ghIssueUrl(t.ext) && (
+        <a className="xs" href={ghIssueUrl(t.ext)!} target="_blank" rel="noreferrer">
+          Open issue {t.ext!.slice(3)}
+        </a>
+      )}
       {t.threadId && (
         <Link className="xs" to={`/w/${encodeURIComponent(t.threadId)}`}>
           Open the agent thread
@@ -333,6 +344,7 @@ function TaskDetail({ t, tasks, byId, onClose }: { t: BTask; tasks: BTask[]; byI
           </ConfirmInline>
         )}
       </div>
+      {t.status === "done" && ghIssueUrl(t.ext) && <GhComment t={t} />}
       <div className="tk-sub">Activity</div>
       <ol className="tk-events">
         {events.map((e) => (
@@ -358,6 +370,74 @@ function TaskDetail({ t, tasks, byId, onClose }: { t: BTask; tasks: BTask[]; byI
         </button>
       </form>
     </aside>
+  );
+}
+
+function GhImport({ onDone }: { onDone: () => void }) {
+  const [repo, setRepo] = useState("");
+  const [label, setLabel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    if (!repo.trim() || busy) return;
+    setBusy(true);
+    try {
+      const r = await boardApi.importGitHub(repo.trim(), label.trim() || undefined);
+      showToast("GitHub import", `${r.created} created, ${r.skipped} skipped, ${r.errors.length} errors`, { kind: r.errors.length ? "alert" : "info" });
+      await reloadTasks();
+      onDone();
+    } catch (e) {
+      showToast("GitHub import failed", (e as Error).message, { kind: "alert" });
+    }
+    setBusy(false);
+  };
+  return (
+    <form
+      className="tk-new"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void go();
+      }}
+    >
+      <div className="tk-newrow">
+        <input required autoFocus value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="owner/name" aria-label="Repository" />
+        <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Only this label (optional)" aria-label="Issue label" />
+        <button className="btn sm" disabled={busy || !repo.trim()}>
+          {busy ? "Importing" : "Import open issues"}
+        </button>
+        <button type="button" className="btn sm" onClick={onDone}>
+          Cancel
+        </button>
+      </div>
+      <span className="xs muted">Imports up to 50 open issues with the gh tool. Issues you imported before are skipped.</span>
+    </form>
+  );
+}
+
+function GhComment({ t }: { t: BTask }) {
+  const [text, setText] = useState(t.result || "");
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="tk-ghc">
+      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} aria-label="Comment for the issue" />
+      <ConfirmInline
+        label="Comment on the issue"
+        prompt="Post to GitHub?"
+        className="btn sm"
+        disabled={busy || !text.trim()}
+        onConfirm={async () => {
+          setBusy(true);
+          try {
+            await boardApi.commentGitHub(t.id, text);
+            showToast("Comment posted", t.ext!.slice(3));
+          } catch (e) {
+            showToast("Comment failed", (e as Error).message, { kind: "alert" });
+          }
+          setBusy(false);
+        }}
+      >
+        Comment on issue
+      </ConfirmInline>
+    </div>
   );
 }
 

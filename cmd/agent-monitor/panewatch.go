@@ -80,6 +80,7 @@ func startPanePromptWatcher(s *Store, pr *PaneRegistry) {
 					continue // pane vanished / tmux busy — leave state as-is
 				}
 				applyPaneScreen(s, sess, content)
+				observePromptDrift(sess, content, time.Now())
 			}
 			scanLoginScreens(wts, screens)
 		}

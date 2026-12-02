@@ -13,6 +13,7 @@ import { tplVars as varsOf, tplWhere, p7, type OTemplate } from "../../api/p7";
 import { TERM_AGENTS, TermStarting, useTermStart, WherePick } from "./TermStart";
 import { Composer, useAttachments } from "./Composer";
 import { IconBtn } from "../../components/ui";
+import { startCompare } from "./Compare";
 
 /** Folders of recent watched and driven threads, newest first. */
 export function useRecentFolders(n = 12): string[] {
@@ -42,6 +43,11 @@ export interface FanRow {
 let fanKey = 0;
 export const newFan = (agent: OAgent = "claude"): FanRow => ({ key: ++fanKey, title: "", prompt: "", agent, workspace: "shared", model: "" });
 const MAX_FAN = 8;
+const MAX_PAR = 4;
+interface ParRow {
+  agent: OAgent;
+  model: string;
+}
 const OTHER = "__other_folder__";
 // ACP agents get the two modes that make sense without Claude's plan and auto modes.
 export const ACP_MODES = PERM_MODES.filter((m) => m.key === "manual" || m.key === "acceptEdits");
@@ -172,6 +178,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
   const term = useTermStart();
   const [fail, setFail] = useState<{ kind: "fanout" | "spend"; msg: string } | null>(null);
   const [opts, setOpts] = useState(false);
+  const [par, setPar] = useState<ParRow[]>([]);
   const cwdRef = useRef<HTMLInputElement>(null);
   const [tpls, setTpls] = useState<OTemplate[] | null>(null);
   const [tpl, setTpl] = useState<OTemplate | null>(null);
@@ -209,7 +216,8 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
   };
   const kind = kindOf(agent, agents);
   // Fan-out rows run headless, so a lead with rows runs headless too.
-  const termOff = !TERM_AGENTS.has(kind) ? `${agentLabel(agent)} runs headless only.` : fan.length ? "Subagents run headless, so the lead does too." : "";
+  const parOn = par.length >= 2;
+  const termOff = !TERM_AGENTS.has(kind) ? `${agentLabel(agent)} runs headless only.` : parOn ? "Parallel runs are headless, each in its own worktree." : fan.length ? "Subagents run headless, so the lead does too." : "";
   const where: OWhere = termOff ? "headless" : whereSel;
   const inTerm = where === "terminal";
   const acpModels = kind === "acp" ? modelsOf(agents.find((a) => a.id === agent)) : [];
@@ -238,7 +246,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
     const go = (path: string) => window.location.pathname === from && nav(path); // not when the user went elsewhere meanwhile
     try {
       // An unchanged template runs through its own route, so review and server-side variables apply.
-      if (tpl && tplSame && !files) {
+      if (tpl && tplSame && !files && !parOn) {
         const r = await p7.runTemplate(tpl.id, dir.trim(), tplVars.length ? Object.fromEntries(tplVars.map((k) => [k, vars[k].trim()])) : undefined);
         if (r.terminal) term.follow(tpl.agent, r.terminal);
         else if (r.thread) go(`/w/${encodeURIComponent(r.thread.id)}`);
@@ -248,6 +256,18 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
         return;
       }
       const vv = { ...vars, cwd: dir.trim(), date: new Date().toISOString().slice(0, 10) };
+      if (parOn) {
+        const body = (r: ParRow) => {
+          const k = kindOf(r.agent, agents);
+          const model = r.model.trim() || undefined;
+          return k === "codex" ? { agent: r.agent, model, sandbox: sandbox === "read-only" ? "workspace-write" : sandbox } : { agent: r.agent, model, permissionMode: k === "acp" && perm !== "acceptEdits" ? "manual" : perm };
+        };
+        const g = await startCompare({ cwd: dir.trim(), prompt: fillVars(prompt.trim(), vv), attachments: files, runs: par.map(body) });
+        setPrompt(clearSent(prompt));
+        att.clear();
+        go(`/w/compare/${encodeURIComponent(g.group)}`);
+        return;
+      }
       if (inTerm) {
         const tb = { agent: kind as "claude" | "codex", cwd: dir.trim(), prompt: fillVars(prompt.trim(), vv), attachments: files };
         await term.start(kind === "codex" ? { ...tb, sandbox, approvalPolicy: policy, model: model.trim() || undefined } : { ...tb, permissionMode: perm, model: claudeModel || undefined });
@@ -406,7 +426,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
               )}
               <span className="sp" />
               <button className="btn pri wgo" disabled={!can} onClick={start} title={att.uploading ? "Wait for the files to upload" : "Start (⌘↵)"}>
-                {busy ? "Starting…" : fanFilled.length ? `Start with ${fanFilled.length} ${fanFilled.length === 1 ? "subagent" : "subagents"}` : "Start"}
+                {busy ? "Starting…" : parOn ? `Run ${par.length} in parallel` : fanFilled.length ? `Start with ${fanFilled.length} ${fanFilled.length === 1 ? "subagent" : "subagents"}` : "Start"}
               </button>
             </Composer>
 
@@ -528,6 +548,39 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
                         <span className="wfhint">{agentLabel(agent)} uses its own configured model.</span>
                       </label>
                     )}
+                  </div>
+                )}
+
+                <h4 className="wh">Run in parallel (optional)</h4>
+                <div className="wfan-add">
+                  <select className="inp" aria-label="Number of parallel runs" value={par.length >= 2 ? par.length : 0} onChange={(e) => setPar((p) => Array.from({ length: +e.target.value }, (_, i) => p[i] || { agent: i % 2 ? "codex" : "claude", model: "" }))}>
+                    <option value={0}>Off</option>
+                    {[2, 3, 4].map((n) => (
+                      <option key={n} value={n}>
+                        {n} runs
+                      </option>
+                    ))}
+                  </select>
+                  <span className="muted sm">{parOn ? `Same task, ${par.length} agents, each in its own worktree. Compare them and pick one. Up to ${MAX_PAR}.` : "Run the same task with several agents, then compare the results."}</span>
+                </div>
+                {parOn && (
+                  <div className="wfan">
+                    {par.map((r, i) => (
+                      <div className="wfan-r" key={i} role="group" aria-label={`Run ${i + 1}`}>
+                        <div className="wfan-opts">
+                          <span className="ix">{i + 1}</span>
+                          <select className="inp" value={r.agent} aria-label="Agent" onChange={(e) => setPar((p) => p.map((x, j) => (j === i ? { agent: e.target.value as OAgent, model: "" } : x)))}>
+                            {agents.map((a) => (
+                              <option key={a.id} value={a.id} disabled={!a.installed}>
+                                {a.name}
+                                {a.installed ? "" : " (not installed)"}
+                              </option>
+                            ))}
+                          </select>
+                          <ModelPick agent={r.agent} agents={agents} value={r.model} onChange={(model) => setPar((p) => p.map((x, j) => (j === i ? { ...x, model } : x)))} />
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
 

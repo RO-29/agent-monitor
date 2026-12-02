@@ -9,6 +9,7 @@ import { useV3 } from "../../live";
 import { buildRows } from "../../model";
 import { DrivenChat, NotFoundChat, useTick } from "./DrivenChat";
 import { NewThread } from "./NewThread";
+import { SetupCard } from "./SetupCard";
 import { buildWRows, peerRows, treeOf, visualOrder } from "./rows";
 import { PeerChat } from "./PeerChat";
 import { parsePeerKey, useFleet } from "../../api/fleet";
@@ -145,6 +146,7 @@ export default function Workspace() {
           <button className="btn" onClick={() => nav("/w/new")}>
             New thread
           </button>
+          <SetupCard sessions={rows.length} />
         </div>
       </section>
     );

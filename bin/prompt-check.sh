@@ -71,15 +71,19 @@ if [[ -z "$fail" ]]; then
 fi
 [[ -n "$fail" ]] && log "claude $VER: $fail"
 
+# Local token header file (mode 0600, written by the daemon).
+AM_LOCAL_HDR=/dev/null
+[ -r "${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/local-token.hdr" ] && AM_LOCAL_HDR="${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/local-token.hdr"
+
 # Logged out is not a screen change: say so once per version and try again the next night.
 if $nologin; then
   [[ -f "$STATE/nologin-$VER" ]] && exit 0
   body="{\"prompts\":\"$VER\",\"nologin\":true}"
-  curl -sf -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${AGENT_MONITOR_PORT:-7777}/api/notify/install" -d "$body" >/dev/null && touch "$STATE/nologin-$VER"
+  curl -sf -X POST -H 'Content-Type: application/json' -H @"$AM_LOCAL_HDR" "http://127.0.0.1:${AGENT_MONITOR_PORT:-7777}/api/notify/install" -d "$body" >/dev/null && touch "$STATE/nologin-$VER"
   exit 0
 fi
 body=$(VER="$VER" FAIL="$fail" /usr/bin/python3 -c 'import json,os; print(json.dumps({"prompts": os.environ["VER"], "failed": os.environ["FAIL"]}))')
-if curl -sf -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${AGENT_MONITOR_PORT:-7777}/api/notify/install" -d "$body" >/dev/null; then
+if curl -sf -X POST -H 'Content-Type: application/json' -H @"$AM_LOCAL_HDR" "http://127.0.0.1:${AGENT_MONITOR_PORT:-7777}/api/notify/install" -d "$body" >/dev/null; then
   echo "$VER" > "$STATE/version"
 else
   log "could not reach the daemon; the next run tries again"

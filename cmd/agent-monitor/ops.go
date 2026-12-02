@@ -1009,6 +1009,7 @@ func tick() {
 			publishV3("monitor", "monitor", m)
 		}
 	}
+	tickUserMonitors(time.Now().UnixMilli())
 }
 
 func currentMonitors() []Monitor {

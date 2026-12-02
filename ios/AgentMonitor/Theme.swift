@@ -95,6 +95,10 @@ extension View {
     func amIcon(_ size: CGFloat, _ weight: Font.Weight = .regular) -> some View { modifier(AmIcon(size, weight)) }
     /// Shared sheet chrome: drag indicator and app background.
     func amSheet() -> some View { presentationDragIndicator(.visible).presentationBackground(Tok.bg) }
+    /// Form-sized sheet on iPad (iOS 18+); iPhone keeps the full-height sheet.
+    @ViewBuilder func amFormSheet() -> some View {
+        if #available(iOS 18.0, *) { amSheet().presentationSizing(.form) } else { amSheet() }
+    }
 }
 
 enum Space {

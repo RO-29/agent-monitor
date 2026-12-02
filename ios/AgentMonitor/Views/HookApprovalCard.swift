@@ -10,6 +10,7 @@ struct HookApprovalCard: View {
     var title: String? = nil
     var onOpen: (() -> Void)? = nil
     @State private var decided: String?
+    private var isFirstCard: Bool { store.needsYouItems.first?.key == a.id }
 
     @State private var error: String?
     @State private var denyOpen = false
@@ -139,8 +140,12 @@ struct HookApprovalCard: View {
                 ActionRow {
                     Button { send(.allow()) } label: { Label("Allow", systemImage: "checkmark") }
                     .buttonStyle(.am(.allow, big: true, full: true))
+                    .keyboardShortcut(isFirstCard ? KeyboardShortcut("y", modifiers: .command) : nil)
+                    .hoverEffect(.highlight)
                     Button { withAnimation(.snappy) { denyOpen.toggle() } } label: { Label("Deny", systemImage: "xmark") }
                         .buttonStyle(.am(.deny, big: true, full: true))
+                        .keyboardShortcut(isFirstCard ? KeyboardShortcut("d", modifiers: .command) : nil)
+                        .hoverEffect(.highlight)
                 }
                 .disabled(locked)
                 if sameGroup.count > 1 { groupBox }

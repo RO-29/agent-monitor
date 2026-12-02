@@ -31,6 +31,16 @@ fn io_text(e: &std::io::Error) -> String {
     }
 }
 
+/// The daemon's per-boot token, read per call; sent to loopback hosts only.
+fn local_token(hostport: &str) -> Option<String> {
+    if !(hostport.starts_with("127.0.0.1") || hostport.starts_with("localhost")) {
+        return None;
+    }
+    let t = std::fs::read_to_string(format!("{}/local-token", crate::util::state_dir())).ok()?;
+    let t = t.trim();
+    if t.is_empty() || !t.chars().all(|c| c.is_ascii_hexdigit()) { None } else { Some(t.to_string()) }
+}
+
 /// Sends one request with Connection: close. timeout None waits forever, as http.DefaultClient does.
 pub fn request(method: &str, url: &str, body: Option<&[u8]>, timeout: Option<Duration>) -> Result<Response, String> {
     request_ct(method, url, body, timeout, timeout)
@@ -111,6 +121,9 @@ pub fn request_ct(method: &str, url: &str, body: Option<&[u8]>, connect: Option<
     }
     if method == "POST" {
         head.push_str("Content-Type: application/json\r\n");
+    }
+    if let Some(t) = local_token(hostport) {
+        head.push_str(&format!("X-AM-Local: {}\r\n", t));
     }
     head.push_str("Connection: close\r\n\r\n");
     let mut msg = head.into_bytes();

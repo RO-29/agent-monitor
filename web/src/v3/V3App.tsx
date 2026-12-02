@@ -8,6 +8,8 @@ import V3Shell, { MorePage } from "./Shell";
 import ThreadPage from "./views/thread/ThreadView";
 import Workspace from "./views/workspace/Workspace";
 
+const ReplayPage = lazy(() => import("./views/Replay"));
+const Compare = lazy(() => import("./views/workspace/Compare"));
 const Tasks = lazy(() => import("./views/Tasks"));
 const TracePage = lazy(() => import("./views/TracePage"));
 const Explore = lazy(() => import("./views/Explore"));
@@ -132,6 +134,7 @@ export default function V3App() {
         <Route path="/w" element={<Workspace />} />
         <Route path="/w/new" element={<Workspace />} />
         <Route path="/w/search" element={<Workspace />} />
+        <Route path="/w/compare/:group" element={<Compare />} />
         <Route path="/w/:threadId" element={<Workspace />} />
         <Route path="/w/:threadId/linked" element={<Workspace />} />
         <Route path="/inbox" element={<Legacy to="/w" />} />
@@ -142,6 +145,7 @@ export default function V3App() {
           <Route path="/rules" element={<Rules />} />
         </Route>
         <Route path="/notifications" element={<Legacy to="/needs/recent" />} />
+        <Route path="/replay/:id" element={<Suspense fallback={<PageFallback />}><ReplayPage /></Suspense>} />
         <Route path="/tasks" element={<Tasks />} />
         <Route path="/traces/:sessionId/:turn" element={<TracePage />} />
         <Route element={<Insights />}>

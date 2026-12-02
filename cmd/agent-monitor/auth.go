@@ -13,7 +13,7 @@ import (
 	"sync"
 )
 
-// authPassword is the secret for non-loopback clients; loopback is never challenged. Empty disables auth.
+// authPassword is the secret for non-loopback clients; loopback is Admin (strict mode needs the local token). Empty disables auth.
 var authPassword string
 
 // authCookieName holds a random session id the browser presents after a
@@ -62,8 +62,9 @@ func wantsHTML(r *http.Request) bool {
 // (the password stops working remotely when requireDeviceToken is on).
 func authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if localCaller(r) {
-			next.ServeHTTP(w, withCaller(r, caller{level: LevelAdmin}))
+		// In strict mode an unverified local write signs in like a remote device.
+		if localCaller(r) && !(localStrict() && stateChanging(r.Method) && !localTokenMatches(r.Header.Get(localTokenHeader))) {
+			localAuth(w, r, next)
 			return
 		}
 		if authPublicPath(r) {
@@ -199,6 +200,9 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 // remoteExposed indicates whether a non-loopback listener is active.
 func initAuth(remoteExposed bool) {
 	authPassword = loadAuthPassword()
+	if err := rotateLocalToken(); err != nil {
+		log.Printf("local token not written: %v", err)
+	}
 	switch {
 	case authPassword != "":
 		log.Printf("🔒 remote access is password-protected (loopback clients exempt)")

@@ -112,6 +112,9 @@ final class AppStore {
     /// The Needs you tab shows the recent alerts instead of the waiting requests.
     var needsRecent = false
     var workspacePath: [String] = []
+    /// iPad: the Needs you inspector; the tick scrolls the phone list to Needs you.
+    var showNeedsInspector = true
+    var needsScrollTick = 0
     var settingsPath: [SettingsRoute] = []
     // The home feed is the one screen; these open as sheets over it.
     var showSettings = false

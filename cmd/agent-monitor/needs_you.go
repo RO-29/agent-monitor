@@ -62,6 +62,7 @@ func needsYou() []NeedsYouItem {
 		}
 	}
 	out = append(out, needsYouHosts()...)
+	out = append(out, needsYouDrift()...)
 	if orchMgr != nil && orchMgr.store != nil {
 		if ths, _, err := orchMgr.store.Threads(); err == nil {
 			out = append(out, needsYouErrors(ths)...)
@@ -186,6 +187,7 @@ func cachedTermQuestion(s *Session) *TermQuestion {
 // GET /api/needs-you: {items, count}.
 func registerNeedsYouRoutes(mux *http.ServeMux) {
 	registerPromptAnswerRoute(mux)
+	registerPromptDriftRoute(mux)
 	registerSessionLifecycleRoutes(mux)
 	registerSessionOwnerRoutes(mux)
 	registerPeerRoutes(mux)

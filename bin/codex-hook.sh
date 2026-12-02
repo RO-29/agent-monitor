@@ -16,6 +16,9 @@ set -u
 
 PAYLOAD=$(cat 2>/dev/null) || PAYLOAD='{}'
 MONITOR_URL=${AGENT_MONITOR_URL:-http://127.0.0.1:${AGENT_MONITOR_PORT:-7777}}
+# Local token header file (mode 0600, written by the daemon); sent only to a loopback daemon.
+AM_LOCAL_HDR=/dev/null
+case "$MONITOR_URL" in http://127.0.0.1*|http://localhost*) [ -r "${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/local-token.hdr" ] && AM_LOCAL_HDR="${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/local-token.hdr" ;; esac
 
 event=$(printf '%s' "$PAYLOAD" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("hook_event_name", ""))' 2>/dev/null) || event=''
 session_id=$(printf '%s' "$PAYLOAD" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("session_id", ""))' 2>/dev/null) || session_id=''
@@ -81,7 +84,7 @@ case "${AM_HOST_ID:-}" in
   *) events_url="${events_url}?host=${AM_HOST_ID}&ppid=${PPID}" ;;
 esac
 
-curl -fsS --connect-timeout 0.2 --max-time 0.5 \
+curl -fsS --connect-timeout 0.2 --max-time 0.5 -H @"$AM_LOCAL_HDR" \
   -H 'Content-Type: application/json' \
   --data-binary "$forward_payload" \
   "$events_url" >/dev/null 2>&1 || true
@@ -105,7 +108,7 @@ print(json.dumps({
     "source": "hook",
 }, separators=(",", ":")))
 ' "$pane_id" 2>/dev/null) || body='{}'
-      curl -fsS --connect-timeout 0.2 --max-time 0.5 \
+      curl -fsS --connect-timeout 0.2 --max-time 0.5 -H @"$AM_LOCAL_HDR" \
         -H 'Content-Type: application/json' \
         --data-binary "$body" \
         "$MONITOR_URL/api/pane/register" >/dev/null 2>&1 || true
@@ -113,7 +116,7 @@ print(json.dumps({
     ;;
   SessionEnd)
     if [ -n "$session_id" ]; then
-      curl -fsS --connect-timeout 0.2 --max-time 0.5 -X DELETE \
+      curl -fsS --connect-timeout 0.2 --max-time 0.5 -X DELETE -H @"$AM_LOCAL_HDR" \
         "$MONITOR_URL/api/pane/registration/codex:${session_id}" \
         >/dev/null 2>&1 || true
     fi
@@ -125,7 +128,7 @@ if [ "$event" = "PermissionRequest" ]; then
   settings_file="${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/approval-settings.json"
   hold=$(/usr/bin/python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("holdSeconds") or 120))' "$settings_file" 2>/dev/null) || hold=120
   case "$hold" in ''|*[!0-9]*) hold=120 ;; esac
-  resp=$(curl -sS --connect-timeout 0.5 --max-time $((hold + 5)) \
+  resp=$(curl -sS --connect-timeout 0.5 --max-time $((hold + 5)) -H @"$AM_LOCAL_HDR" \
     -H 'Content-Type: application/json' \
     --data-binary "$PAYLOAD" \
     -w '\n%{http_code}' \

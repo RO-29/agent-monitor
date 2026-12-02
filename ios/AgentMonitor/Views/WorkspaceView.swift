@@ -6,11 +6,70 @@ struct WorkspaceView: View {
     @State private var query = ""
     @State private var settledLimit = 100
     @State private var peerBg: [PeerBgItem] = []
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @SceneStorage("workspace.threadID") private var savedThread = ""
 
     var body: some View {
+        Group {
+            if sizeClass == .regular { splitLayout } else { stackLayout }
+        }
+        .onChange(of: store.workspacePath.first) { _, id in
+            if let id, LinkedAgentsPage.threadID(fromRoute: id) == nil { savedThread = id } else if id == nil { savedThread = "" }
+        }
+        .task {
+            if store.workspacePath.isEmpty, !savedThread.isEmpty { store.workspacePath = [savedThread] }
+        }
+    }
+
+    private var stackLayout: some View {
         @Bindable var store = store
+        return NavigationStack(path: $store.workspacePath) {
+            homeList
+            .navigationDestination(for: String.self) { id in destination(id) }
+        }
+    }
+
+    /// iPad: sidebar list, chat detail (workspacePath.first), Needs you inspector.
+    private var splitLayout: some View {
+        @Bindable var store = store
+        let detailPath = Binding<[String]>(
+            get: { Array(store.workspacePath.dropFirst()) },
+            set: { if let f = store.workspacePath.first { store.workspacePath = [f] + $0 } }
+        )
+        return NavigationSplitView {
+            homeList
+        } detail: {
+            NavigationStack(path: detailPath) {
+                Group {
+                    if let id = store.workspacePath.first {
+                        destination(id).id(id)
+                    } else {
+                        ContentUnavailableView("Select a thread", systemImage: "bubble.left.and.text.bubble.right")
+                            .background(Tok.bg)
+                    }
+                }
+                .navigationDestination(for: String.self) { id in destination(id) }
+            }
+            .inspector(isPresented: $store.showNeedsInspector) {
+                ScrollView { NeedsCards().padding(12) }
+                    .background(Tok.bg)
+                    .navigationTitle("Needs you")
+                    .inspectorColumnWidth(min: 300, ideal: 360, max: 440)
+            }
+        }
+    }
+
+    @ViewBuilder private func destination(_ id: String) -> some View {
+        if let tid = LinkedAgentsPage.threadID(fromRoute: id) {
+            LinkedAgentsPage(threadID: tid)
+        } else {
+            ThreadChatView(threadID: id)
+        }
+    }
+
+    private var homeList: some View {
         let groups = store.threadGroups()
-        NavigationStack(path: $store.workspacePath) {
+        return Group {
             ScrollViewReader { proxy in
             List {
                 if let err = store.threadsError {
@@ -124,12 +183,13 @@ struct WorkspaceView: View {
             .contentMargins(.bottom, 88, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .background(Tok.bg)
+            .onChange(of: store.needsScrollTick) { _, _ in withAnimation { proxy.scrollTo("needs", anchor: .top) } }
             .onChange(of: store.focusApproval) { _, id in
                 if id != nil { withAnimation { proxy.scrollTo("needs", anchor: .top) } }
             }
             }
             .overlay(alignment: .bottomTrailing) {
-                if store.workspacePath.isEmpty && query.isEmpty { composeFAB }
+                if (sizeClass == .regular || store.workspacePath.isEmpty) && query.isEmpty { composeFAB }
             }
 
             .searchable(text: $query, prompt: "Search threads")
@@ -159,13 +219,6 @@ struct WorkspaceView: View {
                         Image(systemName: store.pendingTalks.isEmpty ? "gearshape" : "gearshape.fill")
                     }
                     .accessibilityLabel("Settings")
-                }
-            }
-            .navigationDestination(for: String.self) { id in
-                if let tid = LinkedAgentsPage.threadID(fromRoute: id) {
-                    LinkedAgentsPage(threadID: tid)
-                } else {
-                    ThreadChatView(threadID: id)
                 }
             }
             .refreshable {
@@ -209,6 +262,7 @@ struct WorkspaceView: View {
         }
         .padding(.trailing, 20)
         .padding(.bottom, 12)
+        .hoverEffect(.lift)
         .accessibilityLabel("New thread")
     }
 
@@ -268,8 +322,13 @@ struct WorkspaceView: View {
     private func row(_ t: V3Thread, _ g: ThreadGroup) -> some View {
         let resume = resumeCommand(tool: t.agent, sessionID: nativeID(t), cwd: t.cwd)
         return ThreadRow(t: t, group: g)
-            .background { NavigationLink(value: t.id) { EmptyView() }.opacity(0) }
-            .listRowBackground(Tok.bg)
+            .background {
+                if sizeClass == .regular { Color.clear } else { NavigationLink(value: t.id) { EmptyView() }.opacity(0) }
+            }
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded { store.workspacePath = [t.id] }, including: sizeClass == .regular ? .all : .subviews)
+            .hoverEffect(.highlight)
+            .listRowBackground(sizeClass == .regular && store.workspacePath.first == t.id ? Tok.panel2 : Tok.bg)
             .listRowSeparatorTint(Tok.line)
             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 16))
             .swipeActions(edge: .trailing) {

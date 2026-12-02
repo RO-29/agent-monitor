@@ -2,21 +2,23 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         @Bindable var store = store
         WorkspaceView()
+        .background { shortcuts }
         .sheet(isPresented: $store.showSettings) {
-            SettingsView().amSheet()
+            SettingsView().amFormSheet()
         }
         .sheet(isPresented: $store.showSearch) {
-            SearchTabView().amSheet()
+            SearchTabView().amFormSheet()
         }
         .sheet(isPresented: $store.showTasks) {
-            TasksSheet().amSheet()
+            TasksSheet().amFormSheet()
         }
         .sheet(isPresented: $store.showAlerts) {
-            AlertsSheet().presentationDetents([.medium, .large]).amSheet()
+            AlertsSheet().presentationDetents([.medium, .large]).amFormSheet()
         }
         // Old routes still set a tab; on the one screen each becomes a sheet or the top of the feed.
         .onChange(of: store.tab) { _, t in
@@ -44,6 +46,20 @@ struct RootView: View {
                 .presentationDetents([.large])
         }
         #endif
+    }
+}
+
+extension RootView {
+    // Hardware-keyboard shortcuts (iPad); inert on a phone without a keyboard.
+    @ViewBuilder fileprivate var shortcuts: some View {
+        Group {
+            Button("New Thread") { store.newThread() }.keyboardShortcut("n", modifiers: .command)
+            Button("Search") { store.showSearch = true }.keyboardShortcut("f", modifiers: .command)
+            Button("Threads") { store.workspacePath = []; store.showTasks = false; store.showAlerts = false }.keyboardShortcut("1", modifiers: .command)
+            Button("Needs you") { if sizeClass == .regular { store.showNeedsInspector.toggle() } else { store.workspacePath = []; store.needsScrollTick += 1 } }.keyboardShortcut("2", modifiers: .command)
+            Button("Tasks") { store.showTasks = true }.keyboardShortcut("3", modifiers: .command)
+        }
+        .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
     }
 }
 

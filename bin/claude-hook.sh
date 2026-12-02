@@ -19,6 +19,9 @@ set -euo pipefail
 PAYLOAD="$(cat)"
 # A driven agent gets the URL of the daemon that drives it.
 MONITOR_URL=${AGENT_MONITOR_URL:-http://127.0.0.1:${AGENT_MONITOR_PORT:-7777}}
+# Local token header file (mode 0600, written by the daemon); sent only to a loopback daemon.
+AM_LOCAL_HDR=/dev/null
+case "$MONITOR_URL" in http://127.0.0.1*|http://localhost*) [ -r "${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/local-token.hdr" ] && AM_LOCAL_HDR="${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/local-token.hdr" ;; esac
 
 # Under `agent-monitor run`, name the session host so the daemon links this session to it.
 EVENTS_URL="${MONITOR_URL}/events/claude"
@@ -29,7 +32,7 @@ esac
 
 # Always forward to the legacy event sink (records SessionStart, tool calls,
 # notifications, etc).
-curl -fsS --connect-timeout 1 --max-time 3 \
+curl -fsS --connect-timeout 1 --max-time 3 -H @"$AM_LOCAL_HDR" \
   -H 'Content-Type: application/json' \
   --data-binary "$PAYLOAD" \
   "$EVENTS_URL" >/dev/null 2>&1 || true
@@ -46,7 +49,7 @@ case "$event" in
       # No pid: $PPID is this short-lived hook shell, so GC falls back to the pane still existing.
       body=$(printf '{"tool":"claude","sessionId":"%s","paneId":"%s","tmuxSocket":"%s","cwd":"%s","source":"hook"}' \
         "$session_id" "$TMUX_PANE" "${TMUX:-}" "$cwd")
-      curl -fsS --connect-timeout 1 --max-time 3 \
+      curl -fsS --connect-timeout 1 --max-time 3 -H @"$AM_LOCAL_HDR" \
         -H 'Content-Type: application/json' \
         --data-binary "$body" \
         "${MONITOR_URL}/api/pane/register" >/dev/null 2>&1 || true
@@ -56,7 +59,7 @@ case "$event" in
     # Clean up immediately when claude exits — don't wait for the periodic
     # GC to notice the dead pid. agentId for claude is "claude:<sessionId>".
     if [ -n "$session_id" ]; then
-      curl -fsS --connect-timeout 1 --max-time 3 -X DELETE \
+      curl -fsS --connect-timeout 1 --max-time 3 -X DELETE -H @"$AM_LOCAL_HDR" \
         "${MONITOR_URL}/api/pane/registration/claude:${session_id}" \
         >/dev/null 2>&1 || true
     fi

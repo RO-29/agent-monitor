@@ -17,6 +17,7 @@ export interface BTask {
   agent?: string;
   workspace?: string;
   threadId?: string;
+  ext?: string;
   createdAt: number;
   updatedAt: number;
   blocked: boolean;
@@ -47,6 +48,8 @@ export const boardApi = {
   get: (id: string) => call<{ task: BTask; events: BEvent[] }>("GET", `/api/board/tasks/${encodeURIComponent(id)}`),
   create: (b: { title: string; body?: string; labels?: string[]; after?: string[]; cwd?: string; agent?: string }) => call<{ task: BTask }>("POST", "/api/board/tasks", b),
   act: (id: string, action: string, text = "") => call<{ task: BTask }>("POST", `/api/board/tasks/${encodeURIComponent(id)}/${action}`, { text }),
+  importGitHub: (repo: string, label?: string) => call<{ created: number; skipped: number; errors: string[] }>("POST", "/api/board/import/github", { repo, label, state: "open" }),
+  commentGitHub: (id: string, text: string) => call<{ ok: boolean }>("POST", `/api/board/tasks/${encodeURIComponent(id)}/github-comment`, { text }),
   edit: (id: string, e: BEdit) => call<{ task: BTask }>("POST", `/api/board/tasks/${encodeURIComponent(id)}/edit`, e),
 };
 
@@ -119,4 +122,10 @@ export function useTaskEvents(id: string, ver: number): BEvent[] {
     };
   }, [id, ver]);
   return ev;
+}
+
+/** Issue page for a task key such as gh:owner/name#12, else null. */
+export function ghIssueUrl(ext?: string): string | null {
+  const m = /^gh:([\w.-]+\/[\w.-]+)#(\d+)$/.exec(ext || "");
+  return m ? `https://github.com/${m[1]}/issues/${m[2]}` : null;
 }

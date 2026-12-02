@@ -1017,3 +1017,13 @@
 .tk-empty p{margin:0}
 .tk-empty ol{margin:0;padding-left:20px;display:grid;gap:6px}
 .tk-empty-go{justify-self:start}
+
+.setupcard { margin-top: 16px; padding: 12px 14px; max-width: 420px; text-align: left; border: 1px solid var(--line, #8884); border-radius: 8px; }
+.setupcard-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.setupcard-list { list-style: none; margin: 0 0 10px; padding: 0; font-size: 13px; }
+.setupcard-list li { padding: 3px 0; }
+.setupcard-mark { display: inline-block; min-width: 34px; font-weight: 600; }
+.setupcard-fix { margin-left: 38px; opacity: 0.7; font-size: 12px; }
+.setupcard-acts { display: flex; gap: 8px; }
+.tk-ghc{display:grid;gap:6px;justify-items:start}
+.tk-ghc textarea{font:inherit;font-size:13px;width:100%;box-sizing:border-box;background:var(--panel-2);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 8px}

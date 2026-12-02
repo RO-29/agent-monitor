@@ -24,6 +24,7 @@ export const ROUTES: RouteDef[] = [
   { path: "/w/search", title: "Search", group: "place", icon: "search" },
   { path: "/needs", title: "Needs you", group: "place", icon: "needs", key: "a", also: ["/notifications", "/rules"] },
   { path: "/tasks", title: "Tasks", group: "place", icon: "tasks", key: "k" },
+  { path: "/replay", title: "Replay", group: "page" },
   { path: "/t", title: "Trace", group: "page" },
   { path: "/traces", title: "Trace", group: "page" },
   { path: "/insights", title: "Insights", group: "tool", note: "errors, spans, tracing", also: ["/errors", "/explore", "/tracing"] },

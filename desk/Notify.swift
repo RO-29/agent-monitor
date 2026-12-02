@@ -24,9 +24,15 @@ struct PendingApproval: Decodable {
     let rootId: String?
 }
 
-// authorized adds the device token when the daemon is remote.
+// authorized adds the device token when the daemon is remote, and the per-boot local token (read per call) when it is loopback.
 func authorized(_ r: inout URLRequest) {
     if !kToken.isEmpty { r.setValue("Bearer " + kToken, forHTTPHeaderField: "Authorization") }
+    let h = r.url?.host
+    guard h == "127.0.0.1" || h == "localhost" else { return }
+    let dir = ProcessInfo.processInfo.environment["AGENT_MONITOR_HOME"] ?? (NSHomeDirectory() + "/.agent-monitor")
+    if let t = try? String(contentsOfFile: dir + "/local-token", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+        r.setValue(t, forHTTPHeaderField: "X-AM-Local")
+    }
 }
 
 // NotifyStream reads the server-sent stream and reconnects with Last-Event-ID and a capped backoff.

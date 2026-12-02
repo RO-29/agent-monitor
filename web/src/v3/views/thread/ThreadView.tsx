@@ -157,6 +157,9 @@ export function ThreadView({ threadId, embedded }: { threadId: string; embedded?
             Open pane
           </button>
         )}
+        <Link className="btn sm ghost hidephone" to={`/replay/${encodeURIComponent(sessionId)}`}>
+          Replay
+        </Link>
         {resume && <CopyBtn text={resume} label="Resume ⧉" className="btn sm ghost" />}
       </div>
     </div>

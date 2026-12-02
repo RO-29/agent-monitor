@@ -199,6 +199,7 @@ type callerKey struct{}
 type caller struct {
 	level  Level
 	device *Device
+	tag    string // "local" or "local:verified" for a loopback caller
 }
 
 func withCaller(r *http.Request, c caller) *http.Request {
@@ -251,6 +252,19 @@ const accessLogMax = 10 << 20
 
 // logAccess appends one JSON line per remote request to <state>/access.log (rotated at 10 MB).
 func logAccess(r *http.Request, d *Device, need Level, code int) {
+	e := map[string]any{"ts": time.Now().UTC().Format(time.RFC3339), "ip": remoteIP(r), "method": r.Method, "path": r.URL.Path, "need": need.String(), "status": code}
+	if d != nil {
+		e["device"], e["name"], e["kind"], e["level"] = d.ID, d.Name, d.Kind, d.Level
+	}
+	writeAccessEntry(e)
+}
+
+// logLocalAccess records a loopback state-changing call with its caller tag.
+func logLocalAccess(r *http.Request, tag string, code int) {
+	writeAccessEntry(map[string]any{"ts": time.Now().UTC().Format(time.RFC3339), "ip": remoteIP(r), "method": r.Method, "path": r.URL.Path, "need": LevelAdmin.String(), "status": code, "caller": tag})
+}
+
+func writeAccessEntry(e map[string]any) {
 	accessLog.Lock()
 	defer accessLog.Unlock()
 	path := filepath.Join(stateDir(), "access.log")
@@ -270,10 +284,6 @@ func logAccess(r *http.Request, d *Device, need Level, code int) {
 			return
 		}
 		accessLog.f = f
-	}
-	e := map[string]any{"ts": time.Now().UTC().Format(time.RFC3339), "ip": remoteIP(r), "method": r.Method, "path": r.URL.Path, "need": need.String(), "status": code}
-	if d != nil {
-		e["device"], e["name"], e["kind"], e["level"] = d.ID, d.Name, d.Kind, d.Level
 	}
 	b, _ := json.Marshal(e)
 	_, _ = accessLog.f.Write(append(b, '\n'))
