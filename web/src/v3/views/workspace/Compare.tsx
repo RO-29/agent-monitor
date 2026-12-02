@@ -10,7 +10,7 @@ import { fmtDur } from "../../../lib/format";
 import { ConfirmInline } from "../../components/Confirm";
 import { DiffView } from "./Diff";
 import { gitErrorToast, useDiffNav } from "./git";
-import "../styles/compare.css";
+import "../../styles/compare.css";
 
 export interface CompareRun {
   threadId: string;
