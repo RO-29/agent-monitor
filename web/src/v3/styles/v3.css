@@ -69,7 +69,7 @@
 .v3 .p-need::before,.v3 .p-run::before,.v3 .p-ok::before,.v3 .p-err::before,.v3 .p-sub::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
 .v3 .p-acc{color:var(--accent)}
 .v3 .kbd{font-family:var(--f-mono);font-size:10.5px;border:1px solid var(--line-2);border-radius:4px;padding:0 4px;color:var(--fg-2);background:var(--panel);line-height:1.4}
-.v3 .btn{border:1px solid var(--line-2);background:var(--panel);border-radius:7px;padding:5px 11px;font-size:12.5px;font-weight:500;cursor:pointer;display:inline-flex;gap:6px;align-items:center;white-space:nowrap;color:var(--fg);line-height:1.4;text-decoration:none}
+.v3 .btn{min-height:var(--tap-h,0);border:1px solid var(--line-2);background:var(--panel);border-radius:7px;padding:5px 11px;font-size:12.5px;font-weight:500;cursor:pointer;display:inline-flex;gap:6px;align-items:center;white-space:nowrap;color:var(--fg);line-height:1.4;text-decoration:none}
 .v3 .btn:hover{background:var(--panel-2);text-decoration:none}
 .v3 .btn:disabled{opacity:.5;cursor:default}
 .v3 .btn.sm{padding:2px 8px;font-size:12px}
@@ -100,7 +100,7 @@
 .v3 .chip .x{cursor:pointer;opacity:.7;border:0;background:none;padding:0 0 0 2px;color:inherit;font:inherit}
 .v3 .chip .x:hover{opacity:1}
 .v3 .seg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden;flex:none}
-.v3 .seg button{padding:4px 10px;font-size:12px;color:var(--fg-2);border:0;background:none;cursor:pointer;white-space:nowrap}
+.v3 .seg button{min-height:var(--tap-h,0);display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:4px 10px;font-size:12px;color:var(--fg-2);border:0;background:none;cursor:pointer;white-space:nowrap}
 .v3 .seg button.on{background:var(--panel-3);color:var(--fg);font-weight:500}
 .v3 .searchbar{display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--panel-2);border-radius:8px;padding:6px 10px;color:var(--muted);font-size:12.5px;cursor:pointer;width:100%;text-align:left}
 .v3 .searchbar:hover{border-color:var(--line-2)}
@@ -598,3 +598,6 @@
 .v3 .card-dock{position:fixed;right:16px;bottom:16px;z-index:60;width:min(440px,calc(100vw - 32px));max-height:70vh;overflow:auto;display:grid;gap:10px;pointer-events:none}
 .v3 .card-dock .dock-item{pointer-events:auto;box-shadow:0 12px 32px rgba(0,0,0,.28);border-radius:8px;background:var(--bg)}
 @media (max-width:760px){.v3 .card-dock{bottom:calc(72px + env(safe-area-inset-bottom,0px))}}
+
+/* Touch screens: shared buttons and segment controls reach 36px */
+@media (pointer:coarse){:root{--tap-h:36px}}

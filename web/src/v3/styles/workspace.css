@@ -964,7 +964,7 @@
 .ws .pjimg{object-fit:contain}
 .ws .pjmono{--pj-l:68%;color:hsl(var(--pjh) 70% var(--pj-l));background:hsl(var(--pjh) 70% var(--pj-l) / .16);font:700 7.5px/1 var(--f-mono, ui-monospace, monospace);letter-spacing:-.02em}
 :root[data-theme="light"] .ws .pjmono{--pj-l:38%}
-.ws .wgroupby{margin-top:6px}
+.ws .wgroupby.wgroupby.wgroupby{margin-top:6px}
 .ws .wgrp.wproj{text-transform:none;letter-spacing:0;color:var(--fg-2)}
 .ws .wproj-h{display:inline-flex;align-items:center;gap:7px;min-width:0;font-weight:600}
 .ws .wproj-h .wsd{margin-left:2px}
@@ -1050,7 +1050,7 @@
   .ws .wth-w .wdots{width:36px;height:36px;top:0;right:0;opacity:.35}
   .ws .wth-w:hover .wdots,.ws .wth-w .wdots:focus-visible,.ws .wth-w .wdots:active{opacity:1}
   .ws .wth-w.has-menu > .wth .t{padding-right:38px}
-  .ws .wbar-dup,.ws .wnt-follow{display:none}
+  .ws .wbar.wbar-dup.wbar-dup,.ws .wnt-follow{display:none}
   .ws .wchip-k{display:none}
-  .ws .wcomp-f .wgo.wgo{flex:1 1 100%;justify-content:center}
+  .ws .wcomp-f button.wgo.wgo.wgo.wgo{flex:1 1 100%;justify-content:center}
 }

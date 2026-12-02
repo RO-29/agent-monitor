@@ -54,6 +54,11 @@ func TestProjectIconRefusesEscapeAndUnknown(t *testing.T) {
 		t.Fatalf("unknown folder: code %d", rec.Code)
 	}
 	allowCwds(t, root)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/project/icon?cwd="+url.QueryEscape(root), nil))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("known folder without icon: code %d", rec.Code)
+	}
 	if err := os.WriteFile(filepath.Join(root, "favicon.svg"), []byte("<svg/>"), 0o644); err != nil {
 		t.Fatal(err)
 	}

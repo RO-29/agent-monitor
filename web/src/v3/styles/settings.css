@@ -87,10 +87,10 @@
 .sx-seg{margin:0 0 14px}
 .sx-seg a{padding:4px 14px;font-size:12.5px;color:var(--fg-2);text-decoration:none;white-space:nowrap}
 .sx-seg a.on{background:var(--panel-3);color:var(--fg);font-weight:500}
-.sx .sx-auto{padding:0;overflow:visible}
-.auto-vh{align-items:flex-start;flex-wrap:nowrap}
+.sx .sx-auto.sx-auto.sx-auto{padding:0;overflow:visible}
+.viewhead.auto-vh.auto-vh{align-items:flex-start;flex-wrap:nowrap}
 .auto-vh > button{flex:none}
-@media (max-width:640px){.auto-vh{flex-wrap:wrap}}
+@media (max-width:640px){.viewhead.auto-vh.auto-vh{flex-wrap:wrap}}
 
 /* Danger row, field labels, disclosures */
 .sx .sx-danger{border-color:color-mix(in srgb,var(--err) 35%,var(--line))}

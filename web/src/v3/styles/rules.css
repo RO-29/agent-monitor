@@ -1,5 +1,5 @@
 /* Rules view: one column of cards, wrapping rule rows, labels above fields. */
-.rl-h1{font-family:var(--f-display);margin:0;font-size:22px;font-weight:650;letter-spacing:-.02em;line-height:1.2}
+h1.rl-h1.rl-h1{font-family:var(--f-display);margin:0;font-size:22px;font-weight:650;letter-spacing:-.02em;line-height:1.2}
 button.rl-jump.rl-jump{display:none}
 .rl-stack{display:flex;flex-direction:column;gap:16px}
 .rl-list{display:flex;flex-direction:column}

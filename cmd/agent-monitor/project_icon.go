@@ -186,12 +186,13 @@ func registerProjectIconRoute(mux *http.ServeMux) {
 		} else if ct = iconTypes[strings.ToLower(filepath.Ext(p))]; p != "" && ct != "" {
 			b, err = os.ReadFile(p)
 		} else {
+			// 204, not 404: the browser logs every 404 image as a console error.
 			w.Header().Set("Cache-Control", "private, max-age=600")
-			writeJSONStatus(w, http.StatusNotFound, map[string]string{"error": "no icon"})
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		if err != nil || len(b) > projectIconMax {
-			writeJSONStatus(w, http.StatusNotFound, map[string]string{"error": "no icon"})
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		// An SVG opened directly must not run script on this origin.

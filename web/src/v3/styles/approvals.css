@@ -123,7 +123,7 @@
 .v3.apv .apv-card .wask .btns{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:8px}
 .v3.apv .apv-card .wask .btns .btn{padding:9px 12px;font-size:14px;justify-content:center}
 .apv .menu-opts{flex-direction:column}
-.apv .menu-opts .apv-btn{white-space:normal;justify-content:flex-start;text-align:left;flex:none}
+.apv .menu-opts .apv-btn.apv-btn.apv-btn{white-space:normal;justify-content:flex-start;text-align:left;flex:none}
 
 /* /needs: one column for the tabs, the cards, the list and the command box */
 .needs-tabs.needs-tabs.sx-tabs,.needs-page .needs-col{width:100%;max-width:760px;margin-inline:auto;padding-inline:16px}
@@ -132,7 +132,7 @@
 .needs-page .needs-run > details{margin:0 0 24px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
 .needs-page .needs-run summary{cursor:pointer}
 .nt-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px}
-.nt-bar > div{margin:0;flex:1 1 auto}
+.nt-bar > div.nt-chips{margin:0;flex:1 1 auto}
 .nt-bar .nt-all{margin-left:auto;flex:none}
 @media (max-width:760px){
   .needs-tabs.needs-tabs.sx-tabs,.needs-page .needs-col{padding-inline:12px}

@@ -469,6 +469,7 @@ function GhComment({ t }: { t: BTask }) {
 
 /** New task, or edit of one: title, text, labels, folder, agent and the tasks it waits for. */
 function TaskForm({ tasks, edit, init, onDone }: { tasks: BTask[]; edit?: BTask; init?: { title: string; body: string; cwd: string }; onDone: () => void }) {
+  const touch = useTouch();
   const folders = useRecentFolders(20);
   const [title, setTitle] = useState(edit?.title || init?.title || "");
   const [body, setBody] = useState(edit?.body || init?.body || "");
@@ -548,7 +549,8 @@ function TaskForm({ tasks, edit, init, onDone }: { tasks: BTask[]; edit?: BTask;
       )}
       <div className="tk-newrow">
         <button className="btn sm" disabled={busy || !title.trim()}>
-          {edit ? "Save" : "Add task"} <span className="kbd">⌘↵</span>
+          {edit ? "Save" : "Add task"}
+          {!touch && <span className="kbd">⌘↵</span>}
         </button>
         <button type="button" className="btn sm" onClick={onDone}>
           Cancel
