@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -30,6 +31,9 @@ func focusTmuxPane(p *TmuxPane) (string, error) {
 	}
 
 	// 3) raise the terminal emulator hosting that client.
+	if runtime.GOOS != "darwin" {
+		return "", nil // no window raise outside macOS; tmux selection above still ran
+	}
 	term := detectTerminalApp(clients, p.SessionName)
 	if term.bundle != "" {
 		_ = exec.Command("open", "-b", term.bundle).Run()

@@ -15,7 +15,7 @@ Website: [agent-monitor-5xo.pages.dev](https://agent-monitor-5xo.pages.dev)
 
 | Need | Why |
 |---|---|
-| macOS | The daemon and the Mac app target macOS. |
+| macOS or Linux | The daemon runs on both. The Mac app is macOS only. See Linux below. |
 | tmux | Agent sessions that you watch and answer run in tmux, or under `agent-monitor run`. |
 | Go toolchain (version in `go.mod`) | There are no release binaries yet, so you build the daemon. |
 | Rust (`cargo`) | You build `am-helper`, the native helper. The daemon exits without it. |
@@ -68,6 +68,16 @@ Do not use `pkill -f agent-monitor`. That pattern also kills the `agent-monitor 
 children that Claude and Codex started, and those CLIs do not reconnect their MCP server.
 
 Build details, the web build, checks and tests are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Linux
+
+The Go daemon and `am-helper` target Linux with tmux. The Go side cross-compiles and passes `go vet` for linux/amd64 and linux/arm64. `am-helper` has no Linux check yet because the Linux Rust target is not installed on the build Mac.
+
+Works: the daemon, web UI, tmux agent sessions, `agent-monitor run`, hooks for Claude, Codex and the other agents, MCP, search, approvals, pairing, devices, schedules. Git panel "Open in editor/terminal/folder" uses `xdg-open` (or `cursor`/`code`, or a tmux window).
+
+Does not work: raising the terminal window ("take me to the terminal" only selects the tmux pane), screen-lock presence, iOS re-signing and the Mac app, Touch ID approvals (use a passkey), the machine name from `scutil` (the hostname is used).
+
+`agent-monitor install` writes the hooks as on macOS. It then prints a systemd user unit and the commands to enable it. It does not run `systemctl`. State stays in `~/.agent-monitor`; set `AGENT_MONITOR_HOME` to move it.
 
 ## Supported agents
 

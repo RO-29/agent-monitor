@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +29,9 @@ var iosRenewState struct {
 }
 
 var iosKick = func() error {
+	if runtime.GOOS != "darwin" {
+		return errors.New("iOS re-signing needs macOS")
+	}
 	return exec.Command("launchctl", "kickstart", "gui/"+strconv.Itoa(os.Getuid())+"/"+iosResignLabel).Run()
 }
 

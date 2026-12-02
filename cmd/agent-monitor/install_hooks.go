@@ -21,6 +21,7 @@ func installAll() {
 	fmt.Println()
 	installCodexApproval()
 	fmt.Println()
+	printServiceHint()
 	fmt.Println("Done. Restart your agents INSIDE tmux for the changes to take effect:")
 	fmt.Println("    tmux new -s work")
 	fmt.Println("    agent-monitor run claude       # or codex / cursor-agent / opencode")

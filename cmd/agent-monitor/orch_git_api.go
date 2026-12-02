@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -270,7 +271,7 @@ func (m *OrchManager) Open(id, target string) error {
 	var args []string
 	switch target {
 	case "editor":
-		name, args = "open", []string{"-t", cwd}
+		name, args = openPathCmd(cwd, "-t")
 		for _, ed := range []string{"cursor", "code"} {
 			if p, err := m.git.look(ed); err == nil {
 				name, args = p, []string{cwd}
@@ -278,12 +279,12 @@ func (m *OrchManager) Open(id, target string) error {
 			}
 		}
 	case "terminal":
-		name, args = "open", []string{"-a", "Terminal", cwd}
+		name, args = openPathCmd(cwd, "-a", "Terminal")
 		if sess := m.recentTmux(ctx); sess != "" {
 			name, args = "tmux", []string{"new-window", "-t", sess + ":", "-c", cwd}
 		}
 	case "finder":
-		name, args = "open", []string{cwd}
+		name, args = openPathCmd(cwd)
 	default:
 		return orchBadRequest("target must be editor, terminal or finder")
 	}
@@ -544,4 +545,12 @@ func gitFailOr(err error) error {
 		return err
 	}
 	return gitFail(422, "git failed", err)
+}
+
+// openPathCmd builds the command that opens a path: macOS open with the given flags, else xdg-open.
+func openPathCmd(path string, macFlags ...string) (string, []string) {
+	if runtime.GOOS == "darwin" {
+		return "open", append(append([]string{}, macFlags...), path)
+	}
+	return "xdg-open", []string{path}
 }

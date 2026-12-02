@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -39,7 +40,7 @@ func selfMachineName() string {
 		if b, err := os.ReadFile(machineNamePath()); err == nil {
 			machineName.name = strings.TrimSpace(string(b))
 		}
-		if machineName.name == "" {
+		if machineName.name == "" && runtime.GOOS == "darwin" {
 			if out, err := exec.Command("scutil", "--get", "ComputerName").Output(); err == nil {
 				machineName.name = strings.TrimSpace(string(out))
 			}
