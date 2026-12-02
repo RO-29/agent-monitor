@@ -297,7 +297,7 @@ func piSync(s *Store, fp string) {
 	in.Tokens = &t
 	if agg.FirstMessage != "" {
 		in.FirstMessage, in.HasFirst = agg.FirstMessage, true
-		in.Title, in.HasTitle = clipString(agg.FirstMessage, 80), true
+		in.Title, in.HasTitle = clipString(strings.TrimSpace(strings.SplitN(strings.TrimSpace(agg.FirstMessage), "\n", 2)[0]), 80), true
 	}
 	if agg.LastMessage != "" {
 		in.Message, in.HasMessage = agg.LastMessage, true

@@ -104,10 +104,14 @@ func runDoctorChecks() []doctorCheck {
 	}
 	add(doctorCheck{Name: "daemon reachable", OK: ok, Required: true, Detail: detail, Fix: "start the daemon: agent-monitor (or check $AGENT_MONITOR_PORT)"})
 
-	for _, h := range []struct{ name, file, script string }{
-		{"Claude Code hooks installed", ".claude/settings.json", "claude-hook.sh"},
-		{"Codex hooks installed", ".codex/hooks.json", "codex-hook.sh"},
+	// A hook is required only when its agent is installed.
+	for _, h := range []struct{ name, bin, file, script string }{
+		{"Claude Code hooks installed", "claude", ".claude/settings.json", "claude-hook.sh"},
+		{"Codex hooks installed", "codex", ".codex/hooks.json", "codex-hook.sh"},
 	} {
+		if doctorFindBin(h.bin) == "" {
+			continue
+		}
 		ok, d := doctorHookFile(h.file, h.script)
 		add(doctorCheck{Name: h.name, OK: ok, Required: true, Detail: d, Fix: "run: agent-monitor install"})
 	}
