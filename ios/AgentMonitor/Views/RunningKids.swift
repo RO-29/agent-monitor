@@ -6,6 +6,7 @@ struct RunningKidsBar: View {
     let kids: [SessionChild]
     @State private var all = false
     @State private var open: SessionChild?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var running: [SessionChild] { kids.filter { $0.status == "running" }.sorted { $0.startedAt < $1.startedAt } }
 
@@ -31,15 +32,26 @@ struct RunningKidsBar: View {
                     }
                     ForEach(all ? list : Array(list.prefix(3))) { c in
                         Button { open = c } label: {
-                            HStack(spacing: 8) {
-                                Text(c.subagentType ?? (c.kind == "subagent" ? "Subagent" : c.agent))
-                                    .font(.caption2.weight(.medium)).foregroundStyle(Tok.fg2)
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 5))
-                                Text(c.title).font(.footnote).foregroundStyle(Tok.fg2).lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(elapsed(c, ctx.date)).font(.caption.monospacedDigit()).foregroundStyle(Tok.muted)
-                            }
+                            let badge = Text(c.subagentType ?? (c.kind == "subagent" ? "Subagent" : c.agent))
+                                .font(.caption2.weight(.medium)).foregroundStyle(Tok.fg2)
+                                .lineLimit(1)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 5))
+                            let age = Text(elapsed(c, ctx.date)).font(.caption.monospacedDigit()).foregroundStyle(Tok.muted).lineLimit(1).fixedSize()
+                            // Large text has no room for three columns: the title goes under the badge.
+                            Group { if typeSize.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack { badge; Spacer(minLength: 4); age }
+                                    Text(c.title).font(.footnote).foregroundStyle(Tok.fg2).lineLimit(2)
+                                }
+                            } else {
+                                HStack(spacing: 8) {
+                                    badge.fixedSize()
+                                    Text(c.title).font(.footnote).foregroundStyle(Tok.fg2).lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    age
+                                }
+                            } }
                             .frame(minHeight: 32).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -60,6 +72,8 @@ struct RunningKidsBar: View {
     }
 
     private func elapsed(_ c: SessionChild, _ now: Date) -> String {
+        // A start time before 2001 is missing data, not a real age.
+        guard c.startedAt > 978_307_200_000 else { return "" }
         let s = max(0, Int(now.timeIntervalSince1970) - Int(c.startedAt / 1000))
         return s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m \(s % 60)s" : "\(s / 3600)h \(s / 60 % 60)m"
     }

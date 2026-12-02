@@ -8,6 +8,7 @@ struct WorkspaceView: View {
     @State private var peerBg: [PeerBgItem] = []
     @Environment(\.horizontalSizeClass) private var sizeClass
     @SceneStorage("workspace.threadID") private var savedThread = ""
+    @ScaledMetric(relativeTo: .body) private var bottomClearance: CGFloat = 150
 
     var body: some View {
         Group {
@@ -151,8 +152,11 @@ struct WorkspaceView: View {
                             HStack(spacing: 8) {
                                 if store.loadingOlder { ProgressView() }
                                 Text("Show older threads (\(store.olderCount))")
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Tok.muted)
+                                    .accessibilityHidden(true)
                             }
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .disabled(store.loadingOlder)
                         .font(.subheadline.weight(.medium)).frame(minHeight: 44)
@@ -179,8 +183,8 @@ struct WorkspaceView: View {
                 }
             }
             .listStyle(.plain)
-            // Room under the last row, so the compose button and the search field never cover a thread.
-            .contentMargins(.bottom, 88, for: .scrollContent)
+            // Room for the compose button (58 + 12) and the search field; scales with text size.
+            .contentMargins(.bottom, bottomClearance, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .background(Tok.bg)
             .onChange(of: store.needsScrollTick) { _, _ in withAnimation { proxy.scrollTo("needs", anchor: .top) } }
@@ -306,14 +310,14 @@ struct WorkspaceView: View {
         let waiting = need.filter { store.approvals(forThread: $0).isEmpty && !cardThreads.contains($0.id) }
         let remote = store.remoteForHome.flatMap { m in store.remoteNeeds[m.id] ?? [] }.count
         let n = store.needsYouItems.count + waiting.count + remote
-        Section {
-            NeedsCards()
-                .listRowBackground(Tok.bg)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            ForEach(waiting) { t in row(t, .need) }
-        } header: {
-            if n > 0 {
+        if n > 0 {
+            Section {
+                NeedsCards()
+                    .listRowBackground(Tok.bg)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                ForEach(waiting) { t in row(t, .need) }
+            } header: {
                 Text("Needs you · \(n)").font(.subheadline.weight(.semibold)).foregroundStyle(Tok.need).textCase(nil)
             }
         }

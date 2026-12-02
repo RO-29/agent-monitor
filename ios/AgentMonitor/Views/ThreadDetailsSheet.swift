@@ -106,8 +106,11 @@ struct ThreadDetailsSheet: View {
         if let p = place {
             LabeledContent("Runs in") {
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(p.label).font(.subheadline)
-                    if let d = p.detail, !d.isEmpty { Text(d).font(.caption).foregroundStyle(Tok.muted) }
+                    Text(p.label).font(.subheadline).multilineTextAlignment(.trailing)
+                    if let d = p.detail, !d.isEmpty {
+                        Text(d).font(.caption).foregroundStyle(Tok.muted).multilineTextAlignment(.trailing)
+                            .lineLimit(3).truncationMode(.middle)
+                    }
                 }
             }
             if let o = p.origin, !o.isEmpty { LabeledContent("Started from", value: o) }

@@ -32,7 +32,7 @@ struct AlertSettingsView: View {
                     Label("Lock screen alerts", systemImage: "lock.iphone")
                 }
             } footer: {
-                Text("The app alerts while it keeps its connection to the daemon, in the foreground or shortly after. Lock screen alerts come through the Bark app.")
+                Text("The app alerts while it keeps its connection to the daemon, in the foreground or shortly after. Lock screen alerts come through the Bark app (a push app for iPhone).")
             }
             .listRowBackground(Tok.panel)
 

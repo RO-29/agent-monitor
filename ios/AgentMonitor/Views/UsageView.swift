@@ -107,6 +107,11 @@ private struct AgentUsageRow: View {
         _open = AppStorage(wrappedValue: false, "usage.open." + (key.map { $0.contains("acct:") ? $0 : agentKey(a.agent) } ?? agentKey(a.agent)))
     }
 
+    private func planLabel(_ p: String) -> String {
+        let s = p.replacingOccurrences(of: "_", with: " ").capitalized
+        return s.replacingOccurrences(of: #"(\d)X\b"#, with: "$1x", options: .regularExpression)
+    }
+
     private var notInstalled: Bool { a.installed == false }
     private var hasData: Bool { a.hasReading || a.hasModels || a.hasLocal }
 
@@ -117,11 +122,11 @@ private struct AgentUsageRow: View {
                     AgentGlyph(agent: a.agent, size: 15)
                     Text(agentName(a.agent)).font(.subheadline.weight(.semibold)).foregroundStyle(notInstalled ? Tok.muted : Tok.fg)
                     if let p = a.plan, !p.isEmpty {
-                        Text(p.capitalized).font(.caption.weight(.medium)).foregroundStyle(Tok.muted)
+                        Text(planLabel(p)).font(.caption.weight(.medium)).foregroundStyle(Tok.muted)
                     }
                     Spacer(minLength: 6)
                     summary
-                    if hasData || a.note != nil {
+                    if !notInstalled, hasData || a.note != nil {
                         Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
                             .rotationEffect(.degrees(open ? 90 : 0))
                     }
@@ -186,7 +191,7 @@ private struct AgentUsageRow: View {
         } else if let t = topTokens {
             Text(t).font(.caption.monospacedDigit()).foregroundStyle(Tok.fg2)
         } else {
-            Text(a.installed == true ? "No data" : "No reading").font(.caption).foregroundStyle(Tok.muted)
+            Text(a.installed == true ? "No reading yet" : "No reading").font(.caption).foregroundStyle(Tok.muted)
         }
     }
 

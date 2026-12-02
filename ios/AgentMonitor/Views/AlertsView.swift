@@ -18,8 +18,6 @@ struct AlertRow: View {
     var body: some View {
         let k = kind
         HStack(alignment: .top, spacing: 10) {
-            Circle().fill(a.isRead ? .clear : Tok.accent).frame(width: 8, height: 8).padding(.top, 14)
-                .accessibilityHidden(true)
             Image(systemName: k.icon)
                 .font(.footnote.weight(.bold))
                 .foregroundStyle(k.tone.fg)
@@ -48,6 +46,9 @@ struct AlertRow: View {
             .multilineTextAlignment(.leading)
         }
         .padding(.vertical, 10)
+        .overlay(alignment: .topLeading) {
+            if !a.isRead { Circle().fill(Tok.accent).frame(width: 8, height: 8).offset(x: -12, y: 24).accessibilityHidden(true) }
+        }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityValue(a.isRead ? "" : "Unread")
@@ -117,7 +118,7 @@ struct AlertsMenu: View {
                 .disabled(store.alertsUnread == 0)
         } label: {
             Image(systemName: filter.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                .accessibilityLabel("Filter recent alerts")
+                .accessibilityLabel("Filter alerts")
         }
     }
 }

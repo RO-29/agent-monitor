@@ -141,6 +141,8 @@ enum DebugRoute {
                 }
             }
         case "alerts": store.needsRecent = true; store.tab = .approvals
+        case "search": store.showSearch = true
+        case "tasks": store.showTasks = true
         case "new":
             store.tab = .threads
             store.showNewThread = true
@@ -210,12 +212,13 @@ enum DebugRoute {
     }
 
     static func sampleKids() -> [SessionChild] {
+        let t0 = Int64(Date().timeIntervalSince1970 * 1000) - 300_000
         let json = """
-        [{"key":"k1","kind":"subagent","agent":"claude","agentId":"a1","subagentType":"Explore","description":"Find the web upload code","status":"completed","startedAt":1,"endedAt":42000,"hasTranscript":true},
-         {"key":"k2","kind":"subagent","agent":"claude","agentId":"a2","subagentType":"general-purpose","description":"Write the document picker","status":"running","startedAt":1,"background":true,"hasTranscript":true},
-         {"key":"k3","kind":"agent","agent":"codex","sessionId":"codex:sample-review","description":"Review the attachment chips","status":"running","startedAt":1},
-         {"key":"k4","kind":"subagent","agent":"claude","agentId":"a4","subagentType":"Explore","description":"List the composer tests","status":"completed","startedAt":1,"endedAt":18000,"hasTranscript":true},
-         {"key":"k5","kind":"subagent","agent":"claude","agentId":"a5","subagentType":"Plan","description":"Plan the upload retry","status":"failed","startedAt":1,"endedAt":9000,"hasTranscript":true}]
+        [{"key":"k1","kind":"subagent","agent":"claude","agentId":"a1","subagentType":"Explore","description":"Find the web upload code","status":"completed","startedAt":\(t0),"endedAt":\(t0 + 42000),"hasTranscript":true},
+         {"key":"k2","kind":"subagent","agent":"claude","agentId":"a2","subagentType":"general-purpose","description":"Write the document picker","status":"running","startedAt":\(t0 + 120000),"background":true,"hasTranscript":true},
+         {"key":"k3","kind":"agent","agent":"codex","sessionId":"codex:sample-review","description":"Review the attachment chips","status":"running","startedAt":\(t0 + 120000)},
+         {"key":"k4","kind":"subagent","agent":"claude","agentId":"a4","subagentType":"Explore","description":"List the composer tests","status":"completed","startedAt":\(t0),"endedAt":\(t0 + 18000),"hasTranscript":true},
+         {"key":"k5","kind":"subagent","agent":"claude","agentId":"a5","subagentType":"Plan","description":"Plan the upload retry","status":"failed","startedAt":\(t0),"endedAt":\(t0 + 9000),"hasTranscript":true}]
         """
         return (try? JSONDecoder().decode([SessionChild].self, from: Data(json.utf8))) ?? []
     }

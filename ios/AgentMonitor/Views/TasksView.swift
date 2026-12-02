@@ -87,14 +87,15 @@ struct TasksSheet: View {
                         Text(error).font(.footnote).foregroundStyle(Tok.err).listRowBackground(Tok.bg)
                     }
                 }
-                if tasks != nil { UpdatedAgo(date: loadedAt).listRowBackground(Tok.bg) }
+                if let tasks, !tasks.isEmpty { UpdatedAgo(date: loadedAt).listRowBackground(Tok.bg) }
                 if let tasks, tasks.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(spacing: 8) {
                         Text("No tasks").font(.headline)
                         Text("Add a task. Give it a folder and an agent, and the Mac starts that agent when the task is ready.")
-                            .font(.subheadline).foregroundStyle(Tok.muted)
-                        Button("New task") { showNew = true }.buttonStyle(.borderedProminent).padding(.top, 4)
+                            .font(.subheadline).foregroundStyle(Tok.muted).multilineTextAlignment(.center)
+                        Button("New task") { showNew = true }.buttonStyle(AMButton(kind: .accent, big: true)).padding(.top, 4)
                     }
+                    .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
                     .listRowBackground(Tok.bg)
                 }
@@ -130,6 +131,7 @@ struct TasksSheet: View {
                 ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showNew = true } label: { Image(systemName: "plus") }.accessibilityLabel("New task")
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
             }
             .refreshable { await reload() }

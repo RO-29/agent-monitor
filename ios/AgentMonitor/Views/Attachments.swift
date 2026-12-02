@@ -348,13 +348,13 @@ struct AttachmentChips: View {
                 Text(it.name).font(.subheadline.weight(.medium)).foregroundStyle(Tok.fg).lineLimit(1).truncationMode(.middle)
                 Group {
                     if let e = it.error {
-                        Text(e).foregroundStyle(Tok.err).lineLimit(2)
+                        Text(e).foregroundStyle(Tok.err).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     } else if it.uploaded == nil && !it.started {
-                        Text("Waiting").foregroundStyle(Tok.muted)
+                        Text("Waiting").foregroundStyle(Tok.muted).lineLimit(1)
                     } else if it.uploaded == nil {
-                        Text("Uploading \(Int(it.progress * 100))%").foregroundStyle(Tok.muted)
+                        Text("Uploading \(Int(it.progress * 100))%").foregroundStyle(Tok.muted).lineLimit(1)
                     } else {
-                        Text(byteCount(it.size)).foregroundStyle(Tok.muted)
+                        Text(byteCount(it.size)).foregroundStyle(Tok.muted).lineLimit(1)
                     }
                 }
                 .font(.caption)
@@ -381,7 +381,7 @@ struct AttachmentChips: View {
             .accessibilityLabel("Remove \(it.name)")
         }
         .padding(.leading, 6).padding(.trailing, 2)
-        .frame(height: 52)
+        .frame(minHeight: 52)
         .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(it.error != nil ? Tok.err.opacity(0.5) : Tok.line, lineWidth: 1))
         .accessibilityElement(children: .contain)

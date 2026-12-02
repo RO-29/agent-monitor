@@ -223,31 +223,54 @@ struct SessionApprovalCard: View {
     /// After Up or Down, Yes confirms the choice the user moved to, not choice 1.
     @State private var movedCursor = false
     @State private var tapped = 0
+    @State private var showScreen = false
     @FocusState private var replyFocused: Bool
 
+    private var canSend: Bool { !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !working }
     private var sid: String { item.sessionId ?? "" }
     private var who: String { agentName(item.agent ?? "") }
     private var accent: Color { waitingOnly ? Tok.accent : Tok.need }
+    private var hasMenu: Bool { item.answerable && !(item.menu?.options.isEmpty ?? true) && onOption != nil }
+    private var staleDays: Int {
+        let ms = Int64(Date().timeIntervalSince1970 * 1000) - item.at
+        return item.at > 0 && ms > 86_400_000 ? Int(ms / 86_400_000) : 0
+    }
+    /// Short heading for a menu card; the question itself shows on the terminal screen.
+    private var heading: String {
+        guard let m = item.menu, hasMenu else { return item.displayTitle }
+        if m.kind == "trust" { return "Trust this folder?" }
+        if let t = m.title, !t.isEmpty { return t }
+        let first = m.text.split(whereSeparator: { ".?!\n".contains($0) }).first.map(String.init) ?? ""
+        let t = first.trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? item.displayTitle : t
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 AgentGlyph(agent: item.agent ?? "", size: 14)
-                Text(item.displayTitle).font(Typo.ui(14, .semibold)).foregroundStyle(Tok.fg).lineLimit(2)
+                Text(heading).font(Typo.ui(14, .semibold)).foregroundStyle(Tok.fg)
+                    .lineLimit(hasMenu ? 2 : 3).multilineTextAlignment(.leading)
                 Spacer()
-                Text(relativeTime(item.at)).font(Typo.xs).foregroundStyle(Tok.muted)
+                Text(staleDays > 0 ? "Stale, \(staleDays)d" : relativeTime(item.at)).font(Typo.xs).foregroundStyle(Tok.muted)
             }
 
-            HStack(spacing: 6) {
-                Circle().fill(accent).frame(width: 6, height: 6)
-                Text(waitingOnly ? "\(who) is waiting on you" : "\(who) asks in the terminal")
-                    .font(Typo.ui(12, .medium)).foregroundStyle(accent)
+            if !hasMenu {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Circle().fill(accent).frame(width: 6, height: 6)
+                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
+                    Text(waitingOnly ? "\(who) is waiting on you" : "\(who) asks in the terminal")
+                        .font(Typo.ui(12, .medium)).foregroundStyle(accent).lineLimit(3)
+                }
             }
 
             if !item.answerable {
                 if let msg = item.message, !msg.isEmpty { promptBox(msg, mono: false) }
                 Text(whyText(item.why ?? (item.legacy == true ? "Answer it in the terminal: agent-monitor cannot reach this session" : nil)))
                     .font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
+                if !waitingOnly {
+                    Text("Open the terminal on the Mac to answer.").font(Typo.ui(12.5, .medium)).foregroundStyle(Tok.fg)
+                }
                 if let onDismiss, !waitingOnly {
                     Button { Task { await onDismiss() } } label: {
                         Text("Dismiss").lineLimit(1).frame(maxWidth: .infinity)
@@ -255,26 +278,30 @@ struct SessionApprovalCard: View {
                 }
             } else {
                 // The bottom of the terminal: the prompt and its numbered options.
-                promptBox(capture.isEmpty ? (item.message ?? "…") : cleanTail(capture, 16), mono: !capture.isEmpty)
-
                 if let menu = item.menu, !menu.options.isEmpty, let onOption {
                     menuButtons(menu, onOption)
+                    promptBox(capture.isEmpty ? (item.message ?? "…") : cleanTail(capture, 16), mono: !capture.isEmpty, limit: showScreen ? nil : 4)
+                    Button(showScreen ? "Hide screen" : "Show screen") { withAnimation(.snappy) { showScreen.toggle() } }
+                        .font(Typo.ui(12, .medium)).foregroundStyle(Tok.fg2)
+                        .frame(minHeight: 44, alignment: .leading)
                 } else {
+                promptBox(capture.isEmpty ? (item.message ?? "…") : cleanTail(capture, 16), mono: !capture.isEmpty)
+
                 // A digit picks and confirms an option, so no Enter follows it.
                 optionButtons
                     .disabled(working)
                     .sensoryFeedback(.impact(weight: .medium), trigger: tapped)
 
                 HStack(spacing: Tok.s2) {
-                    Button { movedCursor = true; Task { await onKeys(["Up"]) } } label: { Image(systemName: "chevron.up") }
+                    Button { movedCursor = true; Task { await onKeys(["Up"]) } } label: { Image(systemName: "chevron.up").frame(minWidth: 44, minHeight: 44) }
                         .buttonStyle(.am()).accessibilityLabel("Up")
-                    Button { movedCursor = true; Task { await onKeys(["Down"]) } } label: { Image(systemName: "chevron.down") }
+                    Button { movedCursor = true; Task { await onKeys(["Down"]) } } label: { Image(systemName: "chevron.down").frame(minWidth: 44, minHeight: 44) }
                         .buttonStyle(.am()).accessibilityLabel("Down")
                     Button { let m = movedCursor; movedCursor = false; Task { if m { await onKeys(["Enter"]) } else { await onAnswer(true) } } } label: {
-                        Label("Yes", systemImage: "return").lineLimit(1).frame(maxWidth: .infinity)
+                        Label("Yes", systemImage: "checkmark").lineLimit(1).frame(maxWidth: .infinity, minHeight: 44)
                     }.buttonStyle(.am(.allow))
                     Button { movedCursor = false; Task { await onAnswer(false) } } label: {
-                        Label("No", systemImage: "escape").lineLimit(1).frame(maxWidth: .infinity)
+                        Label("No", systemImage: "xmark").lineLimit(1).frame(maxWidth: .infinity, minHeight: 44)
                     }.buttonStyle(.am(.deny))
                 }
                 .disabled(working)
@@ -288,9 +315,13 @@ struct SessionApprovalCard: View {
                     Button {
                         let t = reply; reply = ""; replyFocused = false
                         Task { await onReply(t) }
-                    } label: { Image(systemName: "paperplane.fill") }
-                        .buttonStyle(.am(.pri))
-                        .disabled(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || working)
+                    } label: {
+                        Image(systemName: "paperplane.fill").foregroundStyle(Tok.onAccent)
+                            .frame(width: 44, height: 44)
+                            .background(Tok.accent.opacity(canSend ? 1 : 0.25), in: RoundedRectangle(cornerRadius: Tok.r1))
+                    }
+                        .buttonStyle(.plain)
+                        .disabled(!canSend)
                         .accessibilityLabel("Send reply")
                 }
             }
@@ -304,17 +335,23 @@ struct SessionApprovalCard: View {
 
     /// The menu's own choices; the daemon moves the cursor, checks it, then confirms.
     private func menuButtons(_ menu: OHostPrompt, _ pick: @escaping (String) async -> Void) -> some View {
-        VStack(spacing: 6) {
-            ForEach(Array(menu.options.enumerated()), id: \.element.id) { i, o in
+        let ordered = menu.options.filter { !isDenyOption($0) } + menu.options.filter { isDenyOption($0) }
+        return VStack(spacing: 6) {
+            ForEach(Array(ordered.enumerated()), id: \.element.id) { i, o in
                 Button { tapped += 1; Task { await pick(o.id) } } label: {
                     Text(o.label).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.am(o.id == "deny" ? .deny : i == 0 ? .allow : .normal, big: true, full: true))
+                .buttonStyle(.am(isDenyOption(o) ? .deny : i == 0 ? .allow : .normal, big: true, full: true))
                 .accessibilityLabel("Option \(i + 1): \(o.label)")
             }
         }
         .disabled(working)
         .sensoryFeedback(.impact(weight: .medium), trigger: tapped)
+    }
+
+    private func isDenyOption(_ o: OHostPrompt.Option) -> Bool {
+        let l = o.label.lowercased()
+        return o.id == "deny" || l.hasPrefix("no") || l.contains("exit") || l.contains("cancel")
     }
 
     /// The numbered choices on screen, with their words; plain 1 to 4 when the screen shows none.
@@ -345,11 +382,11 @@ struct SessionApprovalCard: View {
         }
     }
 
-    private func promptBox(_ text: String, mono: Bool) -> some View {
+    private func promptBox(_ text: String, mono: Bool, limit: Int? = nil) -> some View {
         Text(text)
             .font(mono ? Typo.mono(11) : Typo.sm)
             .foregroundStyle(mono ? Tok.fg : Tok.fg2)
-            .lineLimit(mono ? nil : 5)
+            .lineLimit(limit ?? (mono ? nil : 5))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Tok.s2)
             .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))

@@ -17,7 +17,7 @@ struct SearchTabView: View {
         NavigationStack {
             List {
                 if query.isEmpty {
-                    ContentUnavailableView("Search", systemImage: "magnifyingglass",
+                    ContentUnavailableView("Find a thread", systemImage: "magnifyingglass",
                                            description: Text("Find a thread by name, folder or branch, or search what you asked your agents."))
                         .listRowBackground(Tok.bg).listRowSeparator(.hidden)
                 } else {

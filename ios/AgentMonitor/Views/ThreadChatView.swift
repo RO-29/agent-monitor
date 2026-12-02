@@ -78,7 +78,15 @@ struct ThreadChatView: View {
         return sessionID.map { .watched($0) }
     }
     private var session: Session? { peer != nil ? nil : sessionID.flatMap { store.sessionsByID[$0] } }
-    private var title: String { renamed ?? thread?.name ?? driven?.title ?? session?.headline ?? "Thread" }
+    /// A terminal that the daemon started and whose agent has not linked a session yet.
+    private var hostID: String? { thread == nil && threadID.hasPrefix("host:") ? String(threadID.dropFirst(5)) : nil }
+    private var hostItem: NeedsYouItem? { store.needsYouItems.first { $0.sessionId == threadID } }
+    private var hostTitle: String {
+        let folder = ((hostItem?.cwd ?? "") as NSString).lastPathComponent
+        let who = agentName(hostItem?.agent ?? "claude")
+        return folder.isEmpty ? "Starting \(who)" : "\(who) in \(folder)"
+    }
+    private var title: String { renamed ?? thread?.name ?? driven?.title ?? session?.headline ?? (hostID != nil ? hostTitle : "Thread") }
     private var agent: String { thread?.agent ?? driven?.agent ?? session?.tool ?? "claude" }
     private var asks: [Approval] {
         if let t = thread { return store.approvals(forThread: t) }
@@ -564,7 +572,9 @@ struct ThreadChatView: View {
                         .frame(maxWidth: .infinity)
                         .disabled(earlierBusy)
                     }
-                    if !loaded {
+                    if let hostID {
+                        HostWaitCard(hostID: hostID)
+                    } else if !loaded {
                         HStack(spacing: 8) {
                             ProgressView()
                             Text(feedError ?? "Loading the transcript").font(.subheadline).foregroundStyle(Tok.muted)
@@ -614,7 +624,7 @@ struct ThreadChatView: View {
                     }
                     ForEach(asks) { a in HookApprovalCard(a: a, showHeader: false) }
                     // The card polls /question itself and shows only while a question is open in the terminal.
-                    if case .watched(let sid) = target, asks.isEmpty, agent == "claude" {
+                    if case .watched(let sid) = target, asks.isEmpty, agent == "claude", hostID == nil {
                         TermQuestionCard(api: api, sessionID: sid)
                     }
                     if loaded, let feedError {
@@ -779,6 +789,8 @@ struct ThreadChatView: View {
         #if DEBUG
         if DebugRoute.sample { items = DebugRoute.sampleItems(); reindex(); loaded = true; return }
         #endif
+        // A host terminal has no transcript until its agent links a session; HostWaitCard covers that time.
+        if hostID != nil { loaded = true; return }
         while !Task.isCancelled && !loaded {
             do {
                 apply(try await api.watchedItems(sid), first: true)
@@ -1532,5 +1544,94 @@ enum ChatSeen {
         }
         UserDefaults.standard.set(all, forKey: key)
         UserDefaults.standard.removeObject(forKey: "chat.seen:" + id)
+    }
+}
+
+/// A terminal waiting on a first-run menu: the menu's own options, then the thread once the agent links.
+struct HostWaitCard: View {
+    @Environment(AppStore.self) private var store
+    let hostID: String
+    @State private var prompt: OHostPrompt?
+    @State private var tail: [String] = []
+    @State private var answering = false
+    @State private var error: String?
+    @State private var gone = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let p = prompt {
+                Label(p.kind == "trust" ? "\(agentName(p.agent)) asks whether you trust this folder" : (p.title ?? "\(agentName(p.agent)) asks a question"),
+                      systemImage: p.kind == "trust" ? "lock.shield" : "questionmark.circle")
+                    .font(.headline).foregroundStyle(Tok.fg)
+                if let f = p.folder {
+                    Text(f).font(.caption.monospaced()).foregroundStyle(Tok.muted).lineLimit(1).truncationMode(.head)
+                }
+                if let error {
+                    Label(error, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Tok.err)
+                }
+                VStack(spacing: 8) {
+                    // Deny-like options go last and red, whatever order the terminal lists them in.
+                    ForEach(p.options.filter { !isDeny($0) } + p.options.filter(isDeny), id: \.id) { o in
+                        Button { Task { await answer(o.id) } } label: { Text(o.label).multilineTextAlignment(.center) }
+                            .buttonStyle(.am(isDeny(o) ? .deny : .allow, big: true, full: true))
+                    }
+                }
+                .disabled(answering)
+            } else {
+                HStack(spacing: 8) {
+                    if !gone { ProgressView() }
+                    Text(gone ? "This terminal closed before the agent started." : "Starting. The thread opens when the agent links its session.")
+                        .font(.subheadline).foregroundStyle(Tok.muted)
+                }
+                if !tail.isEmpty {
+                    Text(tail.suffix(12).joined(separator: "\n"))
+                        .font(.caption.monospaced()).foregroundStyle(Tok.fg2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(prompt != nil ? Tok.needSoft : Tok.panel, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(prompt != nil ? Tok.need : Tok.line, lineWidth: 1))
+        .task(id: hostID) { await poll() }
+    }
+
+    private func isDeny(_ o: OHostPrompt.Option) -> Bool {
+        let l = o.label.lowercased()
+        return o.id == "deny" || o.id == "cancel" || l.hasPrefix("no") || l.contains("exit") || l.contains("cancel")
+    }
+
+    private func poll() async {
+        while !Task.isCancelled {
+            do {
+                let h = try await APIClient.shared.hostInfo(hostID)
+                gone = false
+                if let aid = h.agentId, !aid.isEmpty {
+                    await store.loadThreads()
+                    store.openThread(aid)
+                    return
+                }
+                if !answering, h.prompt != prompt { prompt = h.prompt; error = nil }
+                tail = h.screenTail ?? []
+            } catch let e as APIError where e.status == 404 {
+                gone = true; prompt = nil
+            } catch {}
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+        }
+    }
+
+    private func answer(_ option: String) async {
+        answering = true
+        defer { answering = false }
+        do {
+            try await APIClient.shared.answerHost(hostID, option: option)
+            prompt = nil
+            await store.loadNeedsYou()
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }

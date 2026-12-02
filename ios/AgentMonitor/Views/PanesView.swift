@@ -9,9 +9,10 @@ struct PanesView: View {
     var body: some View {
         Group {
                 if store.panes.isEmpty {
-                    EmptyHint(icon: "rectangle.split.3x1",
-                              title: "No registered panes",
-                              subtitle: "Agents register a tmux pane on launch so they can be driven and messaged.")
+                    ContentUnavailableView("No registered panes", systemImage: "rectangle.split.3x1",
+                                           description: Text("A pane appears here when an agent starts in tmux and registers itself."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Tok.bg)
                 } else {
                     List {
                         if let error { ErrorBanner(message: error).listRowInsets(EdgeInsets()) }

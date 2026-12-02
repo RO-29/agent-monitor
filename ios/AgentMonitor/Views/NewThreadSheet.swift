@@ -38,6 +38,10 @@ struct NewThreadSheet: View {
         ("auto", "Auto", "The agent asks only for actions it judges risky."),
     ]
 
+    private static func isTempPath(_ p: String) -> Bool {
+        ["/tmp/", "/private/tmp/", "/var/folders/"].contains { p.hasPrefix($0) } || p == "/tmp" || p == "/private/tmp"
+    }
+
     private var agents: [OAgentInfo] {
         store.orchAgents ?? [OAgentInfo(id: "claude", name: "Claude Code", kind: "claude", installed: true),
                              OAgentInfo(id: "codex", name: "Codex", kind: "codex", installed: true)]
@@ -78,7 +82,10 @@ struct NewThreadSheet: View {
             #else
             draftReady = true
             #endif
-            if cwd.isEmpty { cwd = store.newThreadFolder ?? store.recentFolders().first ?? "" }
+            if cwd.isEmpty {
+                let fallback = store.recentFolders(20).first { !Self.isTempPath($0) }
+                cwd = store.newThreadFolder.flatMap { Self.isTempPath($0) ? nil : $0 } ?? fallback ?? ""
+            }
             if store.orchAgents == nil { await store.loadOrchAgents() }
             #if DEBUG
             if DebugRoute.screen == "new:sample" {
@@ -201,6 +208,7 @@ struct NewThreadSheet: View {
         .scrollContentBackground(.hidden)
         .background(Tok.bg)
         .scrollDismissesKeyboard(.interactively)
+        .contentMargins(.bottom, 16, for: .scrollContent)
         .safeAreaInset(edge: .bottom, spacing: 0) { startBar }
         .onChange(of: agent) { _, _ in model = ""; if kind == "acp" && perm != "acceptEdits" { perm = "manual" } }
     }
@@ -215,7 +223,7 @@ struct NewThreadSheet: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(a.kind == "acp" ? a.name : agentName(a.id)).font(.subheadline.weight(.semibold)).foregroundStyle(Tok.fg)
                                 .lineLimit(2).minimumScaleFactor(0.85).multilineTextAlignment(.leading)
-                            if !a.installed { Text("Not installed").font(.caption).foregroundStyle(Tok.muted) }
+                            if !a.installed { Text("Not installed").font(.caption).foregroundStyle(Tok.fg2) }
                         }
                         Spacer(minLength: 0)
                         if on { Image(systemName: "checkmark.circle.fill").foregroundStyle(Tok.accent) }
@@ -228,14 +236,28 @@ struct NewThreadSheet: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!a.installed)
-                .opacity(a.installed ? 1 : 0.5)
+                .opacity(a.installed ? 1 : 0.65)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
     }
 
+    private var promptEmpty: Bool { prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     private var startBar: some View {
-        Button { Task { await start() } } label: {
+        VStack(spacing: 6) {
+            if promptEmpty && !busy {
+                Text("Write a prompt to start.").font(.footnote).foregroundStyle(Tok.muted)
+            }
+            startButton
+        }
+        .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+    }
+
+    private var startButton: some View {
+        Button { if can { Task { await start() } } } label: {
             HStack(spacing: 8) {
                 if busy { ProgressView().tint(Tok.panel) }
                 VStack(spacing: 1) {
@@ -249,10 +271,9 @@ struct NewThreadSheet: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.am(.pri, big: true, full: true))
-        .disabled(!can)
-        .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 8)
-        .background(.bar)
+        .buttonStyle(.am(can || busy ? .pri : .normal, big: true, full: true))
+        .disabled(busy)
+        .accessibilityHint(can ? "" : "Not ready yet")
     }
 
     private func startingView(_ msg: String) -> some View {

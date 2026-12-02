@@ -28,7 +28,7 @@ struct SettingsView: View {
                     }
                     NavigationLink(value: SettingsRoute.server) {
                         LabeledContent("Server") {
-                            Text(hostLabel).font(.subheadline.monospaced()).lineLimit(1)
+                            Text(hostLabel).font(.subheadline.monospaced()).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.trailing)
                         }
                     }
                     LabeledContent("Token") {
@@ -60,7 +60,7 @@ struct SettingsView: View {
                 .listRowBackground(Tok.panel)
 
                 Section {
-                    TextField("Pair link or amd_ token", text: $pairLink, axis: .vertical)
+                    TextField("Paste the pair link from your Mac", text: $pairLink, axis: .vertical)
                         .font(.subheadline.monospaced())
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -307,7 +307,7 @@ struct ServerSettingsView: View {
             } header: {
                 Text("Server URL")
             } footer: {
-                Text("The daemon address on the tailnet. The default is \(Config.defaultServer).")
+                Text("The daemon address on your Tailscale network. The default is \(Config.defaultServer).")
             }
             .listRowBackground(Tok.panel)
             Section {
@@ -322,12 +322,12 @@ struct ServerSettingsView: View {
             Section {
                 Button("Save and reconnect") { save(serverURL) }
                     .fontWeight(.semibold)
-                Button("Reset to the Tailscale default") {
+                Button("Reset to the default") {
                     serverURL = Config.defaultServer
                     save(Config.defaultServer)
                 }
                 Button("Forget the token", role: .destructive) { confirmForget = true }
-                    .disabled(Config.password.isEmpty)
+                    .disabled(savedToken == PairLink.mask(""))
             }
             .listRowBackground(Tok.panel)
         }
