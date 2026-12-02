@@ -13,6 +13,9 @@ import { api } from "../../../api/client";
 import type { Session } from "../../../api/types";
 import { showToast } from "../../../app/toast";
 import { fmtAgo, modelShort } from "../../../lib/format";
+import { PromptCard } from "../../components/ApprovalCard";
+import { sessionKey, useNeedsYou } from "../../api/needsYou";
+import { hostTitle } from "./rows";
 import { useLive } from "../../../lib/ws";
 import { continueSession, sendMessage, useOrch } from "../../api/orch";
 import { useShell } from "../../ctx";
@@ -174,6 +177,17 @@ function SessionTabs({ tabs, cur, onTab }: { tabs: TabInfo[]; cur: string; onTab
   );
 }
 
+function useTouch() {
+  const [n, setN] = useState(() => window.matchMedia("(hover: none)").matches);
+  useEffect(() => {
+    const m = window.matchMedia("(hover: none)");
+    const on = () => setN(m.matches);
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, []);
+  return n;
+}
+
 export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, linkedPage }: { row: Row; feed: WatchedFeedState; onBack?: () => void; onSide?: () => void; tab?: string; onTab?: (id: string) => void; hit?: HitReq | null; kids?: SessionChildren | null; linkedPage?: boolean }) {
   const v = useV3();
   const lv = useLive();
@@ -209,6 +223,10 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   // A live registered pane owns the session even after an hour idle marks it completed.
   const pane = usePane(sid, !!sid);
   const owned = live.owned || pane.ok;
+  const title = owned ? hostTitle(row.title, row.agent, row.cwd, !!(session?.title?.trim() || t?.display?.trim())) : row.title;
+  const touch = useTouch();
+  const ny = useNeedsYou();
+  const prompt = ny.items.find((i) => i.kind === "prompt" && (sessionKey(i) === sid || i.threadId === row.id));
   const asks = useMemo(() => (approvalsByThread(v).get(row.id) || []).filter((a) => a.state === "pending").map(askFromApproval), [v, row.id]);
   const now = useTick(running);
   const [more, setMore] = useState(false);
@@ -257,7 +275,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       : "This daemon cannot continue sessions.";
   const termOpen = useTermOpen();
   const [text, setText] = useDraft("w:" + row.id);
-  useDocTitle(row.title);
+  useDocTitle(title);
   const [busy, setBusy] = useState(false);
   const awaiting = session?.state === "awaiting-permission" || session?.state === "awaiting-input";
   const cliName = row.agent === "claude" ? "Claude Code" : row.agent === "codex" ? "Codex" : agentName(row.agent);
@@ -368,7 +386,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         )}
         <ListShowBtn />
         <div className="wcrumb">
-          {renameId ? <EditTitle title={row.title} save={(v) => v3.renameSession(renameId, v)} /> : <b className="trunc" title={row.title}>{row.title}</b>}
+          {renameId ? <EditTitle title={title} save={(v) => v3.renameSession(renameId, v)} /> : <b className="trunc" title={title}>{title}</b>}
         </div>
         {status && (quietMin >= 2 && session && owned ? (
           <button className={`wstat ${status.cls} wstat-btn`} onClick={() => shell.openPane(session)} title={`No output since ${new Date(session.lastActivityAt).toLocaleTimeString()}. Open the pane to look.`}>
@@ -448,7 +466,12 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             <i style={{ width: "40%" }} />
           </div>
         )}
-        {!f && feed.error === "waiting" && <div className="state">Waiting for the session to write its transcript…</div>}
+        {!oldTab && !asks.length && prompt && (
+          <Boundary what="This prompt">
+            <PromptCard item={prompt} onOpenPane={session ? () => shell.openPane(session) : undefined} />
+          </Boundary>
+        )}
+        {!f && feed.error === "waiting" && <div className="state">No transcript yet. The agent is waiting on its terminal.</div>}
         {!f && feed.error && feed.error !== "waiting" && <div className="werr">Could not read this session: {feed.error}</div>}
         {continued && !oldTab && (
           <div className="wnote-tab">
@@ -520,7 +543,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       </HitCtx.Provider>
       </SelectCtx.Provider>
       </ChildCtx.Provider>
-      <SelectBar sel={sel} blocks={blocks} title={row.title} />
+      <SelectBar sel={sel} blocks={blocks} title={title} />
       {q.cli?.draft && mode === "tmux" && (
         <div className="wdraft" role="status">
           <span className="wdraft-k">In the terminal box</span>
@@ -571,15 +594,17 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         onRunCmd={bashOk ? (cmd) => void send(cmd) : undefined}
         onEmptyUp={() => qref.current?.selectNewest() ?? false}
         disabled={mode === "off"}
-        placeholder={cliQueues ? `${cliName} is working. ⌘↵ adds the message to its own queue. @ inserts a file` : mode === "tmux" ? (bashOk ? "Message the agent · ! command · / commands · @ file" : "Message the agent · @ file") : mode === "continue" ? "Continue this session here (message optional). ⌘↵" : offWhy}
+        placeholder={cliQueues ? `${cliName} is working.${touch ? "" : " ⌘↵ adds the message to its own queue."} @ inserts a file` : mode === "tmux" ? (bashOk ? "Message the agent · ! command · / commands · @ file" : "Message the agent · @ file") : mode === "continue" ? `Continue this session here (message optional).${touch ? "" : " ⌘↵"}` : offWhy}
         cwd={row.cwd}
         files
         attach={mode === "off" ? undefined : att}
       >
-          <span className="wchip">
+          <span className="wchip" title={agentName(row.agent)}>
             <span className={`wag ${row.agent === "codex" ? "cx" : row.agent === "claude" ? "cl" : ""}`} />
-            {agentName(row.agent)}
-            {modelShort(t?.model) && !q.statusLine?.length ? ` · ${modelShort(t?.model)}` : ""}
+            <span className="wagname">
+              {agentName(row.agent)}
+              {modelShort(t?.model) && !q.statusLine?.length ? ` · ${modelShort(t?.model)}` : ""}
+            </span>
           </span>
           <ResumeChip tool={session?.tool || row.agent} sessionId={session?.sessionId || sid.slice(sid.indexOf(":") + 1)} cwd={session?.cwd || row.cwd} />
           <span className="sp" />
@@ -597,7 +622,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                 Esc
               </button>
             )}
-            <button className="wsend" onClick={() => void send()} disabled={busy || mode === "off" || att.uploading || (!text.trim() && !att.ids.length)} aria-label={cliQueues ? "Queue" : "Send"} title={cliQueues ? `Add to the ${cliName} queue (⌘↵)` : "Send (⌘↵)"}>
+            <button className="wsend" onClick={() => void send()} disabled={busy || mode === "off" || att.uploading || (!text.trim() && !att.ids.length)} aria-label={cliQueues ? "Queue" : "Send"} title={touch ? (cliQueues ? `Add to the ${cliName} queue` : "Send") : cliQueues ? `Add to the ${cliName} queue (⌘↵)` : "Send (⌘↵)"}>
               ↑
             </button>
             </>

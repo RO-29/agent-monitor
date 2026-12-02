@@ -215,7 +215,7 @@ function useLegacyFeed(sessionId: string, threadId: string, running: boolean): {
       api
         .trace(sessionId)
         .then((t) => alive && setTrace(t))
-        .catch((e: Error) => alive && setError(e.message));
+        .catch((e: Error) => alive && setError(e.message || "waiting"));
     const loadFull = () => {
       lastFull.current = Date.now();
       return api
@@ -261,6 +261,21 @@ const byStart = (a: { startedAt: number | string }, b: { startedAt: number | str
 
 /** GET /api/session/{id}/items with cursor polling every 2 s while live; falls back to the full transcript on 404. */
 export function useWatchedFeed(sessionId: string, threadId: string, running: boolean, live: boolean, machine?: string): WatchedFeedState {
+  const s = useWatchedFeedRaw(sessionId, threadId, running, live, machine);
+  const [late, setLate] = useState(false);
+  const loaded = !!s.feed;
+  useEffect(() => {
+    setLate(false);
+    if (loaded) return;
+    const t = window.setTimeout(() => setLate(true), 8000);
+    return () => window.clearTimeout(t);
+  }, [sessionId, loaded]);
+  // No session id, an empty error text or a hung read must settle: never an endless skeleton.
+  if (s.feed || s.error) return s;
+  return !sessionId || late ? { ...s, error: "waiting" } : s;
+}
+
+function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean, live: boolean, machine?: string): WatchedFeedState {
   const [mode, setMode] = useState<"probe" | "items" | "legacy">("probe");
   const [ver, setVer] = useState(0);
   const [error, setError] = useState("");
@@ -308,7 +323,7 @@ export function useWatchedFeed(sessionId: string, threadId: string, running: boo
           if (!alive) return;
           // The legacy transcript read is local only, so a peer 404 must show as an error, not as a blank feed.
           if (isMissing(e)) return machine ? setError(`${machine} has no transcript for this session, or it runs an older agent-monitor (${e.message})`) : setMode("legacy");
-          setError(/no such file/i.test(e.message) ? "waiting" : e.message);
+          setError(!e.message || /no such file/i.test(e.message) ? "waiting" : e.message);
           retry = window.setTimeout(probe, Math.min(30_000, 2000 * 1.5 ** tries++));
         },
       );

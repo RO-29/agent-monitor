@@ -1,6 +1,7 @@
 import { agentKey } from "../../components/AgentIcon";
 // Merges driven (orch) threads and watched (v3) threads into one list for the Workspace.
 import { projectName } from "../../../lib/format";
+import { agentName } from "../../live";
 import { toMs, type OGroup, type OPermissionMode, type OThread, type OWorkspace, type OrchState } from "../../api/orch";
 import type { Approval, V3Thread } from "../../api/types";
 import type { Session } from "../../../api/types";
@@ -124,6 +125,12 @@ export function realTitle(title: string, first?: string): string {
   if (title && !DEFAULT_TITLE.test(title.trim())) return title;
   const f = (first || "").trim().split("\n").find((l) => l.trim())?.trim() || "";
   return f ? (f.length > 60 ? `${f.slice(0, 59)}…` : f) : "Untitled";
+}
+
+/** A terminal host row with no real title shows "<Agent> · <folder>", never its first prompt. */
+export function hostTitle(title: string, agent: string, cwd: string | undefined, named: boolean): string {
+  const dir = projectName(cwd || "");
+  return named || !dir ? title : `${agentName(agent)} · ${dir}`;
 }
 
 const h0 = (t: OThread, sessions?: Map<string, Session>) => (t.nativeId ? sessions?.get(`${t.agent}:${t.nativeId}`) : undefined);

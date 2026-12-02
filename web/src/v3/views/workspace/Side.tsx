@@ -248,7 +248,7 @@ function TermKV({ row }: { row: Row }) {
     const stop = everyVisible(load, 30_000);
     return () => ((live = false), stop());
   }, [sid]);
-  if (!p) return <KV k="Runs in" v="…" />;
+  if (!p?.label) return null;
   return (
     <>
       <KV k="Runs in" v={p.detail ? `${p.label} · ${p.detail}` : p.label} />

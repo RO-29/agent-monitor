@@ -1054,3 +1054,11 @@
   .ws .wchip-k{display:none}
   .ws .wcomp-f button.wgo.wgo.wgo.wgo{flex:1 1 100%;justify-content:center}
 }
+@media (max-width:760px){
+  .ws.ws .wcomp-f.wcomp-f{flex-wrap:wrap}
+  .ws.ws .wcomp-f .wchip.wchip{max-width:100%}
+}
+@media (max-width:520px){
+  .ws.ws .wcomp-f .wchip .wagname.wagname{display:none}
+  .ws.ws .wcomp-f .wchip.wchip{min-width:0}
+}

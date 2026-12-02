@@ -31,6 +31,11 @@ func knownCwdRoots() []string {
 			}
 		}
 	}
+	if hostRegistry != nil { // live terminal sessions registered by the hook
+		for _, h := range hostRegistry.List() {
+			out = append(out, h.Cwd)
+		}
+	}
 	knownCwdExtra.mu.Lock()
 	out = append(out, knownCwdExtra.dirs...)
 	knownCwdExtra.mu.Unlock()
