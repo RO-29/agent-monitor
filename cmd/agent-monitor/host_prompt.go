@@ -780,6 +780,11 @@ func currentHostPrompt(h *HostInfo) (*hostPrompt, error) {
 
 // answerHostPrompt moves the cursor to the chosen option, checks the screen, then confirms with Enter.
 func answerHostPrompt(h *HostInfo, option string) (hostAnswer, error) {
+	return answerHostPromptBy("local", h, option)
+}
+
+// answerHostPromptBy is answerHostPrompt for a named caller; the audit log records the device.
+func answerHostPromptBy(device string, h *HostInfo, option string) (hostAnswer, error) {
 	if h.AgentID != "" {
 		return hostAnswer{}, errNoHostPrompt
 	}
@@ -800,6 +805,7 @@ func answerHostPrompt(h *HostInfo, option string) (hostAnswer, error) {
 	if err != nil {
 		return sent, err
 	}
+	logAnswer(hostTargetPrefix+h.HostID, device, answerKindOf(sent.Option), sent.Option, p.Text)
 	return sent, markAnswered(h, nil)
 }
 
@@ -927,7 +933,7 @@ func serveHostAnswer(w http.ResponseWriter, r *http.Request) {
 		delete(hostAnswering, h.HostID)
 		hostAnswerMu.Unlock()
 	}()
-	sent, err := answerHostPrompt(h, in.Option)
+	sent, err := answerHostPromptBy(requestDeviceName(r), h, in.Option)
 	switch {
 	case err == nil:
 		out := map[string]any{"ok": true, "key": sent.Key}

@@ -126,12 +126,14 @@ export interface ApiState<T> {
   error: string | null;
   missing: boolean;
   loading: boolean;
+  /** True while a reload for new deps runs and `data` still holds the previous result. */
+  stale: boolean;
   reload: () => void;
   setData: (d: T | null) => void;
 }
 
 /** Runs `fn` when deps change (and every `poll` ms), keeping the last good data across reloads. */
-export function useApi<T>(fn: () => Promise<T>, deps: unknown[], opts: { poll?: number; skip?: boolean } = {}): ApiState<T> {
+export function useApi<T>(fn: () => Promise<T>, deps: unknown[], opts: { poll?: number; skip?: boolean; keep?: boolean } = {}): ApiState<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
@@ -164,7 +166,8 @@ export function useApi<T>(fn: () => Promise<T>, deps: unknown[], opts: { poll?: 
       setLoading(false);
       return;
     }
-    setData(null);
+    // keep: a filter change shows the old rows until the new ones land; an id change must not.
+    if (!opts.keep) setData(null);
     setMissing(false);
     setError(null);
     run();
@@ -175,5 +178,5 @@ export function useApi<T>(fn: () => Promise<T>, deps: unknown[], opts: { poll?: 
     return () => window.clearInterval(t);
   }, deps); // eslint-disable-line react-hooks/exhaustive-deps
 
-  return { data, error, missing, loading, reload: run, setData };
+  return { data, error, missing, loading, stale: loading && data !== null, reload: run, setData };
 }

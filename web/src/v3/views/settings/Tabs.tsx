@@ -1,23 +1,14 @@
 import { NavLink } from "react-router-dom";
+import { inGroup } from "../../routes";
 
-const TABS = [
-  { to: "/settings/devices", label: "Devices" },
-  { to: "/settings/machines", label: "Machines" },
-  { to: "/settings/notifications", label: "Notifications" },
-  { to: "/settings/limits", label: "Limits" },
-  { to: "/settings/voice", label: "Voice" },
-  { to: "/settings/storage", label: "Storage" },
-  { to: "/settings/agents", label: "Agents" },
-  { to: "/settings/templates", label: "Templates" },
-  { to: "/settings/schedules", label: "Schedules" },
-];
+const TABS = inGroup("settings").filter((r) => r.tab);
 
 export function SettingsTabs() {
   return (
     <nav className="sx-tabs" aria-label="Settings">
       {TABS.map((t) => (
-        <NavLink key={t.to} to={t.to} className={({ isActive }) => (isActive ? "on" : "")}>
-          {t.label}
+        <NavLink key={t.path} to={t.path} className={({ isActive }) => (isActive ? "on" : "")}>
+          {t.title}
         </NavLink>
       ))}
     </nav>

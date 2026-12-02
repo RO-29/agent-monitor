@@ -9,7 +9,7 @@ const FAM: Record<string, string> = { Bash: "var(--ok)", Read: "var(--read)", Gr
 
 export default function Intel() {
   const [range, setRange] = useState<"today" | "7d">("today");
-  const res = useApi(() => v3.intel(range), [range], { poll: 120_000 });
+  const res = useApi(() => v3.intel(range), [range], { poll: 120_000, keep: true });
   return (
     <div className="view pad">
       <div className="viewhead">

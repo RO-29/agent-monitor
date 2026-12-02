@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,13 +13,24 @@ import (
 
 // worktreeHash names a work tree file's content, so a later hunk revert can refuse a file that changed since.
 func worktreeHash(root, rel string) string {
-	b, err := os.ReadFile(filepath.Join(root, rel))
+	fp := filepath.Join(root, rel)
+	st, err := os.Lstat(fp)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > worktreeHashMax {
+		return ""
+	}
+	f, err := os.Open(fp)
 	if err != nil {
 		return ""
 	}
-	s := sha256.Sum256(b)
-	return hex.EncodeToString(s[:8])
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(f, worktreeHashMax+1)); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
+
+const worktreeHashMax = 8 << 20
 
 // addWorktreeHashes sets Hash on modified text files when the diff ends at the work tree.
 func addWorktreeHashes(root, to string, files []orchDiffFile) {

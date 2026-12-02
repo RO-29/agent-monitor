@@ -1,0 +1,2 @@
+.offline-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px max(12px,env(safe-area-inset-left,0px));font-size:12px;background:var(--err-soft);color:var(--err);border-bottom:1px solid color-mix(in srgb,var(--err) 30%,transparent)}
+.offline-reload{margin-left:auto}

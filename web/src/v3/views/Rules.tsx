@@ -5,6 +5,7 @@ import { showToast } from "../../app/toast";
 import { fmtAgo, fmtUsd, projectName } from "../../lib/format";
 import { useApi, v3 } from "../api/client";
 import type { Approval, ApprovalSettings, Rule, RuleSuggestion } from "../api/types";
+import { ConfirmInline } from "../components/Confirm";
 import { AgentBadge, CopyBtn, ErrorState, Load, Loading, Missing } from "../components/ui";
 
 const ACTION_PILL: Record<string, string> = { allow: "p-ok", deny: "p-err", hold: "p-need" };
@@ -85,6 +86,23 @@ function RulesBox() {
   const [draft, setDraft] = useState<Partial<Rule>>({ action: "allow", tool: "Bash" });
   const [busy, setBusy] = useState(false);
   const rules = asList<Rule>(res.data, "rules");
+  const removeRule = async (r: Rule) => {
+    try {
+      await v3.deleteRule(r.id);
+      res.reload();
+      const { id: _id, createdAt: _c, hits: _h, ...fields } = r;
+      showToast("Rule deleted", undefined, {
+        action: "Undo",
+        onClick: () =>
+          v3
+            .saveRule(fields)
+            .then(res.reload)
+            .catch((e) => showToast("Undo failed", (e as Error).message, { kind: "alert" })),
+      });
+    } catch (e) {
+      showToast("Delete failed", (e as Error).message, { kind: "alert" });
+    }
+  };
   const save = async () => {
     setBusy(true);
     try {
@@ -128,18 +146,9 @@ function RulesBox() {
                 <span className="xs muted tab-num" style={{ flex: "none" }}>
                   {r.hits} hits
                 </span>
-                <button
-                  className="btn sm ghost"
-                  aria-label="Delete rule"
-                  onClick={() =>
-                    v3
-                      .deleteRule(r.id)
-                      .then(res.reload)
-                      .catch((e) => showToast("Delete failed", (e as Error).message, { kind: "alert" }))
-                  }
-                >
+                <ConfirmInline label="Delete rule" onConfirm={() => removeRule(r)}>
                   ✕
-                </button>
+                </ConfirmInline>
               </div>
             ))}
           </div>

@@ -33,7 +33,10 @@ type opencodeMsgRec struct {
 		ProviderID string `json:"providerID"`
 		ModelID    string `json:"modelID"`
 	} `json:"model"`
-	Tokens struct {
+	// OpenCode 1.2 assistant messages carry the model at the top level.
+	ProviderID string `json:"providerID"`
+	ModelID    string `json:"modelID"`
+	Tokens     struct {
 		Input     float64 `json:"input"`
 		Output    float64 `json:"output"`
 		Reasoning float64 `json:"reasoning"`
@@ -58,26 +61,16 @@ type opencodePartRec struct {
 // scanOpencodeStorage extracts messages, tool calls, and aggregates for a
 // single opencode session from its on-disk message + part files.
 func scanOpencodeStorage(sessionID, messageDir, partRoot string, detailOut *SessionDetail, maxMessages int) (opencodeAggregate, error) {
-	agg := opencodeAggregate{
-		ToolUsage: map[string]int{},
-		Files:     map[string]struct{}{},
-	}
-
 	entries, err := os.ReadDir(messageDir)
 	if err != nil {
-		return agg, err
+		return opencodeAggregate{}, err
 	}
-	type msgWithFile struct {
-		fp  string
-		msg opencodeMsgRec
-	}
-	var msgs []msgWithFile
+	var msgs []opencodeMsgRec
 	for _, e := range entries {
 		if !strings.HasPrefix(e.Name(), "msg_") || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		fp := filepath.Join(messageDir, e.Name())
-		data, err := os.ReadFile(fp)
+		data, err := readJSONCapped(filepath.Join(messageDir, e.Name()))
 		if err != nil {
 			continue
 		}
@@ -85,111 +78,117 @@ func scanOpencodeStorage(sessionID, messageDir, partRoot string, detailOut *Sess
 		if err := json.Unmarshal(data, &rec); err != nil {
 			continue
 		}
-		msgs = append(msgs, msgWithFile{fp, rec})
+		msgs = append(msgs, rec)
 	}
-	// Order chronologically — opencode's IDs are time-ordered (ULID-style)
-	// but sorting by time.created is safer when present.
-	sort.Slice(msgs, func(i, j int) bool {
-		ti, tj := msgs[i].msg.Time.Created, msgs[j].msg.Time.Created
-		if ti != 0 || tj != 0 {
-			return ti < tj
-		}
-		return msgs[i].msg.ID < msgs[j].msg.ID
-	})
-
-	for _, mw := range msgs {
-		rec := mw.msg
-		// Token tally
-		agg.Tokens.Input += int64(rec.Tokens.Input)
-		agg.Tokens.Output += int64(rec.Tokens.Output)
-		agg.Tokens.CacheRead += int64(rec.Tokens.Cache.Read)
-		agg.Tokens.CacheCreate += int64(rec.Tokens.Cache.Write)
-		// Model
-		if rec.Model.ModelID != "" {
-			agg.Model = rec.Model.ProviderID + "/" + rec.Model.ModelID
-		}
-
-		// Read parts for this message
-		partDir := filepath.Join(partRoot, rec.ID)
+	partsOf := func(msgID string) []opencodePartRec {
+		partDir := filepath.Join(partRoot, msgID)
 		partEntries, _ := os.ReadDir(partDir)
-		var msgText []string
-		toolCount := 0
+		var out []opencodePartRec
 		for _, pe := range partEntries {
 			if !strings.HasPrefix(pe.Name(), "prt_") || !strings.HasSuffix(pe.Name(), ".json") {
 				continue
 			}
-			pdata, err := os.ReadFile(filepath.Join(partDir, pe.Name()))
+			pdata, err := readJSONCapped(filepath.Join(partDir, pe.Name()))
 			if err != nil {
 				continue
 			}
 			var part opencodePartRec
-			if err := json.Unmarshal(pdata, &part); err != nil {
-				continue
+			if json.Unmarshal(pdata, &part) == nil {
+				out = append(out, part)
 			}
+		}
+		return out
+	}
+	return aggregateOpencode(msgs, partsOf, detailOut, maxMessages), nil
+}
+
+// aggregateOpencode folds messages and their parts into totals and, when detailOut is set, a transcript.
+func aggregateOpencode(msgs []opencodeMsgRec, partsOf func(msgID string) []opencodePartRec, detailOut *SessionDetail, maxMessages int) opencodeAggregate {
+	agg := opencodeAggregate{
+		ToolUsage: map[string]int{},
+		Files:     map[string]struct{}{},
+	}
+	sort.SliceStable(msgs, func(i, j int) bool {
+		ti, tj := msgs[i].Time.Created, msgs[j].Time.Created
+		if ti != tj {
+			return ti < tj
+		}
+		return msgs[i].ID < msgs[j].ID
+	})
+	for _, rec := range msgs {
+		agg.Tokens.Input += int64(rec.Tokens.Input)
+		agg.Tokens.Output += int64(rec.Tokens.Output)
+		agg.Tokens.CacheRead += int64(rec.Tokens.Cache.Read)
+		agg.Tokens.CacheCreate += int64(rec.Tokens.Cache.Write)
+		if rec.Model.ModelID != "" {
+			agg.Model = rec.Model.ProviderID + "/" + rec.Model.ModelID
+		} else if rec.ModelID != "" {
+			agg.Model = rec.ProviderID + "/" + rec.ModelID
+		}
+		var msgText []string
+		toolCount := 0
+		for _, part := range partsOf(rec.ID) {
 			switch part.Type {
 			case "text":
 				if part.Text != "" {
 					msgText = append(msgText, part.Text)
 				}
 			case "tool":
-				if part.Tool != "" {
-					agg.ToolUsage[part.Tool]++
-					toolCount++
-					if detailOut != nil {
-						// Best-effort: pull the tool input/output from `state`
-						// if present.
-						input, _ := json.Marshal(part.State["input"])
-						out, _ := part.State["output"].(string)
-						if out == "" {
-							if mout, ok := part.State["output"].(map[string]any); ok {
-								if t, _ := mout["text"].(string); t != "" {
-									out = t
-								}
-							}
+				if part.Tool == "" {
+					continue
+				}
+				agg.ToolUsage[part.Tool]++
+				toolCount++
+				if detailOut != nil {
+					input, _ := json.Marshal(part.State["input"])
+					out, _ := part.State["output"].(string)
+					if out == "" {
+						if mout, ok := part.State["output"].(map[string]any); ok {
+							out, _ = mout["text"].(string)
 						}
-						detailOut.ToolCalls = append(detailOut.ToolCalls, DetailTool{
-							ID:     part.ID,
-							Name:   part.Tool,
-							Ts:     rec.Time.Created,
-							Args:   clipString(string(input), 8000),
-							Result: clipString(out, 12000),
-						})
 					}
-					// Sniff file paths from tool input (Edit/Write style)
-					if input, _ := part.State["input"].(map[string]any); input != nil {
-						for _, key := range []string{"path", "file_path", "filepath"} {
-							if v, ok := input[key].(string); ok && v != "" {
-								agg.Files[v] = struct{}{}
-							}
+					if out == "" {
+						out, _ = part.State["error"].(string)
+					}
+					detailOut.ToolCalls = append(detailOut.ToolCalls, DetailTool{
+						ID:     part.ID,
+						Name:   part.Tool,
+						Ts:     rec.Time.Created,
+						Args:   clipString(string(input), 8000),
+						Result: clipString(out, 12000),
+					})
+				}
+				if input, _ := part.State["input"].(map[string]any); input != nil {
+					for _, key := range []string{"path", "file_path", "filepath", "filePath"} {
+						if v, ok := input[key].(string); ok && v != "" {
+							agg.Files[v] = struct{}{}
 						}
 					}
 				}
 			}
 		}
-
 		text := strings.Join(msgText, "\n")
-		if rec.Role == "user" || rec.Role == "assistant" {
-			agg.MessageCount++
-			if rec.Role == "user" && agg.FirstMessage == "" {
-				agg.FirstMessage = clipString(text, 240)
-			}
-			if rec.Role == "assistant" && text != "" {
-				agg.LastMessage = clipString(text, 240)
-			}
-			if detailOut != nil {
-				detailOut.Messages = append(detailOut.Messages, DetailMsg{
-					Ts:        rec.Time.Created,
-					Role:      rec.Role,
-					Text:      clipString(text, 6000),
-					ToolCount: toolCount,
-					Model:     agg.Model,
-				})
-			}
+		if rec.Role != "user" && rec.Role != "assistant" {
+			continue
+		}
+		agg.MessageCount++
+		if rec.Role == "user" && agg.FirstMessage == "" {
+			agg.FirstMessage = clipString(text, 240)
+		}
+		if rec.Role == "assistant" && text != "" {
+			agg.LastMessage = clipString(text, 240)
+		}
+		if detailOut != nil {
+			detailOut.Messages = append(detailOut.Messages, DetailMsg{
+				Ts:        rec.Time.Created,
+				Role:      rec.Role,
+				Text:      clipString(text, 6000),
+				ToolCount: toolCount,
+				Model:     agg.Model,
+			})
 		}
 	}
-
 	if detailOut != nil {
-		// Trim to LATEST maxMessages.
 		if maxMessages > 0 && len(detailOut.Messages) > maxMessages {
 			detailOut.Messages = detailOut.Messages[len(detailOut.Messages)-maxMessages:]
 		}
@@ -201,7 +200,7 @@ func scanOpencodeStorage(sessionID, messageDir, partRoot string, detailOut *Sess
 		}
 		sort.Strings(detailOut.Files)
 	}
-	return agg, nil
+	return agg
 }
 
 // opencodeStoragePaths returns the on-disk message and part directories for an

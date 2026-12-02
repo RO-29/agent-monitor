@@ -13,8 +13,8 @@ const KIND_COLOR: Record<string, string> = { agent: "var(--claude)", subagent: "
 
 export default function Tracing() {
   const [since, setSince] = useState("7d");
-  const lat = useApi(() => v3.latency({ since }), [since]);
-  const graph = useApi(() => v3.graph({ since }), [since]);
+  const lat = useApi(() => v3.latency({ since }), [since], { keep: true });
+  const graph = useApi(() => v3.graph({ since }), [since], { keep: true });
   const nav = useNavigate();
   return (
     <div className="view pad">

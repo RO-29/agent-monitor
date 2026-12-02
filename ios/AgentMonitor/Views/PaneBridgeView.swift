@@ -12,6 +12,7 @@ struct PaneBridgeView: View {
     @State private var status: String?
     @State private var error: String?
     @State private var live = true
+    @State private var confirmCtrlC = false
 
     // Quick keys mapped to tmux key names.
     private let quickKeys: [(String, [String])] = [
@@ -51,7 +52,7 @@ struct PaneBridgeView: View {
                     .font(Typo.sm)
 
                 Button(role: .destructive) {
-                    Task { await cancel() }
+                    confirmCtrlC = true
                 } label: {
                     Label("Send Ctrl-C (cancel)", systemImage: "xmark.octagon")
                 }
@@ -73,6 +74,10 @@ struct PaneBridgeView: View {
             }
             .task { await pollLoop() }
             .onDisappear { live = false }
+            .confirmationDialog("Send Ctrl-C to this pane?", isPresented: $confirmCtrlC, titleVisibility: .visible) {
+                Button("Send Ctrl-C", role: .destructive) { Task { await cancel() } }
+                Button("Keep", role: .cancel) {}
+            }
         }
     }
 

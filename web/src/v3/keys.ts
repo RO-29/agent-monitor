@@ -1,5 +1,5 @@
 // Shared guards for single-key shortcuts, and the setting that turns single-key approval off (WCAG 2.1.4).
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 const AK = "am-approve-keys";
 const read = () => {
@@ -64,4 +64,22 @@ export function confirmKey(id: string, key: string): boolean {
   const ok = !!armed && armed.id === id && armed.key === key && Date.now() - armed.at < 4000;
   armed = ok ? null : { id, key, at: Date.now() };
   return ok;
+}
+
+// Keys a mounted view owns: the Shell skips its global single-key handlers for them.
+const claims = new Map<string, number>();
+export const isClaimed = (key: string) => (claims.get(key) || 0) > 0;
+export function claimKeys(keys: string[]): () => void {
+  for (const k of keys) claims.set(k, (claims.get(k) || 0) + 1);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    for (const k of keys) claims.set(k, Math.max(0, (claims.get(k) || 1) - 1));
+  };
+}
+/** Claims `keys` while the calling view is mounted. */
+export function useClaimKeys(keys: string[]) {
+  const sig = keys.join("|");
+  useEffect(() => claimKeys(sig.split("|").filter(Boolean)), [sig]);
 }

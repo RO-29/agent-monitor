@@ -64,6 +64,7 @@
 .v3 .peer-threads{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-top:1px solid var(--line)}
 .v3 .peer-thead{display:flex;align-items:center;gap:6px;text-decoration:none;color:inherit}
 .v3 .peer-wait{font-size:11px;font-weight:600;color:var(--need)}
+.peer-down{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--err)}
 .v3 .peer-trow{display:grid;grid-template-columns:8px 1fr auto;gap:6px;align-items:center;padding:3px 2px;text-decoration:none;color:inherit;font-size:13px}
 .v3 .peer-trow:hover{background:var(--panel-2);border-radius:6px}
 .v3 .peer-dot{width:7px;height:7px;border-radius:50%;background:var(--line)}

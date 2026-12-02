@@ -6,6 +6,7 @@ import { DEFAULT_SPEND, settingsApi, type CodexRate, type SpendSettings } from "
 import { SpendBar } from "../../components/Spend";
 import { UsagePanel } from "../../components/Usage";
 import { NearLimitWarning, SpendTodayBox } from "../../components/SpendBits";
+import { ConfirmInline } from "../../components/Confirm";
 import { ErrorState, Loading } from "../../components/ui";
 import { SettingsTabs } from "./Tabs";
 import "../../styles/settings.css";
@@ -127,9 +128,9 @@ export default function Limits() {
                     <input className="inp mono" aria-label="Model" value={m} placeholder="gpt-5.5 or *" onChange={(e) => setRate(i, { m: e.target.value })} />
                     <input className="inp mono" aria-label="Dollars per million input tokens" inputMode="decimal" value={r.in || ""} placeholder="0" onChange={(e) => setRate(i, { in: num(e.target.value) })} />
                     <input className="inp mono" aria-label="Dollars per million output tokens" inputMode="decimal" value={r.out || ""} placeholder="0" onChange={(e) => setRate(i, { out: num(e.target.value) })} />
-                    <button className="btn ghost sm" aria-label={`Remove ${m || "rate"}`} onClick={() => setRates(rates.filter((_, j) => j !== i))}>
+                    <ConfirmInline label={`Remove ${m || "rate"}`} prompt="Remove?" className="btn ghost sm" onConfirm={() => setRates(rates.filter((_, j) => j !== i))}>
                       ✕
-                    </button>
+                    </ConfirmInline>
                   </div>
                 ))}
               </div>

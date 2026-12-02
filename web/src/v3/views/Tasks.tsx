@@ -3,10 +3,12 @@ import { Link, useSearchParams } from "react-router-dom";
 import { fmtAgo, projectName } from "../../lib/format";
 import { useDocTitle } from "../../lib/title";
 import { showToast } from "../../app/toast";
+import { ConfirmInline } from "../components/Confirm";
 import { ProjectIcon } from "../components/ProjectIcon";
 import { useRecentFolders } from "./workspace/NewThread";
 import { useOrch, type OThreadStatus } from "../api/orch";
 import { boardApi, reloadTasks, useTaskEvents, useTasks, type BTask } from "../api/board";
+import { useClaimKeys } from "../keys";
 import "../styles/workspace.css";
 
 type ColKey = "wait" | "ready" | "work" | "review" | "done";
@@ -51,7 +53,7 @@ async function run(p: Promise<unknown>) {
     await reloadTasks();
     return true;
   } catch (e) {
-    showToast((e as Error).message);
+    showToast("Task action failed", (e as Error).message, { kind: "alert" });
     return false;
   }
 }
@@ -77,6 +79,7 @@ export default function Tasks() {
   const sel = open ? byId.get(open) : undefined;
 
   // n adds a task, Esc closes, arrow keys move between cards.
+  useClaimKeys(["n"]);
   const colsRef = useRef(cols);
   colsRef.current = cols;
   useEffect(() => {
@@ -326,9 +329,9 @@ function TaskDetail({ t, tasks, byId, onClose }: { t: BTask; tasks: BTask[]; byI
           </button>
         )}
         {t.status !== "cancelled" && t.status !== "done" && (
-          <button className="btn sm" disabled={busy} onClick={() => act("cancel")}>
+          <ConfirmInline label="Cancel this task" prompt="Cancel task?" className="btn sm" disabled={busy} onConfirm={() => act("cancel")}>
             Cancel
-          </button>
+          </ConfirmInline>
         )}
       </div>
       <div className="tk-sub">Activity</div>

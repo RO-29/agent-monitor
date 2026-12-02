@@ -7,6 +7,9 @@ struct UsageStrip: View {
     @State private var usage: [AgentUsage] = []
     @State private var machines = 1
     @State private var loaded = false
+    @State private var loadedAt: Date?
+    @State private var failed = false
+    @Environment(AppStore.self) private var store
 
     /// One row per subscription, in agent order; an agent with no reading anywhere keeps one row.
     private var rows: [UsageGroup] {
@@ -25,6 +28,10 @@ struct UsageStrip: View {
             if !loaded {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8)
             } else {
+                if failed && !usage.isEmpty {
+                    RefreshFailedBanner { Task { await load() } }.padding(.bottom, 6)
+                }
+                UpdatedAgo(date: loadedAt).padding(.bottom, 4)
                 let split = Set(rows.map { $0.a.agent }.filter { a in rows.filter { $0.a.agent == a }.count > 1 })
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, g in
                     if i > 0 { Rectangle().fill(Tok.line).frame(height: 0.5) }
@@ -32,27 +39,35 @@ struct UsageStrip: View {
                 }
             }
         }
-        .task {
+        .task(id: store.resumeTick) {
             while !Task.isCancelled {
                 #if DEBUG
                 if DebugRoute.sample { usage = Self.samples(); loaded = true; return }
                 #endif
-                if let f = try? await APIClient.shared.get("/api/fleet/usage", as: FleetUsage.self) {
-                    let main = f.machines?.first { $0.isSelf }?.name
-                    usage = (f.agents ?? []).map { a in
-                        var a = a
-                        if a.machine != nil, a.machine == main { a.machine = "main Mac" }
-                        return a
-                    }
-                    machines = max(f.machines?.count ?? 1, 1)
-                } else if let u = try? await APIClient.shared.usageLimits() {
-                    usage = u.agents ?? []
-                    machines = 1
-                }
-                loaded = true
+                await load()
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
             }
         }
+    }
+
+    private func load() async {
+        if let f = try? await APIClient.shared.get("/api/fleet/usage", as: FleetUsage.self) {
+            let main = f.machines?.first { $0.isSelf }?.name
+            usage = (f.agents ?? []).map { a in
+                var a = a
+                if a.machine != nil, a.machine == main { a.machine = "main Mac" }
+                return a
+            }
+            machines = max(f.machines?.count ?? 1, 1)
+            loadedAt = Date(); failed = false
+        } else if let u = try? await APIClient.shared.usageLimits() {
+            usage = u.agents ?? []
+            machines = 1
+            loadedAt = Date(); failed = false
+        } else {
+            failed = true
+        }
+        loaded = true
     }
 
     #if DEBUG

@@ -72,6 +72,7 @@ struct TasksSheet: View {
     @Environment(\.scenePhase) private var phase
     @State private var tasks: [BTask]?
     @State private var error: String?
+    @State private var loadedAt: Date?
     @State private var showNew = false
     @State private var allDone = false
     @State private var path: [BTask] = []
@@ -79,7 +80,14 @@ struct TasksSheet: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                if let error { Text(error).font(.footnote).foregroundStyle(Tok.err).listRowBackground(Tok.bg) }
+                if let error {
+                    if tasks != nil {
+                        RefreshFailedBanner { Task { await reload() } }.listRowBackground(Tok.bg)
+                    } else {
+                        Text(error).font(.footnote).foregroundStyle(Tok.err).listRowBackground(Tok.bg)
+                    }
+                }
+                if tasks != nil { UpdatedAgo(date: loadedAt).listRowBackground(Tok.bg) }
                 if let tasks, tasks.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("No tasks").font(.headline)
@@ -134,7 +142,7 @@ struct TasksSheet: View {
             .onChange(of: store.openTaskID) { _, id in if id != nil { Task { await reload() } } }
         }
         // The socket sends {kind:"board"} on each change; a slow read covers a missed event.
-        .task(id: "\(store.boardTick)|\(phase == .active)") {
+        .task(id: "\(store.boardTick)|\(phase == .active)|\(store.resumeTick)") {
             guard phase == .active else { return }
             await reload()
             while !Task.isCancelled {
@@ -149,6 +157,7 @@ struct TasksSheet: View {
         do {
             tasks = try await APIClient.shared.boardTasks()
             error = nil
+            loadedAt = Date()
             if let id = store.openTaskID, let t = tasks?.first(where: { $0.id == id }) {
                 store.openTaskID = nil
                 path = [t]
@@ -201,6 +210,7 @@ private struct TaskDetail: View {
     @State private var events: [BEvent] = []
     @State private var note = ""
     @State private var busy = false
+    @State private var confirmCancel = false
     @State private var error: String?
 
     private var t: BTask { task ?? initial }
@@ -240,7 +250,7 @@ private struct TaskDetail: View {
                     Button { act("reopen") } label: { Label("Reopen", systemImage: "arrow.uturn.backward") }
                 }
                 if ["open", "claimed", "review"].contains(t.status) {
-                    Button(role: .destructive) { act("cancel") } label: { Label("Cancel task", systemImage: "xmark.circle") }
+                    Button(role: .destructive) { confirmCancel = true } label: { Label("Cancel task", systemImage: "xmark.circle") }
                 }
             }
             .disabled(busy)
@@ -274,6 +284,10 @@ private struct TaskDetail: View {
         .navigationTitle("Task")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: store.boardTick) { await load() }
+        .confirmationDialog("Cancel this task?", isPresented: $confirmCancel, titleVisibility: .visible) {
+            Button("Cancel task", role: .destructive) { act("cancel") }
+            Button("Keep", role: .cancel) {}
+        }
     }
 
     private func load() async {

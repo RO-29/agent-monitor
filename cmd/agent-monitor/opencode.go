@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,7 +10,25 @@ import (
 	"time"
 )
 
-const opencodeScanAge = 365 * 24 * time.Hour
+const (
+	opencodeScanAge    = 365 * 24 * time.Hour // first listing only
+	opencodeTickAge    = 7 * 24 * time.Hour
+	opencodeJSONMax    = 4 << 20
+	opencodeWatchedTTL = 24 * time.Hour
+	opencodeReaggEvery = 10 * time.Second
+)
+
+// readJSONCapped reads a JSON file, skipping one over opencodeJSONMax.
+func readJSONCapped(fp string) ([]byte, error) {
+	st, err := os.Stat(fp)
+	if err != nil {
+		return nil, err
+	}
+	if st.Size() > opencodeJSONMax {
+		return nil, errors.New("file too large")
+	}
+	return os.ReadFile(fp)
+}
 
 type opencodeSession struct {
 	ID        string `json:"id"`
@@ -23,10 +42,13 @@ type opencodeSession struct {
 
 var (
 	opencodeWatchedMu sync.Mutex
-	opencodeWatched   = map[string]bool{}
+	opencodeWatched   = map[string]time.Time{} // watch key -> last seen
 )
 
 func startOpencodeAdapter(s *Store) {
+	if startOpencodeDBAdapter(s) {
+		return
+	}
 	root := filepath.Join(homeDir(), ".local", "share", "opencode", "storage")
 	sessionRoot := filepath.Join(root, "session")
 	messageRoot := filepath.Join(root, "message")
@@ -35,8 +57,13 @@ func startOpencodeAdapter(s *Store) {
 		return
 	}
 
+	first := true
 	scan := func() {
-		cutoff := time.Now().Add(-opencodeScanAge).UnixMilli()
+		age := opencodeTickAge
+		if first {
+			age, first = opencodeScanAge, false
+		}
+		cutoff := time.Now().Add(-age).UnixMilli()
 		projects, err := os.ReadDir(sessionRoot)
 		if err != nil {
 			return
@@ -66,13 +93,13 @@ func startOpencodeAdapter(s *Store) {
 	}
 
 	scan()
-	// Polling replaces the original fs.watch + recursive watch. For ~4h scan
-	// windows the cost is negligible and we avoid an fsnotify dependency.
+	// Polling avoids an fsnotify dependency; each tick only looks at sessions touched in the last 7 days.
 	go func() {
 		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
 		for range t.C {
 			scan()
+			opencodePrune()
 			opencodeScanMessages(s, messageRoot)
 			opencodeScanParts(s, messageRoot, partRoot)
 		}
@@ -81,21 +108,22 @@ func startOpencodeAdapter(s *Store) {
 
 var (
 	opencodeSeededMu sync.Mutex
-	opencodeSeeded   = map[string]bool{} // session-file path -> seeded
+	opencodeSeeded   = map[string]time.Time{} // session-file path -> last seen
 )
 
 func opencodeSeed(s *Store, fp string) {
 	// Skip re-seeding the same session on every periodic scan — that's what
 	// generated the 80 "seed" events the user saw in the timeline.
 	opencodeSeededMu.Lock()
-	if opencodeSeeded[fp] {
+	_, done := opencodeSeeded[fp]
+	opencodeSeeded[fp] = time.Now()
+	if done {
 		opencodeSeededMu.Unlock()
 		return
 	}
-	opencodeSeeded[fp] = true
 	opencodeSeededMu.Unlock()
 
-	data, err := os.ReadFile(fp)
+	data, err := readJSONCapped(fp)
 	if err != nil {
 		return
 	}
@@ -124,6 +152,7 @@ func opencodeSeed(s *Store, fp string) {
 		t := agg.Tokens
 		in.Tokens = &t
 		in.ToolUsageDelta = agg.ToolUsage
+		opencodeAggNote(rec.ID, agg.ToolUsage)
 		if agg.FirstMessage != "" {
 			in.FirstMessage, in.HasFirst = agg.FirstMessage, true
 		}
@@ -154,6 +183,9 @@ func opencodeScanMessages(s *Store, messageRoot string) {
 			continue
 		}
 		sessionID := d.Name()
+		if di, err := d.Info(); err != nil || time.Since(di.ModTime()) > opencodeTickAge {
+			continue
+		}
 		dir := filepath.Join(messageRoot, sessionID)
 		files, err := os.ReadDir(dir)
 		if err != nil {
@@ -170,15 +202,13 @@ func opencodeScanMessages(s *Store, messageRoot string) {
 			}
 			key := "msg:" + fp
 			opencodeWatchedMu.Lock()
-			seen := opencodeWatched[key]
-			if !seen {
-				opencodeWatched[key] = true
-			}
+			_, seen := opencodeWatched[key]
+			opencodeWatched[key] = time.Now()
 			opencodeWatchedMu.Unlock()
 			if seen {
 				continue
 			}
-			data, err := os.ReadFile(fp)
+			data, err := readJSONCapped(fp)
 			if err != nil {
 				continue
 			}
@@ -199,8 +229,91 @@ func opencodeScanMessages(s *Store, messageRoot string) {
 				State: StateRunning, HasState: true,
 				EventKind: kind, EventText: "",
 			})
+			opencodeReaggregate(s, sessionID)
 		}
 	}
+}
+
+type opencodeAggState struct {
+	at    time.Time
+	tools map[string]int
+}
+
+var (
+	opencodeAggMu sync.Mutex
+	opencodeAgg   = map[string]*opencodeAggState{}
+)
+
+func opencodeAggNote(id string, tools map[string]int) {
+	opencodeAggMu.Lock()
+	defer opencodeAggMu.Unlock()
+	opencodeAgg[id] = &opencodeAggState{at: time.Now(), tools: tools}
+}
+
+// opencodeReaggregate refreshes a session's totals after a new message, at most once per opencodeReaggEvery.
+func opencodeReaggregate(s *Store, id string) {
+	opencodeAggMu.Lock()
+	st := opencodeAgg[id]
+	if st != nil && time.Since(st.at) < opencodeReaggEvery {
+		opencodeAggMu.Unlock()
+		return
+	}
+	var prev map[string]int
+	if st != nil {
+		prev = st.tools
+	}
+	opencodeAgg[id] = &opencodeAggState{at: time.Now(), tools: prev}
+	opencodeAggMu.Unlock()
+
+	msgDir, partRoot := opencodeStoragePaths(id)
+	agg, err := scanOpencodeStorage(id, msgDir, partRoot, nil, 0)
+	if err != nil {
+		return
+	}
+	delta := map[string]int{}
+	for k, v := range agg.ToolUsage {
+		if d := v - prev[k]; d > 0 {
+			delta[k] = d
+		}
+	}
+	opencodeAggNote(id, agg.ToolUsage)
+	t := agg.Tokens
+	in := UpsertInput{
+		Tool: ToolOpencode, SessionID: id,
+		Tokens: &t, ToolUsageDelta: delta,
+		FilesTouchedSet: len(agg.Files), HasFiles: true,
+		MessageCountSet: agg.MessageCount, HasMessageCount: true,
+	}
+	if agg.Model != "" {
+		in.Model, in.HasModel = agg.Model, true
+	}
+	s.Upsert(in)
+}
+
+// opencodePrune drops watch keys and aggregate state not seen for opencodeWatchedTTL.
+func opencodePrune() {
+	cut := time.Now().Add(-opencodeWatchedTTL)
+	opencodeWatchedMu.Lock()
+	for k, at := range opencodeWatched {
+		if at.Before(cut) {
+			delete(opencodeWatched, k)
+		}
+	}
+	opencodeWatchedMu.Unlock()
+	opencodeAggMu.Lock()
+	for k, st := range opencodeAgg {
+		if st.at.Before(cut) {
+			delete(opencodeAgg, k)
+		}
+	}
+	opencodeAggMu.Unlock()
+	opencodeSeededMu.Lock()
+	for fp, at := range opencodeSeeded {
+		if at.Before(cut) {
+			delete(opencodeSeeded, fp)
+		}
+	}
+	opencodeSeededMu.Unlock()
 }
 
 // opencodeScanParts: when a new part lands, the parent message id tells us
@@ -233,10 +346,8 @@ func opencodeScanParts(s *Store, messageRoot, partRoot string) {
 			}
 			key := "part:" + fp
 			opencodeWatchedMu.Lock()
-			seen := opencodeWatched[key]
-			if !seen {
-				opencodeWatched[key] = true
-			}
+			_, seen := opencodeWatched[key]
+			opencodeWatched[key] = time.Now()
 			opencodeWatchedMu.Unlock()
 			if seen {
 				continue

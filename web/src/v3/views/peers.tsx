@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { machinesApi, type PeerInfo } from "../api/machines";
 import { showToast } from "../../app/toast";
 import { fmtAgo } from "../../lib/format";
+import { everyVisible } from "../../lib/poll";
 import "../styles/settings.css";
 
 export interface PeerNeed {
@@ -42,6 +43,9 @@ interface Feed {
   peers: PeerInfo[];
   needs: Record<string, PeerNeed[]>;
   sessions: Record<string, PeerSession[]>;
+  /** Peer name to the time its first failed read in a row started; absent when the last read worked. */
+  down: Record<string, number>;
+  retry: () => void;
 }
 
 /** Online peers with their open requests (every 5 s) and recent sessions (every 15 s); no peers, no requests. */
@@ -49,13 +53,23 @@ export function usePeerFeed(withSessions = false): Feed {
   const [peers, setPeers] = useState<PeerInfo[]>([]);
   const [needs, setNeeds] = useState<Record<string, PeerNeed[]>>({});
   const [sessions, setSessions] = useState<Record<string, PeerSession[]>>({});
+  const [down, setDown] = useState<Record<string, number>>({});
+  const [kick, setKick] = useState(0);
+  const ok = (p: string) =>
+    setDown((d) => {
+      if (!(p in d)) return d;
+      const n = { ...d };
+      delete n[p];
+      return n;
+    });
+  const bad = (p: string) => setDown((d) => (p in d ? d : { ...d, [p]: Date.now() }));
   useEffect(() => {
     let live = true;
     const load = () => machinesApi.peers().then((l) => live && setPeers(l.filter((p) => p.status === "online"))).catch(() => {});
     void load();
-    const t = window.setInterval(load, 30000);
-    return () => ((live = false), window.clearInterval(t));
-  }, []);
+    const stop = everyVisible(load, 30000);
+    return () => ((live = false), stop());
+  }, [kick]);
   const names = peers.map((p) => p.name).join(",");
   useEffect(() => {
     if (!names) return;
@@ -64,8 +78,12 @@ export function usePeerFeed(withSessions = false): Feed {
       names.split(",").forEach((p) =>
         machinesApi
           .peer<{ items: PeerNeed[] }>(p, "GET", "needs-you")
-          .then((r) => live && setNeeds((m) => ({ ...m, [p]: r.items || [] })))
-          .catch(() => {}),
+          .then((r) => {
+            if (!live) return;
+            setNeeds((m) => ({ ...m, [p]: r.items || [] }));
+            ok(p);
+          })
+          .catch(() => live && bad(p)),
       );
     const loadSessions = () =>
       names.split(",").forEach((p) =>
@@ -75,29 +93,49 @@ export function usePeerFeed(withSessions = false): Feed {
             const l = (Array.isArray(r) ? r : r.sessions || []).sort((a, b) => b.lastActivityAt - a.lastActivityAt);
             if (live) setSessions((m) => ({ ...m, [p]: l.slice(0, 40) }));
           })
-          .catch(() => {}),
+          .catch(() => live && bad(p)),
       );
     loadNeeds();
     if (withSessions) loadSessions();
-    const a = window.setInterval(loadNeeds, 5000);
-    const b = withSessions ? window.setInterval(loadSessions, 15000) : 0;
+    const a = everyVisible(loadNeeds, 5000);
+    const b = withSessions ? everyVisible(loadSessions, 15000) : () => {};
     return () => {
       live = false;
-      window.clearInterval(a);
-      if (b) window.clearInterval(b);
+      a();
+      b();
     };
-  }, [names, withSessions]);
-  return { peers, needs, sessions };
+  }, [names, withSessions, kick]);
+  return { peers, needs, sessions, down, retry: () => setKick((k) => k + 1) };
+}
+
+/** A machine that stopped answering: when it stopped, and a Retry. Its last good data stays on screen. */
+export function PeerDown({ since, retry }: { since?: number; retry: () => void }) {
+  if (!since) return null;
+  return (
+    <span className="peer-down" role="status">
+      Not reachable since {new Date(since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+      <button className="btn xs ghost" onClick={(e) => (e.preventDefault(), retry())}>
+        Retry
+      </button>
+    </span>
+  );
 }
 
 /** Requests waiting on other machines, each with its machine name; Allow and Deny go through that machine's grant. */
 export function PeerNeedsBox({ feed, compact }: { feed: Feed; compact?: boolean }) {
   const [gone, setGone] = useState<Record<string, true>>({});
   const all = feed.peers.flatMap((p) => (feed.needs[p.name] || []).filter((n) => !gone[p.name + n.key]).map((n) => ({ peer: p, n })));
-  if (!all.length) return null;
+  const downs = feed.peers.filter((p) => feed.down[p.name]);
+  if (!all.length && !downs.length) return null;
   return (
     <section className={`peer-needs ${compact ? "compact" : ""}`} aria-label="Requests on other machines">
       <div className="peer-needs-h">On other machines · {all.length}</div>
+      {downs.map((p) => (
+        <div key={p.name} className="peer-need">
+          <span className="peer-chip">{p.name}</span>
+          <PeerDown since={feed.down[p.name]} retry={feed.retry} />
+        </div>
+      ))}
       {all.map(({ peer, n }) => (
         <div key={peer.name + n.key} className="peer-need">
           <div style={{ minWidth: 0 }}>
@@ -128,6 +166,8 @@ export function PeerNeedsBox({ feed, compact }: { feed: Feed; compact?: boolean 
 export function PeerSessionNeeds({ peer, ids, act }: { peer: string; ids: string[]; act: boolean }) {
   const [items, setItems] = useState<PeerNeed[]>([]);
   const [gone, setGone] = useState<Record<string, true>>({});
+  const [since, setSince] = useState(0);
+  const [kick, setKick] = useState(0);
   const key = ids.join(",");
   useEffect(() => {
     let live = true;
@@ -136,13 +176,22 @@ export function PeerSessionNeeds({ peer, ids, act }: { peer: string; ids: string
     const load = () =>
       machinesApi
         .peer<{ items: PeerNeed[] }>(peer, "GET", "needs-you")
-        .then((r) => live && setItems((r.items || []).filter((n) => (!!n.sessionId && want.has(raw(n.sessionId))) || (!!n.threadId && want.has(raw(n.threadId))))))
-        .catch(() => {});
+        .then((r) => {
+          if (!live) return;
+          setItems((r.items || []).filter((n) => (!!n.sessionId && want.has(raw(n.sessionId))) || (!!n.threadId && want.has(raw(n.threadId)))));
+          setSince(0);
+        })
+        .catch(() => live && setSince((s) => s || Date.now()));
     void load();
-    const t = window.setInterval(load, 4000);
-    return () => ((live = false), window.clearInterval(t));
-  }, [peer, key]);
+    const stop = everyVisible(load, 4000);
+    return () => ((live = false), stop());
+  }, [peer, key, kick]);
   const shown = items.filter((n) => !gone[n.key]);
+  if (since) return (
+    <section className="peer-needs compact" aria-label={`Requests on ${peer}`}>
+      <PeerDown since={since} retry={() => setKick((k) => k + 1)} />
+    </section>
+  );
   if (!shown.length) return null;
   const decide = (n: PeerNeed, b: "allow" | "deny") => void decidePeer(peer, n, b).then((ok) => ok && setGone((g) => ({ ...g, [n.key]: true })));
   return (
@@ -185,6 +234,7 @@ export function PeerThreads() {
               <span className="peer-chip">{p.name}</span>
               <span className="muted sm">{p.level}</span>
               {waiting > 0 && <span className="peer-wait">{waiting} need you</span>}
+              <PeerDown since={feed.down[p.name]} retry={feed.retry} />
             </Link>
             {shown.map((s) => (
               <Link key={s.id} className="peer-trow" to={`/m/${encodeURIComponent(p.name)}?s=${encodeURIComponent(s.id)}`}>

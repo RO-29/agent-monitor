@@ -30,7 +30,7 @@ export default function Explore() {
     else n.delete(k);
     setSp(n, { replace: true });
   };
-  const res = useApi(() => v3.spans({ q, groupBy, since, minDur: minDur || undefined, limit: 200 }), [q, groupBy, since, minDur]);
+  const res = useApi(() => v3.spans({ q, groupBy, since, minDur: minDur || undefined, limit: 200 }), [q, groupBy, since, minDur], { keep: true });
 
   return (
     <div className="view pad">

@@ -13,8 +13,13 @@ struct RemoteNeedsSection: View {
                         Image(systemName: "desktopcomputer").font(.system(size: 12, weight: .semibold))
                         Text(m.name).font(Typo.meta.weight(.semibold))
                         if !items.isEmpty { Text("\(items.count)").font(Typo.sm).foregroundStyle(Tok.muted) }
+                        Spacer(minLength: 0)
+                        UpdatedAgo(date: store.remoteOKAt[m.id], interval: 5)
                     }
                     .foregroundStyle(Tok.fg2)
+                    if !items.isEmpty, store.remoteDown[m.id] != nil {
+                        RefreshFailedBanner { Task { await store.loadRemote(m) } }
+                    }
                     if let e = store.remoteDown[m.id] {
                         Label("Cannot reach \(m.name), \(store.offlineSince(m.id) ?? "offline"): \(e)", systemImage: "wifi.exclamationmark")
                             .font(Typo.sm).foregroundStyle(Tok.err)

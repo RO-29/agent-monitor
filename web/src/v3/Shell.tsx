@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, Suspense } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, Suspense } from "react";
 import { NavIcon } from "./components/NavIcon";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import type { Session } from "../api/types";
@@ -13,7 +13,10 @@ import { useLive } from "../lib/ws";
 import { Palette } from "./components/Palette";
 import { Kbd } from "./components/ui";
 import { Ctx, typing } from "./ctx";
-import { chord, overlayOpen, setApproveKeys, useApproveKeys } from "./keys";
+import { chord, isClaimed, overlayOpen, setApproveKeys, useApproveKeys } from "./keys";
+import { chordRoute, inGroup, ROUTES, routeFor, routeOn, titleOf } from "./routes";
+import { PageFallback } from "./components/PageFallback";
+import { OfflineBanner } from "./components/OfflineBanner";
 import { setDrivenThreads, startV3Live, useV3 } from "./live";
 import { SHORT } from "./layout";
 import { useOrch } from "./api/orch";
@@ -27,85 +30,32 @@ import { useReviewCount } from "./api/board";
 import { LoginCards } from "./views/LoginCards";
 import { SecretCards } from "./views/SecretCards";
 
-export const VIEWS: { to: string; label: string; ic: string; key?: string }[] = [
-  { to: "/tasks", label: "Tasks", ic: "☑", key: "k" },
-  { to: "/explore", label: "Explore spans", ic: "⌕", key: "x" },
-  { to: "/errors", label: "Errors", ic: "!", key: "e" },
-  { to: "/tracing", label: "Tracing", ic: "⌁", key: "r" },
-  { to: "/monitors", label: "Monitors", ic: "◉", key: "m" },
-  { to: "/intel", label: "Intelligence", ic: "✦", key: "n" },
-];
-
-function titleOf(path: string): string {
-  if (path.startsWith("/t/")) return "Trace";
-  if (path === "/w/search") return "Search";
-  if (path === "/" || path === "/w" || path.startsWith("/w/")) return "Threads";
-  if (path.startsWith("/traces/")) return "Trace";
-  if (path === "/more") return "More";
-  if (path.startsWith("/commands")) return "History";
-  if (path.startsWith("/settings/devices")) return "Devices";
-  if (path.startsWith("/needs") || path.startsWith("/notifications")) return "Needs you";
-  if (path.startsWith("/settings/notifications")) return "Notifications";
-  if (path === "/more" || path === "/settings") return "Settings";
-  if (path.startsWith("/rules")) return "Approval rules";
-  if (path.startsWith("/settings/limits")) return "Limits";
-  if (path.startsWith("/settings/templates")) return "Templates";
-  if (path.startsWith("/settings/schedules")) return "Schedules";
-  return VIEWS.find((v) => v.to !== "/" && path.startsWith(v.to))?.label || "agent-monitor";
-}
-
 type Menu = "more" | "phone" | null;
 
 function MenuBody({ path, onTheme, theme, notifyOn, onNotify }: { path: string; onTheme: () => void; theme: string; notifyOn: boolean; onNotify: () => void }) {
-  const more = true;
-  return (
-    <>
-      {more && <SettingsLinks path={path} />}
-      {more && <div className="mh">Advanced tools</div>}
-      {more && VIEWS.filter((v) => v.to !== "/tasks").map((v) => (
-        <Link key={v.to} to={v.to} className={path.startsWith(v.to) ? "on" : ""}>
-          {v.label}
-          {v.key && <small>g {v.key}</small>}
-        </Link>
-      ))}
-      {more && (
-        <>
-          <Link to="/commands" className={path.startsWith("/commands") ? "on" : ""}>
-            History
-            <small>prompts, ! commands</small>
-          </Link>
-          <div className="mh">This browser</div>
-          <button onClick={onTheme}>{theme === "dark" ? "Light theme" : "Dark theme"}</button>
-          <button onClick={onNotify} title="Browser notifications for new approvals while this tab is hidden">
-            {notifyOn ? "Alerts on" : "Alerts off"}
-            <small>approvals</small>
-          </button>
-          <ApproveKeysToggle />
-        </>
-      )}
-    </>
-  );
-}
-
-const SETTINGS: { to: string; label: string; note: string }[] = [
-  { to: "/rules", label: "Approval rules", note: "allow, deny, hold" },
-  { to: "/settings/devices", label: "Devices", note: "phones, tokens" },
-  { to: "/settings/notifications", label: "Notifications", note: "rules, push" },
-  { to: "/settings/limits", label: "Limits", note: "spend" },
-  { to: "/settings/templates", label: "Templates", note: "saved setups" },
-  { to: "/settings/schedules", label: "Schedules", note: "cron" },
-];
-
-function SettingsLinks({ path }: { path: string }) {
   return (
     <>
       <div className="mh">Settings</div>
-      {SETTINGS.map((l) => (
-        <Link key={l.to} to={l.to} className={path.startsWith(l.to) ? "on" : ""}>
-          {l.label}
-          <small>{l.note}</small>
+      {inGroup("settings").map((r) => (
+        <Link key={r.path} to={r.path} className={routeOn(r, path) ? "on" : ""}>
+          {r.title}
+          <small>{r.note}</small>
         </Link>
       ))}
+      <div className="mh">Advanced tools</div>
+      {inGroup("tool").map((r) => (
+        <Link key={r.path} to={r.path} className={routeOn(r, path) ? "on" : ""}>
+          {r.title}
+          <small>{r.key ? `g ${r.key}` : r.note}</small>
+        </Link>
+      ))}
+      <div className="mh">This browser</div>
+      <button onClick={onTheme}>{theme === "dark" ? "Light theme" : "Dark theme"}</button>
+      <button onClick={onNotify} title="Browser notifications for new approvals while this tab is hidden">
+        {notifyOn ? "Alerts on" : "Alerts off"}
+        <small>approvals</small>
+      </button>
+      <ApproveKeysToggle />
     </>
   );
 }
@@ -197,6 +147,10 @@ export default function V3Shell() {
   const openPalette = useCallback((o?: { q?: string; scope?: string; thread?: string; label?: string }) => setPal({ scope: scopeRef.current, ...(o || {}) }), []);
   const ctx = useMemo(() => ({ openPalette, openPane: (s: Session) => setPane(s), setScope: (r: string | undefined) => (scopeRef.current = r), setFind: (f: { thread: string; label?: string } | undefined) => (findRef.current = f) }), [openPalette]);
 
+  const palRef = useRef(pal);
+  palRef.current = pal;
+  const navRef = useRef(nav);
+  navRef.current = nav;
   useEffect(() => {
     let g = false;
     let gt: number | undefined;
@@ -212,14 +166,15 @@ export default function V3Shell() {
         setPane(null);
         setMenu(null);
       }
-      if (pal) return;
+      if (palRef.current) return;
+      if (!g && isClaimed(e.key)) return;
       if (e.key === "/") {
         e.preventDefault();
         setPal(findRef.current ? { ...findRef.current } : { scope: scopeRef.current });
       } else if (e.key === "?") setHelp((h) => !h);
       else if (e.key === "c" && !g && !e.shiftKey && !overlayOpen()) {
         e.preventDefault();
-        nav("/w/new");
+        navRef.current("/w/new");
       } else if (e.key === "n" && !g && !e.shiftKey && !overlayOpen()) {
         e.preventDefault();
         nextNeed.current();
@@ -230,13 +185,8 @@ export default function V3Shell() {
         // The second key belongs to the chord: a/d/e must not also reach the approval or list keys.
         e.preventDefault();
         e.stopImmediatePropagation();
-        const v = VIEWS.find((x) => x.key === e.key);
-        if (e.key === "i" || e.key === "h") nav("/w");
-        else if (e.key === "w") nav("/w");
-        else if (e.key === "a") nav("/needs");
-        else if (e.key === "u") nav("/rules");
-        else if (e.key === "s") nav("/settings");
-        else if (v) nav(v.to);
+        const r = chordRoute(e.key);
+        if (r) navRef.current(r.path);
       } else if (e.key === "g") {
         g = true;
         chord.pending = true;
@@ -246,8 +196,12 @@ export default function V3Shell() {
     };
     // Capture phase: the chord must see its second key before any view's listener does.
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [nav, pal]);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.clearTimeout(gt);
+      chord.pending = false;
+    };
+  }, []);
 
   const path = loc.pathname;
   useEffect(() => setMenu(null), [path]);
@@ -261,12 +215,13 @@ export default function V3Shell() {
   }, [menu]);
   const need = ny.status === "loading" ? c["needs-you"] : ny.count;
   useEffect(() => setNeedCount(need || 0), [need]);
+  const cur = routeFor(path);
   const placeOn = (p: "work" | "needs" | "settings") =>
     p === "needs"
-      ? path.startsWith("/needs") || path.startsWith("/notifications")
+      ? cur?.path === "/needs"
       : p === "work"
-        ? path === "/" || path === "/w" || (path.startsWith("/w/") && path !== "/w/search") || path.startsWith("/t/")
-        : path.startsWith("/settings") || path === "/more" || path.startsWith("/commands") || VIEWS.some((v) => path.startsWith(v.to));
+        ? cur?.path === "/w" || cur?.path === "/t" || path === "/"
+        : cur?.group === "settings" || cur?.group === "tool" || cur?.path === "/settings" || cur?.path === "/m";
   const toggleNotify = notifyToggle(notifyOn, setNotify);
   const menuBody = <MenuBody path={path} theme={theme} onTheme={toggleTheme} notifyOn={notifyOn} onNotify={toggleNotify} />;
 
@@ -318,8 +273,9 @@ export default function V3Shell() {
                 </div>
               )}
             </header>
+            <OfflineBanner connected={live.connected} />
             <Boundary resetKey={path} what="This page">
-              <Suspense fallback={<div className="state muted">Loading…</div>}>
+              <Suspense fallback={<PageFallback />}>
                 <Outlet />
               </Suspense>
             </Boundary>
@@ -378,12 +334,12 @@ export default function V3Shell() {
                 <dt><Kbd>n</Kbd></dt><dd>Next request that needs you</dd>
                 <dt><Kbd>enter</Kbd></dt><dd>Open the thread</dd>
                 <dt><Kbd>e</Kbd></dt><dd>Next error in Transcript</dd>
-                <dt><Kbd>g</Kbd> then <Kbd>h</Kbd></dt><dd>Threads</dd>
                 <dt><Kbd>e</Kbd> <Kbd>p</Kbd> <Kbd>z</Kbd></dt><dd>Settle, pin, snooze the open driven thread</dd>
-                <dt><Kbd>g</Kbd> then <Kbd>a</Kbd></dt><dd>Notifications</dd>
-                <dt><Kbd>g</Kbd> then <Kbd>k</Kbd></dt><dd>Tasks</dd>
-                <dt><Kbd>g</Kbd> then <Kbd>r</Kbd> <Kbd>x</Kbd> <Kbd>e</Kbd></dt><dd>Tracing, explore, errors</dd>
-                <dt><Kbd>g</Kbd> then <Kbd>m</Kbd> <Kbd>n</Kbd> <Kbd>u</Kbd></dt><dd>Monitors, intelligence, rules</dd>
+                {ROUTES.filter((r) => r.key).map((r) => (
+                  <Fragment key={r.path}>
+                    <dt><Kbd>g</Kbd> then <Kbd>{r.key}</Kbd></dt><dd>{r.title}</dd>
+                  </Fragment>
+                ))}
                 <dt><Kbd>⇧⌫</Kbd></dt><dd>Clear search scope</dd>
                 <dt><Kbd>{SHORT.left}</Kbd></dt><dd>Hide or show the thread list</dd>
                 <dt><Kbd>{SHORT.right}</Kbd></dt><dd>Hide or show the details panel</dd>

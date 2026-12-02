@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect } from "react";
 import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { useOrch } from "./api/orch";
 import { useV3 } from "./live";
+import { PageFallback } from "./components/PageFallback";
 import V3Shell, { MorePage } from "./Shell";
 import ThreadPage from "./views/thread/ThreadView";
 import Workspace from "./views/workspace/Workspace";
@@ -12,6 +13,7 @@ const TracePage = lazy(() => import("./views/TracePage"));
 const Explore = lazy(() => import("./views/Explore"));
 const Errors = lazy(() => import("./views/Errors"));
 const Tracing = lazy(() => import("./views/Tracing"));
+const Insights = lazy(() => import("./views/Insights"));
 const Monitors = lazy(() => import("./views/Monitors"));
 const Intel = lazy(() => import("./views/Intel"));
 const Rules = lazy(() => import("./views/Rules"));
@@ -62,7 +64,7 @@ export default function V3App() {
       <Route
         path="/tv"
         element={
-          <Suspense fallback={null}>
+          <Suspense fallback={<PageFallback root />}>
             <TVPage />
           </Suspense>
         }
@@ -70,7 +72,7 @@ export default function V3App() {
       <Route
         path="/menubar"
         element={
-          <Suspense fallback={null}>
+          <Suspense fallback={<PageFallback root />}>
             <Menubar />
           </Suspense>
         }
@@ -79,7 +81,7 @@ export default function V3App() {
         path="/float"
         element={
           <Boundary what="This window">
-            <Suspense fallback={null}>
+            <Suspense fallback={<PageFallback root />}>
               <FloatPage />
             </Suspense>
           </Boundary>
@@ -89,7 +91,7 @@ export default function V3App() {
         path="/approvals"
         element={
           <Boundary what="This window">
-            <Suspense fallback={null}>
+            <Suspense fallback={<PageFallback root />}>
               <ApprovalsPage />
             </Suspense>
           </Boundary>
@@ -98,7 +100,7 @@ export default function V3App() {
       <Route
         path="/pair"
         element={
-          <Suspense fallback={null}>
+          <Suspense fallback={<PageFallback root />}>
             <PairPage />
           </Suspense>
         }
@@ -119,14 +121,17 @@ export default function V3App() {
         <Route path="/w/:threadId/linked" element={<Workspace />} />
         <Route path="/inbox" element={<Navigate to="/w" replace />} />
         <Route path="/t/:threadId" element={<ThreadOrWork />} />
-        <Route path="/needs" element={<Suspense fallback={null}><NeedsPage /></Suspense>} />
-        <Route path="/needs/recent" element={<Suspense fallback={null}><NeedsPage /></Suspense>} />
+        <Route path="/needs" element={<Suspense fallback={<PageFallback />}><NeedsPage /></Suspense>} />
+        <Route path="/needs/recent" element={<Suspense fallback={<PageFallback />}><NeedsPage /></Suspense>} />
         <Route path="/notifications" element={<Navigate to="/needs/recent" replace />} />
         <Route path="/tasks" element={<Tasks />} />
         <Route path="/traces/:sessionId/:turn" element={<TracePage />} />
-        <Route path="/explore" element={<Explore />} />
-        <Route path="/errors" element={<Errors />} />
-        <Route path="/tracing" element={<Tracing />} />
+        <Route element={<Insights />}>
+          <Route path="/explore" element={<Explore />} />
+          <Route path="/errors" element={<Errors />} />
+          <Route path="/tracing" element={<Tracing />} />
+        </Route>
+        <Route path="/insights" element={<Navigate to="/errors" replace />} />
         <Route path="/monitors" element={<Monitors />} />
         <Route path="/intel" element={<Intel />} />
         <Route path="/rules" element={<Rules />} />
@@ -135,21 +140,21 @@ export default function V3App() {
         <Route
           path="/settings/devices"
           element={
-            <Suspense fallback={null}>
+            <Suspense fallback={<PageFallback />}>
               <DevicesPage />
             </Suspense>
           }
         />
-        <Route path="/settings/machines" element={<Suspense fallback={null}><MachinesPage /></Suspense>} />
-        <Route path="/m/:peer" element={<Suspense fallback={null}><PeerPage /></Suspense>} />
-        <Route path="/settings/notifications" element={<Suspense fallback={null}><NotifySettingsPage /></Suspense>} />
-        <Route path="/settings/limits" element={<Suspense fallback={null}><LimitsPage /></Suspense>} />
-        <Route path="/settings/voice" element={<Suspense fallback={null}><VoicePage /></Suspense>} />
-        <Route path="/settings/storage" element={<Suspense fallback={null}><StoragePage /></Suspense>} />
-        <Route path="/settings/agents" element={<Suspense fallback={null}><WiringPage /></Suspense>} />
-        <Route path="/commands" element={<Suspense fallback={null}><CommandsPage /></Suspense>} />
-        <Route path="/settings/templates" element={<Suspense fallback={null}><TemplatesPage /></Suspense>} />
-        <Route path="/settings/schedules" element={<Suspense fallback={null}><SchedulesPage /></Suspense>} />
+        <Route path="/settings/machines" element={<Suspense fallback={<PageFallback />}><MachinesPage /></Suspense>} />
+        <Route path="/m/:peer" element={<Suspense fallback={<PageFallback />}><PeerPage /></Suspense>} />
+        <Route path="/settings/notifications" element={<Suspense fallback={<PageFallback />}><NotifySettingsPage /></Suspense>} />
+        <Route path="/settings/limits" element={<Suspense fallback={<PageFallback />}><LimitsPage /></Suspense>} />
+        <Route path="/settings/voice" element={<Suspense fallback={<PageFallback />}><VoicePage /></Suspense>} />
+        <Route path="/settings/storage" element={<Suspense fallback={<PageFallback />}><StoragePage /></Suspense>} />
+        <Route path="/settings/agents" element={<Suspense fallback={<PageFallback />}><WiringPage /></Suspense>} />
+        <Route path="/commands" element={<Suspense fallback={<PageFallback />}><CommandsPage /></Suspense>} />
+        <Route path="/settings/templates" element={<Suspense fallback={<PageFallback />}><TemplatesPage /></Suspense>} />
+        <Route path="/settings/schedules" element={<Suspense fallback={<PageFallback />}><SchedulesPage /></Suspense>} />
         <Route path="/templates" element={<Navigate to="/settings/templates" replace />} />
         <Route path="/schedules" element={<Navigate to="/settings/schedules" replace />} />
         <Route path="*" element={<Navigate to="/w" replace />} />

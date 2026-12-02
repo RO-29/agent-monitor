@@ -62,6 +62,8 @@ final class AppStore {
     var remoteDown: [String: String] = [:]
     /// When each machine first failed in the current outage.
     var remoteDownSince: [String: Date] = [:]
+    /// When each machine last answered.
+    var remoteOKAt: [String: Date] = [:]
     /// Bumped when a "tell me when done" bell turns off by itself, so views redraw it.
     var doneWatchTick = 0
     @ObservationIgnored var remoteSeen: Set<String> = []
@@ -391,7 +393,8 @@ final class AppStore {
                 }
             }
         } else {
-            Task { _ = try? await APIClient.shared.post("/api/push/presence", body: ["active": false]) }
+            let bg = BackgroundTask("presence")
+            Task { _ = try? await APIClient.shared.post("/api/push/presence", body: ["active": false]); bg.end() }
         }
     }
 
@@ -463,6 +466,8 @@ final class AppStore {
     @ObservationIgnored let threadWake = ThreadWake()
     /// Bumped on each {kind:"board"} event; the Tasks screen reloads on it.
     var boardTick = 0
+    /// Bumped on resume; Tasks and Usage reload on it.
+    var resumeTick = 0
     @ObservationIgnored private var needsYouSeq = 0
     @ObservationIgnored private var needsYouApplied = 0
     @ObservationIgnored private var needsYouRemovals = 0
@@ -532,6 +537,8 @@ final class AppStore {
     func resume() {
         let away = backgroundAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundAt = nil
+        resumeTick &+= 1
+        setRemoteForeground(true)
         if connection == .connected, live != nil, away < 30 {
             Task { await loadNeedsYou(); await refreshThreadsIfStale(); await loadAlerts() }
         } else {

@@ -27,6 +27,12 @@ func buildSessionDetail(sess *Session) *SessionDetail {
 	case ToolCodex:
 		_, _ = scanCodexJSONL(sess.TranscriptPath, det, 0)
 	case ToolOpencode:
+		if id, ok := opencodeDBSessionID(sess.TranscriptPath); ok {
+			if db, err := opencodeDB(); err == nil {
+				_, _ = opencodeDBAggregate(db, id, det, 0)
+			}
+			break
+		}
 		_, partRoot := opencodeStoragePaths(sess.SessionID)
 		_, _ = scanOpencodeStorage(sess.SessionID, sess.TranscriptPath, partRoot, det, 0)
 	case ToolCursor:

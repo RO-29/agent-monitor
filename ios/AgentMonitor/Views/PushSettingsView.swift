@@ -21,6 +21,7 @@ struct PushSettingsView: View {
     @State private var error: String?
     @State private var note: String?
     @State private var busy = false
+    @State private var confirmNewKey = false
     @State private var copied: String?
 
     var body: some View {
@@ -65,7 +66,7 @@ struct PushSettingsView: View {
                         .disabled(busy || !c.deviceKeySet)
                     Button("Send Test Alert") { Task { await test() } }
                         .disabled(busy || !c.deviceKeySet)
-                    Button("Make a New Key", role: .destructive) { Task { await save(["newKey": true]) } }
+                    Button("Make a New Key", role: .destructive) { confirmNewKey = true }
                         .disabled(busy)
                 } header: {
                     Text("4. Turn on")
@@ -84,6 +85,10 @@ struct PushSettingsView: View {
         .navigationTitle("Lock Screen")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        .confirmationDialog("Make a new key?", isPresented: $confirmNewKey, titleVisibility: .visible) {
+            Button("Make a New Key", role: .destructive) { Task { await save(["newKey": true]) } }
+            Button("Keep", role: .cancel) {}
+        } message: { Text("The old key stops working.") }
     }
 
     private func copyRow(_ label: String, _ value: String) -> some View {

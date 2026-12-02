@@ -19,7 +19,10 @@ extension AppStore {
         let list = machines
         guard !list.isEmpty else { return }
         guard active else {
-            for m in list { Task { _ = try? await m.client.post("/api/push/presence", body: ["active": false]) } }
+            for m in list {
+                let bg = BackgroundTask("presence")
+                Task { _ = try? await m.client.post("/api/push/presence", body: ["active": false]); bg.end() }
+            }
             return
         }
         // One awaited loop per machine: a slow Mac never piles up requests, and never delays the others.
@@ -49,6 +52,7 @@ extension AppStore {
             remoteNeeds[m.id] = items
             remoteDown[m.id] = nil
             remoteDownSince[m.id] = nil
+            remoteOKAt[m.id] = Date()
         } catch {
             remoteDown[m.id] = error.localizedDescription
             if remoteDownSince[m.id] == nil { remoteDownSince[m.id] = Date() }

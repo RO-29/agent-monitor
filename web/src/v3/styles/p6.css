@@ -135,3 +135,5 @@
 /* /needs: Waiting and Recent tabs over the request queue and the alert list */
 .v3 .needs-page{display:flex;flex-direction:column;min-height:0;flex:1;overflow:auto}
 .v3 .needs-page .apv-emb{background:transparent;flex:none;position:relative;inset:auto} /* the root .v3 rule is fixed and covered the page */
+.insights-tabs{margin:0;padding:10px 24px 0;background:var(--bg)}
+@media (max-width:760px){.insights-tabs{padding:8px 12px 0}}

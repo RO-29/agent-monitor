@@ -774,3 +774,42 @@ struct RowPress: ButtonStyle {
             .contentShape(Rectangle())
     }
 }
+
+/// "Updated 12 s ago" caption that ticks, and turns orange once older than two poll intervals.
+struct UpdatedAgo: View {
+    let date: Date?
+    var interval: TimeInterval = 60
+
+    var body: some View {
+        if let date {
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                let s = max(0, Int(ctx.date.timeIntervalSince(date)))
+                Text("Updated \(Self.text(s)) ago")
+                    .font(Typo.xs)
+                    .foregroundStyle(Double(s) > interval * 2 ? Tok.need : Tok.muted)
+            }
+        }
+    }
+
+    private static func text(_ s: Int) -> String {
+        if s < 60 { return "\(s) s" }
+        if s < 3600 { return "\(s / 60) min" }
+        return "\(s / 3600) h"
+    }
+}
+
+/// Inline banner for a failed refresh while cached rows stay on screen.
+struct RefreshFailedBanner: View {
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Tok.need)
+            Text("Could not refresh.").font(Typo.sm).foregroundStyle(Tok.fg2)
+            Button("Retry", action: retry).font(Typo.sm.weight(.semibold))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(Tok.needSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}

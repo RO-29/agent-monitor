@@ -1,6 +1,7 @@
 // Messages that wait for an idle agent, just above the composer: the CLI's own queue, then agent-monitor's. Keys work only while the list has focus.
 import { forwardRef, useEffect, useImperativeHandle, useId, useLayoutEffect, useRef, useState } from "react";
 import { showToast } from "../../../app/toast";
+import { ConfirmInline } from "../../components/Confirm";
 import { overlayOpen } from "../../keys";
 import { cliApi, queueApi, type CliItem, type CliView, type QItem, type QView } from "../../api/queue";
 
@@ -317,9 +318,9 @@ export const QueueList = forwardRef<QueueListHandle, Props>(function QueueList({
                   <button className="btn sm ghost" disabled={sending} onClick={() => void edit(it)} title="Put it back in the message box (Enter)">
                     Edit
                   </button>
-                  <button className="btn sm ghost" disabled={sending} onClick={() => void run(it, "remove")} aria-label="Remove this queued message" title="Remove (ctrl+x)">
+                  <ConfirmInline label="Remove this queued message" prompt="Remove?" disabled={sending} onConfirm={() => void run(it, "remove")}>
                     Remove
-                  </button>
+                  </ConfirmInline>
                 </div>
               </div>
             );

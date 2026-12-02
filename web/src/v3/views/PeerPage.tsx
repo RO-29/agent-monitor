@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { decidePeer, PEER_PLACE, type PeerNeed, type PeerSession } from "./peers";
 import { fmtAgo } from "../../lib/format";
+import { everyVisible } from "../../lib/poll";
 import { machinesApi } from "../api/machines";
 import { Markdown } from "../components/Markdown";
 import { showToast } from "../../app/toast";
@@ -23,13 +24,17 @@ function SessionItems({ peer, id }: { peer: string; id: string }) {
     const load = () =>
       machinesApi
         .peer<{ items: PeerItem[] }>(peer, "GET", `session/${encodeURIComponent(id)}/items`)
-        .then((r) => live && setItems((r.items || []).filter((i) => i.kind === "user" || i.kind === "agent" || i.kind === "error").slice(-40)))
+        .then((r) => {
+          if (!live) return;
+          setItems((r.items || []).filter((i) => i.kind === "user" || i.kind === "agent" || i.kind === "error").slice(-40));
+          setErr("");
+        })
         .catch((e: Error) => live && setErr(e.message));
     void load();
-    const t = window.setInterval(load, 5000);
-    return () => ((live = false), window.clearInterval(t));
+    const stop = everyVisible(load, 5000);
+    return () => ((live = false), stop());
   }, [peer, id]);
-  if (err) return <p className="err-t sm">{err}</p>;
+  if (err && !items) return <p className="err-t sm">{err}</p>;
   if (!items) return <p className="muted sm">Loading…</p>;
   if (!items.length) return <p className="muted sm">No messages yet.</p>;
   return (
@@ -67,8 +72,7 @@ export default function PeerPage() {
   }, [peer]);
   useEffect(() => {
     load();
-    const t = window.setInterval(load, 5000);
-    return () => window.clearInterval(t);
+    return everyVisible(load, 5000);
   }, [load]);
   const decide = async (n: PeerNeed, behavior: "allow" | "deny") => {
     if (await decidePeer(peer, n, behavior)) load();
@@ -83,7 +87,14 @@ export default function PeerPage() {
           </p>
         </div>
       </div>
-      {err && <p className="err-t">{err}</p>}
+      {err && (
+        <p className="err-t">
+          {sessions ? `Not reachable. Showing the last data. (${err})` : err}{" "}
+          <button className="btn xs ghost" onClick={load}>
+            Retry
+          </button>
+        </p>
+      )}
       <div className="ibox">
         <h3>Needs you{needs.length ? ` · ${needs.length}` : ""}</h3>
         {needs.length === 0 && <p className="muted sm">Nothing waits on {peer}.</p>}

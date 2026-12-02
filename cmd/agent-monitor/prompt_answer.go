@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -149,8 +151,17 @@ var reMenuNum = regexp.MustCompile(`^[1-9]\.\s`)
 
 // answerPrompt types yes, no or a menu option into the prompt a card showed, after checking that the screen still shows it.
 func answerPrompt(id, answer, key, option string) (int, error) {
+	return answerPromptBy("local", id, answer, key, option)
+}
+
+// answerPromptBy is answerPrompt for a named caller; the audit log records the device.
+func answerPromptBy(device, id, answer, key, option string) (int, error) {
 	if answer == "dismiss" {
-		return dismissPrompt(id)
+		code, err := dismissPrompt(id)
+		if err == nil {
+			logAnswer(id, device, "dismiss", "", "")
+		}
+		return code, err
 	}
 	if answer != "yes" && answer != "no" && answer != "option" {
 		return http.StatusBadRequest, errors.New(`answer must be "yes", "no", "option" or "dismiss"`)
@@ -162,12 +173,19 @@ func answerPrompt(id, answer, key, option string) (int, error) {
 	sentKey := id + "\x00" + key
 	promptAnswerMu.Lock()
 	defer promptAnswerMu.Unlock()
-	if at, ok := promptAnswered[sentKey]; ok && key != "" && time.Since(at) < 10*time.Second {
+	loadPromptAnswered()
+	if e, ok := promptAnswered[sentKey]; ok && key != "" && e.state != "failed" && time.Since(e.at) < 10*time.Second {
 		return http.StatusConflict, errors.New("an answer to this prompt was already sent")
 	}
+	if key != "" {
+		promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "sending"}
+		savePromptAnswered()
+	}
 	code := http.StatusOK
+	promptText := ""
 	_, rcode, err := withTerminal(id, func(t string) error {
 		scr, err := targetCapture(t, 0, true)
+		promptText = scr
 		switch {
 		case err != nil:
 			code = http.StatusBadGateway
@@ -196,14 +214,15 @@ func answerPrompt(id, answer, key, option string) (int, error) {
 		if code == http.StatusOK {
 			code = rcode
 		}
+		if key != "" {
+			promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "failed"}
+			savePromptAnswered()
+		}
 		return code, err
 	}
-	for k, at := range promptAnswered {
-		if time.Since(at) > time.Minute {
-			delete(promptAnswered, k)
-		}
-	}
-	promptAnswered[sentKey] = time.Now()
+	promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "sent"}
+	savePromptAnswered()
+	logAnswer(id, device, answer, option, promptText)
 	if hid, ok := strings.CutPrefix(id, hostTargetPrefix); ok && hostRegistry != nil {
 		if h := hostRegistry.Get(hid); h != nil {
 			_ = markAnswered(h, nil)
@@ -251,10 +270,59 @@ func answerScreenMenu(t, scr, option string, code *int) error {
 	return err
 }
 
+type promptAnswerEntry struct {
+	at    time.Time
+	state string // sending, sent or failed
+}
+
 var (
-	promptAnswerMu sync.Mutex
-	promptAnswered = map[string]time.Time{}
+	promptAnswerMu     sync.Mutex
+	promptAnswered     = map[string]promptAnswerEntry{}
+	promptAnsweredLoad bool
 )
+
+const promptAnswerKeep = time.Minute
+
+func promptAnsweredPath() string { return filepath.Join(stateDir(), "prompt-answered.json") }
+
+// loadPromptAnswered merges the saved guard once; the caller holds promptAnswerMu.
+func loadPromptAnswered() {
+	if promptAnsweredLoad {
+		return
+	}
+	promptAnsweredLoad = true
+	b, err := os.ReadFile(promptAnsweredPath())
+	if err != nil {
+		return
+	}
+	var m map[string]struct {
+		At    int64  `json:"at"`
+		State string `json:"state"`
+	}
+	if json.Unmarshal(b, &m) != nil {
+		return
+	}
+	for k, e := range m {
+		at := time.UnixMilli(e.At)
+		if _, ok := promptAnswered[k]; !ok && time.Since(at) < promptAnswerKeep {
+			promptAnswered[k] = promptAnswerEntry{at: at, state: e.State}
+		}
+	}
+}
+
+// savePromptAnswered drops entries older than a minute and writes the rest; the caller holds promptAnswerMu.
+func savePromptAnswered() {
+	out := map[string]any{}
+	for k, e := range promptAnswered {
+		if time.Since(e.at) > promptAnswerKeep {
+			delete(promptAnswered, k)
+			continue
+		}
+		out[k] = map[string]any{"at": e.at.UnixMilli(), "state": e.state}
+	}
+	_ = os.MkdirAll(stateDir(), 0o700)
+	_ = writeFileAtomic(promptAnsweredPath(), out)
+}
 
 // dismissPrompt clears a prompt card the user answered elsewhere; a prompt still on a watched screen comes back.
 func dismissPrompt(id string) (int, error) {
@@ -286,7 +354,7 @@ func registerPromptAnswerRoute(mux *http.ServeMux) {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
 			return
 		}
-		if code, err := answerPrompt(r.PathValue("id"), in.Answer, in.Key, in.Option); err != nil {
+		if code, err := answerPromptBy(requestDeviceName(r), r.PathValue("id"), in.Answer, in.Key, in.Option); err != nil {
 			writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 			return
 		}

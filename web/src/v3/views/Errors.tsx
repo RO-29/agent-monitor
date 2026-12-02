@@ -7,7 +7,7 @@ import { SINCE } from "./Explore";
 
 export default function Errors() {
   const [since, setSince] = useState("7d");
-  const res = useApi(() => v3.errors({ since }), [since], { poll: 60_000 });
+  const res = useApi(() => v3.errors({ since }), [since], { poll: 60_000, keep: true });
   const dayStart = new Date().setHours(0, 0, 0, 0);
   return (
     <div className="view pad">

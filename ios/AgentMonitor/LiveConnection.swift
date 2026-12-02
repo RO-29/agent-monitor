@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// WebSocket client for `/ws` with automatic reconnect and a heartbeat ping.
 /// Delivers decoded `WSEvent`s and connection-state changes on the main actor.
@@ -13,6 +14,9 @@ final class LiveConnection: NSObject, URLSessionWebSocketDelegate {
     private var stopped = false
     private var attempt = 0
     private var retryScheduled = false
+    private var retryGen = 0
+    private var monitor: NWPathMonitor?
+    private var lastPath: (satisfied: Bool, ifaces: [NWInterface.InterfaceType])?
 
     /// True when t is the socket in use; callbacks of an older socket do nothing.
     private func isCurrent(_ t: URLSessionWebSocketTask) -> Bool {
@@ -30,7 +34,42 @@ final class LiveConnection: NSObject, URLSessionWebSocketDelegate {
     }
 
     func start() {
+        lock.lock()
         stopped = false
+        let needMonitor = monitor == nil
+        lock.unlock()
+        if needMonitor { startMonitor() }
+        openSocket()
+    }
+
+    private func startMonitor() {
+        let m = NWPathMonitor()
+        lock.lock()
+        if monitor != nil { lock.unlock(); return }
+        monitor = m
+        lock.unlock()
+        m.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let now = (path.status == .satisfied, path.availableInterfaces.map(\.type))
+            self.lock.lock()
+            let prev = self.lastPath
+            self.lastPath = now
+            self.lock.unlock()
+            // The first update is the current state, not a change.
+            guard let prev, now.0, !prev.satisfied || prev.ifaces != now.1 else { return }
+            self.reconnectNow()
+        }
+        m.start(queue: DispatchQueue(label: "am.live.path"))
+    }
+
+    /// Drops the current socket and opens a new one at once; a pending backoff timer is voided.
+    private func reconnectNow() {
+        lock.lock()
+        guard !stopped else { lock.unlock(); return }
+        retryGen += 1
+        attempt = 0
+        lock.unlock()
+        emitState(.connecting)
         openSocket()
     }
 
@@ -39,7 +78,10 @@ final class LiveConnection: NSObject, URLSessionWebSocketDelegate {
         stopped = true
         let t = task
         task = nil
+        let m = monitor
+        monitor = nil
         lock.unlock()
+        m?.cancel()
         t?.cancel(with: .goingAway, reason: nil)
         session.invalidateAndCancel() // the session holds this object as its delegate
     }
@@ -112,13 +154,15 @@ final class LiveConnection: NSObject, URLSessionWebSocketDelegate {
         task = nil
         retryScheduled = true
         attempt += 1
-        let delay = min(Double(attempt) * 1.5, 15)
+        // Exponential from 0.5 s, capped at 20 s, with 50-100% jitter.
+        let delay = min(0.5 * pow(2, Double(min(attempt - 1, 10))), 20) * Double.random(in: 0.5...1.0)
+        let gen = retryGen
         lock.unlock()
         emitState(.disconnected(reason))
         DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             self.lock.lock()
-            let go = !self.stopped
+            let go = !self.stopped && self.retryGen == gen
             self.lock.unlock()
             guard go else { return }
             self.emitState(.connecting)
