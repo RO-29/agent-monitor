@@ -17,6 +17,7 @@ func registerV3Routes(mux *http.ServeMux) {
 	registerSearchRoutes(mux)      // search.go
 	registerOpsRoutes(mux)         // ops.go: child links, cross-agent traces, monitors, intel
 	registerUserMonitorRoutes(mux) // monitors_user.go: user-defined monitors
+	registerSetupRoute(mux)        // setup.go: first-run checklist
 	registerDeviceRoutes(mux)      // devices.go: per-device tokens
 	registerSecretRoutes(mux)      // secrets.go: request_secret cards
 	registerLoginRoutes(mux)       // logins.go: sign-in, password and run cards
