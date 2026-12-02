@@ -223,10 +223,10 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   // A live registered pane owns the session even after an hour idle marks it completed.
   const pane = usePane(sid, !!sid);
   const owned = live.owned || pane.ok;
-  const title = owned ? hostTitle(row.title, row.agent, row.cwd, !!(session?.title?.trim() || t?.display?.trim())) : row.title;
+  const title = owned || row.id.startsWith("host:") ? hostTitle(row.title, row.agent, row.cwd, !!(session?.title?.trim() || t?.display?.trim())) : row.title;
   const touch = useTouch();
   const ny = useNeedsYou();
-  const prompt = ny.items.find((i) => i.kind === "prompt" && (sessionKey(i) === sid || i.threadId === row.id));
+  const prompt = ny.items.find((i) => i.kind === "prompt" && (sessionKey(i) === sid || sessionKey(i) === row.id || i.threadId === row.id));
   const asks = useMemo(() => (approvalsByThread(v).get(row.id) || []).filter((a) => a.state === "pending").map(askFromApproval), [v, row.id]);
   const now = useTick(running);
   const [more, setMore] = useState(false);

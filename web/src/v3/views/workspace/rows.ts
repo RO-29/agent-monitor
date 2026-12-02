@@ -193,7 +193,7 @@ export function buildWRows(orch: OrchState, watched: Row[], needIds: Set<string>
       id: r.id,
       mode: "watched",
       group,
-      title: realTitle(r.title, r.thread?.sessions?.map((sid) => sessions?.get(sid)?.firstMessage).find(Boolean)),
+      title: r.id.startsWith("host:") ? hostTitle(r.title, r.agent, r.cwd, false) : realTitle(r.title, r.thread?.sessions?.map((sid) => sessions?.get(sid)?.firstMessage).find(Boolean)),
       agent: agentKey(r.id) || r.agent,
       repo: r.thread?.repo || projectName(r.cwd),
       cwd: r.cwd,
