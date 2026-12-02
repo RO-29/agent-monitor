@@ -128,7 +128,7 @@ export default function Tasks() {
   return (
     <div className="view tk-view">
       <div className="bbar">
-        <b style={{ fontSize: 14 }}>Tasks</b>
+        <b className="hidephone" style={{ fontSize: 14 }}>Tasks</b>
         <span className="xs muted hidephone">A shared to-do list for your agents. Drag a card to Done or back to Ready.</span>
         {labels.length > 0 && (
           <select className="tk-sel" value={label} onChange={(e) => setLabel(e.target.value)} aria-label="Only this label">
@@ -138,12 +138,16 @@ export default function Tasks() {
             ))}
           </select>
         )}
+        {(!empty || adding || importing) && (
+          <>
         <button className="btn sm ml-auto" onClick={() => setImporting(!importing)} aria-expanded={importing}>
           Import from GitHub
         </button>
         <button className="btn sm pri" onClick={() => (adding ? closeForm() : setAdding(true))} aria-expanded={adding} title={touch ? "New task" : "New task (n)"}>
           {adding ? "Close" : "New task"}
         </button>
+          </>
+        )}
       </div>
       {importing && <GhImport onDone={() => setImporting(false)} />}
       {adding && <TaskForm tasks={tasks || []} init={{ title: sp.get("title") || "", body: sp.get("body") || "", cwd: sp.get("cwd") || "" }} onDone={closeForm} />}

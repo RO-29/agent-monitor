@@ -78,7 +78,7 @@ export default function Storage() {
         {err && <p className="err-t">{err}</p>}
         <div className="ibox">
           <h3>Delete attached files after</h3>
-          <div className="seg" role="radiogroup" aria-label="Delete attached files after">
+          <div className="seg seg-wrap" role="radiogroup" aria-label="Delete attached files after">
             {AGES.map((a) => (
               <button key={a.h} role="radio" aria-checked={age === a.h} disabled={busy || !st} className={age === a.h ? "on" : ""} onClick={() => setAge(a.h)}>
                 {a.l}

@@ -137,4 +137,7 @@
 @media (max-width:760px){
   .needs-tabs.needs-tabs.sx-tabs,.needs-page .needs-col{padding-inline:12px}
   .nt-bar button{min-height:36px}
+  .nt-bar{flex-wrap:nowrap}
+  .nt-bar > div.nt-chips{overflow-x:auto;flex-wrap:nowrap;min-width:0;scrollbar-width:none}
+  .nt-bar > div.nt-chips > button{flex:none}
 }

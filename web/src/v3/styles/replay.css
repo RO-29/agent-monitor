@@ -18,12 +18,12 @@
 .rpblock pre { margin: 0; padding: 8px 10px; max-height: 50vh; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
 .rpbar .icon{min-width:34px;justify-content:center}
 .rpbar .rpplay{min-width:42px;padding:6px 12px}
-.rpfold{display:none;align-self:flex-start}
+.rpbody > button.rpfold.rpfold{display:none;align-self:flex-start}
 .rpitem{padding:8px 0;border-bottom:1px solid rgba(128,128,128,.18)}
 .rpitem.cur{background:rgba(80,140,255,.07)}
 .rpitem.tool{font-family:ui-monospace,monospace}
 @media (max-width: 720px) {
-  .rpfold{display:inline-flex}
+  .rpbody > button.rpfold.rpfold{display:inline-flex}
   .rpbody { flex-direction: column; }
   .rplist { display: none; width: auto; max-height: 30vh; border-right: 0; border-bottom: 1px solid rgba(128, 128, 128, 0.25); }
   .rplist.open { display: block; }

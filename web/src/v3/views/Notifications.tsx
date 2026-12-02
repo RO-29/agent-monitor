@@ -72,7 +72,7 @@ export default function Notifications() {
         </div>
       </div>
       <div className="nt-bar">
-      <div className="nt-f" role="tablist" aria-label="Filter">
+      <div className="nt-f nt-chips" role="tablist" aria-label="Filter">
         {(["", "needs-you", "finished", "error", "spend"] as Filter[]).map((f) => (
           <button key={f || "all"} role="tab" aria-selected={filter === f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
             {f ? KIND[f].label : "All"}

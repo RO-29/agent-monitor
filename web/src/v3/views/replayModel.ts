@@ -21,7 +21,9 @@ export function buildSteps(d: Pick<SessionDetail, "messages" | "toolCalls"> | nu
     ...(d.toolCalls || []).map((tool) => ({ kind: "tool" as const, ts: ms(tool.ts), tool })),
   ];
   // Steps with no text and no tool are dropped. Stable sort keeps messages ahead of tools that share a timestamp.
-  const keep = all.filter((s) => (s.kind === "tool" ? !!s.tool.name : !!s.msg.text?.trim()));
+  // A message that only names its tool calls ("→ Bash") repeats the tool steps that follow it.
+  const toolOnly = (t: string) => t.split("\n").every((l) => !l.trim() || /^\s*→ /.test(l));
+  const keep = all.filter((s) => (s.kind === "tool" ? !!s.tool.name : !!s.msg.text?.trim() && !toolOnly(s.msg.text)));
   return keep.map((s, n) => ({ s, n })).sort((a, b) => a.s.ts - b.s.ts || a.n - b.n).map(({ s }, i) => ({ ...s, i }) as Step);
 }
 
