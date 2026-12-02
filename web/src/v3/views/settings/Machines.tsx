@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { fmtAgo } from "../../../lib/format";
 import { machinesApi, mreq, type Grant, type PeerInfo } from "../../api/machines";
 import { showToast } from "../../../app/toast";
+import { ConfirmInline } from "../../components/Confirm";
 import { copy } from "../../../lib/clipboard";
 import "../../styles/settings.css";
 import { SettingsTabs } from "./Tabs";
@@ -40,7 +41,7 @@ function SelfName() {
       <p className="sx-p">The name the thread list and other machines show for this Mac. Empty uses the computer name.</p>
       <div className="sx-row">
         <input className="inp" value={name} maxLength={40} onChange={(e) => setName(e.target.value)} placeholder="For example: Work Mac" aria-label="This machine's name" />
-        <button className="btn sm" disabled={busy || name.trim() === cur} onClick={() => void save(name)}>
+        <button className="btn" disabled={busy || name.trim() === cur} onClick={() => void save(name)}>
           Save
         </button>
       </div>
@@ -54,13 +55,14 @@ function Peers() {
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
   const load = useCallback(() => void machinesApi.peers().then(setList).catch((e: Error) => showToast("Machines", e.message, { kind: "alert" })), []);
   useEffect(load, [load]);
   const add = async () => {
     setBusy(true);
     try {
       await machinesApi.addPeer(url.trim(), code.trim(), name.trim());
-      setUrl(""), setCode(""), setName("");
+      setUrl(""), setCode(""), setName(""), setOpen(false);
       load();
     } catch (e) {
       showToast("Not added", (e as Error).message, { kind: "alert" });
@@ -70,7 +72,7 @@ function Peers() {
   };
   return (
     <div className="ibox">
-      <h3>This Mac can see</h3>
+      <h3>Machines this Mac can see</h3>
       <p className="sx-p">Other machines that gave this Mac access. Each one decides what this Mac may do there.</p>
       {list && list.length > 0 && (
         <ul className="sx-devs">
@@ -92,14 +94,34 @@ function Peers() {
         </ul>
       )}
       {list && list.length === 0 && <p className="sx-p muted">None yet.</p>}
-      <div className="sx-col" style={{ gap: 8, marginTop: 10 }}>
-        <input className="inp" placeholder="Address, for example http://100.64.0.9:7777" value={url} onChange={(e) => setUrl(e.target.value)} />
-        <input className="inp mono" placeholder="Pairing code from that machine" value={code} onChange={(e) => setCode(e.target.value)} />
-        <input className="inp" placeholder="Name (optional), for example mac2" value={name} onChange={(e) => setName(e.target.value)} />
-        <button className="btn pri" disabled={busy || !url.trim() || !code.trim()} onClick={() => void add()}>
-          {busy ? "Adding…" : "Add machine"}
+      {!open ? (
+        <button className="btn pri" style={{ marginTop: 10 }} onClick={() => setOpen(true)}>
+          Add machine
         </button>
-      </div>
+      ) : (
+        <div className="sx-col" style={{ gap: 10, marginTop: 10 }}>
+          <label className="sx-fl">
+            <span>Address</span>
+            <input className="inp" placeholder="http://100.64.0.9:7777" value={url} onChange={(e) => setUrl(e.target.value)} />
+          </label>
+          <label className="sx-fl">
+            <span>Pairing code</span>
+            <input className="inp mono" placeholder="Shown on that machine" value={code} onChange={(e) => setCode(e.target.value)} />
+          </label>
+          <label className="sx-fl">
+            <span>Name (optional)</span>
+            <input className="inp" placeholder="mac2" value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <div className="sx-row">
+            <button className="btn pri" disabled={busy || !url.trim() || !code.trim()} onClick={() => void add()}>
+              {busy ? "Adding…" : "Add"}
+            </button>
+            <button className="btn ghost" disabled={busy} onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -152,21 +174,27 @@ function Grants() {
                   <option value="control">Full</option>
                   {g.kind !== "machine" && <option value="admin">Admin</option>}
                 </select>
-                <button className="btn sm deny" onClick={() => void act(() => machinesApi.revoke(g.id))}>
+                <ConfirmInline prompt="Revoke?" label={`Revoke ${g.name}`} className="btn sm dng" onConfirm={() => void act(() => machinesApi.revoke(g.id))}>
                   Revoke
-                </button>
+                </ConfirmInline>
               </div>
             </li>
           ))}
         </ul>
       )}
       <h3 style={{ marginTop: 14 }}>Let another machine see this Mac</h3>
-      <div className="sx-col" style={{ gap: 8 }}>
-        <input className="inp" placeholder="Name of the other machine, for example rohit-mac" value={name} onChange={(e) => setName(e.target.value)} />
-        <select className="inp" value={level} onChange={(e) => setLevel(e.target.value)}>
-          <option value="view">View only: {LEVEL_HELP.view}</option>
-          <option value="control">Full: {LEVEL_HELP.control}</option>
-        </select>
+      <div className="sx-col" style={{ gap: 10 }}>
+        <label className="sx-fl">
+          <span>Name of the other machine</span>
+          <input className="inp" placeholder="rohit-mac" value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label className="sx-fl">
+          <span>Access level</span>
+          <select className="inp" value={level} onChange={(e) => setLevel(e.target.value)}>
+            <option value="view">View only: {LEVEL_HELP.view}</option>
+            <option value="control">Full: {LEVEL_HELP.control}</option>
+          </select>
+        </label>
         <button className="btn pri" disabled={!name.trim()} onClick={() => void make()}>
           Create pairing code
         </button>

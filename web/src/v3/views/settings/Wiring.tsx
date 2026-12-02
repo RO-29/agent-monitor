@@ -26,6 +26,50 @@ interface WireState {
 }
 
 const KIND: Record<string, string> = { mcp: "MCP server entries", hook: "Hook entries", extension: "Extension files" };
+const NOUN: Record<string, [string, string]> = { mcp: ["MCP entry", "MCP entries"], hook: ["hook", "hooks"], extension: ["extension file", "extension files"] };
+const countOf = (items: WireResult[]) => items.reduce((n, it) => n + (it.entries?.length || 1), 0);
+
+function PendingCard({ p, busy, onAnswer }: { p: { kind: string; items: WireResult[] }; busy: boolean; onAnswer: (kind: string, value: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const n = countOf(p.items);
+  const [one, many] = NOUN[p.kind] || [p.kind, p.kind];
+  return (
+    <div className="ibox">
+      <h3>Approve: {KIND[p.kind] ?? p.kind}</h3>
+      <p className="sx-p">
+        agent-monitor will edit these files. It saves a backup first, and <code>agent-monitor unwire</code> removes only what it added.
+      </p>
+      <p className="sx-p">
+        <b>
+          {n} {n === 1 ? one : many} to add
+        </b>{" "}
+        in {p.items.length} {p.items.length === 1 ? "file" : "files"}.{" "}
+        <button className="btn sm ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? "Hide details" : "Show details"}
+        </button>
+      </p>
+      {open && (
+        <ul>
+          {p.items.map((it) => (
+            <li key={it.agent + it.file}>
+              <b>{it.agent}</b> <code>{it.file}</code>
+              {it.entries?.length ? `: ${it.entries.join(", ")}` : ""}
+              {it.unverified ? " (format taken from the agent's docs, not tested)" : ""}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="sx-row">
+        <button className="btn pri" disabled={busy} onClick={() => onAnswer(p.kind, "on")}>
+          Allow
+        </button>
+        <button className="btn" disabled={busy} onClick={() => onAnswer(p.kind, "off")} title="agent-monitor will not edit this kind of file">
+          Don't ask again
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export default function Wiring() {
   const [st, setSt] = useState<WireState | null>(null);
@@ -53,6 +97,7 @@ export default function Wiring() {
     }
   };
 
+  const pendingN = (st?.pending || []).reduce((n, p) => n + countOf(p.items), 0);
   return (
     <div className="view pad sx">
       <SettingsTabs />
@@ -65,28 +110,9 @@ export default function Wiring() {
       <div className="sx-col">
         {err && <p className="err-t">{err}</p>}
         {st && !st.active && <p className="sx-p">Wiring is paused: {st.why}.</p>}
+        {pendingN > 0 && <div className="sx-banner" role="status">{pendingN} {pendingN === 1 ? "change needs" : "changes need"} your OK</div>}
         {st?.pending.map((p) => (
-          <div className="ibox" key={p.kind}>
-            <h3>Approve: {KIND[p.kind] ?? p.kind}</h3>
-            <p className="sx-p">agent-monitor will edit these files. It saves a backup first, and `agent-monitor unwire` removes only what it added.</p>
-            <ul>
-              {p.items.map((it) => (
-                <li key={it.agent + it.file}>
-                  <b>{it.agent}</b> <code>{it.file}</code>
-                  {it.entries?.length ? `: ${it.entries.join(", ")}` : ""}
-                  {it.unverified ? " (format taken from the agent's docs, not tested)" : ""}
-                </li>
-              ))}
-            </ul>
-            <div className="row" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button className="btn pri" disabled={busy === p.kind} onClick={() => answer(p.kind, "on")}>
-                Allow
-              </button>
-              <button className="btn deny" disabled={busy === p.kind} onClick={() => answer(p.kind, "off")}>
-                Never for this kind
-              </button>
-            </div>
-          </div>
+          <PendingCard key={p.kind} p={p} busy={busy === p.kind} onAnswer={answer} />
         ))}
         <div className="ibox">
           <h3>Wiring status</h3>

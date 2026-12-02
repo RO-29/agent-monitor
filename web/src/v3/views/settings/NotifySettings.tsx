@@ -1,4 +1,4 @@
-// Settings → Notifications: per-event switches, quiet hours, the batch window, and Web Push for this browser.
+// Settings → Alerts: per-event switches, quiet hours, the batch window, and Web Push for this browser.
 import { useEffect, useState } from "react";
 import { isMissing } from "../../api/client";
 import { disablePush, enablePush, pushState, sendTest, type PushState } from "../../api/notify";
@@ -125,7 +125,7 @@ export default function NotifySettings() {
       <SettingsTabs />
       <div className="viewhead">
         <div>
-          <h2>Notifications</h2>
+          <h2>Alerts</h2>
           <p>What agent-monitor tells you about driven threads, and when it stays quiet. The same rules apply to the in-app list, the menu bar app and push.</p>
         </div>
         <span className="muted sm" aria-live="polite">

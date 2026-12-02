@@ -295,7 +295,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
   return (
     <section className="wchat wnewpage" aria-label="New thread">
       {onBack && (
-        <div className="wbar">
+        <div className="wbar wbar-dup">
           <button className="btn sm ghost wback" onClick={onBack} aria-label="Back to threads">
             ‹
           </button>
@@ -312,10 +312,13 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
         ) : (
           <div className="wnt">
             <h2>What should the agent do?</h2>
-            <p className="sub">{inTerm ? "The agent runs in a tmux session on this Mac. You can follow it from the phone." : "The thread runs on this Mac. You can follow it from the phone."}</p>
+            <p className="sub">
+              {inTerm ? "The agent runs in a tmux session on this Mac." : "The thread runs on this Mac."}
+              <span className="wnt-follow"> You can follow it from the phone.</span>
+            </p>
             {tpls && tpls.length > 0 && (
               <div className="wtplrow">
-                <span className="muted">{tpl ? "From template" : "Start from template"}</span>
+                <span className="wcap">{tpl ? "From template" : "Start from template"}</span>
                 {tpl ? (
                   <>
                     <b>{tpl.name}</b>
@@ -359,12 +362,19 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
                 <span>This build does not serve /api/orch yet, so it cannot start threads.</span>
               </div>
             )}
-            <Composer value={prompt} onChange={setPrompt} onSubmit={() => void start()} rows={4} autoFocus placeholder="Describe the task. Attach or drop files. ⌘↵ starts" attach={att} cwd={dir.trim() || undefined} files>
+            <Composer value={prompt} onChange={setPrompt} onSubmit={() => void start()} rows={4} autoFocus placeholder="Describe the task. Attach or drop files." attach={att} cwd={dir.trim() || undefined} files>
               <ChipSelect
                 label="Folder"
-                title={dir || "Pick a folder"}
+                title={dir ? `Folder: ${dir}` : "Pick a folder"}
                 value={dir}
-                shown={<span className="trunc">▣ {projectName(dir) || "pick a folder"}</span>}
+                shown={
+                  <>
+                    <svg className="wchip-ic" viewBox="0 0 16 16" width="13" height="13" aria-hidden>
+                      <path d="M1.5 4.5a1 1 0 0 1 1-1h3.2l1.4 1.6h6.4a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+                    </svg>
+                    <span className="trunc">{projectName(dir) || "pick a folder"}</span>
+                  </>
+                }
                 onChange={(v) => {
                   if (v !== OTHER) return setCwd(v);
                   setOpts(true);
@@ -381,9 +391,11 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
               </ChipSelect>
               <ChipSelect
                 label="Agent"
+                title="Agent"
                 value={agent}
                 shown={
                   <>
+                    <span className="wchip-k">Agent:</span>
                     <span className={`wag ${agentCls(agent)}`} />
                     <span className="trunc">{agents.find((a) => a.id === agent)?.name || agentLabel(agent)}</span>
                   </>
@@ -401,12 +413,12 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
                 ))}
               </ChipSelect>
               {kind === "codex" ? (
-                <ChipSelect label="Sandbox" value={sandbox} shown={sandbox === "read-only" ? "Read only" : "Can edit"} onChange={(v) => setSandbox(v as OSandbox)}>
+                <ChipSelect label="Mode" title="Sandbox" value={sandbox} shown={<><span className="wchip-k">Mode:</span>{sandbox === "read-only" ? "Read only" : "Can edit"}</>} onChange={(v) => setSandbox(v as OSandbox)}>
                   <option value="read-only">Read only</option>
                   <option value="workspace-write">Can edit the workspace</option>
                 </ChipSelect>
               ) : (
-                <ChipSelect label="Permission mode" value={kind === "acp" && perm !== "acceptEdits" ? "manual" : perm} shown={permModeLabel(kind === "acp" && perm !== "acceptEdits" ? "manual" : perm)} onChange={(v) => setPerm(v as OPermissionMode)}>
+                <ChipSelect label="Mode" title="Permission mode" value={kind === "acp" && perm !== "acceptEdits" ? "manual" : perm} shown={<><span className="wchip-k">Mode:</span>{permModeLabel(kind === "acp" && perm !== "acceptEdits" ? "manual" : perm)}</>} onChange={(v) => setPerm(v as OPermissionMode)}>
                   {(kind === "acp" ? ACP_MODES : PERM_MODES).map((m) => (
                     <option key={m.key} value={m.key}>
                       {m.label}
@@ -425,13 +437,17 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
                 </ChipSelect>
               )}
               <span className="sp" />
+              <span className="wgo-hint hidephone">⌘↵ starts</span>
               <button className="btn pri wgo" disabled={!can} onClick={start} title={att.uploading ? "Wait for the files to upload" : "Start (⌘↵)"}>
                 {busy ? "Starting…" : parOn ? `Run ${par.length} in parallel` : fanFilled.length ? `Start with ${fanFilled.length} ${fanFilled.length === 1 ? "subagent" : "subagents"}` : "Start"}
               </button>
             </Composer>
 
             <details className="wntopts" open={opts} onToggle={(e) => setOpts((e.currentTarget as HTMLDetailsElement).open)}>
-              <summary>Options</summary>
+              <summary>
+                More options
+                {!opts && <span className="wntopts-sum">{`${agents.find((a) => a.id === agent)?.name || agentLabel(agent)}, ${inTerm ? "in tmux" : "headless"}${wspace === "worktree" && !inTerm ? ", new worktree" : ""}${parOn ? `, ${par.length} runs` : ""}${fanFilled.length ? `, ${fanFilled.length} subagents` : ""}`}</span>}
+              </summary>
               <div className="wntopts-b">
                 <h4 className="wh">Folder</h4>
                 <input ref={cwdRef} className="inp wfull" list="w-cwds" value={cwd} placeholder="/path/to/repo" onChange={(e) => setCwd(e.target.value)} aria-label="Working folder" />

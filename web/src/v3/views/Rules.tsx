@@ -9,6 +9,7 @@ import { ConfirmInline } from "../components/Confirm";
 import { Glyph } from "../components/NavIcon";
 import { AgentBadge, CopyBtn, ErrorState, Load, Loading, Missing } from "../components/ui";
 import "../styles/views.css";
+import "../styles/rules.css";
 
 const ACTION_PILL: Record<string, string> = { allow: "p-ok", deny: "p-err", hold: "p-need" };
 const asList = <T,>(d: unknown, key: string): T[] => (Array.isArray(d) ? (d as T[]) : ((d as Record<string, T[]>)?.[key] || []));
@@ -18,11 +19,14 @@ export default function Rules() {
     <div className="view pad sx">
       <div className="viewhead">
         <div>
-          <h2>Approval rules</h2>
-          <p>How the daemon answers approval requests: rules first, then the hold window. Answers land in the audit log with the surface that gave them.</p>
+          <h1 className="rl-h1">Approval rules</h1>
+          <p>How the daemon answers approval requests: rules first, then the waiting settings. Answers land in the audit log with the surface that gave them.</p>
         </div>
+        <button className="btn sm rl-jump" onClick={() => document.getElementById("rl-settings")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+          Waiting settings ↓
+        </button>
       </div>
-      <div className="grid2">
+      <div className="rl-stack">
         <RulesBox />
         <SettingsBox />
       </div>
@@ -83,9 +87,12 @@ function Suggestions({ onAdded }: { onAdded: () => void }) {
   );
 }
 
+const TOOLS = ["Bash", "Edit", "Write", "Read", "Grep", "Glob", "WebFetch", "Task"];
+const EMPTY_DRAFT: Partial<Rule> = { action: "allow" };
+
 function RulesBox() {
   const res = useApi(() => v3.rules(), []);
-  const [draft, setDraft] = useState<Partial<Rule>>({ action: "allow", tool: "Bash" });
+  const [draft, setDraft] = useState<Partial<Rule>>(EMPTY_DRAFT);
   const [busy, setBusy] = useState(false);
   const rules = asList<Rule>(res.data, "rules");
   const removeRule = async (r: Rule) => {
@@ -109,7 +116,7 @@ function RulesBox() {
     setBusy(true);
     try {
       await v3.saveRule({ ...draft, agent: draft.agent || undefined });
-      setDraft({ action: "allow", tool: "Bash" });
+      setDraft(EMPTY_DRAFT);
       res.reload();
     } catch (e) {
       showToast("Rule not saved", (e as Error).message, { kind: "alert" });
@@ -119,7 +126,7 @@ function RulesBox() {
   };
   return (
     <div className="ibox">
-      <h3>Approval rules</h3>
+      <h3>Rules</h3>
       {res.missing ? (
         <Missing endpoint="/api/approvals/rules" />
       ) : res.error && !res.data ? (
@@ -129,12 +136,12 @@ function RulesBox() {
       ) : (
         <>
           <Suggestions onAdded={res.reload} />
-          <div className="sm sp-col6">
+          <div className="sm rl-list">
             {rules.length === 0 && <div className="muted">No rules. Every request waits for a person.</div>}
             {rules.map((r) => (
-              <div key={r.id} className="row sp-rule">
+              <div key={r.id} className="rl-rule">
                 <span className={`pill ${ACTION_PILL[r.action]}`}>{r.action}</span>
-                <span className="grow1 trunc">
+                <span className="rl-txt">
                   {r.agent && <AgentBadge tool={r.agent} small />} <code>{r.tool || "any tool"}</code>
                   {r.pattern && (
                     <>
@@ -145,54 +152,58 @@ function RulesBox() {
                   {r.cwdPrefix && <span className="muted"> in {r.cwdPrefix}</span>}
                   {r.note && <span className="muted"> · {r.note}</span>}
                 </span>
-                <span className="xs muted tab-num sp-nofl">
-                  {r.hits} hits
-                </span>
+                <span className="xs muted tab-num rl-hits">{r.hits} hits</span>
                 <ConfirmInline label="Delete rule" onConfirm={() => removeRule(r)}>
                   <Glyph name="trash" />
                 </ConfirmInline>
               </div>
             ))}
           </div>
-          <div className="form sp-mt12">
+          <h4 className="rl-sub">Add a rule</h4>
+          <div className="rl-form">
             <label>
               Action
               <select className="inp" value={draft.action} onChange={(e) => setDraft({ ...draft, action: e.target.value as Rule["action"] })}>
-                <option value="allow">allow</option>
-                <option value="deny">deny</option>
-                <option value="hold">hold</option>
+                <option value="allow">Allow</option>
+                <option value="deny">Deny</option>
+                <option value="hold">Hold for me</option>
               </select>
             </label>
             <label>
               Agent
               <select className="inp" value={draft.agent || ""} onChange={(e) => setDraft({ ...draft, agent: (e.target.value || undefined) as Rule["agent"] })}>
-                <option value="">any</option>
+                <option value="">Any agent</option>
                 <option value="claude">Claude</option>
                 <option value="codex">Codex</option>
               </select>
             </label>
             <label>
               Tool
-              <input className="inp" value={draft.tool || ""} onChange={(e) => setDraft({ ...draft, tool: e.target.value })} placeholder="Bash, Edit, mcp__x__y" />
+              <input className="inp" list="rl-tools" value={draft.tool || ""} onChange={(e) => setDraft({ ...draft, tool: e.target.value })} placeholder="Any tool, or Bash, Edit, mcp__x__y" />
+              <datalist id="rl-tools">
+                {TOOLS.map((n) => (
+                  <option key={n} value={n} />
+                ))}
+              </datalist>
             </label>
             <label>
-              Pattern (glob)
+              Command or path pattern
               <input className="inp" value={draft.pattern || ""} onChange={(e) => setDraft({ ...draft, pattern: e.target.value })} placeholder="git diff*" />
             </label>
             <label>
-              Folder prefix
+              Only in this folder
               <input className="inp" value={draft.cwdPrefix || ""} onChange={(e) => setDraft({ ...draft, cwdPrefix: e.target.value })} placeholder="/Users/me/repo" />
             </label>
             <label>
               Note
-              <input className="inp" value={draft.note || ""} onChange={(e) => setDraft({ ...draft, note: e.target.value })} />
+              <input className="inp" value={draft.note || ""} onChange={(e) => setDraft({ ...draft, note: e.target.value })} placeholder="Why this rule exists" />
             </label>
-            <button className="btn pri" disabled={busy || !(draft.tool || draft.pattern)} onClick={save}>
-              Add rule
-            </button>
-          </div>
-          <div className="xs muted sp-mt8">
-            Deny rules match first, then allow, then hold.
+            <div className="rl-formfoot">
+              <button className="btn pri" disabled={busy || !(draft.tool || draft.pattern)} onClick={save}>
+                Add rule
+              </button>
+              <span className="xs muted">Enter a tool or a pattern. Deny rules match first, then allow, then hold.</span>
+            </div>
           </div>
         </>
       )}
@@ -200,104 +211,120 @@ function RulesBox() {
   );
 }
 
+const norm = (s: ApprovalSettings) => JSON.stringify([s.holdSeconds, s.questionHoldSeconds, s.approvalsMode ?? "hold", s.bioMinRisk ?? "medium", s.bioTrustMin ?? 10, !!s.skipWhenFocused]);
+
 function SettingsBox() {
   const res = useApi(() => v3.approvalSettings(), []);
   const enrich = useApi<Settings>(() => api.settings(), []);
   const [s, setS] = useState<ApprovalSettings | null>(null);
+  const [saved, setSaved] = useState(false);
   useEffect(() => {
     if (res.data) setS(res.data);
   }, [res.data]);
+  const edit = (patch: Partial<ApprovalSettings>) => {
+    setSaved(false);
+    setS((cur) => (cur ? { ...cur, ...patch } : cur));
+  };
+  const dirty = !!s && !!res.data && norm(s) !== norm(res.data);
   const save = () =>
     s &&
     v3
       .saveApprovalSettings(s)
       .then((r) => {
         res.setData(r && typeof r.holdSeconds === "number" ? r : s);
-        showToast("Settings saved");
+        setSaved(true);
       })
       .catch((e) => showToast("Not saved", (e as Error).message, { kind: "alert" }));
+  const num = (v: string) => Math.max(0, Number(v) || 0);
   return (
-    <div className="ibox">
-      <h3>Hold window</h3>
-      {res.missing ? (
-        <Missing endpoint="/api/approvals/settings" />
-      ) : res.error && !s ? (
-        <ErrorState error={res.error} onRetry={res.reload} />
-      ) : !s ? (
-        <Loading rows={3} />
-      ) : (
-        <>
-          <div className="form">
-            <label>
-              Hold a permission (seconds)
-              <input className="inp" type="number" min={0} value={s.holdSeconds} onChange={(e) => setS({ ...s, holdSeconds: Number(e.target.value) })} />
+    <>
+      <div className="ibox" id="rl-settings">
+        <h3>Waiting settings</h3>
+        {res.missing ? (
+          <Missing endpoint="/api/approvals/settings" />
+        ) : res.error && !s ? (
+          <ErrorState error={res.error} onRetry={res.reload} />
+        ) : !s ? (
+          <Loading rows={3} />
+        ) : (
+          <div className="rl-set">
+            <label className="rl-field">
+              Wait for you before the agent asks in its own terminal (seconds)
+              <input className="inp" type="number" min={0} value={s.holdSeconds} onChange={(e) => edit({ holdSeconds: num(e.target.value) })} />
+              <span className="xs muted">A permission request waits this long for your answer here. After that the agent shows its own prompt.</span>
             </label>
-            <label>
-              Hold a question or plan (seconds)
-              <input className="inp" type="number" min={0} value={s.questionHoldSeconds} onChange={(e) => setS({ ...s, questionHoldSeconds: Number(e.target.value) })} />
+            <label className="rl-field">
+              Wait for your answer to a question or plan (seconds)
+              <input className="inp" type="number" min={0} value={s.questionHoldSeconds} onChange={(e) => edit({ questionHoldSeconds: num(e.target.value) })} />
+              <span className="xs muted">The same wait, for questions and plans the agent shows you.</span>
             </label>
-          </div>
-          <label className="toggle sp-mt10">
-            Approvals for sessions with a terminal
-            <select className="inp sp-selinline" value={s.approvalsMode ?? "hold"} onChange={(e) => setS({ ...s, approvalsMode: e.target.value as "both" | "hold" })}>
-              <option value="hold">Answer here; the terminal when I look at it</option>
-              <option value="both">In the terminal and here at once (types keys)</option>
-            </select>
-          </label>
-          <div className="xs muted sp-mt4">
-            Answer here: agent-monitor holds the request and answers the agent directly. When you switch to the agent's terminal, or press Answer in terminal, or the hold time above ends, the agent shows its own prompt instead. In the terminal and here at once: the agent shows its prompt at once and an answer from here is typed into the terminal as keys.
-          </div>
-          <div className="grid2 sp-mt10">
-            <label>
-              Face ID or passkey for
-              <select className="inp" value={s.bioMinRisk ?? "medium"} onChange={(e) => setS({ ...s, bioMinRisk: e.target.value as "low" | "medium" | "high" })}>
-                <option value="low">Every approval</option>
-                <option value="medium">Medium and high risk</option>
-                <option value="high">High risk only</option>
+            <label className="rl-field">
+              Approvals for sessions that have a terminal
+              <select className="inp" value={s.approvalsMode ?? "hold"} onChange={(e) => edit({ approvalsMode: e.target.value as "both" | "hold" })}>
+                <option value="hold">Answer here first. The terminal prompt shows when I look at the terminal.</option>
+                <option value="both">Show in the terminal and here at once. An answer here is typed into the terminal.</option>
               </select>
+              <span className="xs muted">Answer here first lets agent-monitor reply to the agent directly. The other option always shows the agent's own prompt.</span>
             </label>
-            <label>
-              Trust a session after one check (minutes, 0 = off)
-              <input className="inp" type="number" min={0} max={120} value={s.bioTrustMin ?? 10} onChange={(e) => setS({ ...s, bioTrustMin: Number(e.target.value) })} />
+            <label className="rl-field">
+              Ask for Face ID or a passkey on
+              <select className="inp" value={s.bioMinRisk ?? "medium"} onChange={(e) => edit({ bioMinRisk: e.target.value as "low" | "medium" | "high" })}>
+                <option value="low">Every approval</option>
+                <option value="medium">Medium and high risk approvals</option>
+                <option value="high">High risk approvals only</option>
+              </select>
+              <span className="xs muted">Applies to devices with Face ID or a passkey. A deny never needs a check.</span>
             </label>
-          </div>
-          <div className="xs muted sp-mt4">
-            Applies to devices with Face ID or a passkey. A high-risk approval always needs a new check, and a plain deny never does.
-          </div>
-          <label className="toggle sp-mt10">
-            <input type="checkbox" checked={s.skipWhenFocused} onChange={(e) => setS({ ...s, skipWhenFocused: e.target.checked })} />
-            Skip the hold when the agent's tmux pane has focus (you are at the terminal)
-          </label>
-          <div className="row sp-mt10">
-            <button className="btn pri" onClick={save}>
-              Save
-            </button>
-            <span className="xs muted">With no answer inside the window, the agent shows its own terminal prompt.</span>
-          </div>
-        </>
-      )}
-      <h3 className="sp-mt18">Ask in search</h3>
-      <Load st={enrich} endpoint="/api/settings" rows={2}>
-        {(e) => (
-          <div className="sm fg2">
-            Model calls are {e.enrichEnabled ? <b className="ok-t">on</b> : <b>off</b>} ({e.enrichModel}). Spent today {fmtUsd(e.spentTodayUsd)} of the {fmtUsd(e.dailyCapUsd)} daily cap.
-            <div className="sp-mt8">
-              <button
-                className="btn sm"
-                onClick={() =>
-                  api
-                    .saveSettings({ enrichEnabled: !e.enrichEnabled })
-                    .then((n) => enrich.setData(n))
-                    .catch((x) => showToast("Not saved", (x as Error).message, { kind: "alert" }))
-                }
-              >
-                {e.enrichEnabled ? "Turn model calls off" : "Turn model calls on"}
+            <div className="rl-field">
+              <span className="rl-sentence">
+                After one Face ID check, trust that session for
+                <input className="inp rl-num" aria-label="Minutes to trust a session after one check" type="number" min={0} max={120} value={s.bioTrustMin ?? 10} onChange={(e) => edit({ bioTrustMin: Math.min(120, num(e.target.value)) })} />
+                minutes
+              </span>
+              <span className="xs muted">Set 0 to check every time. A high risk approval always needs a new check.</span>
+            </div>
+            <label className="rl-check">
+              <input type="checkbox" checked={s.skipWhenFocused} onChange={(e) => edit({ skipWhenFocused: e.target.checked })} />
+              <span>
+                Do not wait when I am at the agent's terminal
+                <span className="xs muted rl-blk">When the agent's tmux pane has focus, the agent shows its own prompt at once.</span>
+              </span>
+            </label>
+            <div className="rl-formfoot">
+              <button className="btn pri" disabled={!dirty} onClick={save}>
+                Save settings
               </button>
+              <span className="xs muted" role="status">
+                {saved && !dirty ? "Saved" : dirty ? "Unsaved changes" : ""}
+              </span>
             </div>
           </div>
         )}
-      </Load>
-    </div>
+      </div>
+      <div className="ibox">
+        <h3>Ask in search</h3>
+        <Load st={enrich} endpoint="/api/settings" rows={2}>
+          {(e) => (
+            <div className="sm fg2">
+              Model calls are {e.enrichEnabled ? <b className="ok-t">on</b> : <b>off</b>} ({e.enrichModel}). Spent today {fmtUsd(e.spentTodayUsd)} of the {fmtUsd(e.dailyCapUsd)} daily cap.
+              <div className="sp-mt8">
+                <button
+                  className="btn sm"
+                  onClick={() =>
+                    api
+                      .saveSettings({ enrichEnabled: !e.enrichEnabled })
+                      .then((n) => enrich.setData(n))
+                      .catch((x) => showToast("Not saved", (x as Error).message, { kind: "alert" }))
+                  }
+                >
+                  {e.enrichEnabled ? "Turn model calls off" : "Turn model calls on"}
+                </button>
+              </div>
+            </div>
+          )}
+        </Load>
+      </div>
+    </>
   );
 }
 

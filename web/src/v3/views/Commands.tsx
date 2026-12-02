@@ -8,12 +8,13 @@ import { copy } from "../../lib/clipboard";
 import { showToast } from "../../app/toast";
 import type { CmdRun } from "./workspace/bash";
 import type { PromptRun } from "./workspace/prompts";
-import "../styles/settings.css";
+import { AgentIcon } from "../components/AgentIcon";
+import "../styles/views.css";
 
 const ago = (ms?: number) => {
   if (!ms) return "";
   const s = Math.max(0, (Date.now() - ms) / 1000);
-  return s < 60 ? "now" : s < 3600 ? `${Math.floor(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 86400)} d`;
+  return s < 60 ? "now" : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
 };
 const base = (p?: string) => (p || "").split("/").filter(Boolean).pop() || "";
 
@@ -34,10 +35,10 @@ export default function History() {
     }
   };
   return (
-    <div className="view pad sx">
+    <div className="view pad hs">
       <div className="viewhead">
         <div>
-          <h2>History</h2>
+          <h2>{mode === "prompts" ? "Prompt history" : "Shell command history"}</h2>
           <p>{mode === "prompts" ? "Every prompt you typed to Claude Code and Codex, newest first." : "Every ! command from your Claude Code and Codex sessions, newest first."}</p>
         </div>
       </div>
@@ -46,10 +47,22 @@ export default function History() {
           Prompts
         </button>
         <button role="tab" aria-selected={mode === "commands"} className={mode === "commands" ? "on" : ""} onClick={() => pick("commands")}>
-          ! Commands
+          Shell commands
         </button>
       </div>
       {mode === "prompts" ? <Prompts /> : <Commands />}
+    </div>
+  );
+}
+
+function SearchRow({ value, onChange, placeholder, label }: { value: string; onChange: (v: string) => void; placeholder: string; label: string }) {
+  return (
+    <div className="hs-search">
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+        <circle cx="7" cy="7" r="4.5" />
+        <path d="m10.5 10.5 3 3" />
+      </svg>
+      <input className="inp" placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} />
     </div>
   );
 }
@@ -70,10 +83,10 @@ function Prompts() {
   }, [q]);
   return (
     <>
-      <input className="inp" placeholder="Search prompts or folders" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search prompts" />
+      <SearchRow value={q} onChange={setQ} placeholder="Search prompts or folders" label="Search prompts" />
       {err && <p className="err-t">{err}</p>}
-      {list && !list.length && <p className="sx-p muted">{q ? "No prompt matches." : "No prompts yet."}</p>}
-      <div className="sx-col" style={{ gap: 6, marginTop: 10 }}>
+      {list && !list.length && <p className="muted hs-empty">{q ? "No prompt matches." : "No prompts yet."}</p>}
+      <div className="hs-list">
         {(list || []).map((c, i) => (
           <div key={`${c.sessionId}|${c.at}|${i}`} className="ibox" style={{ padding: "8px 10px", minWidth: 0 }}>
             <button
@@ -84,7 +97,9 @@ function Prompts() {
               {c.text}
             </button>
             <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>
-              <span className={`pill ${c.agent === "codex" ? "p-mute" : "p-ok"}`}>{c.agent || "claude"}</span>
+              <span className="hs-agent" title={c.agent || "claude"}>
+                <AgentIcon agent={c.agent || "claude"} />
+              </span>
               {c.sessionId && (
                 <Link className="muted sm" to={`/w/${encodeURIComponent(st.threadOf[c.sessionId] || c.sessionId)}`}>
                   {base(c.cwd) || "thread"}
@@ -92,7 +107,7 @@ function Prompts() {
               )}
               <small className="muted">{ago(c.at)}</small>
               <span style={{ flex: 1 }} />
-              <button className="btn ghost sm" onClick={() => void copy(c.text).then(() => showToast("Prompt copied."))}>
+              <button className="btn ghost sm hs-copy" onClick={() => void copy(c.text).then(() => showToast("Prompt copied."))}>
                 Copy
               </button>
             </div>
@@ -134,10 +149,10 @@ function Commands() {
   };
   return (
     <>
-      <input className="inp" placeholder="Filter by command or folder" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter commands" />
+      <SearchRow value={q} onChange={setQ} placeholder="Filter by command or folder" label="Filter commands" />
       {err && <p className="err-t">{err}</p>}
-      {list && !shown.length && <p className="sx-p muted">{q ? "No command matches." : "No commands yet. Type ! and a command in a thread's message box."}</p>}
-      <div className="sx-col" style={{ gap: 6, marginTop: 10 }}>
+      {list && !shown.length && <p className="muted hs-empty">{q ? "No command matches." : "No commands yet. Type ! and a command in a thread's message box."}</p>}
+      <div className="hs-list">
         {shown.map((c) => {
           const k = key(c);
           const failed = c.exitCode != null && c.exitCode !== 0;
@@ -159,7 +174,7 @@ function Commands() {
                   </Link>
                 )}
                 <span style={{ flex: 1 }} />
-                <button className="btn ghost sm" onClick={() => void copy(c.cmd).then(() => showToast("Command copied."))}>
+                <button className="btn ghost sm hs-copy" onClick={() => void copy(c.cmd).then(() => showToast("Command copied."))}>
                   Copy
                 </button>
                 {c.sessionId &&

@@ -14,6 +14,7 @@ export default function VoiceSettings() {
   const mode = useCleanMode();
   const st = useVoiceStatus();
   const speech = !!SpeechCtor();
+  const off = !!st && !st.available;
   const cur = MODES.find((m) => m.v === mode)!;
   return (
     <div className="view pad sx">
@@ -21,7 +22,9 @@ export default function VoiceSettings() {
       <div className="viewhead">
         <div>
           <h2>Voice</h2>
-          <p>Dictate into any message box with the microphone button or ⌘⇧M. This setting is kept in this browser.</p>
+          <p>
+            Dictate into any message box with the microphone button<span className="sx-desk"> or ⌘⇧M</span>. This setting is kept in this browser.
+          </p>
         </div>
       </div>
       <div className="sx-col">
@@ -31,20 +34,20 @@ export default function VoiceSettings() {
             {speech ? "This browser has speech recognition. The microphone shows in the thread, new thread and approval boxes." : "This browser has no speech recognition, so the microphone is hidden. Safari, Chrome and the Mac app have it."}
           </p>
         </div>
-        <div className="ibox">
+        <div className={`ibox ${off ? "sx-off" : ""}`}>
           <h3>
             Clean up dictated text
             {st && <span className={`pill ${st.available ? "p-ok" : "p-mute"}`}>{st.available ? st.engine || "available" : "not available"}</span>}
           </h3>
           <div className="seg" role="radiogroup" aria-label="Clean up dictated text">
             {MODES.map((m) => (
-              <button key={m.v} role="radio" aria-checked={mode === m.v} className={mode === m.v ? "on" : ""} onClick={() => setCleanMode(m.v)}>
+              <button key={m.v} role="radio" aria-checked={mode === m.v} disabled={off} className={mode === m.v ? "on" : ""} onClick={() => setCleanMode(m.v)}>
                 {m.l}
               </button>
             ))}
           </div>
-          <p className="sx-p">{cur.hint}</p>
-          {st && !st.available && <p className="sx-p muted">This daemon has no cleanup engine (GET /api/voice/status), so dictated text stays as heard whatever this setting says.</p>}
+          <p className="sx-p">{off ? "Not available: this daemon has no cleanup engine." : cur.hint}</p>
+          {off && <p className="sx-p muted">Dictated text stays as the browser heard it.</p>}
         </div>
       </div>
     </div>

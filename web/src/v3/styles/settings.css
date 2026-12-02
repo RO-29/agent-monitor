@@ -69,3 +69,42 @@
 .v3 .peer-trow:hover{background:var(--panel-2);border-radius:6px}
 .v3 .peer-dot{width:7px;height:7px;border-radius:50%;background:var(--line)}
 .v3 .peer-dot.run{background:var(--run)} .v3 .peer-dot.need{background:var(--need)}
+
+/* One button system: .btn.pri solid, .btn outline, .btn.dng red outline */
+.sx .dng,.dmenu .dng{color:var(--err);border-color:color-mix(in srgb,var(--err) 55%,var(--line-2));background:transparent}
+.sx .dng:hover:not(:disabled){background:var(--err-soft)}
+
+/* Native selects look like the other inputs */
+.sx select:not(.sel){appearance:none;-webkit-appearance:none;padding:7px 28px 7px 10px;font-size:13px;cursor:pointer;background-color:var(--panel-2);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888' stroke-width='1.5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;background-size:10px 6px}
+.sx .sx-dev .btns{display:flex;gap:12px;align-items:center;margin-left:auto;flex-wrap:wrap}
+
+/* "Saved" flash beside an instant-save switch */
+.sx-saved{font-size:12px;font-weight:400;color:var(--ok);min-width:44px;margin-left:auto}
+.dmenu .mi{padding:7px 10px;margin:0;border-radius:7px;font-size:13px;font-weight:500;width:100%}
+.dmenu .mi:hover{background:var(--panel-3)}
+
+/* Automations: Templates and Schedules share one column; a small segmented control switches them */
+.sx-seg{margin:0 0 14px}
+.sx-seg a{padding:4px 14px;font-size:12.5px;color:var(--fg-2);text-decoration:none;white-space:nowrap}
+.sx-seg a.on{background:var(--panel-3);color:var(--fg);font-weight:500}
+.sx .sx-auto{padding:0;overflow:visible}
+.auto-vh{align-items:flex-start;flex-wrap:nowrap}
+.auto-vh > button{flex:none}
+@media (max-width:640px){.auto-vh{flex-wrap:wrap}}
+
+/* Danger row, field labels, disclosures */
+.sx .sx-danger{border-color:color-mix(in srgb,var(--err) 35%,var(--line))}
+.sx .sx-danger h3{color:var(--err)}
+.sx .sx-fl{display:flex;flex-direction:column;gap:4px;min-width:0}
+.sx .sx-fl > span{font-size:12.5px;font-weight:600}
+.sx .sx-more{margin-top:10px;font-size:12.5px}
+.sx .sx-more > summary{cursor:pointer;color:var(--fg-2);width:max-content}
+.sx .sx-more[open] > summary{margin-bottom:6px}
+.sx .sx-off{opacity:.55}
+.sx .sx-banner{background:var(--need-soft);border:1px solid color-mix(in srgb,var(--need) 35%,var(--line));border-radius:8px;padding:10px 14px;font-size:13.5px;font-weight:600}
+.sx-desk{display:inline}
+@media (max-width:760px){.sx-desk{display:none}}
+@media (max-width:640px){
+  .sx .sx-add > input{flex-basis:100%}
+  .sx .sx-add > button{width:100%;justify-content:center}
+}

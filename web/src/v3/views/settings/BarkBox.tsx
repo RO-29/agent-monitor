@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { req } from "../../api/orch";
 import { copy } from "../../../lib/clipboard";
+import { ConfirmInline } from "../../components/Confirm";
 import { Switch } from "./Tabs";
 
 interface BarkView {
@@ -86,9 +87,9 @@ export function BarkBox() {
             <button className="btn pri" disabled={busy || !v.deviceKeySet} onClick={() => void run(() => req("POST", "/api/push/bark/test", {}), "Test sent.")}>
               Send test
             </button>
-            <button className="btn deny" disabled={busy} onClick={() => void save({ newKey: true }, "New key made. Enter it in Bark again.")}>
+            <ConfirmInline prompt="Make a new key?" label="Make a new Bark key" className="btn dng" disabled={busy} onConfirm={() => void save({ newKey: true }, "New key made. Enter it in Bark again.")}>
               New key
-            </button>
+            </ConfirmInline>
           </div>
           {msg && <p className="sx-p muted">{msg}</p>}
           <p className="sx-p muted">No push goes out while the iPhone app is open, because it alerts by itself.</p>

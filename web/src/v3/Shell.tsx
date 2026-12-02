@@ -14,7 +14,8 @@ import { Palette } from "./components/Palette";
 import { Kbd } from "./components/ui";
 import { Ctx, typing } from "./ctx";
 import { chord, isClaimed, overlayOpen, setApproveKeys, useApproveKeys } from "./keys";
-import { chordRoute, inGroup, ROUTES, routeFor, routeOn, titleOf } from "./routes";
+import { backOf, chordRoute, inGroup, inSettings, ROUTES, routeFor, routeOn, titleOf } from "./routes";
+import { Switch } from "./views/settings/Tabs";
 import { PageFallback } from "./components/PageFallback";
 import { OfflineBanner } from "./components/OfflineBanner";
 import { setDrivenThreads, startV3Live, useV3 } from "./live";
@@ -25,6 +26,7 @@ import { drivenRows, drivenSig } from "./driven";
 import { buildRows, counts } from "./model";
 import "./styles/v3.css";
 import "./styles/p6.css";
+import "./styles/settings.css";
 import { sessionKey, useNeedsYou } from "./api/needsYou";
 import { useReviewCount } from "./api/board";
 import { LoginCards } from "./views/LoginCards";
@@ -56,11 +58,8 @@ function MenuBody({ path, onTheme, theme, notifyOn, onNotify }: { path: string; 
         </Link>
       ))}
       <div className="mh">This browser</div>
-      <button onClick={onTheme}>{theme === "dark" ? "Light theme" : "Dark theme"}</button>
-      <button onClick={onNotify} title="Browser notifications for new approvals while this tab is hidden">
-        {notifyOn ? "Alerts on" : "Alerts off"}
-        <small>approvals</small>
-      </button>
+      <Switch className="mi" flash on={theme === "dark"} label="Dark theme" onChange={() => onTheme()} />
+      <Switch className="mi" flash on={notifyOn} label="Browser alerts" hint="New approvals while this tab is hidden" onChange={() => onNotify()} />
       <ApproveKeysToggle />
     </>
   );
@@ -68,12 +67,7 @@ function MenuBody({ path, onTheme, theme, notifyOn, onNotify }: { path: string; 
 
 function ApproveKeysToggle() {
   const on = useApproveKeys();
-  return (
-    <button onClick={() => setApproveKeys(!on)} role="menuitemcheckbox" aria-checked={on} title="Approve and deny with the a and d keys">
-      {on ? "Approval keys on" : "Approval keys off"}
-      <small>a, d</small>
-    </button>
-  );
+  return <Switch className="mi" flash on={on} label="Approval keys" hint="Approve and deny with the a and d keys" onChange={(v) => setApproveKeys(v)} />;
 }
 
 export default function V3Shell() {
@@ -221,13 +215,10 @@ export default function V3Shell() {
   }, [menu]);
   const need = ny.status === "loading" ? c["needs-you"] : ny.count;
   useEffect(() => setNeedCount(need || 0), [need]);
+  const back = backOf(path);
   const cur = routeFor(path);
   const placeOn = (p: "work" | "needs" | "settings") =>
-    p === "needs"
-      ? cur?.path === "/needs" || cur?.path === "/rules"
-      : p === "work"
-        ? cur?.path === "/w" || cur?.path === "/t" || path === "/"
-        : cur?.group === "settings" || cur?.group === "tool" || cur?.path === "/settings" || cur?.path === "/m";
+    p === "needs" ? cur?.path === "/needs" || cur?.path === "/rules" : p === "work" ? cur?.path === "/w" || cur?.path === "/t" || path === "/" : inSettings(path);
   const toggleNotify = notifyToggle(notifyOn, setNotify);
   const menuBody = <MenuBody path={path} theme={theme} onTheme={toggleTheme} notifyOn={notifyOn} onNotify={toggleNotify} />;
 
@@ -267,6 +258,11 @@ export default function V3Shell() {
             {/* An open chat has its own bar with Back and a menu; two bars cost the phone a tenth of its height. */}
             <header className={`ptop ${/^\/w\/(?!new$|search$)[^/]+/.test(path) ? "pchat" : ""}`}>
               <Link to="/w" className="logo" aria-label="Threads" />
+              {back && (
+                <Link to={back.to} className="pback" aria-label={`Back to ${back.label}`}>
+                  ‹ {back.label}
+                </Link>
+              )}
               <b>{titleOf(path)}</b>
               <span className="ml-auto" />
               <span className={`dot ${live.connected ? "d-ok" : "d-err"}`} title={live.connected ? "live" : "reconnecting"} />

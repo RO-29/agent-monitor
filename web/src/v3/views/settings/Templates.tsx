@@ -301,7 +301,7 @@ export default function Templates() {
       {del === t.id && (
         <div className="sx-confirm">
           <span>Delete {t.name}? Schedules that use it stop running.</span>
-          <button className="btn sm deny" onClick={() => remove(t)}>
+          <button className="btn sm dng" onClick={() => remove(t)}>
             Delete
           </button>
           <button className="btn sm ghost" onClick={() => setDel("")}>
@@ -313,14 +313,14 @@ export default function Templates() {
     </li>
   );
   return (
-    <div className="view pad sx p7 ws wsform">
-      <div className="viewhead">
+    <div>
+      <div className="viewhead auto-vh">
         <div>
           <h2>Templates</h2>
           <p>Saved setups for new threads: agent, workspace, prompt and subagents. Run one in any folder, start one from New thread, or put one on a schedule.</p>
         </div>
         {!edit && (
-          <button className="btn" onClick={() => setEdit({ ...BLANK })} disabled={missing}>
+          <button className="btn pri" onClick={() => setEdit({ ...BLANK })} disabled={missing}>
             New template
           </button>
         )}

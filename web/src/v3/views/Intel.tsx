@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { fmtDuration, fmtUsd } from "../../lib/format";
+import { fmtDuration as fmtDur0, fmtUsd } from "../../lib/format";
 import { useApi, v3 } from "../api/client";
 import type { IntelResponse } from "../api/types";
-import { durOr0, Empty, Load } from "../components/ui";
+import { Empty, Load } from "../components/ui";
 import "../styles/views.css";
 
+const fmtDuration = (ms: number) => (ms > 0 && ms < 1000 ? "<1s" : fmtDur0(ms));
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const FAM: Record<string, string> = { Bash: "var(--ok)", Read: "var(--read)", Grep: "var(--read)", Edit: "var(--need)", Write: "var(--need)", model: "var(--line-2)", Task: "var(--sub)", Agent: "var(--sub)" };
 
 export default function Intel() {
@@ -16,8 +18,11 @@ export default function Intel() {
       <div className="viewhead">
         <div>
           <h2>Intelligence</h2>
-          <p>What the transcripts say about how the work goes. Every number comes from parsed spans. Written insights appear only when enabled.</p>
+          <p>What the transcripts say about how the work goes. Every number comes from parsed spans.</p>
         </div>
+        <Link className="btn sm" to="/rules">
+          Approval rules
+        </Link>
         <span className="seg">
           <button className={range === "today" ? "on" : ""} onClick={() => setRange("today")}>
             Today
@@ -51,7 +56,7 @@ function Body({ d: raw, range }: { d: IntelResponse; range: string }) {
   const d = normalize(raw);
   const tools = (d.tools || []).map((t) => ({ name: t.tool || t.name || "?", ms: t.ms })).sort((a, b) => b.ms - a.ms);
   const tmax = Math.max(...tools.map((t) => t.ms), 1);
-  const spend = (d.spendByProject || []).map((s) => ({ name: s.project || s.repo || "?", usd: s.usd, est: s.estimated })).sort((a, b) => b.usd - a.usd);
+  const spend = (d.spendByProject || []).map((s) => ({ name: s.project || s.repo || "?", usd: s.usd, est: s.estimated })).filter((s) => s.usd > 0).sort((a, b) => b.usd - a.usd);
   const smax = Math.max(...spend.map((s) => s.usd), 0.01);
   const rf = d.repeatFailures || [];
   const label = range === "today" ? "today" : "this week";
@@ -60,38 +65,35 @@ function Body({ d: raw, range }: { d: IntelResponse; range: string }) {
       <div className="grid3">
         <div className="ibox">
           <h3>
-            <span className="dot d-need" />
+            <span className="dot" />
             Waiting on you
           </h3>
           {d.waitMs !== undefined ? (
-            <div className="bignum">{durOr0(d.waitMs, fmtDuration)}</div>
+            d.waitMs > 0 ? <div className="bignum">{fmtDuration(d.waitMs)}</div> : <div className="muted">Nothing waiting</div>
           ) : (
             <div className="muted">not reported</div>
           )}
           {d.medianApprovalMs !== undefined && <div className="sm fg2 sp-mt6">Median approval took {fmtDuration(d.medianApprovalMs)}.</div>}
-          <Link className="btn sm sp-mt10" to="/rules">
-            Approval rules
-          </Link>
         </div>
         <div className="ibox">
           <h3>
-            <span className="dot d-run" />
+            <span className="dot" />
             Agent work time
           </h3>
           {d.workMs !== undefined ? <div className="bignum">{fmtDuration(d.workMs)}</div> : <div className="muted">not reported</div>}
-          {d.peakParallel !== undefined && <div className="sm fg2 sp-mt6">Peak {d.peakParallel} agents in parallel.</div>}
+          {d.peakParallel !== undefined && <div className="sm fg2 sp-mt6">Peak {plural(d.peakParallel, "agent")} in parallel.</div>}
           {d.workByAgent && (
             <div className="sm fg2 sp-mt6">
               {Object.entries(d.workByAgent)
                 .map(([k, v]) => `${k} ${fmtDuration(v)}`)
                 .join(" · ")}
-              {d.threads ? ` · ${d.threads} threads` : ""}
+              {d.threads ? ` · ${plural(d.threads, "thread")}` : ""}
             </div>
           )}
         </div>
         <div className="ibox">
           <h3>
-            <span className="dot d-err" />
+            <span className={`dot${rf.length ? " d-err" : ""}`} />
             Repeat failures
           </h3>
           {rf.length ? (
@@ -102,7 +104,7 @@ function Body({ d: raw, range }: { d: IntelResponse; range: string }) {
               <div className="sm fg2 sp-mt6">
                 <code>{rf[0].cmd || rf[0].cmdKey || rf[0].sig}</code>
                 {rf[0].repo ? ` in ${rf[0].repo}` : ""}
-                {rf[0].threads ? `, ${rf[0].threads} threads` : ""}.
+                {rf[0].threads ? `, ${plural(rf[0].threads, "thread")}` : ""}.
               </div>
             </>
           ) : (
@@ -126,7 +128,7 @@ function Body({ d: raw, range }: { d: IntelResponse; range: string }) {
         </div>
         <div className="ibox">
           <h3>Spend by project · {label}</h3>
-          {spend.length === 0 && <Empty title="No spend yet." body={`No priced usage was recorded ${label}. Spend appears as sessions report token use.`} />}
+          {spend.length === 0 && <Empty title="$0.00, no spend yet." body={`No priced usage was recorded ${label}. Spend appears as sessions report token use.`} />}
           {spend.slice(0, 8).map((s) => (
             <div key={s.name} className="hbar">
               <span className="trunc">{s.name}</span>
@@ -160,24 +162,6 @@ function Body({ d: raw, range }: { d: IntelResponse; range: string }) {
           </div>
         </div>
       )}
-      <div className="ibox sp-mt16">
-        <h3>Insights</h3>
-        {d.insights?.length ? (
-          d.insights.map((x, i) => (
-            <div key={i} className="insight">
-              <div className="ic sp-info">
-                i
-              </div>
-              <div>
-                {x.title && <b>{x.title} </b>}
-                <span className="fg2">{x.text}</span>
-              </div>
-            </div>
-          ))
-        ) : (
-          <div className="muted sm">No written insights. They are opt-in and use the daily model budget in settings.</div>
-        )}
-      </div>
     </>
   );
 }

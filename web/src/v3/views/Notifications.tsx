@@ -29,7 +29,7 @@ function Item({ n, onOpen }: { n: ONotification; onOpen: (n: ONotification) => v
         </span>
         <span className="nt-m">
           <span className="nt-t">
-            <b>{n.title}</b>
+            <b>{n.title.replace(/ needs you$/i, "")}</b>
             {n.count && n.count > 1 ? <span className="pill p-mute">{n.count} events</span> : null}
           </span>
           {n.body && <span className="nt-body">{n.body}</span>}
@@ -59,27 +59,30 @@ export default function Notifications() {
     void markRead([n.id]);
     nav(linkOf(n));
   };
-  const counts = (k: NKind) => st.list.filter((n) => n.kind === k && !n.read).length;
+  // Open means unread and not answered, the same items the nav badge counts.
+  const counts = (k: NKind) => st.list.filter((n) => n.kind === k && !n.read && !n.resolved).length;
   return (
-    <div className="view pad nt">
+    <div className="view pad nt nt-in">
       <div className="viewhead">
         <div>
-          <h2>Notifications</h2>
+          <h2>Recent</h2>
           <p>
-            {st.unread ? `${st.unread} unread.` : "All read."} Rules live in <Link to="/settings/notifications">Settings, Notifications</Link>.
+            {st.unread ? `${st.unread} unread.` : "All read."} Alert settings: <Link to="/settings/notifications">Settings &gt; Alerts</Link>
           </p>
         </div>
-        <button className="btn" disabled={!st.unread} onClick={() => markRead("all")}>
-          Mark all read
-        </button>
       </div>
+      <div className="nt-bar">
       <div className="nt-f" role="tablist" aria-label="Filter">
         {(["", "needs-you", "finished", "error", "spend"] as Filter[]).map((f) => (
           <button key={f || "all"} role="tab" aria-selected={filter === f} className={filter === f ? "on" : ""} onClick={() => setFilter(f)}>
             {f ? KIND[f].label : "All"}
-            {f && counts(f) > 0 && <b>{counts(f)}</b>}
+            {f && counts(f) > 0 && <b title={`${counts(f)} open`}>{counts(f)}</b>}
           </button>
         ))}
+      </div>
+      <button className="btn nt-all" disabled={!st.unread} onClick={() => markRead("all")}>
+        Mark all read
+      </button>
       </div>
       {st.status === "loading" && !st.list.length ? (
         <Loading rows={5} />

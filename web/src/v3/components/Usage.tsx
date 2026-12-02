@@ -60,6 +60,8 @@ export function UsageMeter({ w, now, compact, at }: { w: UsageWindow; now: numbe
   );
 }
 
+// Notes that name API fields or file paths go under Details.
+const JARGON = /rate_limits|statusLine|\.json|\.jsonl|~\/|\/Users\/|\/api\//;
 const hasReading = (a: AgentUsage) => a.windows.some((w) => w.usedPercent != null || w.expired);
 // Fresh input, cache writes and output; cache reads are left out, as they dwarf the rest.
 const tokOf = (l?: UsageLocal) => (l ? l.tokens.input + l.tokens.cacheCreate + l.tokens.output : 0);
@@ -119,7 +121,7 @@ export function UsageMini({ focus }: { focus?: string }) {
         {closed && <span className="umini-sum trunc" title={miniSummary(agents)}>{miniSummary(agents)}</span>}
         {more.length > 0 && (
           <Link to="/settings/limits" className="umini-lk umini-more" title={`Also: ${more.map((g) => nameOf(g.a)).join(", ")}`} aria-label={`${more.length} more agents in Settings, Limits`}>
-            +{more.length}
+            {more.length} more
           </Link>
         )}
         <Link to="/settings/limits" className={`umini-lk ${more.length ? "umini-lk2" : ""}`} aria-label="Plan usage, open Settings, Limits">
@@ -154,7 +156,8 @@ export function UsageMini({ focus }: { focus?: string }) {
 
 function History({ w }: { w: UsageWindow }) {
   const pts = w.history || [];
-  if (pts.length < 4) return <div className="uhist muted sm">{pts.length ? `${pts.length} ${pts.length === 1 ? "reading" : "readings"} so far. The chart starts at 4.` : "No history yet."}</div>;
+  if (!pts.length) return null;
+  if (pts.length < 4) return <div className="uhist muted sm">{`${pts.length} ${pts.length === 1 ? "reading" : "readings"} so far. The chart starts at 4.`}</div>;
   const W = 220;
   const H = 34;
   const t0 = pts[0].at;
@@ -182,9 +185,9 @@ function LocalRow({ l }: { l: UsageLocal }) {
         {l.aligned ? `This ${l.key === "5h" ? "5-hour" : "weekly"} window` : `Last ${l.label}`}
         <small className="muted"> since {new Date(l.from).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" })}</small>
       </span>
-      <span role="cell" className="mono">{fmtTok(t.input + t.cacheCreate)} in</span>
-      <span role="cell" className="mono">{fmtTok(t.cacheRead)} cached</span>
-      <span role="cell" className="mono">{fmtTok(t.output)} out</span>
+      <span role="cell" className="mono">{fmtTok(t.input + t.cacheCreate)}<small className="uloc-u"> in</small></span>
+      <span role="cell" className="mono">{fmtTok(t.cacheRead)}<small className="uloc-u"> cached</small></span>
+      <span role="cell" className="mono">{fmtTok(t.output)}<small className="uloc-u"> out</small></span>
       <span role="cell" className="mono">{usd(l.costUsd, l.costEstimated)}</span>
       <span role="cell" className="mono muted">{l.messages.toLocaleString()} replies</span>
     </div>
@@ -325,7 +328,9 @@ function AgentCard({ a, now, who, others }: { a: AgentUsage; now: number; who?: 
         {a.note && <p className="sx-p muted">{a.note}</p>}
       </div>
     );
+  const live = a.windows.filter((w) => w.usedPercent != null || w.expired);
   const credits = a.credits != null ? creditsText(a.credits) : "";
+  const hasDetails = !!(a.source || a.sourcePath || a.localSource || (a.note && JARGON.test(a.note)));
   const spend = a.credits != null && isSpend(a.credits) ? a.credits : null;
   return (
     <div className="ibox ucard">
@@ -334,11 +339,11 @@ function AgentCard({ a, now, who, others }: { a: AgentUsage; now: number; who?: 
         {a.plan && <span className="chip t">{a.plan}</span>}
         {credits && <span className="chip">{credits}</span>}
         {a.stale && <span className="pill p-mute">old reading</span>}
-        <span className="muted">{a.measuredAt ? `reading ${fmtAgo(a.measuredAt)}${a.machine && others && others.length > 1 ? ` on ${a.machine}` : ""}` : "no reading"}</span>
+        {a.measuredAt && <span className="muted">{`reading ${fmtAgo(a.measuredAt)}${a.machine && others && others.length > 1 ? ` on ${a.machine}` : ""}`}</span>}
       </h3>
       {who && <p className="uwho">{who}</p>}
       {a.alert && <p className="sx-warn">{a.alert}</p>}
-      {a.note && <p className="sx-p">{a.note}</p>}
+      {a.note && !JARGON.test(a.note) && <p className="sx-p">{a.note}</p>}
       {spend && (
         <div className="ucard-w">
           <div className="ucard-wi">
@@ -346,36 +351,50 @@ function AgentCard({ a, now, who, others }: { a: AgentUsage; now: number; who?: 
           </div>
         </div>
       )}
-      {a.windows.length > 0 && (
-        <>
-          <div className="ucard-w">
-            {a.windows.map((w) => (
-              <div key={w.key} className="ucard-wi">
-                <UsageMeter w={w} now={now} at={a.measuredAt} />
-                <History w={w} />
-              </div>
-            ))}
-          </div>
-          {a.source && (
-            <p className="usrc muted">
-              Plan percent: {a.source}
-              {a.sourcePath && <span className="mono"> ({a.sourcePath})</span>}
-            </p>
-          )}
-        </>
+      {live.length > 0 && (
+        <div className="ucard-w">
+          {live.map((w) => (
+            <div key={w.key} className="ucard-wi">
+              <UsageMeter w={w} now={now} at={a.measuredAt} />
+              <History w={w} />
+            </div>
+          ))}
+        </div>
       )}
+      {live.length > 0 && !live.some((w) => w.history?.length) && <p className="sx-p muted">No history yet.</p>}
+      {a.windows.length > 0 && live.length < a.windows.length && <p className="sx-p muted">{live.length ? `No reading for ${a.windows.filter((w) => !live.includes(w)).map((w) => w.label).join(", ")}.` : "No plan reading yet."}</p>}
       {a.models && a.models.length > 0 && <ModelTable models={a.models} agent={nameOf(a)} />}
       {a.local.length > 0 && (
         <>
           <h4 className="uloc-h">Measured locally{(a.localMachine || a.machine) ? ` on ${a.localMachine || a.machine}` : ""}</h4>
           <p className="sx-p">Tokens counted from this machine's transcripts. This is not the plan limit: other devices do not count, and the cost uses public list prices.</p>
           <div className="ulocs" role="table" aria-label={`${nameOf(a)} local usage`}>
+            <div className="uloc uloc-th" role="row">
+              <span role="columnheader">Window</span>
+              <span role="columnheader">In</span>
+              <span role="columnheader">Cached</span>
+              <span role="columnheader">Out</span>
+              <span role="columnheader">$</span>
+              <span role="columnheader">Replies</span>
+            </div>
             {a.local.map((l) => (
               <LocalRow key={l.key} l={l} />
             ))}
           </div>
-          {a.localSource && <p className="usrc muted">{a.localSource}</p>}
         </>
+      )}
+      {hasDetails && (
+        <details className="sx-more">
+          <summary>Details</summary>
+          {a.note && JARGON.test(a.note) && <p className="usrc muted">{a.note}</p>}
+          {a.source && (
+            <p className="usrc muted">
+              Plan percent: {a.source}
+              {a.sourcePath && <span className="mono"> ({a.sourcePath})</span>}
+            </p>
+          )}
+          {a.localSource && <p className="usrc muted">{a.localSource}</p>}
+        </details>
       )}
       {!a.windows.length && !a.local.length && !a.models?.length && <p className="sx-p muted">Installed. No usage recorded yet.</p>}
     </div>

@@ -65,6 +65,19 @@ export function routeFor(path: string): RouteDef | undefined {
   return best;
 }
 
+/** True for the Settings pages and the Advanced pages the Settings menu lists. */
+export function inSettings(path: string): boolean {
+  const r = routeFor(path);
+  if (!r) return false;
+  return r.group === "settings" || r.path === "/settings" || r.path === "/m" || ROUTES.some((t) => t.group === "tool" && routeOn(t, path));
+}
+
+/** Where the phone back link goes, or null on the Settings index and outside Settings. */
+export function backOf(path: string): { to: string; label: string } | null {
+  if (!inSettings(path) || path === "/settings" || path === "/more") return null;
+  return routeFor(path)?.path === "/m" ? { to: "/settings/machines", label: "Machines" } : { to: "/settings", label: "Settings" };
+}
+
 export const titleOf = (path: string) => routeFor(path)?.title || "agent-monitor";
 export const inGroup = (g: RouteGroup) => ROUTES.filter((r) => r.group === g);
 export const chordRoute = (key: string) => ROUTES.find((r) => r.key === key);

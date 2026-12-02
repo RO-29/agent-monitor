@@ -275,11 +275,16 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
         <b>Needs you</b>
         {shown.length > 0 && <span className="apv-count">{shown.length}</span>}
         <span className="sp" />
-        <span className="apv-keys xs muted" aria-hidden>
-          <span className="kbd">J</span>
-          <span className="kbd">K</span> move
-        </span>
-        <button className="btn sm ghost" onClick={toggleTheme} title={theme === "dark" ? "Light theme" : "Dark theme"} aria-label="Switch theme">
+        {shown.length > 1 && (
+          <span className="apv-keys xs muted" aria-hidden>
+            <span className="kbd">J</span>
+            <span className="kbd">K</span> move
+          </span>
+        )}
+        <a className="btn sm ghost" href="/w">
+          Open agent-monitor
+        </a>
+        <button className="btn sm ghost" onClick={toggleTheme} title={theme === "dark" ? "Light theme" : "Dark theme"} aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}>
           {theme === "dark" ? "☀" : "☾"}
         </button>
       </header>}
@@ -352,23 +357,39 @@ function Undo({ label, until, onUndo }: { label: string; until: number; onUndo: 
   );
 }
 
-function Head({ agent, verb, title, at, pos, total, risk }: { agent: string; verb: string; title: string; at: number; pos: number; total: number; risk?: Approval["risk"] }) {
+const DAY = 86_400_000;
+/** "3d ago" fades nothing; a request that waited over a day says so in words. */
+function waited(at: number): string {
+  const d = Math.floor((Date.now() - at) / DAY);
+  return d >= 1 ? `Waiting ${d} ${d === 1 ? "day" : "days"}` : fmtAgo(at, " ago");
+}
+
+function Head({ agent, verb, title, at, pos, total, risk, plain }: { agent: string; verb: string; title: string; at: number; pos: number; total: number; risk?: Approval["risk"]; plain?: boolean }) {
   return (
     <div className="apv-head">
       <span className="apv-glyph">
         <AgentIcon agent={agent} size={20} />
       </span>
       <span className="apv-who">
-        <span className="trunc apv-title">{title}</span>
-        <span className="apv-verb">
-          <b>{agentName(agent)}</b> {verb}
-        </span>
+        {plain ? (
+          <span className="apv-verb trunc">
+            <b>{agentName(agent)}</b>
+            {title ? ` · ${title}` : ""}
+          </span>
+        ) : (
+          <>
+            <span className="trunc apv-title">{title}</span>
+            <span className="apv-verb">
+              <b>{agentName(agent)}</b> {verb}
+            </span>
+          </>
+        )}
       </span>
       <span className="apv-meta">
         {risk && <span className={`apv-risk r-${risk}`}>{risk} risk</span>}
         <span className="muted xs tab-num">
           {total > 1 ? `${pos} of ${total} · ` : ""}
-          {fmtAgo(at, " ago")}
+          {waited(at)}
         </span>
       </span>
     </div>
@@ -581,7 +602,7 @@ function ErrorFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract
   );
 }
 
-function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<Req, { type: "prompt" }>>) {
+function PromptFocus({ req, pos, total, commit, acts }: FocusProps<Extract<Req, { type: "prompt" }>>) {
   const { it, sid } = req;
   const on = it.answerable;
   const yes = () => commit("Yes", () => answerPrompt(sid, "yes", it.promptKey));
@@ -590,26 +611,27 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
   const menu = it.menu?.options.length ? it.menu : undefined;
   const pick = (o: { id: string; label: string }) => commit(o.label, () => answerPrompt(sid, "option", it.promptKey, o.id));
   const deny = menu && menu.options.find((o) => o.id === "deny");
-  acts.current = !on ? { deny: dismiss } : menu ? { primary: () => pick(menu.options[0]), deny: deny ? () => pick(deny) : undefined } : { primary: yes, deny: no };
+  const safe = menu?.options.find((o) => o.id !== "deny");
+  acts.current = !on ? { deny: dismiss } : menu ? { primary: safe ? () => pick(safe) : undefined, deny: deny ? () => pick(deny) : undefined } : { primary: yes, deny: no };
   const text = it.message || (menu ? [menu.title, menu.text].filter(Boolean).join("\n") : "");
   return (
     <>
-      <Head agent={agentOf(req)} verb="asks in the terminal" title={title} at={req.at} pos={pos} total={total} />
+      <Head agent={agentOf(req)} verb="asks in the terminal" title={projectName(it.cwd || "")} at={req.at} pos={pos} total={total} plain />
       {text && <pre className="apv-cmd soft">{text.slice(0, 1200)}</pre>}
-      {menu ? (
+      {menu && !on ? null : menu ? (
         <div className="apv-acts menu-opts">
-          {menu.options.map((o, i) => (
-            <button key={o.id} className={`apv-btn ${o.id === "deny" ? "no" : i === 0 ? "yes" : ""}`} disabled={!on} onClick={() => pick(o)}>
+          {menu.options.map((o) => (
+            <button key={o.id} className={`apv-btn ${o.id === "deny" ? "no" : o === safe ? "yes" : ""}`} onClick={() => pick(o)}>
               {o.label}
             </button>
           ))}
         </div>
-      ) : (
+      ) : !on ? null : (
       <div className="apv-acts">
-        <button className="apv-btn yes" disabled={!on} onClick={yes}>
+        <button className="apv-btn yes" onClick={yes}>
           Yes <span className="kbd">↵</span>
         </button>
-        <button className="apv-btn no" disabled={!on} onClick={no}>
+        <button className="apv-btn no" onClick={no}>
           No <span className="kbd">D</span>
         </button>
       </div>

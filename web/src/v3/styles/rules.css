@@ -1,0 +1,27 @@
+/* Rules view: one column of cards, wrapping rule rows, labels above fields. */
+.rl-h1{font-family:var(--f-display);margin:0;font-size:22px;font-weight:650;letter-spacing:-.02em;line-height:1.2}
+.rl-jump{display:none}
+.rl-stack{display:flex;flex-direction:column;gap:16px}
+.rl-list{display:flex;flex-direction:column}
+.rl-rule{display:flex;align-items:flex-start;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.rl-rule > span:first-child{margin-top:2px}
+.rl-txt{flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.5}
+.rl-hits{flex:none;margin-top:3px}
+.rl-rule button{flex:none;min-width:32px;min-height:28px}
+.rl-sub{margin:16px 0 8px;font-size:13px;font-weight:600}
+.rl-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.rl-form label,.rl-field{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--fg)}
+.rl-formfoot{grid-column:1/-1;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.rl-set{display:flex;flex-direction:column;gap:14px}
+.rl-field select,.rl-field input:not([type=checkbox]){width:100%}
+.rl-field input.rl-num{width:84px}
+.rl-sentence{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rl-check{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;cursor:pointer}
+.rl-check input{margin-top:3px}
+.rl-blk{display:block;margin-top:2px}
+@media (max-width:760px){
+  .rl-jump{display:inline-flex;align-items:center;min-height:36px}
+  .rl-form{grid-template-columns:1fr}
+  .rl-rule button,.rl-formfoot button{min-height:36px;min-width:36px}
+  .rl-form input,.rl-form select,.rl-field input,.rl-field select{min-height:36px}
+}

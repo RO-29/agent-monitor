@@ -233,14 +233,14 @@ export default function Schedules() {
     }
   };
   return (
-    <div className="view pad sx p7 ws wsform">
-      <div className="viewhead">
+    <div>
+      <div className="viewhead auto-vh">
         <div>
           <h2>Schedules</h2>
           <p>Run a template in a folder at set times. The daemon starts the thread itself, so it runs only while agent-monitor runs. Spend limits apply.</p>
         </div>
         {!edit && (
-          <button className="btn" disabled={missing || !tpls.length} onClick={() => setEdit({ id: "", templateId: tpls[0]?.id || "", cwd: "", cron: "0 9 * * 1-5", enabled: true })}>
+          <button className="btn pri" disabled={missing || !tpls.length} onClick={() => setEdit({ id: "", templateId: tpls[0]?.id || "", cwd: "", cron: "0 9 * * 1-5", enabled: true })}>
             New schedule
           </button>
         )}
@@ -310,7 +310,7 @@ export default function Schedules() {
                       {del === s.id && (
                         <div className="sx-confirm">
                           <span>Delete this schedule? Threads it started stay.</span>
-                          <button className="btn sm deny" onClick={() => remove(s)}>
+                          <button className="btn sm dng" onClick={() => remove(s)}>
                             Delete
                           </button>
                           <button className="btn sm ghost" onClick={() => setDel("")}>

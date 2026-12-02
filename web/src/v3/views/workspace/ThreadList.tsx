@@ -117,6 +117,10 @@ function noteOf(r: WRow): { text: string; cls: string } | null {
   if (bg > 0) return { text: `${bg} in background`, cls: "" };
   return null;
 }
+const ageOf = (r: WRow) => {
+  const at = r.at || r.watched?.sinceAt || r.created || 0;
+  return at && Date.now() - at < 5000 ? "now" : at ? fmtAgo(at, "") : "";
+};
 const dotCls = (r: WRow) => (r.group === "need" ? "need" : r.group === "working" ? "run" : r.status === "Error" ? "err" : "");
 
 const PLACE: Record<string, string> = { "claude-desktop": "Desktop", cli: "Terminal", "sdk-cli": "SDK", "sdk-ts": "SDK", "sdk-py": "SDK" };
@@ -137,6 +141,17 @@ export function TermIcon() {
       <path d="M4.5 6.2 6.8 8 4.5 9.8M8.2 10h3.3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
+}
+
+function useNarrow(): boolean {
+  const [n, setN] = useState(() => window.matchMedia("(max-width:760px)").matches);
+  useEffect(() => {
+    const m = window.matchMedia("(max-width:760px)");
+    const f = () => setN(m.matches);
+    m.addEventListener("change", f);
+    return () => m.removeEventListener("change", f);
+  }, []);
+  return n;
 }
 
 const CostCtx = createContext<Map<string, number>>(new Map());
@@ -192,12 +207,11 @@ function RowBtn({ r, sel, child, inProj, onMenu }: { r: WRow; sel: boolean; chil
       <Link to={to} className={`wth ${child ? "wsubrow" : ""}`} role="option" aria-selected={sel} data-id={r.id} onContextMenu={ctx} onClick={(e) => e.altKey && openBeside(rid) && e.preventDefault()} title={`${r.title} · ${status}${sel ? "" : " (⌥-click opens it beside)"}`}>
         <span className={`wsd ${dc} ${dc === "run" ? "wpulse" : ""}`} aria-hidden />
         <span className="ti">{r.title}</span>
-        <span className="t">{r.at && Date.now() - r.at < 5000 ? "now" : fmtAgo(r.at, "")}</span>
+        <span className="t">{ageOf(r)}</span>
         {!child && (
           <span className="r2">
             <AgentIcon agent={r.agent} size={14} />
-            {r.mode === "watched" && <TermIcon />}
-            {placeText(r) && placeText(r) !== "Terminal" && <span className={`wplace p-${(r.watched?.session?.entrypoint || (r.driven ? "thread" : "")).replace(/[^a-z-]/g, "")}`}>{placeText(r)}</span>}
+                        {placeText(r) && placeText(r) !== "Terminal" && <span className={`wplace p-${(r.watched?.session?.entrypoint || (r.driven ? "thread" : "")).replace(/[^a-z-]/g, "")}`}>{placeText(r)}</span>}
             {r.pinned && <PinIcon />}
             {r.machine && <span className="wmach-r peer" title={`Runs on ${r.machine}`}>{r.machine}</span>}
             {!inProj && <ProjectIcon name={r.repo} cwd={r.peer ? undefined : r.cwd} size={13} />}
@@ -404,7 +418,7 @@ function ProjGroup({ p, sel, q, tree, open, setOpen, onMenu }: { p: Proj; sel?: 
     </span>
   );
   return (
-    <Group gkey="wproj" foldKey={`proj:${p.name}`} label={label} count={p.rows.length} filtering={!!q} keep={p.rows.filter((r) => r.id === sel || r.openId === sel)}>
+    <Group gkey="wproj" foldKey={`proj:${p.name}`} label={label} count={p.rows.length} filtering={!!q} keep={p.rows.filter((r) => !!sel && (r.id === sel || r.openId === sel))}>
       {(rowsIn) => (
         <>
           {(rowsIn || list).map((r) => (
@@ -442,6 +456,7 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
   const [menu, setMenu] = useState<{ r: WRow; x: number; y: number; anchor?: HTMLElement } | null>(null);
   const [open, setOpenSet] = useState<Set<string>>(new Set());
   const [q, setQ] = useState("");
+  const narrow = useNarrow();
   const [settledShown, setSettledShown] = useState(SETTLED_SHOWN);
   const fleet = useFleet();
   const [onlyM, setOnlyM] = useState(() => {
@@ -556,8 +571,8 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
           className="wfind"
           type="search"
           value={q}
-          placeholder="Filter threads and transcripts"
-          aria-label="Filter threads and search transcripts"
+          placeholder={narrow ? "Filter" : "Filter threads and transcripts"}
+          aria-label="Filter this list"
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
@@ -601,7 +616,7 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
           const cut = g.key === "settled" && !q && all.length > settledShown + 2;
           const list = cut ? all.filter((r, i) => i < settledShown || r.id === sel) : all;
           return (
-            <Group key={g.key} gkey={g.key} label={g.label} count={all.length} filtering={!!q} defClosed={g.key === "settled" && active} keep={list.filter((r) => r.id === sel || r.openId === sel)}>
+            <Group key={g.key} gkey={g.key} label={g.label} count={all.length} filtering={!!q} defClosed={g.key === "settled" && active} keep={list.filter((r) => !!sel && (r.id === sel || r.openId === sel))}>
               {(rowsIn) => (
                 <>
                   {(rowsIn || list).map((r) => (

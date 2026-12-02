@@ -1,4 +1,4 @@
-// /needs: requests that wait for you on top (only when there are any), then the recent alerts.
+// /needs: requests that wait for you on top (only when there are any), then the recent alerts, then the command box.
 import { lazy, Suspense } from "react";
 import { RunStarter } from "./LoginCards";
 
@@ -8,11 +8,15 @@ const Recent = lazy(() => import("./Notifications"));
 export default function NeedsPage() {
   return (
     <div className="needs-page">
-      <Suspense fallback={null}>
-        <Waiting embedded />
-        <RunStarter />
-        <Recent />
-      </Suspense>
+      <div className="needs-col">
+        <Suspense fallback={null}>
+          <Waiting embedded />
+          <Recent />
+          <div className="needs-run">
+            <RunStarter />
+          </div>
+        </Suspense>
+      </div>
     </div>
   );
 }

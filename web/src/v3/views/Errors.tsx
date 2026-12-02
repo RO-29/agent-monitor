@@ -14,7 +14,7 @@ export default function Errors() {
       <div className="viewhead">
         <div>
           <h2>Errors</h2>
-          <p>Failed tool calls grouped by a normalised signature, so the same failure in many threads reads as one row.</p>
+          <p>Failed tool calls, grouped by error message.</p>
         </div>
         <span className="seg">
           {SINCE.map((s) => (
@@ -25,7 +25,7 @@ export default function Errors() {
         </span>
       </div>
       <div className="ibox">
-        <Load st={res} endpoint="/api/errors" rows={8} isEmpty={(d) => !d.groups?.length} empty={<Empty title="No errors in this range." body={`No tool call failed in the last ${since}.`} action={SINCE.indexOf(since) < SINCE.length - 1 ? { label: "Try a longer range", onClick: () => setSince(SINCE[SINCE.indexOf(since) + 1]) } : undefined} />}>
+        <Load st={res} endpoint="/api/errors" rows={8} isEmpty={(d) => !d.groups?.length} empty={<Empty title="No errors in this range." body={`No tool call failed in the last ${since}.`} />}>
           {(d) =>
             d.groups.map((g) => {
               const repos = Array.isArray(g.repos) ? g.repos : [];

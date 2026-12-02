@@ -34,7 +34,7 @@ const KINDS: Record<Kind, { label: string; fields: [string, string][] }> = {
   "idle-agent": { label: "Idle driven thread", fields: [["minutes", "No event for (minutes)"]] },
 };
 const STATE_LABEL: Record<string, string> = { ok: "OK", warn: "Warn", alert: "Alert", firing: "Firing", muted: "Muted", disabled: "Disabled" };
-const dot = (s: string) => (s === "ok" ? "d-ok" : s === "warn" ? "d-need" : s === "muted" || s === "disabled" ? "" : "d-err");
+const dot = (s: string) => (s === "warn" ? "d-need" : s === "ok" || s === "muted" || s === "disabled" ? "" : "d-err");
 const cls = (s: string) => (s === "firing" ? "alert" : s);
 
 async function call(method: string, url: string, body?: unknown): Promise<string | null> {
@@ -136,10 +136,10 @@ export default function Monitors() {
           }}
         />
       )}
-      <div className="tblwrap">
+      <div className="tblwrap mu-wrap">
         <Load st={res} endpoint="/api/monitors/user" rows={6} isEmpty={(d) => !d.monitors?.length} empty={<Empty title="No monitors yet." body="A monitor checks one condition every 30 seconds. Create one to watch spend, a waiting session, error spans or an idle thread." action={{ label: "New monitor", onClick: () => setAdding(true) }} />}>
           {(d) => (
-            <table className="tbl">
+            <table className="tbl mu-tbl">
               <thead>
                 <tr>
                   <th>Monitor</th>
@@ -158,16 +158,16 @@ export default function Monitors() {
                   const cond = m.builtin ? m.condition : KINDS[m.kind as Kind]?.label;
                   return (
                     <tr key={m.id}>
-                      <td style={{ fontWeight: 600 }}>
+                      <td className="mu-name" style={{ fontWeight: 600 }}>
                         {m.name}
                         {m.builtin && <span className="mu-tag">built in</span>}
                       </td>
-                      <td className="fg2">{cond}</td>
-                      <td className={`mon-${cls(m.state)}`}>
+                      <td className="fg2 mu-cond">{cond}</td>
+                      <td className={`mu-state mon-${cls(m.state)}${m.state === "ok" || m.state === "muted" || m.state === "disabled" ? " mu-quiet" : ""}`}>
                         <span className={`dot ${dot(m.state)}`} style={{ marginRight: 6 }} />
                         <b>{STATE_LABEL[m.state] || m.state}</b>
                       </td>
-                      <td>
+                      <td className="mu-last">
                         {m.link ? (
                           m.link.startsWith("/") ? (
                             <Link to={m.link}>{text || "open"}</Link>
@@ -177,17 +177,18 @@ export default function Monitors() {
                             </a>
                           )
                         ) : (
-                          <span className="fg2">{text}</span>
+                          <span className="fg2">{text || "No result yet"}</span>
                         )}
                       </td>
-                      <td>
+                      <td className="mu-hist">
+                        {m.history.length === 0 && <span className="fg2">Never fired</span>}
                         <span className="mu-strip" aria-label="Recent results">
                           {m.history.slice(-30).map((h, i) => (
                             <i key={i} className={h.state === "firing" ? "f" : ""} title={`${new Date(h.at).toLocaleTimeString()} ${h.message}`} />
                           ))}
                         </span>
                       </td>
-                      <td>
+                      <td className="mu-actcell">
                         {!m.builtin && (
                           <span className="mu-acts">
                             <button className="btn sm ghost" onClick={() => test(m.id)}>

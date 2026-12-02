@@ -8,6 +8,7 @@ import { ErrorState, Loading, Missing } from "../../components/ui";
 import "../../styles/settings.css";
 import { SettingsTabs, Switch } from "./Tabs";
 import { copy } from "../../../lib/clipboard";
+import { ConfirmInline } from "../../components/Confirm";
 
 function CopyField({ label, value, mono = true }: { label: string; value: string; mono?: boolean }) {
   const [st, setSt] = useState<"" | "ok" | "fail">("");
@@ -77,7 +78,7 @@ function AddDevice({ onAdded }: { onAdded: () => void }) {
     <div className="ibox">
       <h3>Add a device</h3>
       <p className="sx-p">Each device gets its own token. You can revoke one phone without signing out the others.</p>
-      <div className="sx-row">
+      <div className="sx-row sx-add">
         <input
           className="inp sx-grow"
           value={name}
@@ -103,7 +104,6 @@ function AddDevice({ onAdded }: { onAdded: () => void }) {
 }
 
 function DeviceRow({ d, onRevoked }: { d: Device; onRevoked: () => void }) {
-  const [ask, setAsk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const revoke = async () => {
@@ -111,7 +111,6 @@ function DeviceRow({ d, onRevoked }: { d: Device; onRevoked: () => void }) {
     setErr("");
     try {
       await devicesApi().revoke(d.id);
-      setAsk(false);
       onRevoked();
     } catch (e) {
       setErr((e as Error).message);
@@ -146,7 +145,7 @@ function DeviceRow({ d, onRevoked }: { d: Device; onRevoked: () => void }) {
       <div className="sx-dev-m">
         <div className="sx-dev-n">
           <b className="trunc">{d.name || "Unnamed device"}</b>
-          {d.current && <span className="pill p-ok">this device</span>}
+          {d.current && <span className="pill p-ok">This device</span>}
           {d.bio && !d.revokedAt && (
             <span className="pill p-ok" title={`Approvals and admin changes from this device need ${d.passkey ? "its passkey" : "Face ID"}`}>
               {d.passkey ? "Passkey" : "Face ID"}
@@ -180,22 +179,11 @@ function DeviceRow({ d, onRevoked }: { d: Device; onRevoked: () => void }) {
           </span>
         )}
       </div>
-      {!d.revokedAt &&
-        (ask ? (
-          <div className="sx-confirm" role="group" aria-label={`Confirm revoke of ${d.name}`}>
-            <span>{d.current ? "Revoke this device? This browser loses access at once." : "Revoke? It loses access at once."}</span>
-            <button className="btn deny" disabled={busy} onClick={revoke}>
-              {busy ? "Revoking…" : "Revoke"}
-            </button>
-            <button className="btn ghost" disabled={busy} onClick={() => setAsk(false)}>
-              Cancel
-            </button>
-          </div>
-        ) : (
-          <button className="btn sx-revoke" onClick={() => setAsk(true)}>
-            Revoke
-          </button>
-        ))}
+      {!d.revokedAt && (
+        <ConfirmInline prompt={d.current ? "Revoke this browser?" : "Revoke?"} label={`Revoke ${d.name || "device"}`} className="btn dng sx-revoke" disabled={busy} onConfirm={() => void revoke()}>
+          Revoke
+        </ConfirmInline>
+      )}
     </li>
   );
 }
@@ -292,7 +280,10 @@ function RemoteTerminal() {
   return (
     <div className="ibox">
       <h3>Remote terminal</h3>
-      <Switch on={!!on} label="Allow the Workspace terminal from paired devices" disabled={on === null || busy || missing} onChange={(v) => void save(v)} />
+      <div className="sx-warn" role="note" style={{ marginBottom: 10 }}>
+        Warning: a paired device that opens the terminal can run any command as you on this Mac. Turn this on only for devices you trust.
+      </div>
+      <Switch flash on={!!on} label="Allow the Workspace terminal from paired devices" disabled={on === null || busy || missing} onChange={(v) => void save(v)} />
       <p className="sx-p">
         The Workspace terminal is a full shell on this Mac, with your user and your files. When this is on, a paired device can open one. The password alone never can. This Mac itself (localhost) always can.
       </p>

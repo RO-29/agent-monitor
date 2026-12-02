@@ -101,7 +101,7 @@ func opencodeDBUpsert(s *Store, db *sql.DB, r opencodeDBSession, first bool) {
 		in.State, in.HasState = StateRunning, true
 		in.EventKind = "assistant_message"
 	}
-	if r.Title != "" {
+	if r.Title != "" && !opencodeDefaultTitle(r.Title) {
 		in.Title, in.HasTitle = r.Title, true
 	}
 	if agg, err := opencodeDBAggregate(db, r.ID, nil, 0); err == nil {

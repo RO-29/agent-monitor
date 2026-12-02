@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { req } from "../../api/orch";
 import { showToast } from "../../../app/toast";
+import { ConfirmInline } from "../../components/Confirm";
 import { SettingsTabs } from "./Tabs";
 import "../../styles/settings.css";
 import "../../styles/p6.css";
@@ -21,10 +22,12 @@ export const AGES: { h: number; l: string }[] = [
   { h: 168, l: "7 days" },
   { h: 0, l: "30 days" },
   { h: 2160, l: "90 days" },
-  { h: -1, l: "Keep" },
+  { h: -1, l: "Never delete" },
 ];
 
-const mb = (n: number) => (n < 1 << 20 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / (1 << 20)).toFixed(1)} MB`);
+const trim = (n: number) => (n >= 10 ? String(Math.round(n)) : n.toFixed(1).replace(/\.0$/, ""));
+const mb = (n: number) => (n < 1 << 20 ? `${Math.max(1, Math.round(n / 1024))} KB` : n < 1 << 30 ? `${trim(n / (1 << 20))} MB` : `${trim(n / (1 << 30))} GB`);
+const when = (t: number) => new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 export default function Storage() {
   const [st, setSt] = useState<UploadStats | null>(null);
@@ -92,16 +95,21 @@ export default function Storage() {
           <h3>Attached files now</h3>
           <p className="sx-p">
             {st ? `${st.files} file${st.files === 1 ? "" : "s"}, ${mb(st.bytes)} of ${mb(st.quotaBytes)}.` : "Loading…"}
-            {st?.oldest ? ` Oldest from ${new Date(st.oldest).toLocaleString()}.` : ""}
+            {st?.oldest ? ` Oldest from ${when(st.oldest)}.` : ""}
           </p>
-          <div className="row" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <div className="sx-row">
             <button className="btn pri" disabled={busy || !st || age === -1} onClick={() => clean(false)}>
               Clean up now
             </button>
-            <button className="btn deny" disabled={busy || !st?.files} onClick={() => clean(true)}>
-              Delete all files
-            </button>
+            <span className="muted sm">{age === -1 ? "Off while files are never deleted." : `Removes files older than ${AGES.find((a) => a.h === age)?.l ?? "the limit"}.`}</span>
           </div>
+        </div>
+        <div className="ibox sx-danger">
+          <h3>Danger</h3>
+          <p className="sx-p">Deletes every attached file now, including files that agents have not read yet. This cannot be undone.</p>
+          <ConfirmInline prompt={`Delete ${st?.files ?? 0} file${st?.files === 1 ? "" : "s"}?`} label="Delete all attached files" className="btn dng" disabled={busy || !st?.files} onConfirm={() => void clean(true)}>
+            Delete all files
+          </ConfirmInline>
         </div>
       </div>
     </div>

@@ -6,7 +6,7 @@ import type { SessionDetail } from "../../api/types";
 import { fmtDur } from "../../lib/format";
 import { useDocTitle } from "../../lib/title";
 import { Markdown } from "../components/Markdown";
-import { buildSteps, replayStats, stepLabel, stepPreview } from "./replayModel";
+import { buildSteps, replayStats, plural, stepLabel, stepPreview, stepTitle, toolMain } from "./replayModel";
 import "../styles/replay.css";
 
 const clock = (ts: number) => (ts ? new Date(ts).toLocaleTimeString() : "");
@@ -29,6 +29,8 @@ export default function Replay() {
   const [err, setErr] = useState("");
   const [cur, setCur] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  const feedRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLOListElement>(null);
 
   useEffect(() => {
@@ -72,6 +74,10 @@ export default function Replay() {
     listRef.current?.querySelector(".on")?.scrollIntoView({ block: "nearest" });
   }, [cur]);
 
+  useEffect(() => {
+    feedRef.current?.querySelector(".cur")?.scrollIntoView({ block: "nearest" });
+  }, [cur, data]);
+
   const step = steps[cur];
   if (err) return <div className="rplay"><div className="rphead">Could not load session. {err}</div></div>;
   if (!data) return <div className="rplay"><div className="rphead">Loading</div></div>;
@@ -79,52 +85,59 @@ export default function Replay() {
   return (
     <div className="rplay">
       <div className="rphead">
-        <Link className="btn sm ghost" to={`/session/${encodeURIComponent(sid)}`}>Back</Link>
+        <Link className="btn sm ghost" to={`/session/${encodeURIComponent(sid)}`}>&larr; Back</Link>
         <b>{data.session?.title || sid}</b>
-        <span>{stats.steps} steps</span>
+        <span>{plural(stats.steps, "step")}</span>
         <span>{fmtDur(stats.durationMs)}</span>
-        <span>{stats.toolCounts.reduce((n, [, c]) => n + c, 0)} tool calls</span>
+        <span>{plural(stats.toolCounts.reduce((n, [, c]) => n + c, 0), "tool call")}</span>
         {stats.toolCounts.slice(0, 5).map(([n, c]) => (
           <span key={n} className="rpchip">{n} {c}</span>
         ))}
-        {stats.files.length > 0 && <span>{stats.files.length} files</span>}
+        {stats.files.length > 0 && <span>{plural(stats.files.length, "file")}</span>}
       </div>
       {!steps.length ? (
         <div className="rphead">Nothing to replay yet.</div>
       ) : (
         <>
           <div className="rpbar">
-            <button className="btn sm" onClick={() => go(0)} aria-label="First">Start</button>
-            <button className="btn sm" onClick={() => go(cur - 1)} disabled={cur === 0}>Prev</button>
-            <button className="btn sm" onClick={() => (cur >= last ? (go(0), setPlaying(true)) : setPlaying(!playing))}>{playing ? "Pause" : "Play"}</button>
-            <button className="btn sm" onClick={() => go(cur + 1)} disabled={cur >= last}>Next</button>
+            <button className="btn sm icon" onClick={() => go(0)} aria-label="First step" title="First step">&#x23EE;</button>
+            <button className="btn sm icon" onClick={() => go(cur - 1)} disabled={cur === 0} aria-label="Previous step" title="Previous step">&#x2039;</button>
+            <button className="btn pri icon rpplay" onClick={() => (cur >= last ? (go(0), setPlaying(true)) : setPlaying(!playing))} aria-label={playing ? "Pause" : "Play"} title={playing ? "Pause" : "Play"}>{playing ? "\u23F8" : "\u25B6"}</button>
+            <button className="btn sm icon" onClick={() => go(cur + 1)} disabled={cur >= last} aria-label="Next step" title="Next step">&#x203A;</button>
             <input type="range" min={0} max={last} value={cur} onChange={(e) => go(Number(e.target.value))} aria-label="Step" />
             <span className="rpcount">{cur + 1} / {steps.length}</span>
           </div>
           <div className="rpbody">
-            <ol className="rplist" ref={listRef}>
+            <button className="btn sm rpfold" aria-expanded={listOpen} onClick={() => setListOpen(!listOpen)}>
+              {listOpen ? "Hide" : "Show"} step list ({steps.length})
+            </button>
+            <ol className={`rplist ${listOpen ? "open" : ""}`} ref={listRef}>
               {steps.map((s) => (
                 <li key={s.i} className={`${s.i === cur ? "on" : ""} ${s.kind}`}>
                   <button onClick={() => go(s.i)}>
-                    <b>{stepLabel(s)}</b>
+                    <b>{s.kind === "tool" ? s.tool.name : stepLabel(s)}</b>
                     <span>{stepPreview(s)}</span>
                   </button>
                 </li>
               ))}
             </ol>
-            <div className="rpstep">
-              <div className="rpmeta">
-                {stepLabel(step)} · {clock(step.ts)}
-                {step.kind === "msg" && step.msg.model ? ` · ${step.msg.model}` : ""}
-              </div>
-              {step.kind === "msg" ? (
-                <Markdown text={step.msg.text} collapseAt={400} />
-              ) : (
-                <>
-                  <Block label={`${step.tool.name} args`} text={step.tool.args} />
-                  <Block label="result" text={step.tool.result} />
-                </>
-              )}
+            <div className="rpstep rpfeed" ref={feedRef}>
+              {steps.slice(0, cur + 1).map((s) => (
+                <section key={s.i} className={`rpitem ${s.kind} ${s.i === cur ? "cur" : ""}`}>
+                  <div className="rpmeta">
+                    {stepTitle(s)} · {clock(s.ts)}
+                    {s.kind === "msg" && s.msg.model ? ` · ${s.msg.model}` : ""}
+                  </div>
+                  {s.kind === "msg" ? (
+                    <Markdown text={s.msg.text} collapseAt={400} />
+                  ) : (
+                    <>
+                      <Block label={`${s.tool.name} args`} text={toolMain(s.tool.args)} />
+                      <Block label="result" text={s.tool.result} />
+                    </>
+                  )}
+                </section>
+              ))}
             </div>
           </div>
         </>

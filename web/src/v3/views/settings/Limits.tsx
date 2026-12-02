@@ -175,13 +175,12 @@ export default function Limits() {
       <div className="viewhead">
         <div>
           <h2>Limits</h2>
-          <p>Plan usage for the 5-hour and weekly windows of each agent, then spend caps for driven threads. At 80% you get a notification. At 100% agent-monitor stops the running turns in that scope and refuses new ones until you raise the limit or allow one more turn.</p>
+          <p>Spend caps and budgets for driven threads come first, then plan usage for each agent. At 80% you get a notification. At 100% agent-monitor stops the running turns in that scope and refuses new ones until you raise the limit or allow one more turn.</p>
         </div>
       </div>
       <div className="sx-col usx">
         <NearLimitWarning />
         <SpendTodayBox />
-        <UsagePanel />
       </div>
       <h3 className="usx-h">Spend caps</h3>
       {err && !cfg ? (
@@ -249,6 +248,10 @@ export default function Limits() {
       )}
       <h3 className="usx-h">Budgets</h3>
       <Budgets />
+      <h3 className="usx-h usx-gap">Plan usage</h3>
+      <div className="sx-col usx">
+        <UsagePanel />
+      </div>
     </div>
   );
 }

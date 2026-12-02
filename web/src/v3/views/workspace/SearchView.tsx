@@ -135,6 +135,8 @@ function AskAnswer({ ask, hits, model }: { ask: AskResponse; hits: Hit[]; model:
   );
 }
 
+const OPS = ["agent:", "repo:", "tool:", "since:7d"];
+
 export function SearchView({ onBack }: { onBack?: () => void }) {
   const [sp, setSp] = useSearchParams();
   const nav = useNavigate();
@@ -208,17 +210,21 @@ export function SearchView({ onBack }: { onBack?: () => void }) {
       (e) => setAsk({ q, err: askError(e, settings) }),
     );
   };
+  const addOp = (o: string) => {
+    setText((t) => `${t}${t && !/\s$/.test(t) ? " " : ""}${o}`);
+    inRef.current?.focus();
+  };
   const off = mode === "ask" && settings != null && !settings.enrichEnabled;
 
   return (
     <section className="wchat wsearch" aria-label="Search">
       <div className="wbar">
         {onBack && (
-          <button className="btn sm ghost wback" onClick={onBack} aria-label="Back to threads">
+          <button className="btn sm ghost wback wbar-dup" onClick={onBack} aria-label="Back to threads">
             ‹
           </button>
         )}
-        <div className="wcrumb">
+        <div className="wcrumb wbar-dup">
           <b>Search</b>
           <span className="rp hidephone">every agent transcript on this machine</span>
         </div>
@@ -256,6 +262,14 @@ export function SearchView({ onBack }: { onBack?: () => void }) {
             </button>
           )}
         </form>
+        <div className="wops" role="group" aria-label="Insert a search filter">
+          {OPS.map((o) => (
+            <button key={o} type="button" className="wop" onClick={() => addOp(o)}>
+              {o}
+            </button>
+          ))}
+        </div>
+        <div className="wsr-hint">{mode === "ask" ? "Ask uses a model to answer from your transcripts." : "Search matches words in your transcripts."}</div>
         <ChipRow chips={chips} onRemove={(c) => setText(removeChip(text, c))} />
         {res && (
           <div className="wfacets">

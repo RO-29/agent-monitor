@@ -2,7 +2,7 @@ import { createContext, useState } from "react";
 import { api } from "../../api/client";
 import type { PermissionRequest, Session } from "../../api/types";
 import { showToast } from "../../app/toast";
-import { shortCwd } from "../../lib/format";
+import { projectName, shortCwd } from "../../lib/format";
 import { dropPerm } from "../../lib/ws";
 import { ApiError, v3 } from "../api/client";
 import { dropNeedsYou, refreshNeedsYou, useNeedsYou, type NeedsYouItem } from "../api/needsYou";
@@ -212,6 +212,7 @@ export function PromptCard({ item, onOpenPane, compact, onSent }: { item: NeedsY
   const [busy, setBusy] = useState(false);
   const sid = item.sessionId || "";
   const menu = item.menu?.options.length ? item.menu : undefined;
+  const safe = menu?.options.find((o) => o.id !== "deny");
   const go = async (answer: "yes" | "no" | "option", option?: string) => {
     if (!item.answerable || !sid) return;
     setBusy(true);
@@ -244,19 +245,23 @@ export function PromptCard({ item, onOpenPane, compact, onSent }: { item: NeedsY
     <div className={`appr${compact ? " compact" : ""}`}>
       <div className="why">
         <span className="risk md">Needs you</span>
-        <span>{agentName(item.agent || "claude")} asks in the terminal</span>
+        <span>{[agentName(item.agent || "claude"), projectName(item.cwd || "")].filter(Boolean).join(" · ")}</span>
       </div>
       {(item.message || menu) && <pre>{(item.message || [menu?.title, menu?.text].filter(Boolean).join("\n")).slice(0, 600)}</pre>}
       {!item.answerable && <div className="muted xs">{item.why || "Answer it in the terminal."}</div>}
       <div className={`acts${menu ? " col" : ""}`}>
-        {menu
-          ? menu.options.map((o, i) => (
-              <button key={o.id} className={`btn ${o.id === "deny" ? "deny" : i === 0 ? "allow" : "ghost"}`} disabled={busy || !item.answerable} onClick={() => void go("option", o.id)}>
+        {menu && !item.answerable
+          ? null
+          : menu
+          ? menu.options.map((o) => (
+              <button key={o.id} className={`btn ${o.id === "deny" ? "deny" : o.id === safe?.id ? "allow" : "ghost"}`} disabled={busy} onClick={() => void go("option", o.id)}>
                 {o.label}
               </button>
             ))
+          : !item.answerable
+          ? null
           : PROMPT_ANSWERS.map((k) => (
-              <button key={k.label} className={`btn ${k.cls}`} disabled={busy || !item.answerable} onClick={() => void go(k.answer)}>
+              <button key={k.label} className={`btn ${k.cls}`} disabled={busy} onClick={() => void go(k.answer)}>
                 {k.label}
               </button>
             ))}

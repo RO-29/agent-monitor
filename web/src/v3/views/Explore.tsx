@@ -11,7 +11,7 @@ const GROUPS = [
   { k: "tool", label: "tool" },
   { k: "repo", label: "repo" },
   { k: "errSig", label: "error" },
-  { k: "none", label: "none (spans)" },
+  { k: "none", label: "No grouping" },
 ];
 export const SINCE = ["24h", "7d", "30d"];
 
@@ -36,12 +36,12 @@ export default function Explore() {
     <div className="view pad">
       <div className="viewhead">
         <div>
-          <h2>Span explorer</h2>
+          <h2>Tool calls</h2>
           <p>Search tool calls across every transcript. Filter by tool, command, duration, outcome and repo, then group. Red is failed calls.</p>
         </div>
       </div>
       <div className="frame">
-        <div className="tr-top">
+        <div className="tr-top tr-wrap">
           <form
             className="row"
             style={{ flex: "1 1 320px" }}
@@ -62,22 +62,25 @@ export default function Explore() {
               </button>
             ))}
           </span>
-          <select className="inp" value={String(minDur)} onChange={(e) => set("minDur", e.target.value === "0" ? "" : e.target.value)} aria-label="Minimum duration" style={{ padding: "4px 6px" }}>
+          <select className="inp sel" value={String(minDur)} onChange={(e) => set("minDur", e.target.value === "0" ? "" : e.target.value)} aria-label="Minimum duration" style={{ padding: "4px 6px" }}>
             <option value="0">any duration</option>
             <option value="1000">&gt; 1s</option>
             <option value="10000">&gt; 10s</option>
             <option value="60000">&gt; 60s</option>
             <option value="300000">&gt; 5m</option>
           </select>
-          <span className="seg">
-            {GROUPS.map((g) => (
-              <button key={g.k} className={groupBy === g.k ? "on" : ""} onClick={() => set("groupBy", g.k === "cmdKey" ? "" : g.k)}>
-                {g.label}
-              </button>
-            ))}
-          </span>
+          <label className="tr-grp">
+            <span className="xs muted">Group by</span>
+            <select className="inp sel" value={groupBy} onChange={(e) => set("groupBy", e.target.value === "cmdKey" ? "" : e.target.value)} aria-label="Group by">
+              {GROUPS.map((g) => (
+                <option key={g.k} value={g.k}>
+                  {g.label}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
-        <Load st={res} endpoint="/api/spans" rows={8} isEmpty={(d) => !d.total} empty={<Empty title="No spans match." body={q ? `Nothing in the last ${since} matches this query.` : "The span index is empty. It fills as the indexer reads transcripts."} action={q ? { label: "Clear the query", onClick: () => set("q", "") } : SINCE.indexOf(since) < SINCE.length - 1 ? { label: "Try a longer range", onClick: () => set("since", SINCE[SINCE.indexOf(since) + 1]) } : undefined} />}>
+        <Load st={res} endpoint="/api/spans" rows={8} isEmpty={(d) => !d.total} empty={<Empty title={q || minDur ? "No tool calls match." : "No tool calls indexed yet."} body={q || minDur ? `Nothing in the last ${since} matches these filters.` : "The span index is empty. It fills as the indexer reads transcripts."} action={q ? { label: "Clear the query", onClick: () => set("q", "") } : minDur ? { label: "Any duration", onClick: () => set("minDur", "") } : SINCE.indexOf(since) < SINCE.length - 1 ? { label: "Try a longer range", onClick: () => set("since", SINCE[SINCE.indexOf(since) + 1]) } : undefined} />}>
           {(d) => <Results d={d} groupBy={groupBy} threadOf={st.threadOf} onGroup={(k) => set("q", groupBy === "tool" ? `tool:${k}` : groupBy === "repo" ? `repo:${k}` : k)} />}
         </Load>
       </div>

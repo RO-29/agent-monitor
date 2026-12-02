@@ -209,6 +209,9 @@ func needsYouHosts() []NeedsYouItem {
 		if h.AgentID != "" || recentlyAnswered(h.HostID) {
 			continue
 		}
+		if hostMenuStale(&h) {
+			continue
+		}
 		t := hostTargetPrefix + h.HostID
 		scr, err := targetCapture(t, 0, true)
 		if err != nil {
@@ -225,4 +228,13 @@ func needsYouHosts() []NeedsYouItem {
 			Message: strings.TrimSpace(m.Title + "\n" + m.Text), PromptKey: key, Menu: m})
 	}
 	return out
+}
+
+// hostMenuStale is true when the host's tmux pane is gone, or the host is over a day old and no live pane shows its screen.
+func hostMenuStale(h *HostInfo) bool {
+	if h.TmuxPane != "" {
+		s, err := tmuxCaptureFn(h.TmuxPane, 0, true)
+		return err != nil || strings.TrimSpace(s) == ""
+	}
+	return h.RegisteredAt > 0 && time.Since(time.UnixMilli(h.RegisteredAt)) > 24*time.Hour
 }

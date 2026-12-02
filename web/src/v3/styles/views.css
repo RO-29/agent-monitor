@@ -19,3 +19,18 @@
 .view .sp-mt6{margin-top:6px}
 .view .sp-wrap6{flex-wrap:wrap;gap:6px}
 .view .sp-info{background:var(--accent-soft);color:var(--accent)}
+/* Insights tabs already name the page; keep the H1 for screen readers only. */
+.insights-tabs + .view .viewhead h2{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.view .tr-wrap{flex-wrap:wrap}
+.view .tr-grp{display:inline-flex;align-items:center;gap:6px}
+.view select.sel{appearance:none;-webkit-appearance:none;padding:5px 24px 5px 8px;color:var(--fg);background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 13px) 55%,calc(100% - 9px) 55%;background-size:4px 4px;background-repeat:no-repeat}
+.view .hs-search{position:relative;display:block;margin-bottom:10px}
+.view .hs-search svg{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+.view .hs-search input{width:100%;padding-left:30px;box-sizing:border-box}
+.view .hs-list{display:grid;gap:6px;margin-top:10px}
+.view .hs-empty{margin:12px 0}
+.view .hs-agent{display:inline-flex;align-items:center}
+@media (hover:hover) and (pointer:fine){
+  .view .hs-copy{opacity:0}
+  .view .ibox:hover .hs-copy,.view .hs-copy:focus-visible{opacity:1}
+}

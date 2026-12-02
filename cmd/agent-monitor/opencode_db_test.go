@@ -47,3 +47,9 @@ func TestOpencodeDBAggregate(t *testing.T) {
 		t.Fatal("transcript mark not parsed")
 	}
 }
+
+func TestOpencodeDefaultTitle(t *testing.T) {
+	if !opencodeDefaultTitle("New session - 2026-12-01T13:15:14.936Z") || opencodeDefaultTitle("Fix login bug") {
+		t.Fatal("default title match is wrong")
+	}
+}

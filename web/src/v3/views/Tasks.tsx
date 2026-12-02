@@ -36,17 +36,19 @@ const typing = (e: KeyboardEvent) => {
   return !!t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 };
 
-function useNarrow() {
-  const q = "(max-width: 760px)";
+function useMedia(q: string) {
   const [n, setN] = useState(() => window.matchMedia(q).matches);
   useEffect(() => {
     const m = window.matchMedia(q);
     const on = () => setN(m.matches);
     m.addEventListener("change", on);
     return () => m.removeEventListener("change", on);
-  }, []);
+  }, [q]);
   return n;
 }
+
+const useNarrow = () => useMedia("(max-width: 760px)");
+const useTouch = () => useMedia("(hover: none)");
 
 async function run(p: Promise<unknown>) {
   try {
@@ -74,6 +76,7 @@ export default function Tasks() {
     if (openParam) setOpen(openParam);
   }, [openParam]);
   const narrow = useNarrow();
+  const touch = useTouch();
   const labels = useMemo(() => [...new Set((tasks || []).flatMap((t) => t.labels))].sort(), [tasks]);
   const shown = (tasks || []).filter((t) => !label || t.labels.includes(label));
   const byId = useMemo(() => new Map((tasks || []).map((t) => [t.id, t])), [tasks]);
@@ -138,7 +141,7 @@ export default function Tasks() {
         <button className="btn sm ml-auto" onClick={() => setImporting(!importing)} aria-expanded={importing}>
           Import from GitHub
         </button>
-        <button className="btn sm" onClick={() => (adding ? closeForm() : setAdding(true))} aria-expanded={adding} title="New task (n)">
+        <button className="btn sm pri" onClick={() => (adding ? closeForm() : setAdding(true))} aria-expanded={adding} title={touch ? "New task" : "New task (n)"}>
           {adding ? "Close" : "New task"}
         </button>
       </div>
@@ -148,18 +151,19 @@ export default function Tasks() {
       {empty && !adding && (
         <div className="tk-empty">
           <b>No tasks yet</b>
-          <p>A task is a piece of work for an agent, for example "Fix the failing login test in agent-monitor".</p>
+          <p>A task is a piece of work for an agent, for example "Fix the failing login test".</p>
           <ol>
-            <li>Add a task with <b>New task</b> (or press n). Pick a project folder, and agent-monitor starts Claude on it.</li>
-            <li>Or choose "Any agent claims it". Any running agent can take it: tell the agent "take the next task from the board".</li>
-            <li>The agent writes notes on the task and marks it done with a result. "Waits for" holds a task until another task is done.</li>
-            <li>From a thread: open its ⋯ menu and choose "Add as task".</li>
+            <li>Add a task and pick a project folder. agent-monitor starts Claude on it{touch ? "" : " (or press n)"}.</li>
+            <li>Or leave the agent empty. Any running agent can take it.</li>
           </ol>
-          <button className="btn sm tk-empty-go" onClick={() => setAdding(true)}>New task</button>
+          <div className="tk-empty-acts">
+            <button className="btn pri" onClick={() => setAdding(true)}>New task</button>
+            <button className="btn" onClick={() => setImporting(true)}>Import from GitHub</button>
+          </div>
         </div>
       )}
       {!empty && narrow && (
-        <div className="tk-tabs" role="tablist" aria-label="Task columns">
+        <div className="tk-tabs seg" role="tablist" aria-label="Task columns">
           {cols.map((c) => (
             <button key={c.key} role="tab" aria-selected={tab === c.key} className={tab === c.key ? "on" : ""} onClick={() => setTab(c.key)}>
               {c.label} <span className="c">{c.list.length}</span>
@@ -167,21 +171,23 @@ export default function Tasks() {
           ))}
         </div>
       )}
-      <div className="tk-body" hidden={empty}>
+      {!empty && (
+      <div className="tk-body">
         <div className={`cols tk-cols ${narrow ? "one" : ""}`}>
           {cols
             .filter((c) => !narrow || c.key === tab)
             .map((c) => (
-              <Column key={c.key} c={c} list={c.list} open={open} byId={byId} setOpen={setOpen} />
+              <Column key={c.key} c={c} list={c.list} open={open} byId={byId} setOpen={setOpen} narrow={narrow} />
             ))}
         </div>
         {sel && <TaskDetail key={sel.id} t={sel} tasks={tasks || []} byId={byId} onClose={() => setOpen(null)} />}
       </div>
+      )}
     </div>
   );
 }
 
-function Column({ c, list, open, byId, setOpen }: { c: (typeof COLS)[number]; list: BTask[]; open: string | null; byId: Map<string, BTask>; setOpen: (id: string | null) => void }) {
+function Column({ c, list, open, byId, setOpen, narrow }: { narrow: boolean; c: (typeof COLS)[number]; list: BTask[]; open: string | null; byId: Map<string, BTask>; setOpen: (id: string | null) => void }) {
   const [over, setOver] = useState(false);
   return (
     <div
@@ -208,9 +214,25 @@ function Column({ c, list, open, byId, setOpen }: { c: (typeof COLS)[number]; li
       </div>
       {list.length === 0 && <div className="xs muted" style={{ paddingLeft: 4 }}>{c.drop ? "empty (drop a card here)" : "empty"}</div>}
       {list.map((t) => (
-        <TaskCard key={t.id} t={t} sel={t.id === open} byId={byId} onOpen={() => setOpen(t.id === open ? null : t.id)} />
+        <div key={t.id} className="tk-cw">
+          <TaskCard t={t} sel={t.id === open} byId={byId} onOpen={() => setOpen(t.id === open ? null : t.id)} />
+          {narrow && <MoveMenu t={t} />}
+        </div>
       ))}
     </div>
+  );
+}
+
+function MoveMenu({ t }: { t: BTask }) {
+  const to = COLS.filter((c) => c.drop && !c.has(t) && !(c.drop === "reopen" && t.status === "open"));
+  if (!to.length) return null;
+  return (
+    <select className="tk-move" value="" aria-label={`Move ${t.title}`} onChange={(e) => e.target.value && void run(boardApi.act(t.id, e.target.value))}>
+      <option value="">Move to</option>
+      {to.map((c) => (
+        <option key={c.key} value={c.drop}>{c.label}</option>
+      ))}
+    </select>
   );
 }
 
@@ -503,7 +525,7 @@ function TaskForm({ tasks, edit, init, onDone }: { tasks: BTask[]; edit?: BTask;
         )}
         {!edit && (
           <select value={agent} onChange={(e) => setAgent(e.target.value)} aria-label="Agent" disabled={!cwd}>
-            <option value="">Any agent claims it</option>
+            <option value="">Any agent can take it</option>
             <option value="claude">Start Claude when ready</option>
             <option value="codex">Start Codex when ready</option>
           </select>

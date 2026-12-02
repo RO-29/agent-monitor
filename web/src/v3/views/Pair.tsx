@@ -43,7 +43,7 @@ async function pair(token: string): Promise<St> {
 
 export default function Pair() {
   const [token] = useState(takeToken);
-  const [st, setSt] = useState<St>(token ? { k: "busy" } : { k: "err", msg: "This link has no token. Open the full pair link from Settings, Devices on the Mac." });
+  const [st, setSt] = useState<St>(token ? { k: "busy" } : { k: "err", msg: "NOTOKEN" });
   const sent = useRef(false);
   useEffect(() => {
     if (!token || sent.current) return;
@@ -68,7 +68,7 @@ export default function Pair() {
               ✓
             </span>
             <h1>This device is paired</h1>
-            <p>This browser now signs in with its own device token. You can revoke it at any time in Settings, Devices.</p>
+            <p>This browser now signs in with its own device token. You can revoke it at any time in Settings {">"} Devices.</p>
             <a className="btn pri" href="/w">
               Open the workspace
             </a>
@@ -79,8 +79,12 @@ export default function Pair() {
             <span className="pair-ic err" aria-hidden>
               !
             </span>
-            <h1>Pairing failed</h1>
-            <p role="alert">{st.msg}</p>
+            <span style={{ font: "600 13px var(--f-mono, monospace)", letterSpacing: ".04em", color: "var(--fg-2)" }}>agent-monitor</span>
+            <h1>{st.msg === "NOTOKEN" ? "This link has no pair token" : "Pairing failed"}</h1>
+            <p role="alert">{st.msg === "NOTOKEN" ? "On your Mac, open Settings > Devices and add a device; scan its QR code or open its link here." : st.msg}</p>
+            <a className="btn pri" href="/settings/devices">
+              Open Settings &gt; Devices
+            </a>
             <a className="btn" href="/">
               Go to agent-monitor
             </a>

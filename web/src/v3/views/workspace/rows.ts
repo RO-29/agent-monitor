@@ -118,6 +118,14 @@ export function drivenLabel(t: OThread, openRequests = 0, kidState?: Own, now = 
   return t.settledAt ? "Done" : "Ready";
 }
 
+const DEFAULT_TITLE = /^New session - \d{4}-\d\d-\d\dT/;
+/** OpenCode names a fresh session "New session - <ISO time>"; show the first prompt instead. */
+export function realTitle(title: string, first?: string): string {
+  if (title && !DEFAULT_TITLE.test(title.trim())) return title;
+  const f = (first || "").trim().split("\n").find((l) => l.trim())?.trim() || "";
+  return f ? (f.length > 60 ? `${f.slice(0, 59)}…` : f) : "Untitled";
+}
+
 const h0 = (t: OThread, sessions?: Map<string, Session>) => (t.nativeId ? sessions?.get(`${t.agent}:${t.nativeId}`) : undefined);
 
 function isDrivenCopy(t: V3Thread, natives: Set<string>): boolean {
@@ -149,7 +157,7 @@ export function buildWRows(orch: OrchState, watched: Row[], needIds: Set<string>
       id: t.id,
       mode: "driven",
       group: groupOf(t, own.get(t.id) ?? null, desc, now),
-      title: t.title || projectName(t.cwd),
+      title: realTitle(t.title || projectName(t.cwd), h0(t, sessions)?.firstMessage),
       agent: t.agent,
       repo: t.repo || projectName(t.cwd),
       cwd: t.cwd,
@@ -178,7 +186,7 @@ export function buildWRows(orch: OrchState, watched: Row[], needIds: Set<string>
       id: r.id,
       mode: "watched",
       group,
-      title: r.title,
+      title: realTitle(r.title, r.thread?.sessions?.map((sid) => sessions?.get(sid)?.firstMessage).find(Boolean)),
       agent: agentKey(r.id) || r.agent,
       repo: r.thread?.repo || projectName(r.cwd),
       cwd: r.cwd,
@@ -202,7 +210,7 @@ export function peerRows(threads: PeerThread[], now = Date.now()): WRow[] {
       id: peerKey(t.machine, t.id),
       mode: "watched" as const,
       group,
-      title: t.display || t.title || projectName(t.cwd),
+      title: realTitle(t.display || t.title || projectName(t.cwd)),
       agent: agentKey(t.sessions?.[t.sessions.length - 1] || t.id) || t.tools?.[0] || "",
       repo: t.repo || projectName(t.cwd),
       branch: t.ref || "",

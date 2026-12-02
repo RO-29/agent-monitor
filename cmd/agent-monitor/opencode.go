@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -143,7 +144,7 @@ func opencodeSeed(s *Store, fp string) {
 		StartedAtOverride:      rec.Time.Created,
 		TranscriptPath:         msgDir, HasTranscript: true,
 	}
-	if rec.Title != "" {
+	if rec.Title != "" && !opencodeDefaultTitle(rec.Title) {
 		in.Title, in.HasTitle = rec.Title, true
 	}
 	// Pull the rich aggregate (token totals, tool histogram, files, message
@@ -380,3 +381,8 @@ func opencodeFindSessionForMessage(messageRoot, messageID string) string {
 	}
 	return ""
 }
+
+var opencodeDefaultTitleRe = regexp.MustCompile(`^New session - \d{4}-\d\d-\d\dT`)
+
+// opencodeDefaultTitle reports OpenCode's placeholder title, so the first prompt names the session instead.
+func opencodeDefaultTitle(t string) bool { return opencodeDefaultTitleRe.MatchString(t) }

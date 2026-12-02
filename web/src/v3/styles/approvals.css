@@ -10,7 +10,7 @@
 
 /* the request at the top */
 .v3.apv .apv-focus{background:var(--panel);border:1px solid var(--line);border-top:3px solid var(--need);border-radius:8px;padding:14px;display:flex;flex-direction:column;gap:12px;box-shadow:var(--shadow);animation:apv-in .22s ease-out}
-@keyframes apv-in{from{opacity:0;transform:translateY(12px)}}
+@keyframes apv-in{from{transform:translateY(12px)}}
 @media (prefers-reduced-motion:reduce){.v3.apv .apv-focus{animation:none}}
 .v3.apv .apv-head{display:flex;gap:10px;align-items:flex-start;min-width:0}
 .v3.apv .apv-glyph{width:36px;height:36px;border-radius:8px;background:var(--panel-3);display:grid;place-items:center;flex:none}
@@ -124,3 +124,17 @@
 .v3.apv .apv-card .wask .btns .btn{padding:9px 12px;font-size:14px;justify-content:center}
 .apv .menu-opts{flex-direction:column}
 .apv .menu-opts .apv-btn{white-space:normal;justify-content:flex-start;text-align:left;flex:none}
+
+/* /needs: one column for the tabs, the cards, the list and the command box */
+.needs-tabs.needs-tabs.sx-tabs,.needs-page .needs-col{width:100%;max-width:760px;margin-inline:auto;padding-inline:16px}
+.needs-page .needs-col .apv-emb .apv-body{max-width:none;padding:14px 0}
+.needs-page .needs-col div.nt-in.nt-in{padding-inline:0}
+.needs-page .needs-run > details{margin:0 0 24px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.needs-page .needs-run summary{cursor:pointer}
+.nt-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+.nt-bar > div{margin:0;flex:1 1 auto}
+.nt-bar .nt-all{margin-left:auto;flex:none}
+@media (max-width:760px){
+  .needs-tabs.needs-tabs.sx-tabs,.needs-page .needs-col{padding-inline:12px}
+  .nt-bar button{min-height:36px}
+}
