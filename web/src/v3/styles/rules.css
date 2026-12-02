@@ -1,6 +1,6 @@
 /* Rules view: one column of cards, wrapping rule rows, labels above fields. */
 .rl-h1{font-family:var(--f-display);margin:0;font-size:22px;font-weight:650;letter-spacing:-.02em;line-height:1.2}
-.rl-jump{display:none}
+button.rl-jump.rl-jump{display:none}
 .rl-stack{display:flex;flex-direction:column;gap:16px}
 .rl-list{display:flex;flex-direction:column}
 .rl-rule{display:flex;align-items:flex-start;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
@@ -20,7 +20,7 @@
 .rl-check input{margin-top:3px}
 .rl-blk{display:block;margin-top:2px}
 @media (max-width:760px){
-  .rl-jump{display:inline-flex;align-items:center;min-height:36px}
+  button.rl-jump.rl-jump{display:inline-flex;align-items:center;min-height:36px}
   .rl-form{grid-template-columns:1fr}
   .rl-rule button,.rl-formfoot button{min-height:36px;min-width:36px}
   .rl-form input,.rl-form select,.rl-field input,.rl-field select{min-height:36px}
