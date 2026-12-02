@@ -240,6 +240,10 @@ func listTranscripts() []searchFile {
 		}
 		return nil
 	})
+	pms, _ := filepath.Glob(filepath.Join(piSessionsRoot(), "*", "*.jsonl"))
+	for _, m := range pms {
+		add(m, "pi")
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].mtime > out[j].mtime })
 	return out
 }
@@ -268,6 +272,7 @@ func (ix *searchIndex) pass() {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
+	ix.indexOpencode()
 }
 
 func (ix *searchIndex) loadFileRows() map[string][2]int64 {
@@ -403,6 +408,8 @@ func (ix *searchIndex) indexFile(path, agent string) error {
 		pending += int64(len(line))
 		if agent == "claude" {
 			ops = ix.parseClaudeLine(st, line, ops)
+		} else if agent == "pi" {
+			ops = ix.parsePiLine(st, line, ops)
 		} else {
 			ops = ix.parseCodexLine(st, line, ops)
 		}

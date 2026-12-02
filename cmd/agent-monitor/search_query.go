@@ -303,7 +303,7 @@ func (ix *searchIndex) docFilter(chips []searchChip, kindParam string, now time.
 		}
 	}
 	for _, v := range group["session"] {
-		f.add("(d.session = ? OR d.session LIKE ?)", v, "%:"+strings.TrimPrefix(strings.TrimPrefix(v, "claude:"), "codex:"))
+		f.add("(d.session = ? OR d.session LIKE ?)", v, "%:"+strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(v, "claude:"), "codex:"), "pi:"), "opencode:"))
 	}
 	for _, v := range group["thread"] {
 		members := threadMembers(v)

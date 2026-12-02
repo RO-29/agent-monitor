@@ -53,9 +53,10 @@ func TestProjectIconRefusesEscapeAndUnknown(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown folder: code %d", rec.Code)
 	}
-	allowCwds(t, root)
+	bare := t.TempDir() // separate folder: the icon lookup caches misses per folder
+	allowCwds(t, root, bare)
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/project/icon?cwd="+url.QueryEscape(root), nil))
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/project/icon?cwd="+url.QueryEscape(bare), nil))
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("known folder without icon: code %d", rec.Code)
 	}

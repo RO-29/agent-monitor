@@ -287,7 +287,7 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
             )}
             {!missing && !err && !full.trim() && (
               <div className="state">
-                <b>Search every Claude and Codex transcript</b>
+                <b>Search every agent transcript</b>
                 <div>
                   Try <code>failed go test this week</code>, <code>codex repo:agent-monitor</code> or <code>file:*.tsx</code>.
                 </div>

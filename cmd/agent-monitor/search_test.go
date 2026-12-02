@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -404,5 +405,95 @@ func TestHeadFingerprintDetectsRewrite(t *testing.T) {
 	defer f2.Close()
 	if headChanged(head, f2, 1004) {
 		t.Fatal("an append must not count as a rewrite")
+	}
+}
+
+func TestPiIndex(t *testing.T) {
+	ix, _ := newTestIndex(t)
+	if err := ix.indexFile("testdata/pi/session.jsonl", "pi"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ix.search(parseSearchQuery("agent:pi prompt", nil), "", "", 10, 0, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 1 || res.Hits[0].Session != "pi:11111111-2222-3333-4444-555555555555" || res.Hits[0].Agent != "pi" {
+		t.Fatalf("pi hits = %+v", res.Hits)
+	}
+	if n := countRows(t, ix, `SELECT COUNT(*) FROM spans WHERE agent='pi' AND tool='Bash' AND cmd='ls'`); n != 1 {
+		t.Fatalf("pi bash spans = %d", n)
+	}
+	res, _ = ix.search(parseSearchQuery("agent:opencode prompt", nil), "", "", 10, 0, time.Now())
+	if len(res.Hits) != 0 {
+		t.Fatalf("agent filter leaked: %+v", res.Hits)
+	}
+}
+
+func TestOpencodeIndex(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	opencodeDBMu.Lock()
+	old := opencodeDBConn
+	opencodeDBConn = nil
+	opencodeDBMu.Unlock()
+	t.Cleanup(func() {
+		opencodeDBMu.Lock()
+		if opencodeDBConn != nil {
+			opencodeDBConn.Close()
+		}
+		opencodeDBConn = old
+		opencodeDBMu.Unlock()
+	})
+	_ = os.MkdirAll(filepath.Dir(opencodeDBPath()), 0o755)
+	db, err := sql.Open("sqlite", opencodeDBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		`CREATE TABLE session (id text, directory text, title text, time_created integer, time_updated integer, time_archived integer)`,
+		`CREATE TABLE message (id text, session_id text, time_created integer, time_updated integer, data text)`,
+		`CREATE TABLE part (id text, message_id text, session_id text, time_created integer, time_updated integer, data text)`,
+		`INSERT INTO session VALUES ('ses_a','/work/demo','t',1,10,NULL)`,
+		`INSERT INTO message VALUES ('msg_1','ses_a',1,1,'{"role":"user"}')`,
+		`INSERT INTO message VALUES ('msg_2','ses_a',2,2,'{"role":"assistant"}')`,
+		`INSERT INTO part VALUES ('prt_1','msg_1','ses_a',1,1,'{"type":"text","text":"find the narwhal config"}')`,
+		`INSERT INTO part VALUES ('prt_2','msg_2','ses_a',2,2,'{"type":"tool","tool":"bash","state":{"input":{"command":"ls /etc"},"output":"hosts"}}')`,
+		`INSERT INTO part VALUES ('prt_3','msg_2','ses_a',2,2,'{"type":"text","text":"found it"}')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix, _ := newTestIndex(t)
+	ix.indexOpencode()
+	res, err := ix.search(parseSearchQuery("agent:opencode narwhal", nil), "", "", 10, 0, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 1 || res.Hits[0].Session != "opencode:ses_a" || res.Hits[0].Agent != "opencode" {
+		t.Fatalf("opencode hits = %+v", res.Hits)
+	}
+	docs := countRows(t, ix, `SELECT COUNT(*) FROM docs WHERE agent='opencode'`)
+	ix.indexOpencode() // unchanged time_updated: no re-index
+	if got := countRows(t, ix, `SELECT COUNT(*) FROM docs WHERE agent='opencode'`); got != docs {
+		t.Fatalf("docs after no-op pass = %d, want %d", got, docs)
+	}
+	for _, q := range []string{
+		`INSERT INTO message VALUES ('msg_3','ses_a',3,3,'{"role":"assistant"}')`,
+		`INSERT INTO part VALUES ('prt_4','msg_3','ses_a',3,3,'{"type":"text","text":"later pelican note"}')`,
+		`UPDATE session SET time_updated=20 WHERE id='ses_a'`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ix.indexOpencode()
+	res, _ = ix.search(parseSearchQuery("agent:opencode pelican", nil), "", "", 10, 0, time.Now())
+	if len(res.Hits) != 1 {
+		t.Fatalf("pelican hits = %+v", res.Hits)
+	}
+	if got := countRows(t, ix, `SELECT COUNT(*) FROM docs WHERE agent='opencode'`); got != docs+1 {
+		t.Fatalf("docs after update = %d, want %d", got, docs+1)
 	}
 }
