@@ -2,6 +2,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { shortCwd } from "../../../lib/format";
 import "../../styles/term.css";
+import { IconBtn } from "../../components/ui";
 
 const TermPanel = lazy(() => import("./Terminal"));
 
@@ -117,9 +118,7 @@ export function TermDock({ target }: { target: TermTarget | null }) {
           <div className="wterm-h">
             <b>Terminal</b>
             <span className="sp" />
-            <button className="btn sm ghost" onClick={closeTerm} aria-label="Close the terminal">
-              {phone ? "Close" : "×"}
-            </button>
+            <IconBtn icon="close" label="Close the terminal" text={phone ? "Close" : undefined} onClick={closeTerm} />
           </div>
           <div className="wterm-msg">
             <b>No folder for this thread</b>

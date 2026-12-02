@@ -13,7 +13,7 @@ struct QuickApprovalCard: View {
     private var locked: Bool { pending != nil || a.sentToTerminal }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Tok.s3) {
             Button(action: open) {
                 ApprovalHeading(a: a, title: store.approvalTitle(a), tint: tint).contentShape(Rectangle())
             }
@@ -58,14 +58,14 @@ struct QuickApprovalCard: View {
     // MARK: kinds
 
     private var permission: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Tok.s3) {
             Text(a.command ?? a.summary)
                 .font(.subheadline.monospaced())
                 .foregroundStyle(Tok.fg)
                 .lineLimit(4)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12).padding(.vertical, 10)
-                .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, Tok.s3).padding(.vertical, 10)
+                .background(Tok.panel2, in: RoundedRectangle(cornerRadius: Tok.r1, style: .continuous))
             if let diff = EditDiff.lines(tool: a.toolName, input: a.input) {
                 EditDiffView(lines: diff, limit: 16)
             }
@@ -83,7 +83,7 @@ struct QuickApprovalCard: View {
                     } label: { Text(o.name) }
                     .buttonStyle(.am(o.allows ? .allow : .deny, big: true, full: true))
                 }
-                if opts.count <= 2 { ActionRow { buttons } } else { VStack(spacing: 8) { buttons } }
+                if opts.count <= 2 { ActionRow { buttons } } else { VStack(spacing: Tok.s2) { buttons } }
             } else {
                 ActionRow {
                     Button { send(.deny(), label: "Deny") } label: { Text("Deny") }
@@ -136,13 +136,13 @@ struct QuickApprovalCard: View {
     }
 
     private var plan: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Tok.s3) {
             Text(planPreview)
                 .font(.subheadline).foregroundStyle(Tok.fg2)
                 .lineLimit(5)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12).padding(.vertical, 10)
-                .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, Tok.s3).padding(.vertical, 10)
+                .background(Tok.panel2, in: RoundedRectangle(cornerRadius: Tok.r1, style: .continuous))
             ActionRow {
                 Button(action: open) { Text("Read Plan") }
                     .buttonStyle(.am(.normal, big: true, full: true))
@@ -179,7 +179,7 @@ struct QuestionTitle: View {
     let q: ApprovalQuestion
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: Tok.s2) {
             if let h = q.header, !h.isEmpty { Pill(text: h) }
             Text(q.question).font(.body.weight(.semibold)).foregroundStyle(Tok.fg)
             if q.multiSelect { Text("pick any").font(Typo.xs).foregroundStyle(Tok.muted) }
@@ -201,13 +201,13 @@ struct ApprovalSheet: View {
                         dismiss()
                         store.openThread(store.threadID(of: a))
                     })
-                    .padding(16)
+                    .padding(Tok.s4)
                 }
             }
             .background(Tok.bg)
             .navigationTitle("Answer")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onChange(of: store.approvalsByID[id] == nil) { _, gone in if gone { dismiss() } }
         }
     }
@@ -233,7 +233,7 @@ struct ApprovalHeading: View {
                 .background(Tok.panel3, in: Circle())
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline).foregroundStyle(Tok.fg).lineLimit(2).multilineTextAlignment(.leading)
-                (Text(a.headline).foregroundColor(tint) + Text(" · " + relativeTime(a.createdAt)).foregroundColor(Tok.muted))
+                (Text(a.headline).foregroundStyle(tint) + Text(" · " + relativeTime(a.createdAt)).foregroundStyle(Tok.muted))
                     .font(.subheadline.weight(.medium)).lineLimit(2)
             }
             .layoutPriority(1)
@@ -248,7 +248,7 @@ struct DecisionBar: View {
     let undo: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Tok.s2) {
             HStack(spacing: 10) {
                 switch p.phase {
                 case .sent: Image(systemName: "checkmark.circle.fill").foregroundStyle(Tok.ok)

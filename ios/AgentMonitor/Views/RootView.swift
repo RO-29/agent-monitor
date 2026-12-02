@@ -7,16 +7,16 @@ struct RootView: View {
         @Bindable var store = store
         WorkspaceView()
         .sheet(isPresented: $store.showSettings) {
-            SettingsView().presentationDragIndicator(.visible).presentationBackground(Tok.bg)
+            SettingsView().amSheet()
         }
         .sheet(isPresented: $store.showSearch) {
-            SearchTabView().presentationDragIndicator(.visible).presentationBackground(Tok.bg)
+            SearchTabView().amSheet()
         }
         .sheet(isPresented: $store.showTasks) {
-            TasksSheet().presentationDragIndicator(.visible).presentationBackground(Tok.bg)
+            TasksSheet().amSheet()
         }
         .sheet(isPresented: $store.showAlerts) {
-            AlertsSheet().presentationDetents([.medium, .large]).presentationDragIndicator(.visible).presentationBackground(Tok.bg)
+            AlertsSheet().presentationDetents([.medium, .large]).amSheet()
         }
         // Old routes still set a tab; on the one screen each becomes a sheet or the top of the feed.
         .onChange(of: store.tab) { _, t in
@@ -33,8 +33,7 @@ struct RootView: View {
         .sheet(isPresented: $store.showNewThread) {
             NewThreadSheet()
                 .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationBackground(Tok.bg)
+                .amSheet()
         }
         .toastHost()
         .task { await store.loadOrchAgents() }

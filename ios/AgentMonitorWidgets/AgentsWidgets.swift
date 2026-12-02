@@ -13,6 +13,8 @@ struct AgentsActivity: ActivityAttributes {
         var background: Int?
         var bgName: String?
         var bgSince: Date?
+        var approvalId: String? = nil
+        var approvalTitle: String? = nil
     }
     var machine: String
 }
@@ -50,7 +52,10 @@ struct GlanceView: View {
                 count(e.state.waiting, "wait", needColor)
                 count(e.state.working, "work", runColor)
             }
-            if e.state.waiting > 0, !e.state.oldestName.isEmpty {
+            if e.state.waiting > 0, let id = e.state.approvalId {
+                Text(e.state.approvalTitle ?? e.state.oldestName).font(.caption.weight(.semibold)).lineLimit(1)
+                answerButtons(id, compact: family == .systemSmall)
+            } else if e.state.waiting > 0, !e.state.oldestName.isEmpty {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(e.state.oldestName).font(.caption.weight(.semibold)).lineLimit(1)
                     if let t = e.state.oldestSince { Text(t, style: .relative).font(.caption2).foregroundStyle(.secondary) }
@@ -101,6 +106,13 @@ struct AgentsLiveActivity: Widget {
                         }
                     }
                 }
+                if ctx.state.waiting > 0, let id = ctx.state.approvalId {
+                    HStack(spacing: 8) {
+                        Text(ctx.state.approvalTitle ?? ctx.state.oldestName).font(.caption).lineLimit(1)
+                        Spacer(minLength: 4)
+                        answerButtons(id, compact: false)
+                    }
+                }
                 bgRow(ctx.state)
             }
             .padding(14)
@@ -110,7 +122,13 @@ struct AgentsLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.leading) { label(ctx.state.waiting, "waiting", needColor) }
                 DynamicIslandExpandedRegion(.trailing) { label(ctx.state.working, "working", runColor) }
                 DynamicIslandExpandedRegion(.bottom) {
-                    if ctx.state.waiting > 0 { Text(ctx.state.oldestName).font(.caption).lineLimit(1) }
+                    if ctx.state.waiting > 0, let id = ctx.state.approvalId {
+                        HStack(spacing: 8) {
+                            Text(ctx.state.approvalTitle ?? ctx.state.oldestName).font(.caption).lineLimit(1)
+                            Spacer(minLength: 4)
+                            answerButtons(id, compact: true)
+                        }
+                    } else if ctx.state.waiting > 0 { Text(ctx.state.oldestName).font(.caption).lineLimit(1) }
                     bgRow(ctx.state)
                 }
             } compactLeading: {
@@ -179,4 +197,19 @@ struct GlanceSnapshot: Codable {
             if let t = s.bgSince { Text(t, style: .timer).font(.caption.monospacedDigit()).foregroundStyle(.secondary).multilineTextAlignment(.trailing).frame(maxWidth: 64) }
         }
     }
+}
+
+/// Approve and Deny for one approval; the intent runs in the app process and refreshes the timelines.
+@ViewBuilder private func answerButtons(_ id: String, compact: Bool) -> some View {
+    HStack(spacing: 6) {
+        Button(intent: AnswerApprovalIntent(approvalID: id, allow: true)) {
+            if compact { Image(systemName: "checkmark") } else { Label("Approve", systemImage: "checkmark") }
+        }.tint(.green)
+        Button(intent: AnswerApprovalIntent(approvalID: id, allow: false)) {
+            if compact { Image(systemName: "xmark") } else { Label("Deny", systemImage: "xmark") }
+        }.tint(.red)
+    }
+    .buttonStyle(.borderedProminent)
+    .controlSize(.mini)
+    .font(.caption2.weight(.semibold))
 }

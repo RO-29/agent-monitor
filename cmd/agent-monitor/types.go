@@ -6,6 +6,7 @@ const (
 	ToolClaude      Tool = "claude"
 	ToolCodex       Tool = "codex"
 	ToolOpencode    Tool = "opencode"
+	ToolPi          Tool = "pi"
 	ToolCursor      Tool = "cursor"
 	ToolCursorAgent Tool = "cursor-agent"
 )

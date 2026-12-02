@@ -79,7 +79,7 @@ struct Composer: View {
         VStack(alignment: .leading, spacing: 6) {
             if reachable, let a = queue?.activity, !a.isEmpty {
                 HStack(spacing: 6) {
-                    Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(Tok.accent)
+                    Image(systemName: "circle.fill").amIcon(7).foregroundStyle(Tok.accent)
                         .symbolEffect(.pulse, options: .repeating)
                     Text(a).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -97,7 +97,7 @@ struct Composer: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if sl.count > 1 {
                             Image(systemName: statusOpen ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 10, weight: .semibold)).foregroundStyle(Tok.muted)
+                                .font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
                         }
                     }
                     .contentShape(Rectangle())
@@ -225,7 +225,7 @@ struct Composer: View {
                 // The peer proxy passes JSON only, so files cannot reach another Mac.
                 if focused {
                     Button { focused = false } label: {
-                        Image(systemName: "keyboard.chevron.compact.down").font(.system(size: 17, weight: .medium))
+                        Image(systemName: "keyboard.chevron.compact.down").amIcon(17, .medium)
                             .foregroundStyle(Tok.fg2).frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -245,7 +245,7 @@ struct Composer: View {
                         .frame(minHeight: 44)
                     if reachable && (focused || !text.isEmpty) {
                         Button { focused = false; fullEditor = true } label: {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 14, weight: .semibold))
+                            Image(systemName: "arrow.up.left.and.arrow.down.right").amIcon(14, .semibold)
                                 .foregroundStyle(Tok.fg2).frame(width: 32, height: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -261,7 +261,7 @@ struct Composer: View {
                 if busyCLI, sessionID != nil || drivenID != nil, reachable {
                     // A driven turn stops through the daemon; Esc in the terminal stops a watched one.
                     Button { Task { if let d = drivenID { await stopDriven(d) } else { await pressEsc() } } } label: {
-                        Image(systemName: "stop.fill").font(.system(size: 14, weight: .bold))
+                        Image(systemName: "stop.fill").amIcon(14, .bold)
                             .foregroundStyle(Tok.err)
                             .frame(width: 36, height: 36)
                             .background(Tok.err.opacity(0.15), in: Circle())
@@ -280,7 +280,7 @@ struct Composer: View {
                         if sending {
                             ProgressView().controlSize(.small).tint(Tok.onAccent)
                         } else {
-                            Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold))
+                            Image(systemName: "arrow.up").amIcon(17, .bold)
                                 .foregroundStyle(canSend ? Tok.onAccent : Tok.muted)
                         }
                     }
@@ -309,7 +309,7 @@ struct Composer: View {
                 fullEditor = false
                 Task { await send() }
             }
-            .presentationDragIndicator(.visible).presentationBackground(Tok.bg)
+            .amSheet()
         }
         .sheet(item: $slashPanel) { p in
             NavigationStack {
@@ -467,7 +467,7 @@ struct Composer: View {
                     if it.kind == "bash" || q.canRemove {
                         // A sent ! command is only forgotten here; a queued message is removed from the CLI queue.
                         Button { Task { await act(it.kind == "bash" ? "forget" : "remove", it.id) } } label: {
-                            Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Tok.muted)
+                            Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
                                 .frame(width: 44, height: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

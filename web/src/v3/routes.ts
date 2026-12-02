@@ -14,13 +14,15 @@ export interface RouteDef {
   also?: string[];
   /** Shown as a tab on every settings page. */
   tab?: boolean;
+  /** Listed under the Advanced header of the menu. */
+  advanced?: boolean;
 }
 
 export const ROUTES: RouteDef[] = [
   { path: "/", title: "Threads", group: "page", exact: true },
   { path: "/w", title: "Threads", group: "place", icon: "threads", key: "h" },
   { path: "/w/search", title: "Search", group: "place", icon: "search" },
-  { path: "/needs", title: "Needs you", group: "place", icon: "needs", key: "a", also: ["/notifications"] },
+  { path: "/needs", title: "Needs you", group: "place", icon: "needs", key: "a", also: ["/notifications", "/rules"] },
   { path: "/tasks", title: "Tasks", group: "place", icon: "tasks", key: "k" },
   { path: "/t", title: "Trace", group: "page" },
   { path: "/traces", title: "Trace", group: "page" },
@@ -32,17 +34,16 @@ export const ROUTES: RouteDef[] = [
   { path: "/intel", title: "Intelligence", group: "tool", icon: "✦", key: "n" },
   { path: "/commands", title: "History", group: "tool", note: "prompts, ! commands" },
   { path: "/settings", title: "Settings", group: "page", key: "s", exact: true, also: ["/more"] },
-  { path: "/rules", title: "Approval rules", group: "settings", key: "u", note: "allow, deny, hold" },
+  { path: "/rules", title: "Needs you · Rules", group: "page", key: "u" },
   { path: "/settings/devices", title: "Devices", group: "settings", tab: true, note: "phones, tokens" },
   { path: "/settings/machines", title: "Machines", group: "settings", tab: true, note: "other Macs", also: ["/m"] },
   { path: "/m", title: "Machine", group: "page" },
   { path: "/settings/notifications", title: "Alerts", group: "settings", tab: true, note: "rules, push" },
   { path: "/settings/limits", title: "Limits", group: "settings", tab: true, note: "spend" },
-  { path: "/settings/voice", title: "Voice", group: "settings", tab: true, note: "speech" },
-  { path: "/settings/storage", title: "Storage", group: "settings", tab: true, note: "disk use" },
-  { path: "/settings/agents", title: "Agents", group: "settings", tab: true, note: "hooks, wiring" },
-  { path: "/settings/templates", title: "Templates", group: "settings", tab: true, note: "saved setups" },
-  { path: "/settings/schedules", title: "Schedules", group: "settings", tab: true, note: "cron" },
+  { path: "/settings/voice", title: "Voice", group: "settings", tab: true, advanced: true, note: "speech" },
+  { path: "/settings/storage", title: "Storage", group: "settings", tab: true, advanced: true, note: "disk use" },
+  { path: "/settings/agents", title: "Agents", group: "settings", tab: true, advanced: true, note: "hooks, wiring" },
+  { path: "/settings/automations", title: "Automations", group: "settings", tab: true, note: "templates, schedules", also: ["/settings/templates", "/settings/schedules"] },
 ];
 
 const hit = (p: string, path: string, exact?: boolean) => path === p || (!exact && p !== "/" && path.startsWith(p + "/"));

@@ -132,7 +132,7 @@ struct ActionRow<Content: View>: View {
     @Environment(\.dynamicTypeSize) private var dts
     @ViewBuilder let content: () -> Content
     var body: some View {
-        let layout = dts.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        let layout = dts.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: Tok.s2)) : AnyLayout(HStackLayout(spacing: Tok.s2))
         layout { content() }
     }
 }
@@ -273,7 +273,7 @@ extension View {
 
     /// `.wask`: the card for approvals, questions and plans; plain panel, a need-coloured hairline.
     func askCard(_ color: Color = Tok.need) -> some View {
-        self.padding(16)
+        self.padding(Tok.s4)
             .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(color.opacity(0.45), lineWidth: 1))
     }
@@ -281,10 +281,10 @@ extension View {
     /// `.inp`: input field on panel-2 with a hairline that turns accent on focus.
     func amField(focused: Bool = false) -> some View {
         self.font(.body)
-            .padding(.horizontal, 12).padding(.vertical, 10)
+            .padding(.horizontal, Tok.s3).padding(.vertical, 10)
             .frame(minHeight: 44)
-            .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(focused ? Tok.accent : Tok.line, lineWidth: 1))
+            .background(Tok.panel2, in: RoundedRectangle(cornerRadius: Tok.r1))
+            .overlay(RoundedRectangle(cornerRadius: Tok.r1).stroke(focused ? Tok.accent : Tok.line, lineWidth: 1))
     }
 
     /// Page background for a scroll view or list.
@@ -303,7 +303,7 @@ struct MetaRow: View {
             Text(label)
                 .font(Typo.sm)
                 .foregroundStyle(Tok.muted)
-                .frame(width: 92, alignment: .leading)
+                .frame(minWidth: 92, alignment: .leading)
             Text(value)
                 .font(mono ? Typo.mono(12) : Typo.sm)
                 .foregroundStyle(Tok.fg)
@@ -324,7 +324,7 @@ struct CodeBlock: View {
                 .foregroundStyle(Tok.fg)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10).padding(.vertical, 8)
+                .padding(.horizontal, 10).padding(.vertical, Tok.s2)
         }
         .frame(maxHeight: maxHeight)
         .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.btn))
@@ -338,8 +338,8 @@ struct EmptyHint: View {
     let title: String
     let subtitle: String
     var body: some View {
-        VStack(spacing: 8) {
-            Image(systemName: icon).font(.system(size: 26, weight: .light)).foregroundStyle(Tok.line2)
+        VStack(spacing: Tok.s2) {
+            Image(systemName: icon).amIcon(26, .light).foregroundStyle(Tok.line2)
             Text(title).font(Typo.ui(13, .semibold)).foregroundStyle(Tok.fg2)
             Text(subtitle).font(Typo.meta).foregroundStyle(Tok.muted)
                 .multilineTextAlignment(.center)
@@ -354,15 +354,15 @@ struct EmptyHint: View {
 struct ErrorBanner: View {
     let message: String
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: Tok.s2) {
             Text("✗").font(Typo.ui(12, .bold))
             Text(message).font(Typo.meta)
             Spacer(minLength: 0)
         }
         .foregroundStyle(Tok.err)
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(Tok.errSoft, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.err.opacity(0.4), lineWidth: 1))
+        .padding(.horizontal, Tok.s3).padding(.vertical, 9)
+        .background(Tok.errSoft, in: RoundedRectangle(cornerRadius: Tok.r1))
+        .overlay(RoundedRectangle(cornerRadius: Tok.r1).stroke(Tok.err.opacity(0.4), lineWidth: 1))
         .padding(.horizontal, Space.gutter)
     }
 }
@@ -445,7 +445,7 @@ struct Prose: View {
                         .padding(.top, size * 0.4)
                         .accessibilityAddTraits(.isHeader)
                 case .bullet(let mark, let s, let level):
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: Tok.s2) {
                         Text(mark).font(Typo.ui(size, mark.count > 1 ? .medium : .regular)).foregroundStyle(Tok.muted)
                             .frame(minWidth: 16, alignment: .trailing)
                         Text(markdown(s)).font(Typo.ui(size)).lineSpacing(size * 0.3)
@@ -453,14 +453,14 @@ struct Prose: View {
                     .padding(.leading, CGFloat(level) * 18)
                 case .quote(let s):
                     Text(markdown(s)).font(Typo.ui(size)).foregroundStyle(Tok.fg2).lineSpacing(size * 0.3)
-                        .padding(.leading, 12)
+                        .padding(.leading, Tok.s3)
                         .overlay(alignment: .leading) { Rectangle().fill(Tok.line2).frame(width: 3) }
                 case .code(let lang, let s):
                     CodeFence(lang: lang, code: s)
                 case .table(let rows):
                     MarkdownTable(rows: rows, size: size)
                 case .rule:
-                    Rectangle().fill(Tok.line).frame(height: 1).padding(.vertical, 4)
+                    Rectangle().fill(Tok.line).frame(height: 1).padding(.vertical, Tok.s1)
                 }
             }
         }
@@ -588,13 +588,13 @@ struct CodeFence: View {
                 }
                 CopyButton(markdown: cleanCommand(code), isCode: true)
             }
-            .padding(.leading, 12).padding(.trailing, 4)
+            .padding(.leading, Tok.s3).padding(.trailing, Tok.s1)
             .frame(minHeight: 34)
             .background(Tok.panel3.opacity(0.6))
             Rectangle().fill(Tok.line).frame(height: 1)
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code).font(Typo.mono(13)).foregroundStyle(Tok.fg)
-                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .padding(.horizontal, Tok.s3).padding(.vertical, 10)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -709,10 +709,10 @@ struct AskOption: View {
                 if multi {
                     RoundedRectangle(cornerRadius: 4).fill(on ? Tok.accent : .clear)
                     RoundedRectangle(cornerRadius: 4).stroke(on ? Tok.accent : Tok.line2, lineWidth: 1.5)
-                    if on { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Tok.panel) }
+                    if on { Image(systemName: "checkmark").amIcon(10, .bold).foregroundStyle(Tok.panel) }
                 } else {
                     Circle().stroke(on ? Tok.accent : Tok.line2, lineWidth: 1.5)
-                    if on { Circle().fill(Tok.accent).padding(4) }
+                    if on { Circle().fill(Tok.accent).padding(Tok.s1) }
                 }
             }
             .frame(width: 18, height: 18)
@@ -726,7 +726,7 @@ struct AskOption: View {
             Spacer(minLength: 0)
         }
         .multilineTextAlignment(.leading)
-        .padding(.horizontal, 12).padding(.vertical, 11)
+        .padding(.horizontal, Tok.s3).padding(.vertical, 11)
         .frame(minHeight: 44)
         .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.box))
         .overlay(RoundedRectangle(cornerRadius: Radius.box).stroke(on ? Tok.accent : Tok.line, lineWidth: 1))
@@ -760,7 +760,7 @@ struct AskPre: View {
             .lineLimit(lines)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10).padding(.vertical, 8)
+            .padding(.horizontal, 10).padding(.vertical, Tok.s2)
             .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))
             .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(Tok.line, lineWidth: 1))
     }
@@ -803,13 +803,13 @@ struct RefreshFailedBanner: View {
     let retry: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Tok.s2) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Tok.need)
             Text("Could not refresh.").font(Typo.sm).foregroundStyle(Tok.fg2)
             Button("Retry", action: retry).font(Typo.sm.weight(.semibold))
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(Tok.needSoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, 10).padding(.vertical, Tok.s2)
+        .background(Tok.needSoft, in: RoundedRectangle(cornerRadius: Tok.r1, style: .continuous))
     }
 }

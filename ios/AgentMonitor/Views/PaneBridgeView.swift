@@ -43,7 +43,7 @@ struct PaneBridgeView: View {
                     Button {
                         Task { await sendText() }
                     } label: { Image(systemName: "paperplane.fill") }
-                        .buttonStyle(.am(.pri))
+                        .buttonStyle(.am(.pri)).accessibilityLabel("Send text")
                         .disabled(input.isEmpty)
                 }
 

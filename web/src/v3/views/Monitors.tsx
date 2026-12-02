@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { useApi, v3 } from "../api/client";
 import type { Monitor } from "../api/types";
-import { Load } from "../components/ui";
+import { Empty, Load } from "../components/ui";
 import { useV3 } from "../live";
 
 const STATE_LABEL: Record<string, string> = { ok: "OK", warn: "Warn", alert: "Alert" };
@@ -18,7 +18,7 @@ export default function Monitors() {
         </div>
       </div>
       <div className="tblwrap">
-        <Load st={res} endpoint="/api/v3/monitors" rows={6} isEmpty={(d) => !d.monitors?.length} empty={<div className="state"><b>No monitors defined</b></div>}>
+        <Load st={res} endpoint="/api/v3/monitors" rows={6} isEmpty={(d) => !d.monitors?.length} empty={<Empty title="No monitors yet." body="A monitor checks one condition every 30 seconds, for example a prompt waiting too long, a stuck thread or a high spend rate. The daemon ships a fixed set and has no config file for them. An empty list means this daemon has not run its first check. Restart the daemon, or update it if it is an older build." />}>
           {(d) => {
             // live WS updates win over the last poll
             const list: Monitor[] = d.monitors.map((m) => st.monitors.get(m.id) || m);

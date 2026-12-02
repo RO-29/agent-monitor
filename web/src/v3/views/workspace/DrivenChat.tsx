@@ -989,7 +989,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
     { key: t.group === "settled" ? "unsettle" : "settle", label: t.group === "settled" ? "Move back to the active list" : "Settle this thread", run: () => void settleThread(t.id, t.group !== "settled").catch((e: Error) => showToast("Settle failed", e.message, { kind: "alert" })) },
     ...(closed ? [] : [{ key: "close", label: "Close this thread", run: () => setConfirmClose(true) }]),
     { key: "new", label: "Start a new thread", run: () => nav("/w/new") },
-    { key: "template", label: "Templates", run: () => nav("/settings/templates") },
+    { key: "template", label: "Templates", run: () => nav("/settings/automations") },
   ];
   const openDesc = desc.filter((d) => d.status !== "closed");
   const close = async () => {

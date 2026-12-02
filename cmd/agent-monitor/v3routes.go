@@ -6,6 +6,7 @@ import "net/http"
 func registerV3Routes(mux *http.ServeMux) {
 	registerApprovalRoutes(mux)   // approvals.go
 	registerOrchRoutes(mux)       // orch_api.go: driven Codex threads; needs the approval store
+	registerBudgetRoutes(mux)     // budgets.go: cost budgets and their alert loop; needs orchMgr
 	registerOTARoutes(mux)        // ios_ota.go: iPhone install files for ios/ota.sh
 	registerIOSRenewRoutes(mux)   // ios_renew.go: the iPhone asks for a build before its profile ends
 	registerLocalPprof(mux)       // pprof_local.go: profiler for this Mac only

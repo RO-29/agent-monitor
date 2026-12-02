@@ -137,3 +137,4 @@
 .v3 .needs-page .apv-emb{background:transparent;flex:none;position:relative;inset:auto} /* the root .v3 rule is fixed and covered the page */
 .insights-tabs{margin:0;padding:10px 24px 0;background:var(--bg)}
 @media (max-width:760px){.insights-tabs{padding:8px 12px 0}}
+.bdg-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end;margin-bottom:10px}

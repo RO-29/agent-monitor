@@ -10,6 +10,7 @@ import { useOrch, type OThreadStatus } from "../api/orch";
 import { boardApi, reloadTasks, useTaskEvents, useTasks, type BTask } from "../api/board";
 import { useClaimKeys } from "../keys";
 import "../styles/workspace.css";
+import { IconBtn } from "../components/ui";
 
 type ColKey = "wait" | "ready" | "work" | "review" | "done";
 const COLS: { key: ColKey; label: string; dot: string; has: (t: BTask) => boolean; drop?: string }[] = [
@@ -280,9 +281,7 @@ function TaskDetail({ t, tasks, byId, onClose }: { t: BTask; tasks: BTask[]; byI
         <button className="btn sm ml-auto" onClick={() => setEditing(true)}>
           Edit
         </button>
-        <button className="btn sm" onClick={onClose} aria-label="Close the task (Esc)">
-          ✕
-        </button>
+        <IconBtn icon="close" className="btn sm" label="Close the task (Esc)" onClick={onClose} />
       </div>
       <div className="xs muted">
         {t.status}

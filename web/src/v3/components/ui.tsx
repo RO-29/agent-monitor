@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import type { SessionState, Span } from "../../api/types";
 import { errorMarks, ribbonGradient, copyText } from "../../pages/trace/lib";
 import type { ApiState } from "../api/client";
+import { Glyph } from "./NavIcon";
 
 export function AgentBadge({ tool, small, title }: { tool?: string; small?: boolean; title?: string }) {
   const t = (tool || "").toLowerCase();
@@ -53,12 +54,27 @@ export function Loading({ rows = 4 }: { rows?: number }) {
     </div>
   );
 }
-export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+export function Empty({ title, body, action, children }: { title: string; body?: ReactNode; action?: { label: string; onClick: () => void }; children?: ReactNode }) {
+  const text = body ?? children;
   return (
     <div className="state">
       <b>{title}</b>
-      {children && <div>{children}</div>}
+      {text && <div>{text}</div>}
+      {action && (
+        <button className="btn sm empty-act" onClick={action.onClick}>
+          {action.label}
+        </button>
+      )}
     </div>
+  );
+}
+
+/** Icon-only button. `text` replaces the icon (phone "Close"). className "" gives an unstyled button. */
+export function IconBtn({ icon, label, onClick, className = "btn sm ghost", title, text, size }: { icon: string; label: string; onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void; className?: string; title?: string; text?: string; size?: number }) {
+  return (
+    <button className={className || undefined} onClick={onClick} aria-label={label} title={title}>
+      {text ?? <Glyph name={icon} size={size} />}
+    </button>
   );
 }
 export function ErrorState({ error, onRetry }: { error: string; onRetry?: () => void }) {

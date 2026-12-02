@@ -6,7 +6,9 @@ import { fmtAgo, fmtUsd, projectName } from "../../lib/format";
 import { useApi, v3 } from "../api/client";
 import type { Approval, ApprovalSettings, Rule, RuleSuggestion } from "../api/types";
 import { ConfirmInline } from "../components/Confirm";
+import { Glyph } from "../components/NavIcon";
 import { AgentBadge, CopyBtn, ErrorState, Load, Loading, Missing } from "../components/ui";
+import "../styles/views.css";
 
 const ACTION_PILL: Record<string, string> = { allow: "p-ok", deny: "p-err", hold: "p-need" };
 const asList = <T,>(d: unknown, key: string): T[] => (Array.isArray(d) ? (d as T[]) : ((d as Record<string, T[]>)?.[key] || []));
@@ -24,10 +26,10 @@ export default function Rules() {
         <RulesBox />
         <SettingsBox />
       </div>
-      <div style={{ marginTop: 16 }}>
+      <div className="sp-mt16">
         <HooksBox />
       </div>
-      <div style={{ marginTop: 16 }}>
+      <div className="sp-mt16">
         <AuditBox />
       </div>
     </div>
@@ -127,10 +129,10 @@ function RulesBox() {
       ) : (
         <>
           <Suggestions onAdded={res.reload} />
-          <div className="sm" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <div className="sm sp-col6">
             {rules.length === 0 && <div className="muted">No rules. Every request waits for a person.</div>}
             {rules.map((r) => (
-              <div key={r.id} className="row" style={{ borderBottom: "1px solid var(--line)", paddingBottom: 6 }}>
+              <div key={r.id} className="row sp-rule">
                 <span className={`pill ${ACTION_PILL[r.action]}`}>{r.action}</span>
                 <span className="grow1 trunc">
                   {r.agent && <AgentBadge tool={r.agent} small />} <code>{r.tool || "any tool"}</code>
@@ -143,16 +145,16 @@ function RulesBox() {
                   {r.cwdPrefix && <span className="muted"> in {r.cwdPrefix}</span>}
                   {r.note && <span className="muted"> · {r.note}</span>}
                 </span>
-                <span className="xs muted tab-num" style={{ flex: "none" }}>
+                <span className="xs muted tab-num sp-nofl">
                   {r.hits} hits
                 </span>
                 <ConfirmInline label="Delete rule" onConfirm={() => removeRule(r)}>
-                  ✕
+                  <Glyph name="trash" />
                 </ConfirmInline>
               </div>
             ))}
           </div>
-          <div className="form" style={{ marginTop: 12 }}>
+          <div className="form sp-mt12">
             <label>
               Action
               <select className="inp" value={draft.action} onChange={(e) => setDraft({ ...draft, action: e.target.value as Rule["action"] })}>
@@ -189,7 +191,7 @@ function RulesBox() {
               Add rule
             </button>
           </div>
-          <div className="xs muted" style={{ marginTop: 8 }}>
+          <div className="xs muted sp-mt8">
             Deny rules match first, then allow, then hold.
           </div>
         </>
@@ -235,17 +237,17 @@ function SettingsBox() {
               <input className="inp" type="number" min={0} value={s.questionHoldSeconds} onChange={(e) => setS({ ...s, questionHoldSeconds: Number(e.target.value) })} />
             </label>
           </div>
-          <label className="toggle" style={{ marginTop: 10 }}>
+          <label className="toggle sp-mt10">
             Approvals for sessions with a terminal
-            <select className="inp" value={s.approvalsMode ?? "hold"} onChange={(e) => setS({ ...s, approvalsMode: e.target.value as "both" | "hold" })} style={{ marginLeft: 8, width: "auto" }}>
+            <select className="inp sp-selinline" value={s.approvalsMode ?? "hold"} onChange={(e) => setS({ ...s, approvalsMode: e.target.value as "both" | "hold" })}>
               <option value="hold">Answer here; the terminal when I look at it</option>
               <option value="both">In the terminal and here at once (types keys)</option>
             </select>
           </label>
-          <div className="xs muted" style={{ marginTop: 4 }}>
+          <div className="xs muted sp-mt4">
             Answer here: agent-monitor holds the request and answers the agent directly. When you switch to the agent's terminal, or press Answer in terminal, or the hold time above ends, the agent shows its own prompt instead. In the terminal and here at once: the agent shows its prompt at once and an answer from here is typed into the terminal as keys.
           </div>
-          <div className="grid2" style={{ marginTop: 10 }}>
+          <div className="grid2 sp-mt10">
             <label>
               Face ID or passkey for
               <select className="inp" value={s.bioMinRisk ?? "medium"} onChange={(e) => setS({ ...s, bioMinRisk: e.target.value as "low" | "medium" | "high" })}>
@@ -259,14 +261,14 @@ function SettingsBox() {
               <input className="inp" type="number" min={0} max={120} value={s.bioTrustMin ?? 10} onChange={(e) => setS({ ...s, bioTrustMin: Number(e.target.value) })} />
             </label>
           </div>
-          <div className="xs muted" style={{ marginTop: 4 }}>
+          <div className="xs muted sp-mt4">
             Applies to devices with Face ID or a passkey. A high-risk approval always needs a new check, and a plain deny never does.
           </div>
-          <label className="toggle" style={{ marginTop: 10 }}>
+          <label className="toggle sp-mt10">
             <input type="checkbox" checked={s.skipWhenFocused} onChange={(e) => setS({ ...s, skipWhenFocused: e.target.checked })} />
             Skip the hold when the agent's tmux pane has focus (you are at the terminal)
           </label>
-          <div className="row" style={{ marginTop: 10 }}>
+          <div className="row sp-mt10">
             <button className="btn pri" onClick={save}>
               Save
             </button>
@@ -274,12 +276,12 @@ function SettingsBox() {
           </div>
         </>
       )}
-      <h3 style={{ marginTop: 18 }}>Ask in search</h3>
+      <h3 className="sp-mt18">Ask in search</h3>
       <Load st={enrich} endpoint="/api/settings" rows={2}>
         {(e) => (
           <div className="sm fg2">
             Model calls are {e.enrichEnabled ? <b className="ok-t">on</b> : <b>off</b>} ({e.enrichModel}). Spent today {fmtUsd(e.spentTodayUsd)} of the {fmtUsd(e.dailyCapUsd)} daily cap.
-            <div style={{ marginTop: 8 }}>
+            <div className="sp-mt8">
               <button
                 className="btn sm"
                 onClick={() =>
@@ -309,7 +311,7 @@ function HooksBox() {
   return (
     <div className="ibox">
       <h3>Agent hooks</h3>
-      <p className="sm fg2" style={{ margin: "0 0 10px" }}>
+      <p className="sm fg2 sp-m0b10">
         Hooks make each agent ask this daemon before it shows its own prompt. The daemon writes no config file. Copy each snippet into place yourself.
         {health.missing && " The hook check (/api/v3/health) is not available on this daemon, so this page cannot tell whether the hooks are installed."}
       </p>
@@ -322,12 +324,12 @@ function HooksBox() {
       ) : (
         <div className="grid2">
           <div>
-            <div className="row" style={{ marginBottom: 6 }}>
+            <div className="row sp-mb6">
               <AgentBadge tool="claude" />
               <b>Claude Code</b>
               {state(health.data?.hooks.claudeHttp)}
             </div>
-            <ol className="sm fg2" style={{ margin: "0 0 8px", paddingLeft: 18 }}>
+            <ol className="sm fg2 sp-ol">
               <li>
                 Open <code>~/.claude/settings.json</code>.
               </li>
@@ -342,12 +344,12 @@ function HooksBox() {
             </div>
           </div>
           <div>
-            <div className="row" style={{ marginBottom: 6 }}>
+            <div className="row sp-mb6">
               <AgentBadge tool="codex" />
               <b>Codex CLI</b>
               {state(health.data?.hooks.codex)}
             </div>
-            <ol className="sm fg2" style={{ margin: "0 0 8px", paddingLeft: 18 }}>
+            <ol className="sm fg2 sp-ol">
               <li>
                 Write the content below to <code>~/.codex/hooks.json</code> (merge it if the file exists).
               </li>
@@ -381,7 +383,7 @@ function ProofPill({ id, kind }: { id: string; kind: string }) {
   };
   const cls = res ? (res.ok ? "p-ok" : "p-err") : "p-mute";
   return (
-    <button className={`pill ${cls}`} style={{ marginLeft: 6, cursor: "pointer", border: 0 }} onClick={check} title={res?.detail || "Check the signature again"}>
+    <button className={`pill sp-pillbtn ${cls}`} onClick={check} title={res?.detail || "Check the signature again"}>
       {proofLabel[kind] || kind}
       {res ? (res.ok ? " ✓" : " ✗") : ""}
     </button>
@@ -393,7 +395,7 @@ function AuditBox() {
   const rows = Array.isArray(res.data) ? res.data : asList<Approval>(res.data, "approvals").length ? asList<Approval>(res.data, "approvals") : asList<Approval>(res.data, "audit");
   return (
     <div className="tblwrap">
-      <div style={{ padding: "12px 14px 0" }}>
+      <div className="sp-auditpad">
         <b className="sm">Audit log</b> <span className="xs muted">· last 50 decisions</span>
       </div>
       <Load st={res} endpoint="/api/approvals/audit" rows={4} isEmpty={() => rows.length === 0} empty={<div className="state"><b>No decisions recorded yet</b></div>}>
@@ -417,8 +419,8 @@ function AuditBox() {
                       <AgentBadge tool={a.agent} small /> {projectName(a.cwd)}
                     </span>
                   </td>
-                  <td style={{ maxWidth: 480 }}>
-                    <code className="trunc" style={{ display: "block" }}>
+                  <td className="sp-maxw480">
+                    <code className="trunc sp-block">
                       {a.toolName} · {a.summary}
                     </code>
                     {a.message && <div className="xs muted trunc">“{a.message}”</div>}

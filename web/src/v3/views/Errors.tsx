@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { fmtAgo } from "../../lib/format";
 import { useApi, v3 } from "../api/client";
-import { Load, Spark } from "../components/ui";
+import { Empty, Load, Spark } from "../components/ui";
 import { SINCE } from "./Explore";
 
 export default function Errors() {
@@ -25,7 +25,7 @@ export default function Errors() {
         </span>
       </div>
       <div className="ibox">
-        <Load st={res} endpoint="/api/errors" rows={8} isEmpty={(d) => !d.groups?.length} empty={<div className="state"><b>No failed calls in this range</b></div>}>
+        <Load st={res} endpoint="/api/errors" rows={8} isEmpty={(d) => !d.groups?.length} empty={<Empty title="No errors in this range." body={`No tool call failed in the last ${since}.`} action={SINCE.indexOf(since) < SINCE.length - 1 ? { label: "Try a longer range", onClick: () => setSince(SINCE[SINCE.indexOf(since) + 1]) } : undefined} />}>
           {(d) =>
             d.groups.map((g) => {
               const repos = Array.isArray(g.repos) ? g.repos : [];

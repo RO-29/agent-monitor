@@ -12,6 +12,7 @@ import { PERM_MODES, permModeLabel } from "./rows";
 import { tplVars as varsOf, tplWhere, p7, type OTemplate } from "../../api/p7";
 import { TERM_AGENTS, TermStarting, useTermStart, WherePick } from "./TermStart";
 import { Composer, useAttachments } from "./Composer";
+import { IconBtn } from "../../components/ui";
 
 /** Folders of recent watched and driven threads, newest first. */
 export function useRecentFolders(n = 12): string[] {
@@ -124,9 +125,7 @@ export function FanRowEdit({ r, i, agents, onChange, onRemove }: { r: FanRow; i:
       <div className="wfan-top">
         <span className="ix">{i + 1}</span>
         <input className="inp" value={r.title} placeholder="Title, for example Tests for the token flow" aria-label="Title" onChange={(e) => set({ title: e.target.value })} />
-        <button className="btn sm ghost wfan-x" onClick={onRemove} aria-label={`Remove subagent ${i + 1}`} title="Remove">
-          ✕
-        </button>
+        <IconBtn icon="close" className="btn sm ghost wfan-x" label={`Remove subagent ${i + 1}`} title="Remove" onClick={onRemove} />
       </div>
       <textarea className="inp wfan-p" rows={2} value={r.prompt} placeholder="What this subagent does" aria-label="Prompt" onChange={(e) => set({ prompt: e.target.value })} />
       <div className="wfan-opts">
@@ -318,7 +317,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
                     </button>
                   ))
                 )}
-                <Link className="wlink muted" to="/settings/templates">
+                <Link className="wlink muted" to="/settings/automations">
                   {tpl ? "Edit templates" : "All templates"}
                 </Link>
               </div>

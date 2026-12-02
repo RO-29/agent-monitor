@@ -8,6 +8,7 @@ import type { Chip, Hit, SearchResponse } from "../../api/types";
 import { AgentIcon } from "../../components/AgentIcon";
 import { useV3 } from "../../live";
 import { threadTitle } from "../../model";
+import { IconBtn } from "../../components/ui";
 
 const ENT: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&amp;": "&", "&quot;": '"', "&#39;": "'", "&#34;": '"', "&#x27;": "'" };
 const decode = (s: string) => s.replace(/&(?:lt|gt|amp|quot|#39|#34|#x27);/g, (m) => ENT[m] || m);
@@ -158,9 +159,7 @@ export function ChipRow({ chips, onRemove }: { chips: Chip[]; onRemove?: (c: Chi
           <span className="k">{CHIP_LABEL[c.key] || c.key}</span>
           {c.value}
           {onRemove && (
-            <button onClick={() => onRemove(c)} aria-label={`Remove ${c.key} ${c.value}`}>
-              ×
-            </button>
+            <IconBtn icon="close" className="" size={10} label={`Remove ${c.key} ${c.value}`} onClick={() => onRemove(c)} />
           )}
         </span>
       ))}

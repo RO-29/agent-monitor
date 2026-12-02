@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { fmtAgo, fmtDur, projectName } from "../../lib/format";
 import { useApi, v3 } from "../api/client";
 import type { SpansResponse } from "../api/types";
-import { AgentBadge, Load } from "../components/ui";
+import { AgentBadge, Empty, Load } from "../components/ui";
 import { useV3 } from "../live";
 
 const GROUPS = [
@@ -77,7 +77,7 @@ export default function Explore() {
             ))}
           </span>
         </div>
-        <Load st={res} endpoint="/api/spans" rows={8} isEmpty={(d) => !d.total} empty={<div className="state"><b>No spans match</b><div>{q ? "Loosen the query or widen the time range." : "The span index is empty. It fills as the indexer reads transcripts."}</div></div>}>
+        <Load st={res} endpoint="/api/spans" rows={8} isEmpty={(d) => !d.total} empty={<Empty title="No spans match." body={q ? `Nothing in the last ${since} matches this query.` : "The span index is empty. It fills as the indexer reads transcripts."} action={q ? { label: "Clear the query", onClick: () => set("q", "") } : SINCE.indexOf(since) < SINCE.length - 1 ? { label: "Try a longer range", onClick: () => set("since", SINCE[SINCE.indexOf(since) + 1]) } : undefined} />}>
           {(d) => <Results d={d} groupBy={groupBy} threadOf={st.threadOf} onGroup={(k) => set("q", groupBy === "tool" ? `tool:${k}` : groupBy === "repo" ? `repo:${k}` : k)} />}
         </Load>
       </div>

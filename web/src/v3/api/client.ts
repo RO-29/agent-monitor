@@ -81,6 +81,20 @@ const qs = (o: Record<string, string | number | undefined | null | boolean>) => 
 let decideHook: ((id: string, b: DecideBody) => Promise<Approval>) | null = null;
 export const setDecideHook = (h: typeof decideHook) => (decideHook = h);
 
+export interface Budget {
+  id: string;
+  scope: "day" | "week" | "month";
+  by: "all" | "project" | "agent" | "machine";
+  match?: string;
+  limitUSD: number;
+  alertAt: number;
+}
+export interface BudgetStatus extends Budget {
+  spent: number;
+  limit: number;
+  fraction: number;
+}
+
 export const v3 = {
   approvals: () => get<ApprovalsResponse>("/api/approvals"),
   decide: (id: string, b: DecideBody) => (decideHook ? decideHook(id, b) : req<Approval>("POST", `/api/approvals/${enc(id)}/decide`, { surface: "web", ...b })),
@@ -119,6 +133,9 @@ export const v3 = {
   intel: (range: string) => get<IntelResponse>(`/api/v3/intel${qs({ range })}`),
   health: () => get<V3Health>("/api/v3/health"),
   usageLimits: () => get<UsageLimits>("/api/usage/limits"),
+  budgetStatus: () => get<{ budgets: BudgetStatus[] }>("/api/budgets/status"),
+  saveBudget: (b: Omit<Budget, "id">) => req<Budget>("POST", "/api/budgets", b),
+  deleteBudget: (id: string) => req<unknown>("DELETE", `/api/budgets/${enc(id)}`),
 };
 
 export interface ApiState<T> {

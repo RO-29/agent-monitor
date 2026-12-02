@@ -110,7 +110,7 @@ struct PromptHistorySheet: View {
             PromptHistoryList(session: session) { onPick($0); dismiss() }
                 .navigationTitle("Earlier Prompts")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .toastHost()
     }

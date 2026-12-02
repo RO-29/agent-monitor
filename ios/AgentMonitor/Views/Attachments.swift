@@ -183,7 +183,7 @@ struct AttachButton: View {
             Button { showFiles = true } label: { Label("Choose File", systemImage: "folder") }
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 17, weight: .semibold))
+                .amIcon(17, .semibold)
                 .foregroundStyle(Tok.fg2)
                 .frame(width: 34, height: 34)
                 .background(Color(.tertiarySystemFill), in: Circle())
@@ -333,7 +333,7 @@ struct AttachmentChips: View {
                     Image(uiImage: t).resizable().scaledToFill()
                 } else {
                     Tok.panel3
-                    Image(systemName: icon(it.mime)).font(.system(size: 18)).foregroundStyle(Tok.fg2)
+                    Image(systemName: icon(it.mime)).amIcon(18).foregroundStyle(Tok.fg2)
                 }
                 if it.uploaded == nil && it.error == nil && it.started {
                     Color.black.opacity(0.35)
@@ -371,7 +371,7 @@ struct AttachmentChips: View {
             }
             Button { withAnimation(.snappy) { tray.remove(it.id) } } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 20))
+                    .amIcon(20)
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(Tok.muted)
                     .frame(width: 32, height: 44)

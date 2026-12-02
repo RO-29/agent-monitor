@@ -6,6 +6,7 @@ import { agentName } from "../../live";
 import { fmtTok, fmtUsd, modelShort } from "../../../lib/format";
 import { SubTranscript } from "./children";
 import { BgOutput } from "./bgtasks";
+import { IconBtn } from "../../components/ui";
 
 export interface LinkedEntry {
   key: string;
@@ -175,9 +176,7 @@ export function LinkedChip({ list, page }: { list: LinkedEntry[]; page?: string 
                 </a>
               </span>
             )}
-            <button className="btn sm ghost" onClick={() => setOpen(false)} aria-label="Close">
-              ✕
-            </button>
+            <IconBtn icon="close" label="Close" onClick={() => setOpen(false)} />
           </div>
           <LinkedList list={list} onPick={() => setOpen(false)} />
         </div>

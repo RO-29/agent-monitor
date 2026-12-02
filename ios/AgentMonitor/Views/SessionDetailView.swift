@@ -50,8 +50,9 @@ struct SessionDetailView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { Task { await openOnMac() } } label: {
                     Image(systemName: focusing ? "hourglass" : "macwindow.on.rectangle")
-                }.disabled(focusing)
+                }.disabled(focusing).accessibilityLabel("Open on Mac")
                 Button { showBridge = true } label: { Image(systemName: "keyboard") }
+                    .accessibilityLabel("Open keyboard bridge")
             }
         }
         .sheet(isPresented: $showBridge) { if let s = session { PaneBridgeView(session: s) } }
@@ -111,7 +112,7 @@ struct SessionDetailView: View {
                         .buttonStyle(.am()).controlSize(.small)
                 }
                 Text(cmd)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.caption2.monospaced())
                     .foregroundStyle(Tok.fg).textSelection(.enabled)
                     .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                     .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8))
@@ -491,7 +492,7 @@ private struct TurnCard: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
                     Text(turn.role == "user" ? "YOU" : "ASSISTANT")
-                        .font(.system(size: 10, weight: .bold)).tracking(1)
+                        .font(.caption2.weight(.bold)).tracking(1)
                         .foregroundStyle(turn.role == "user" ? Tok.accent : Tok.sub)
                     if turn.id != "orphans" { Text(relativeTime(turn.ts)).font(Typo.mono(11)).foregroundStyle(Tok.muted) }
                     Spacer()
@@ -531,10 +532,10 @@ private struct ToolRowView: View {
             Button { withAnimation { open.toggle() } } label: {
                 HStack(spacing: 7) {
                     Circle().fill(dotColor).frame(width: 7, height: 7)
-                    if showTime { Text(relativeTime(tool.ts)).font(.system(size: 10, design: .monospaced)).foregroundStyle(Tok.muted) }
-                    Text(tool.name).font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundStyle(toolColor(tool.name))
+                    if showTime { Text(relativeTime(tool.ts)).font(.caption2.monospaced()).foregroundStyle(Tok.muted) }
+                    Text(tool.name).font(.caption.weight(.semibold).monospaced()).foregroundStyle(toolColor(tool.name))
                     Text(firstLine(toolPreview(name: tool.name, args: tool.args)))
-                        .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Tok.muted).lineLimit(1)
+                        .font(.caption.monospaced()).foregroundStyle(Tok.muted).lineLimit(1)
                     Spacer(minLength: 4)
                     if let childID {
                         NavigationLink(value: childID) {
@@ -545,9 +546,9 @@ private struct ToolRowView: View {
                     }
                     if tool.isError { badge("error", Tok.err) }
                     else if tool.isSub || tool.isSubagent { badge("sub", Tok.sub) }
-                    if !tool.result.isEmpty { Text(fmtBytes(tool.result.count)).font(.system(size: 10, design: .monospaced)).foregroundStyle(Tok.muted) }
-                    else if tool.running { Text("running").font(.system(size: 10)).foregroundStyle(Tok.need) }
-                    Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(Tok.muted).rotationEffect(.degrees(open ? 90 : 0))
+                    if !tool.result.isEmpty { Text(fmtBytes(tool.result.count)).font(.caption2.monospaced()).foregroundStyle(Tok.muted) }
+                    else if tool.running { Text("running").font(.caption2).foregroundStyle(Tok.need) }
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Tok.muted).rotationEffect(.degrees(open ? 90 : 0))
                 }
             }
             .buttonStyle(.plain)
@@ -684,12 +685,12 @@ private struct FlatMsgRow: View {
             Button { withAnimation { open.toggle() } } label: {
                 HStack(spacing: 7) {
                     Circle().fill(msg.role == "user" ? Tok.accent : Tok.sub).frame(width: 5, height: 5)
-                    Text(relativeTime(msg.ts)).font(.system(size: 10, design: .monospaced)).foregroundStyle(Tok.muted)
-                    Text(msg.role == "user" ? "you" : "asst").font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    Text(relativeTime(msg.ts)).font(.caption2.monospaced()).foregroundStyle(Tok.muted)
+                    Text(msg.role == "user" ? "you" : "asst").font(.caption2.weight(.semibold).monospaced())
                         .foregroundStyle(msg.role == "user" ? Tok.accent : Tok.sub)
                     Text(firstLine(msg.text.isEmpty ? "(no text)" : msg.text)).font(Typo.ui(14)).foregroundStyle(Tok.fg).lineLimit(1)
                     Spacer(minLength: 4)
-                    Image(systemName: "chevron.right").font(.system(size: 9)).foregroundStyle(Tok.muted).rotationEffect(.degrees(open ? 90 : 0))
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Tok.muted).rotationEffect(.degrees(open ? 90 : 0))
                 }
             }
             .buttonStyle(.plain).padding(.vertical, 4)

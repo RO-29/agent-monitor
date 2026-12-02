@@ -35,3 +35,7 @@ body.wterm-dragging{cursor:row-resize;user-select:none}
 }
 @media (prefers-reduced-motion:reduce){.v3 .ws .wterm-grip::after{transition:none}}
 .v3 .ws .wopen-m button:disabled{color:var(--muted);cursor:default;background:none}
+
+/* Terminal palette tokens, read by themeOf() in Terminal.tsx. */
+.ws .wterm-x{--term-background:var(--bg);--term-foreground:var(--fg);--term-cursor:var(--accent);--term-cursor-accent:var(--bg);--term-selection-background:rgba(124,156,255,.3);--term-scrollbar-slider-background:rgba(255,255,255,.14);--term-black:#2d2c27;--term-red:var(--err);--term-green:var(--ok);--term-yellow:var(--need);--term-blue:var(--accent);--term-magenta:var(--sub);--term-cyan:var(--run);--term-white:#b0ada3;--term-bright-black:#7f7b71;--term-bright-red:#ff8f87;--term-bright-green:#7fdca5;--term-bright-yellow:#ffc56b;--term-bright-blue:#a8bdff;--term-bright-magenta:#c3adff;--term-bright-cyan:#7ad8e8;--term-bright-white:#ecebe6}
+:root[data-theme="light"] .ws .wterm-x{--term-selection-background:rgba(43,95,217,.22);--term-scrollbar-slider-background:rgba(40,35,20,.18);--term-black:#1d1c19;--term-white:#a39e93;--term-bright-black:#8b867b;--term-bright-red:#a3271f;--term-bright-green:#1f6a3e;--term-bright-yellow:#94540a;--term-bright-blue:#2448b0;--term-bright-magenta:#6340a8;--term-bright-cyan:#0a6676;--term-bright-white:#6e6a61}

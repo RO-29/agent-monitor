@@ -135,7 +135,7 @@ struct TasksSheet: View {
             .refreshable { await reload() }
             .sheet(isPresented: $showNew, onDismiss: { store.taskDraft = nil }) {
                 NewTaskForm(tasks: tasks ?? [], draft: store.taskDraft) { await reload() }
-                    .presentationDragIndicator(.visible).presentationBackground(Tok.bg)
+                    .amSheet()
             }
             .onAppear { if store.taskDraft != nil { showNew = true } }
             .onChange(of: store.taskDraft) { _, d in if d != nil { showNew = true } }

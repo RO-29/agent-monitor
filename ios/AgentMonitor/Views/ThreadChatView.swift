@@ -213,16 +213,14 @@ struct ThreadChatView: View {
             if let sid = sessionID {
                 CommandHistorySheet(sessionID: sid, run: canRunBash ? { cmd in await runBash(sid, cmd) } : nil)
                     .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
-                    .presentationBackground(Tok.bg)
+                    .amSheet()
             }
         }
         .sheet(isPresented: $showDetails) {
             ThreadDetailsSheet(thread: thread, session: session, sessionID: sessionID, edited: editedFiles,
                                linkedCount: linked.count) { openLinkedPage() }
                 .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .presentationBackground(Tok.bg)
+                .amSheet()
         }
         .sheet(isPresented: $showLinked) {
             LinkedAgentsSheet(thread: thread, sessionID: drivenID == nil ? sessionID : nil,
@@ -230,8 +228,7 @@ struct ThreadChatView: View {
                 store.workspacePath.append(store.resolveThreadID(id))
             } onOpenPage: { openLinkedPage() }
             .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            .presentationBackground(Tok.bg)
+            .amSheet()
         }
         .sheet(isPresented: $showThreadSearch) {
             ThreadSearchSheet(api: api, threadID: threadID, query: findText.trimmingCharacters(in: .whitespaces)) { sid, ts in
@@ -239,8 +236,7 @@ struct ThreadChatView: View {
                 jump = SearchJump(session: sid, ts: ts)
             }
                 .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .presentationBackground(Tok.bg)
+                .amSheet()
         }
         .task(id: sessionID) { await kidsLoop() }
         .modifier(ViewingReport(api: .shared, ids: [threadID, sessionID].compactMap { $0 }.map { api.pushKey($0) }, local: true))
@@ -1312,8 +1308,8 @@ struct ChatItemView: View {
                 HStack(spacing: 8) {
                     Text("✻").font(.footnote).foregroundStyle(running ? Tok.run : Tok.claude).frame(width: 16)
                         .accessibilityHidden(true)
-                    (Text(running ? "Thinking " : "Thought ").foregroundColor(Tok.muted)
-                        + Text(expanded ? "" : first).foregroundColor(Tok.fg2))
+                    (Text(running ? "Thinking " : "Thought ").foregroundStyle(Tok.muted)
+                        + Text(expanded ? "" : first).foregroundStyle(Tok.fg2))
                         .font(.footnote).italic().lineLimit(1)
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.right")

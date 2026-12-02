@@ -1,4 +1,4 @@
-# agent-monitor — design notes
+# agent-monitor: design notes
 
 This document describes *why* agent-monitor is shaped the way it is. The
 [README](README.md) covers what it does and how to use it; this file
@@ -8,12 +8,19 @@ that aren't obvious from the code, and the trade-offs we explicitly took.
 The intended audience is a future contributor (or future self) who wants
 to make a non-trivial change without re-discovering every constraint.
 
+**Status of this document.** Sections 1 to 8 and 10 describe the v2 design: panes as the main
+surface, the web UI as one HTML file, and Talks between agents. That design is still the base of
+the daemon, but it is history in two places. The main UI is now the Workspace (a React app in
+`web/`) with sessions, approvals, search and driven agents, and the Talk and pane views are a
+secondary part of it. The README and [V3-SPEC.md](V3-SPEC.md) describe the current product.
+Section 5 (the vanilla JS web UI) no longer matches the code.
+
 ---
 
 ## 1. North star: *registered, not inferred*
 
 The earliest version of this project tried to match agent CLIs to tmux
-panes by **heuristic** — score each pane by cwd similarity, command name,
+panes by **heuristic**: score each pane by cwd similarity, command name,
 process tree, and pick the best. This always lost to one of three
 realities:
 
@@ -49,15 +56,15 @@ care of cross-agent collisions.
 
 A tmux pane runs one agent at a time. The registry enforces this:
 
-1. **Eviction on register** — `PaneRegistry.Register()` evicts every
+1. **Eviction on register**: `PaneRegistry.Register()` evicts every
    other entry that points at the same `paneId` before storing the new
    one. So `agent-monitor run claude` in pane `%3` immediately replaces
    any previous registration for `%3`.
-2. **Periodic GC** — a 15 s ticker drops registrations whose paneId is
+2. **Periodic GC**: a 15 s ticker drops registrations whose paneId is
    gone from tmux OR whose recorded pid is no longer signalable.
-3. **Startup dedupe** — `DedupeByPane()` keeps the newest entry per
+3. **Startup dedupe**: `DedupeByPane()` keeps the newest entry per
    pane, in case pre-eviction state leaked through.
-4. **On-demand sweep** — `/api/panes/sweep` runs GC + dedupe on demand.
+4. **On-demand sweep**: `/api/panes/sweep` runs GC + dedupe on demand.
    `list_agents` calls it before reading so the model never sees stale
    data even within the 15 s GC window.
 
@@ -77,7 +84,7 @@ underlying tmux pane is alive.
 
 ---
 
-## 2. Two flows, one Talk struct: confirm vs reply
+## 2. Two flows, one Talk struct: confirm vs reply (v2 feature, still available)
 
 `talk_to_agent` has three modes, but lifecycle-wise they collapse to two
 end-states:
@@ -93,7 +100,7 @@ talk_to_agent ──┤
                                                 └─ [timeout] ───────────────────────► timeout
 ```
 
-The default path doesn't allocate a Talk struct at all — message goes
+The default path doesn't allocate a Talk struct at all: message goes
 straight through `/api/session/send/`. The other two modes both register
 a Talk because the sender needs a stable id for the long-poll rendezvous.
 
@@ -110,8 +117,8 @@ A single Talk participates in *one* of the two completion mechanisms:
 The Status field tells the daemon which branch is in flight so:
 
 1. `Register()` skips the `talk-request` WebSocket broadcast for
-   `pending_reply` (no banner — message has already been delivered).
-2. `Respond()` refuses to resolve a `pending_reply` talk — clicking
+   `pending_reply` (no banner: message has already been delivered).
+2. `Respond()` refuses to resolve a `pending_reply` talk: clicking
    Allow on a banner that shouldn't exist would corrupt the reply
    channel; we 409 Conflict instead.
 3. `Reply()` only fires the `reply` channel, never `resp`.
@@ -169,7 +176,7 @@ daemon over HTTP. Several reasons for this shape:
 1. **Isolation.** A bug in the MCP server can't crash the daemon.
 2. **Lifetime.** Codex/Claude expect their MCP server to live as long
    as they do. If the MCP server were inside the daemon, restarting
-   the daemon would close the transport for every running agent CLI —
+   the daemon would close the transport for every running agent CLI :
    exactly what you experienced when `pkill -f /agent-monitor/agent-monitor`
    killed the children. Now the MCP child is independent: `agent-monitor
    stop` (which kills only the listen-port owner) doesn't touch them.
@@ -226,18 +233,20 @@ peers exist.
 | Trust boundary  | Default       | Override                                      |
 | --------------- | ------------- | --------------------------------------------- |
 | Listen address  | `127.0.0.1`   | `AGENT_MONITOR_BIND=0.0.0.0` or specific IP   |
-| WebSocket origin | accept any   | (intentional — same-host only by default bind) |
+| WebSocket origin | accept any   | (intentional: same-host only by default bind) |
 | MCP transport   | stdin/stdout | (no network surface)                          |
 
 The default is loopback-only because exposing the daemon externally is
 a foot-gun: anyone who can reach the port can drive every registered
 tmux pane. We document `AGENT_MONITOR_BIND=100.x.y.z` (a specific
-Tailscale IP) as the recommended exposed configuration — that limits
+Tailscale IP) as the recommended exposed configuration: that limits
 reachability to your tailnet rather than every network you join.
 
 ---
 
-## 5. Web UI architecture
+## 5. Web UI architecture (v2, history)
+
+This section describes the v2 web UI. The current UI is the React app in `web/`.
 
 The web UI is **vanilla JS, no build step**, served from
 `web/index.html` (single file, embedded into the binary via `go:embed`).
@@ -301,7 +310,7 @@ agent-monitor version
 
 The `read / type / keys / id / resolve / list / name / send` set
 mirrors the [smux](https://github.com/ShawnPana/smux) CLI surface, by
-design — agents can shell out to these from any language without
+design: agents can shell out to these from any language without
 needing MCP. The web UI + MCP tools are the same operations through
 different transports.
 
@@ -329,25 +338,26 @@ back any of the patched files (`~/.claude/settings.json`,
 
 ## 9. Things deliberately NOT done
 
-- **No persistence for the session store.** Sessions live in memory and
-  are reconstructed by tailing JSONL files on startup. Restarting the
-  daemon loses the in-memory snapshot — but the underlying data is
-  still on disk and re-tailed.
-- **No authentication on the HTTP API.** The default loopback bind is
-  the security boundary; if you bind externally you accept the
-  consequences. Adding auth (token, mTLS) is straightforward but
-  would compromise the zero-config local-dev experience.
-- **No formal tests.** This is a one-author tool that's been tested
-  by use, not by suite. A `tests/` directory with at least the talk
-  state machine and the registry's GC/dedupe paths covered would be
-  worthwhile if this grows beyond solo use.
-- **No central message bus.** Talks are point-to-point: sender → daemon
-  → recipient pane. We don't try to do publish/subscribe or topic
-  routing. If you want broadcast, fan it out client-side.
-- **No version negotiation between MCP children and the daemon.** They
-  share a binary, so they're always the same version. If the daemon
-  binary on disk is updated mid-flight, the running MCP children keep
-  running their old code until they exit naturally — that's fine.
+- **Sessions are indexed from files, not owned by the daemon.** Watched sessions are rebuilt by
+  reading the transcript files of each agent on start. Driven sessions live in `orch.db`.
+- **Loopback is trusted, other devices must prove themselves.** The daemon always listens on
+  `127.0.0.1`, and a request from there needs no credential. Any other device needs the password or a
+  paired device token (`auth.go`, `devices.go`). Device tokens are stored as hashes, can be revoked,
+  and can be required for all remote access (`requireDeviceToken`). A device can also hold a Face ID
+  key or a browser passkey, and approvals from it then need a signature. See the Security section of
+  the README for the full model and its known limits.
+- **Tests exist and are part of every change.** The Go suite has several hundred test functions
+  (run `go test ./...`), the Rust helper has its own tests with parity checks against the Go
+  behaviour (`rust/am-helper/build.sh --test`), and `e2e/` holds end-to-end tests. Not everything
+  is covered: agent behaviour that needs a live model, such as real ACP prompts, is tested with
+  fake agents only.
+- **No central message bus.** Talks are point-to-point: sender, daemon, recipient pane. We do not do
+  publish and subscribe or topic routing. If you want broadcast, fan it out client-side.
+- **No version negotiation between MCP children and the daemon.** They share a binary, so they are
+  always the same version. If the daemon binary on disk is updated while agents run, the running MCP
+  children keep their old code until they exit.
+- **No OS sandbox for read-only sessions.** Read-only is enforced per agent. See Known limits in the
+  README.
 
 ---
 

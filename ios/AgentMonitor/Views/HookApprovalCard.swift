@@ -36,7 +36,7 @@ struct HookApprovalCard: View {
             if showHeader { header }
             if a.terminalShown {
                 HStack(spacing: 6) {
-                    Image(systemName: "terminal").font(.system(size: 11))
+                    Image(systemName: "terminal").font(.caption2)
                     Text(a.sentToTerminal ? "Sent to the terminal" : "Also shown in the terminal")
                 }
                 .font(Typo.sm).foregroundStyle(Tok.fg2)
@@ -91,7 +91,7 @@ struct HookApprovalCard: View {
 
     private var permissionBody: some View {
         VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
+            HStack(spacing: Tok.s2) {
                 RiskBadge(risk: a.risk)
                 Text(a.displayTool).font(Typo.mono(12, .medium)).foregroundStyle(Tok.fg2).lineLimit(1)
             }
@@ -113,7 +113,7 @@ struct HookApprovalCard: View {
             }
             if !a.inputPairs.isEmpty {
                 DisclosureGroup(isExpanded: $showInput) {
-                    VStack(spacing: 4) {
+                    VStack(spacing: Tok.s1) {
                         ForEach(a.inputPairs.prefix(12), id: \.0) { p in MetaRow(label: p.0, value: p.1, mono: true) }
                     }
                     .padding(.top, 6)
@@ -124,7 +124,7 @@ struct HookApprovalCard: View {
             }
             if let opts = a.options, !opts.isEmpty {
                 // ACP agents offer their own option list.
-                VStack(spacing: 8) {
+                VStack(spacing: Tok.s2) {
                     ForEach(opts) { o in
                         Button {
                             var b = DecideBody(behavior: o.allows ? "allow" : "deny")
@@ -169,7 +169,7 @@ struct HookApprovalCard: View {
         let qs = a.parsedQuestions
         let single = qs.count == 1 && !qs[0].multiSelect
         let typed = other.values.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: Tok.s3) {
             if qs.isEmpty { Text(a.summary).font(Typo.prose).foregroundStyle(Tok.fg) }
             ForEach(qs, id: \.question) { q in
                 VStack(alignment: .leading, spacing: 7) {
@@ -263,7 +263,7 @@ struct HookApprovalCard: View {
     // MARK: deny
 
     private var denyBox: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Tok.s2) {
             TextField(a.kind == "plan" ? "What should change in the plan?" : "Tell the agent why (optional)",
                       text: Binding(get: { denyMsg }, set: { denyMsg = $0; DraftStore.shared.set(draftKey("deny"), text: $0) }),
                       axis: .vertical)

@@ -34,6 +34,8 @@ func toolFromAgentName(name string) Tool {
 		return ToolCursorAgent
 	case "opencode":
 		return ToolOpencode
+	case "pi":
+		return ToolPi
 	default:
 		return Tool(name)
 	}

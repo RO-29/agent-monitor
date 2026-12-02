@@ -40,7 +40,7 @@ struct DiffSheet: View {
             .navigationTitle(target.path.isEmpty ? "Changes" : (target.path as NSString).lastPathComponent)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
                     Button(wrap ? "No wrap" : "Wrap") { wrap.toggle() }
                 }

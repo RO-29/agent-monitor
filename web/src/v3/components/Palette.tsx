@@ -5,7 +5,7 @@ import { isMissing, v3 } from "../api/client";
 import type { AskResponse, Chip, ContextDoc, ContextResponse, Hit, SearchResponse, SearchStatus } from "../api/types";
 import { useV3 } from "../live";
 import { threadTitle } from "../model";
-import { AgentBadge, DrivenTag, Kbd } from "./ui";
+import { AgentBadge, DrivenTag, IconBtn, Kbd } from "./ui";
 import { toMs, useOrch, type OrchState } from "../api/orch";
 import { hitHref, markedTerms, Snip } from "../views/workspace/search";
 
@@ -201,25 +201,19 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
           {scope && (
             <span className="chip t" title="Scope: results from this repo rank first. Shift+Backspace clears it.">
               scope:{scope}
-              <button className="x" aria-label="Clear scope" onClick={() => setScope(undefined)}>
-                ×
-              </button>
+              <IconBtn icon="close" className="x" size={10} label="Clear scope" onClick={() => setScope(undefined)} />
             </span>
           )}
           {thread && (
             <span className="chip t" title="Only this thread, all its sessions. Shift+Backspace clears it.">
               in: {(initial.label || titleOf.get(thread) || thread).slice(0, 40)}
-              <button className="x" aria-label="Search every thread" onClick={() => setThread(undefined)}>
-                ×
-              </button>
+              <IconBtn icon="close" className="x" size={10} label="Search every thread" onClick={() => setThread(undefined)} />
             </span>
           )}
           {chips.map((c, i) => (
             <span key={i} className={`chip ${c.source === "inferred" ? "inf" : ""}`} title={c.source === "inferred" ? "inferred from a word you typed" : "typed filter"}>
               {c.key}:{c.value}
-              <button className="x" aria-label={`Remove ${c.key}`} onClick={() => setText(removeChip(text, c))}>
-                ×
-              </button>
+              <IconBtn icon="close" className="x" size={10} label={`Remove ${c.key}`} onClick={() => setText(removeChip(text, c))} />
             </span>
           ))}
           <input

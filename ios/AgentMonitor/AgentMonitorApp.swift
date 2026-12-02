@@ -9,6 +9,7 @@ struct AgentMonitorApp: App {
         Theme.applyAppearance()
         Notifier.shared.installDelegate()
         SigningWatch.register()
+        AnswerHook.run = { id, allow in await AnswerCore.answer(id: id, allow: allow) }
     }
 
     var body: some Scene {
@@ -22,6 +23,7 @@ struct AgentMonitorApp: App {
                     NotifyAction.replyTarget = { [store] id in await store.replyTargetLoaded(id) }
                     Notifier.shared.prepare()
                     store.start()
+                    if IntentRoute.consume() { store.open(.approvals(nil)) }
                     // A cold launch can open already active, so the phase change below never fires.
                     if scenePhase == .active { store.setForeground(true) }
                     Task { await SigningWatch.tick() }
@@ -36,6 +38,7 @@ struct AgentMonitorApp: App {
                     // often dropped while backgrounded.
                     // Only a real background ends the Undo window; pulling down Control Center is .inactive.
                     if phase == .active {
+                        if IntentRoute.consume() { store.open(.approvals(nil)) }
                         store.resume()
                         Task { await Notifier.shared.refreshAuthorization() }
                     } else if phase == .background {
@@ -48,6 +51,9 @@ struct AgentMonitorApp: App {
                     if phase == .active { Task { await SigningWatch.tick() } }
                 }
                 // Bark pushes open agentmonitor://thread/<id>, agentmonitor://approvals or agentmonitor://alerts.
+                .onReceive(NotificationCenter.default.publisher(for: IntentRoute.didSet)) { _ in
+                    if IntentRoute.consume() { store.open(.approvals(nil)) }
+                }
                 .onOpenURL { url in
                     if let r = NotifyRoute(url: url) { store.open(r) }
                 }

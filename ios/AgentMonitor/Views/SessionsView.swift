@@ -56,7 +56,7 @@ struct SessionRow: View {
                     .lineLimit(1)
                 if let (pos, total) = chainPos {
                     Text("⛓ \(pos)/\(total)")
-                        .font(.system(size: 9.5, design: .monospaced))
+                        .font(.caption2.monospaced())
                         .foregroundStyle(Tok.sub)
                         .padding(.horizontal, 6).padding(.vertical, 1)
                         .background(Tok.sub.opacity(0.14), in: Capsule())

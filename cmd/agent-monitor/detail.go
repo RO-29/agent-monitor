@@ -35,6 +35,8 @@ func buildSessionDetail(sess *Session) *SessionDetail {
 		}
 		_, partRoot := opencodeStoragePaths(sess.SessionID)
 		_, _ = scanOpencodeStorage(sess.SessionID, sess.TranscriptPath, partRoot, det, 0)
+	case ToolPi:
+		_, _ = scanPiJSONL(sess.TranscriptPath, det, 0)
 	case ToolCursor:
 		_, _ = scanCursorChat(sess.TranscriptPath, det, 0)
 	}

@@ -1,4 +1,31 @@
-# Changes on feat/orchestrator
+# Historical design note: the feat/orchestrator branch review
+
+## Release notes
+
+Latest changes:
+
+- **Safe answers.** The duplicate guard keeps the last 60 seconds on disk, so a daemon restart cannot
+  let two cards answer one prompt. Each answer adds one line to the audit log `answers.jsonl`. The log
+  stores a hash of the prompt, never its text.
+- **Confirm and undo.** Removing a rule, limit, queued message or task asks you to confirm, and
+  deleting a rule offers Undo. The iPhone app confirms before it cancels a task, sends Ctrl-C to a
+  pane or makes a new push key.
+- **Offline banner.** The web app shows a banner after 3 seconds without the live connection.
+- **Unreachable machines.** An unreachable machine shows "Not reachable since" with Retry and keeps
+  its last data.
+- **OpenCode 1.2 support.** Sessions from `opencode.db` are read, read-only. OpenCode 1.1 file storage
+  still works.
+- **Insights page.** Errors, Spans and Tracing are one page with tabs. The Alerts settings page was
+  called Notifications before.
+- **iPhone reconnect.** The iPhone app reconnects with growing delays and at once after a network
+  change. Usage, Tasks and Machines show "Updated N s ago" and a Retry banner.
+
+---
+
+## Branch review guide (historical)
+
+The rest of this file is a design note that was written to review the `feat/orchestrator` branch.
+Numbers and file names below describe that moment.
 
 A reviewer's guide to the branch `feat/orchestrator` against `49172c8` (v4: Desk, Control room and
 Messages over the v3 approvals, search and ops API). The branch turns agent-monitor from a monitor

@@ -10,7 +10,7 @@ import { TERM_AGENTS, TermStarting, useTermStart, WherePick } from "../workspace
 import { ErrorState, Loading } from "../../components/ui";
 import { ACP_MODES, agentSub, FanRowEdit, kindOf, ModelPick, newFan, toSpec, useRecentFolders, type FanRow } from "../workspace/NewThread";
 import { PERM_MODES, permModeLabel } from "../workspace/rows";
-import { SettingsTabs, Switch } from "./Tabs";
+import { Switch } from "./Tabs";
 import "../../styles/settings.css";
 import "../../styles/p6.css";
 import "../../styles/workspace.css";
@@ -314,7 +314,6 @@ export default function Templates() {
   );
   return (
     <div className="view pad sx p7 ws wsform">
-      <SettingsTabs />
       <div className="viewhead">
         <div>
           <h2>Templates</h2>

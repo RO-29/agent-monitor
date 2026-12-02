@@ -33,7 +33,22 @@ const WiringPage = lazy(() => import("./views/settings/Wiring"));
 const CommandsPage = lazy(() => import("./views/Commands"));
 const TemplatesPage = lazy(() => import("./views/settings/Templates"));
 const SchedulesPage = lazy(() => import("./views/settings/Schedules"));
+const NeedsLayout = lazy(() => import("./views/NeedsLayout"));
+const AutomationsPage = lazy(() => import("./views/settings/Automations"));
 const NeedsPage = lazy(() => import("./views/Needs"));
+
+/** Redirect for an old URL. Counts hits per path so unused ones can go. */
+function Legacy({ to }: { to: string }) {
+  const loc = useLocation();
+  try {
+    const h = JSON.parse(localStorage.getItem("am.legacyHits") || "{}");
+    h[loc.pathname] = (h[loc.pathname] || 0) + 1;
+    localStorage.setItem("am.legacyHits", JSON.stringify(h));
+  } catch {
+    /* storage unavailable */
+  }
+  return <Navigate to={to} replace />;
+}
 
 /** /t/{id} of a driven thread opens it in the Workspace, so every old link lands in the right place. */
 function ThreadOrWork() {
@@ -43,7 +58,7 @@ function ThreadOrWork() {
   const id = decodeURIComponent(threadId);
   const row = v.threads.find((t) => t.id === id);
   const d = row?.kind === "driven" ? row.drivenId || row.id : orch.threads.has(id) ? id : undefined;
-  if (d) return <Navigate to={`/w/${encodeURIComponent(d)}`} replace />;
+  if (d) return <Legacy to={`/w/${encodeURIComponent(d)}`} />;
   return <ThreadPage />;
 }
 
@@ -53,7 +68,7 @@ function ToWorkspace() {
   const st = useV3();
   const m = /^\/(?:session|thread)\/([^/?#]+)/.exec(loc.pathname) || /(?:^|[#&])s=([^&]+)/.exec(loc.hash || "");
   const id = m ? decodeURIComponent(m[1]) : "";
-  return <Navigate to={id ? `/w/${encodeURIComponent(st.threadOf[id] || id)}` : "/w"} replace />;
+  return <Legacy to={id ? `/w/${encodeURIComponent(st.threadOf[id] || id)}` : "/w"} />;
 }
 
 export default function V3App() {
@@ -112,18 +127,21 @@ export default function V3App() {
         <Route path="/" element={<Navigate to="/w" replace />} />
         {/* Removed layouts: old links open Threads. */}
         {["/desk", "/threads", "/control", "/messages", "/messages/:threadId", "/inbox/:list", "/board", "/timeline"].map((p) => (
-          <Route key={p} path={p} element={<Navigate to="/w" replace />} />
+          <Route key={p} path={p} element={<Legacy to="/w" />} />
         ))}
         <Route path="/w" element={<Workspace />} />
         <Route path="/w/new" element={<Workspace />} />
         <Route path="/w/search" element={<Workspace />} />
         <Route path="/w/:threadId" element={<Workspace />} />
         <Route path="/w/:threadId/linked" element={<Workspace />} />
-        <Route path="/inbox" element={<Navigate to="/w" replace />} />
+        <Route path="/inbox" element={<Legacy to="/w" />} />
         <Route path="/t/:threadId" element={<ThreadOrWork />} />
-        <Route path="/needs" element={<Suspense fallback={<PageFallback />}><NeedsPage /></Suspense>} />
-        <Route path="/needs/recent" element={<Suspense fallback={<PageFallback />}><NeedsPage /></Suspense>} />
-        <Route path="/notifications" element={<Navigate to="/needs/recent" replace />} />
+        <Route element={<Suspense fallback={<PageFallback />}><NeedsLayout /></Suspense>}>
+          <Route path="/needs" element={<Suspense fallback={<PageFallback />}><NeedsPage /></Suspense>} />
+          <Route path="/needs/recent" element={<Suspense fallback={<PageFallback />}><NeedsPage /></Suspense>} />
+          <Route path="/rules" element={<Rules />} />
+        </Route>
+        <Route path="/notifications" element={<Legacy to="/needs/recent" />} />
         <Route path="/tasks" element={<Tasks />} />
         <Route path="/traces/:sessionId/:turn" element={<TracePage />} />
         <Route element={<Insights />}>
@@ -131,10 +149,9 @@ export default function V3App() {
           <Route path="/errors" element={<Errors />} />
           <Route path="/tracing" element={<Tracing />} />
         </Route>
-        <Route path="/insights" element={<Navigate to="/errors" replace />} />
+        <Route path="/insights" element={<Legacy to="/errors" />} />
         <Route path="/monitors" element={<Monitors />} />
         <Route path="/intel" element={<Intel />} />
-        <Route path="/rules" element={<Rules />} />
         <Route path="/more" element={<MorePage />} />
         <Route path="/settings" element={<MorePage />} />
         <Route
@@ -153,10 +170,14 @@ export default function V3App() {
         <Route path="/settings/storage" element={<Suspense fallback={<PageFallback />}><StoragePage /></Suspense>} />
         <Route path="/settings/agents" element={<Suspense fallback={<PageFallback />}><WiringPage /></Suspense>} />
         <Route path="/commands" element={<Suspense fallback={<PageFallback />}><CommandsPage /></Suspense>} />
-        <Route path="/settings/templates" element={<Suspense fallback={<PageFallback />}><TemplatesPage /></Suspense>} />
-        <Route path="/settings/schedules" element={<Suspense fallback={<PageFallback />}><SchedulesPage /></Suspense>} />
-        <Route path="/templates" element={<Navigate to="/settings/templates" replace />} />
-        <Route path="/schedules" element={<Navigate to="/settings/schedules" replace />} />
+        <Route path="/settings/automations" element={<Suspense fallback={<PageFallback />}><AutomationsPage /></Suspense>}>
+          <Route index element={<Suspense fallback={<PageFallback />}><TemplatesPage /></Suspense>} />
+          <Route path="schedules" element={<Suspense fallback={<PageFallback />}><SchedulesPage /></Suspense>} />
+        </Route>
+        <Route path="/settings/templates" element={<Legacy to="/settings/automations" />} />
+        <Route path="/settings/schedules" element={<Legacy to="/settings/automations/schedules" />} />
+        <Route path="/templates" element={<Legacy to="/settings/automations" />} />
+        <Route path="/schedules" element={<Legacy to="/settings/automations/schedules" />} />
         <Route path="*" element={<Navigate to="/w" replace />} />
       </Route>
     </Routes>

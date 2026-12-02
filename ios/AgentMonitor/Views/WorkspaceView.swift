@@ -177,8 +177,7 @@ struct WorkspaceView: View {
                 if let id = store.approvalSheet {
                     ApprovalSheet(id: id)
                         .presentationDetents([.medium, .large])
-                        .presentationDragIndicator(.visible)
-                        .presentationBackground(Tok.bg)
+                        .amSheet()
                 }
             }
             .task {

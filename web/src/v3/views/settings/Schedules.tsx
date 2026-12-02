@@ -9,7 +9,7 @@ import { tplVars, tplWhere, p7, type OSchedule, type OTemplate } from "../../api
 import { TermStarting, useTermStart } from "../workspace/TermStart";
 import { ErrorState, Loading } from "../../components/ui";
 import { CRON_PRESETS, describeCron, fmtRun, nextRuns, parseCron } from "./cron";
-import { SettingsTabs, Switch } from "./Tabs";
+import { Switch } from "./Tabs";
 import { FolderPick } from "./Templates";
 import "../../styles/settings.css";
 import "../../styles/p6.css";
@@ -234,7 +234,6 @@ export default function Schedules() {
   };
   return (
     <div className="view pad sx p7 ws wsform">
-      <SettingsTabs />
       <div className="viewhead">
         <div>
           <h2>Schedules</h2>
@@ -327,7 +326,7 @@ export default function Schedules() {
           )}
           {!missing && !list.length && !edit && (
             <div className="muted">
-              No schedules yet. {tpls.length ? "Add one to run a template at set times." : <>First add a <Link to="/settings/templates">template</Link>.</>}
+              No schedules yet. {tpls.length ? "Add one to run a template at set times." : <>First add a <Link to="/settings/automations">template</Link>.</>}
             </div>
           )}
         </div>

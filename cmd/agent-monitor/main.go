@@ -41,6 +41,8 @@ func main() {
 			// "install" wires hooks and MCP entries for Claude and Codex; "install-hooks" is an alias.
 			installAll()
 			return
+		case "doctor":
+			os.Exit(runDoctorCmd(os.Args[2:]))
 		case "wire":
 			os.Exit(runWireCmd(os.Args[2:]))
 		case "unwire":
@@ -960,7 +962,7 @@ func loadSessionSources(s *Store) (flush func()) {
 	}()
 	seeds.begin()
 	var wg sync.WaitGroup
-	for _, adapter := range []func(*Store){startClaudeAdapter, startCodexAdapter, startOpencodeAdapter, startCursorAdapter, startCursorAgentAdapter, startCursorDesktopWatcher} {
+	for _, adapter := range []func(*Store){startClaudeAdapter, startCodexAdapter, startOpencodeAdapter, startPiAdapter, startCursorAdapter, startCursorAgentAdapter, startCursorDesktopWatcher} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

@@ -1,14 +1,85 @@
 # agent-monitor
 
-agent-monitor is one Go daemon for the coding agents on your Mac. It watches every Claude Code, Codex,
-Cursor, opencode and cursor-agent session that runs in a terminal. It can also start and drive agents
-itself: Claude Code, Codex and any agent that speaks the Agent Client Protocol (ACP). One web app shows
-all of them, answers their permission prompts, and works from a phone over Tailscale. An iPhone app
-uses the same daemon.
+**Answer your coding agents from your phone or Mac, with no cloud.**
+
+agent-monitor is one Go daemon that runs on your Mac. It watches and answers Claude Code, Codex, Cursor
+agent and OpenCode sessions that run in tmux. When an agent asks for a permission or asks a question,
+you see it in the web app, in the iPhone app or in the Approvals window on the Mac, and your answer goes
+back to the agent. All data stays on your machine. A phone reaches the daemon over Tailscale.
 
 ![agent-monitor flow](docs/assets/flow.svg)
 
 Website: [agent-monitor-5xo.pages.dev](https://agent-monitor-5xo.pages.dev)
+
+## Requirements
+
+| Need | Why |
+|---|---|
+| macOS | The daemon and the Mac app target macOS. |
+| tmux | Agent sessions that you watch and answer run in tmux, or under `agent-monitor run`. |
+| Go toolchain (version in `go.mod`) | There are no release binaries yet, so you build the daemon. |
+| Rust (`cargo`) | You build `am-helper`, the native helper. The daemon exits without it. |
+| Tailscale | Only for the phone. The Mac alone does not need it. |
+| Xcode command line tools | Only for the optional Mac app (`desk/build.sh` uses `swiftc`). |
+
+## Quick start
+
+```bash
+git clone https://github.com/RO-29/agent-monitor.git
+cd agent-monitor
+go build -o agent-monitor ./cmd/agent-monitor   # web/dist is committed, so no Node is needed
+rust/am-helper/build.sh "$PWD"                  # builds am-helper and puts it next to the binary
+./agent-monitor install                         # wires hooks and MCP entries into your agent CLIs
+./agent-monitor                                 # the daemon, on http://localhost:7777
+```
+
+Open `http://localhost:7777`. Then start an agent in tmux:
+
+```bash
+tmux new -s work
+./agent-monitor run claude        # or codex, cursor-agent, opencode
+```
+
+What to know before you run these commands:
+
+- `agent-monitor install` edits the config files of the agent CLIs that it finds (for example
+  `~/.claude/settings.json`, `~/.claude.json` and `~/.codex/config.toml`). It writes a dated `.bak` copy
+  of each file on the first edit of a day. `agent-monitor wire --dry` shows the changes without writing.
+- `rust/am-helper/build.sh` needs the second argument, a folder that exists. Pass the absolute path:
+  the script changes its own folder first, so a plain `.` points to the wrong place.
+- Watched sessions send approvals only after you add the HTTP hooks that the Rules page shows. See
+  [Approvals](#approvals).
+- The Mac app is optional: `./desk/build.sh` builds `agent-monitor.app` and copies it to
+  `/Applications` when a copy is there, else to `~/Applications`. Nothing starts at login.
+
+**Use it from a phone.** Install Tailscale on the Mac and the phone. Start the daemon with
+`AGENT_MONITOR_BIND=<the Tailscale address of the Mac> ./agent-monitor`. On the Mac, open Settings,
+Devices, add a device, and open the pair link on the phone. See [Devices and pairing](#devices-and-pairing).
+
+Lifecycle:
+
+```bash
+agent-monitor            # run the daemon in the foreground
+agent-monitor stop       # stop only the process that listens on the port
+agent-monitor restart    # stop, then start
+```
+
+Do not use `pkill -f agent-monitor`. That pattern also kills the `agent-monitor mcp-perm-server`
+children that Claude and Codex started, and those CLIs do not reconnect their MCP server.
+
+Build details, the web build, checks and tests are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Supported agents
+
+| Agent | Status |
+|---|---|
+| Claude Code | Watched and driven. Permission prompts, questions and plans are answered. |
+| Codex | Watched and driven. Permission prompts and menus are answered. |
+| Cursor agent | Watched and driven. Menus are answered. A live test with a real session is still pending. |
+| OpenCode 1.1 | Watched. Reads the file storage. |
+| OpenCode 1.2 and later | Watched, read-only. Reads `opencode.db`. |
+| Pi | Not yet tracked. |
+| Gemini CLI | Not yet tracked as a watched session. It can still run as a driven ACP agent when installed. |
 
 ## Why
 
@@ -24,12 +95,12 @@ sends your answer back to the agent.
 
 ## What you get
 
-**Workspace and threads**
+**Workspace and sessions**
 
-- One thread list for watched sessions (started in a terminal) and driven threads (started and owned by
-  agent-monitor). Groups: Needs you, Working, Ready and Settled.
-- Pin, settle and snooze a thread. A thread that is done for more than 24 hours settles by itself.
-- Subagents: a driven thread can start child threads, and the right panel shows them as a tree.
+- One session list for watched sessions (started in a terminal) and driven sessions (started and owned by
+  agent-monitor). Groups: Needs you, Working, Ready and Settled. The Needs you page is the inbox.
+- Pin, settle and snooze a session. A session that is done for more than 24 hours settles by itself.
+- Subagents: a driven session can start child sessions, and the right panel shows them as a tree.
 - A live activity line and a step trail in the chat show what the agent does now and which tool calls it ran.
 - In a watched session (a Claude Code or Codex session started in a terminal), a live row above the
   composer lists the subagents that run now, with type, task and elapsed time. Tap one to read its
@@ -47,12 +118,14 @@ sends your answer back to the agent.
   approved 3 or more times and never denied. Add or dismiss each one in Rules (web) or Settings (iPhone).
 - **Allow these N** answers a group of the same request from several sessions at once.
 
-**Needs-you alerts and reminders**
+**Needs you and Alerts**
 
-- Notices when a thread needs you, finishes, fails or reaches a spend limit.
-- A reminder repeats an unanswered needs-you alert once (10 minutes by default, set in Settings).
+- Notices when a session needs you, finishes, fails or reaches a spend limit.
+- A reminder repeats an unanswered alert once (10 minutes by default, set in Settings).
 - Open alerts survive a daemon restart, and an alert closes on every device when you answer it on one.
-- Toasts, a notification centre, Web Push and macOS notifications.
+- Toasts, a notification centre, Web Push and macOS notifications. Settings, Alerts sets them.
+- Safe answers: a duplicate guard that survives a restart, an `answers.jsonl` audit log, a confirm and undo step, an offline banner, and a warning when a machine is unreachable.
+- Insights: one page for Errors, Spans and Tracing.
 
 **Search**
 
@@ -68,7 +141,7 @@ sends your answer back to the agent.
 
 **Git panel and diff**
 
-- Checkpoints, diff, restore, commit, push, Create PR, merge of worktree threads and a read-only review.
+- Checkpoints, diff, restore, commit, push, Create PR, merge of worktree sessions and a read-only review.
 
 **Terminal sessions and agent-to-agent talk**
 
@@ -77,7 +150,7 @@ sends your answer back to the agent.
 
 **Spend limits**
 
-- Limits per thread and per day in US dollars, with a notice at 80% and a stop at 100%.
+- Limits per session and per day in US dollars, with a notice at 80% and a stop at 100%.
 
 **Templates and schedules**
 
@@ -122,8 +195,8 @@ flowchart LR
 
 1. An agent produces an event: a hook call, a screen change in a registered pane, or a request to the
    MCP permission server. A driven agent talks to the daemon directly.
-2. The daemon on port 7777 stores the event, links it to a thread and decides whether you must act.
-3. The web app, the iPhone app, the Mac Approvals window and notifications show the thread and the
+2. The daemon on port 7777 stores the event, links it to a session and decides whether you must act.
+3. The web app, the iPhone app, the Mac Approvals window and notifications show the session and the
    request.
 4. You answer on one surface. The daemon sends the answer to the agent, and closes the same card on
    the other surfaces.
@@ -141,57 +214,21 @@ Read more:
 
 - [docs/DESIGN.md](docs/DESIGN.md): the reasons behind these choices and what we do not build.
 - [docs/V3-SPEC.md](docs/V3-SPEC.md): the API and protocol reference.
-- [docs/CHANGES.md](docs/CHANGES.md): what this branch adds.
-
-## Install and quick start
-
-```bash
-go build -o agent-monitor ./cmd/agent-monitor   # web/dist is committed, so go build alone works
-./agent-monitor install                          # hooks and MCP entries for Claude Code and Codex
-./agent-monitor                                  # the daemon, on http://localhost:7777
-```
-
-Run `bin/build.sh` after you change anything under `web/`. It runs the CSS collision check, the
-markdown check, `npm run build` and `go build`, so the new web app is embedded in the binary.
-
-The CSS collision check (`bin/css-collisions.py`) reads every stylesheet under `web/src`. It fails when
-a change defines a selector one more time (inside `@media` too), or styles a global class (`.x` or
-`.v3 .x`) under other ancestors. Both broke the layout before. If the override is intended, run
-`bin/css-collisions.py --update` and commit `web/css-baseline.txt`. The check counts rules only: a
-change that removes one rule and adds another for the same selector passes.
-
-`bin/screenshots.sh` takes 16 screenshots of the web app on the build Mac after `bin/remote-build.sh`:
-four screens, desktop and phone, dark and light. It uses the sample data of `?mock=1` and points the
-dev server at a port with no daemon, so no real session can show.
-
-Required native helper: `rust/am-helper/build.sh ~/agent-monitor` builds `am-helper` and puts it next to
-the binary. It serves `mcp-perm-server`, `run` and `__pty-leader`. The Go binary has no copy of these modes
-and exits with an error when `am-helper` is missing. See `rust/am-helper/PROTOCOL.md`.
-
-Lifecycle:
-
-```bash
-agent-monitor            # run the daemon in the foreground
-agent-monitor stop       # stop only the process that listens on the port
-agent-monitor restart    # stop, then start
-```
-
-Do not use `pkill -f agent-monitor`. That pattern also kills the `agent-monitor mcp-perm-server`
-children that Claude and Codex started, and those CLIs do not reconnect their MCP server.
+- [docs/CHANGES.md](docs/CHANGES.md): release notes and the history of the orchestrator work.
 
 ## The Workspace
 
-The Workspace (`/w`) is the home page. It lists two kinds of threads in one list:
+The Workspace (`/w`) is the home page. It lists two kinds of sessions in one list:
 
-- **Watched threads** are agent sessions that you started in a terminal. agent-monitor reads their
-  transcripts and shows them as full threads: prompts, replies, commands, file changes and cost. When the
+- **Watched sessions** are agent sessions that you started in a terminal. agent-monitor reads their
+  transcripts and shows them as full sessions: prompts, replies, commands, file changes and cost. When the
   session runs in a registered tmux pane, the composer types into that pane.
-- **Driven threads** are agent processes that agent-monitor starts and owns. You start them from
+- **Driven sessions** are agent processes that agent-monitor starts and owns. You start them from
   New thread (`/w/new`). The daemon talks to the agent over its own protocol, so the chat, approvals,
   stop and steer work without tmux.
 
-The list groups threads as Needs you, Working, Ready and Settled. Pin, settle (`e`) and snooze (`z`) a
-thread from its row menu or with the keys. A thread that is done for more than 24 hours settles by
+The list groups sessions as Needs you, Working, Ready and Settled. Pin, settle (`e`) and snooze (`z`) a
+session from its row menu or with the keys. A session that is done for more than 24 hours settles by
 itself.
 
 ### Starting a session
@@ -200,19 +237,19 @@ You can start a session in two places:
 
 - **From a terminal.** Run `claude` or `codex` as usual. With the shell functions in
   [Session host](#session-host), they run under `agent-monitor run`, with or without tmux (your choice).
-- **From agent-monitor.** New thread (web, phone and the floating panel) has a **Where** choice:
+- **From agent-monitor.** New thread (web and phone) has a **Where** choice:
   - **In a terminal** (the default for Claude and Codex): agent-monitor runs
     `tmux new-session -d -s am-<id> agent-monitor run <agent> <flags>` and types your prompt when the agent
     is ready. The page shows "Starting Claude in tmux session am-xxxx" with a copyable
-    `tmux attach -t am-xxxx`, and opens the session's thread when its first hook links it. Sessions that
+    `tmux attach -t am-xxxx`, and opens the session's session when its first hook links it. Sessions that
     agent-monitor starts always run in tmux, so you can attach from any terminal.
-  - **Headless**: a driven thread (below). Fan-out rows and ACP agents are always headless.
+  - **Headless**: a driven session (below). Fan-out rows and ACP agents are always headless.
 
   The agent options become CLI flags: Claude `--model` and `--permission-mode`; Codex `--model`,
   `-s <sandbox>` and `-a <approval policy>`. The daemon accepts only allow-listed values, so a phone can
   set them too.
 
-**Continue here** turns an ended watched session into a driven thread. It keeps the session id, the
+**Continue here** turns an ended watched session into a driven session. It keeps the session id, the
 folder and the model, so the agent resumes with its full history.
 
 Other views stay under **More**: Tasks (the task board agents claim work from), Explore spans,
@@ -225,7 +262,7 @@ UI is at `/classic`. `⌘K` or `/` opens the quick search.
 agent-monitor indexes every transcript on this machine (prompts, replies, commands, tool output,
 errors, edited files) in a full-text index, `search.db`.
 
-- **Thread filter.** The box above the thread list filters titles at once. From 2 characters it also
+- **Session filter.** The box above the session list filters titles at once. From 2 characters it also
   searches the transcripts and adds **In transcripts**: one row per session with the agent, title,
   repo, age, number of hits and the best snippet. Enter opens the top result.
 - **Search page** (`/w/search`, the Search entry of the rail). Facets for agent, repo, tool and time,
@@ -233,9 +270,9 @@ errors, edited files) in a full-text index, `search.db`.
 - **Query syntax.** Plain words and `"phrases"`, plus `agent:` `repo:` `tool:` `kind:` `file:`
   `is:error` `since:` `until:` (`24h`, `7d`, `today`, `monday`, `2026-11-01`). Words such as `codex`,
   `failed` or `yesterday` turn into the same filters. Filters show as chips.
-- **Opening a hit** goes to `/w/{thread}?hit=...`. The thread scrolls to the matched turn, pages back
+- **Opening a hit** goes to `/w/{thread}?hit=...`. The session scrolls to the matched turn, pages back
   through older turns when needed, and highlights the matched item for a few seconds.
-- **Session tabs.** A watched thread with more than one session (after `/clear` or a resume) shows
+- **Session tabs.** A watched session with more than one session (after `/clear` or a resume) shows
   one tab per session, newest first, with its start time, first prompt and turn count. A hit opens
   the tab of its session.
 - **Ask** (on the search page) sends the 20 best matching lines to the enrichment model and answers
@@ -252,7 +289,7 @@ read-only tools:
 
 Ask any agent "list my previous sessions about the stg tunnel" and it calls `search_sessions`.
 
-## Agents
+## Driven agents
 
 | Agent | How agent-monitor drives it |
 |---|---|
@@ -265,7 +302,7 @@ Ask any agent "list my previous sessions about the stg tunnel" and it calls `sea
 New thread shows the agents that are installed. You can add more ACP agents in
 `~/.agent-monitor/acp-agents.json` as `[{id, name, command, args, env}]`.
 
-Each driven thread has a folder and a workspace:
+Each driven session has a folder and a workspace:
 
 - **Here**: the agent works in the folder you picked.
 - **Worktree**: agent-monitor runs `git worktree add` under `~/.agent-monitor/wt/` on a new branch
@@ -273,29 +310,29 @@ Each driven thread has a folder and a workspace:
 - **Read-only**: Codex runs in its read-only sandbox. Claude cannot use the edit tools, and each Bash
   command must be on a strict read-only list or you must approve it. ACP agents must accept plan mode.
 
-Claude threads also take a permission mode: Ask each time, Accept edits, Plan first, or Auto.
+Claude sessions also take a permission mode: Ask each time, Accept edits, Plan first, or Auto.
 
 Messages can carry images (paste or drop them in the composer). The composer completes `@` file paths,
 `$` skills and Codex prompts, and `/` commands.
 
-A message that starts with `!` runs as a shell command in the thread's folder, as in Claude Code's
+A message that starts with `!` runs as a shell command in the session's folder, as in Claude Code's
 bash mode. The output shows in the chat at once, no turn starts, and the agent sees the command and its
 output with your next message. Stop ends a running command, and a command stops by itself after 10
 minutes. The daemon keeps the output in its database until the agent gets it, so a daemon restart does
 not lose it. This also works in a session you continued with Continue here, which has no terminal.
 
 A daemon restart ends every driven turn that runs at that moment. The new daemon sends each of these
-threads one message that tells the agent to continue (turns older than 6 hours are skipped).
-`bin/install-build.sh` lists these threads before it restarts. Set `AGENT_MONITOR_NO_RESUME=1` in the
+sessions one message that tells the agent to continue (turns older than 6 hours are skipped).
+`bin/install-build.sh` lists these sessions before it restarts. Set `AGENT_MONITOR_NO_RESUME=1` in the
 daemon's environment to turn this off.
 
-`/side <question>` in a driven thread asks a side question while the agent works. A read-only child
-agent of the same kind gets the thread's latest messages and answers; the thread's own agent never
+`/side <question>` in a driven session asks a side question while the agent works. A read-only child
+agent of the same kind gets the session's latest messages and answers; the session's own agent never
 sees the question. `/side` and `!` messages skip the queue.
 
-Option-click a thread in the list, or pick Open beside in its menu, to show it next to the open
-thread (`/w/<id>?beside=<id2>`). It needs a window wider than 1100 px. Swap makes it the main
-thread, and Close ends the split.
+Option-click a session in the list, or pick Open beside in its menu, to show it next to the open
+session (`/w/<id>?beside=<id2>`). It needs a window wider than 1100 px. Swap makes it the main
+session, and Close ends the split.
 
 The daemon marks each tmux window that holds an agent: the window option `@am_badge` is `● `
 when an agent there waits for an approval or an answer, `◐ ` while it works, `✓ ` when it ended its
@@ -367,23 +404,23 @@ you answered them first. Settings, Notifications, *Only when I leave the Mac* tu
 service, both update only while the app runs, and the Live Activity shows as old after 15 minutes.
 The approval cards on the phone show the diff of an edit before you allow it.
 
-Create PR fills the description from the thread: the agent's last answer as the summary, then the
+Create PR fills the description from the session: the agent's last answer as the summary, then the
 messages that asked for the work.
 
-Rename a thread with a double-click on its title, or with Rename in the thread menu (web and iPhone).
+Rename a session with a double-click on its title, or with Rename in the session menu (web and iPhone).
 A renamed terminal session keeps your title when the agent sets a new one; an empty title goes back to
 the agent's title. The titles live in `~/.agent-monitor/titles.json`.
 
-A message sent while a driven thread works waits in the queue above the composer and goes when the agent
+A message sent while a driven session works waits in the queue above the composer and goes when the agent
 is idle, one message per turn. For a terminal session that agent-monitor can reach (a session host or a
 tmux pane), the composer types the message straight into the CLI, as if you typed it there: a busy
-Claude Code or Codex queues it itself. agent-monitor's own queue stays for driven threads, and for a
+Claude Code or Codex queues it itself. agent-monitor's own queue stays for driven sessions, and for a
 terminal message that cannot go now (a question or permission prompt is open).
 
 Claude Code's own queue shows above the composer as "Queued in Claude Code", whether you typed the
 message here or in the terminal. agent-monitor reads it from the `queue-operation` records in the
 transcript, shows your messages and hides Claude Code's own notifications (one click shows them), and the
-thread list shows "N queued". Claude Code 2.1.326 gives its queue back only all at once, so the actions
+session list shows "N queued". Claude Code 2.1.326 gives its queue back only all at once, so the actions
 match its keys:
 
 - `ctrl+s` Send now: Esc stops the current turn, then Claude Code sends every queued message as the next turn.
@@ -392,13 +429,13 @@ match its keys:
 - `ctrl+x` Remove: works when one message is queued. With more, use Edit and send back the ones you want.
 
 `↑` from an empty composer selects the newest queued message; for agent-monitor's queue `ctrl+s` sends it
-now (a steer for a driven thread), `ctrl+x` removes it, `Enter` puts it back in the composer to edit.
+now (a steer for a driven session), `ctrl+x` removes it, `Enter` puts it back in the composer to edit.
 `Esc` leaves the list. The keys go only while Claude Code shows its "Press up to edit queued messages"
 hint and no prompt. Codex 0.169 does not record its queue, so Codex queues show only in its terminal.
 
 ## All commands
 
-Every command in a session shows in its thread: the agent's tool calls, the `!` commands you run, slash
+Every command in a session shows in its session: the agent's tool calls, the `!` commands you run, slash
 commands with their arguments and local output (`/model`, `/compact`, skills), and the real output of a
 `!` command that Claude Code moved to the background (the daemon follows its output file). Your commands
 show as yours. They also show in the trace view (marked "you"), and search finds them: they are
@@ -410,7 +447,7 @@ turn, as a leading Claude local command does.
 agent-monitor answers permission prompts, questions (AskUserQuestion) and plan approvals (ExitPlanMode)
 from the web app, the iPhone app or the Mac app's Approvals window.
 
-- For **driven threads** every prompt reaches agent-monitor directly.
+- For **driven sessions** every prompt reaches agent-monitor directly.
 - For **watched sessions**, add the HTTP hooks that the Rules page shows (`GET /api/approvals/hooks-snippet`).
   agent-monitor does not write them for you.
 - **Approvals and questions show in both places.** When the session has a session host or a registered
@@ -423,19 +460,19 @@ from the web app, the iPhone app or the Mac app's Approvals window.
 Each request has a risk level (low, medium, high) and a reason. **Rules** allow, deny or hold requests
 by agent, tool, pattern and folder. Deny rules win over allow rules. **Always** creates a rule only as
 wide as the call you saw: it is not offered when no narrow pattern exists. Allow rules never answer a
-read-only thread.
+read-only session.
 
 Keys: `a` allow, `A` always, `d` deny, `j` and `k` move. High-risk requests and plans need a second
 press. You can turn single-key approval off in the help overlay (`?`) or the More menu.
 
 ## Subagents
 
-A driven thread can start child threads. The agent-monitor MCP server gives driven agents three tools:
+A driven session can start child sessions. The agent-monitor MCP server gives driven agents three tools:
 `delegate_task`, `wait_tasks` and `task_status`. New thread can also start a parent with several
 children at once (fan-out).
 
 - A child is never less restricted than its parent.
-- Limits: depth 2, 8 running children per parent, 32 subagents per root thread.
+- Limits: depth 2, 8 running children per parent, 32 subagents per root session.
 - When the last child ends and the parent is idle, the parent gets one message with each child's
   result. The results are fenced and marked as untrusted subagent output.
 - Closing a parent closes its children. Stop on a waiting parent interrupts the children too.
@@ -444,39 +481,39 @@ The right panel shows the lineage as a tree.
 
 Subagents of a watched session (for example Claude Code's Agent tool) show in a live row above the
 composer, on the web and on the iPhone. The list is checked every 45 s on the web and every 20 s on the
-iPhone, and every 5 s while a child runs. In a driven thread, the web chat shows a subagent card with
+iPhone, and every 5 s while a child runs. In a driven session, the web chat shows a subagent card with
 each child's state and time, and the iPhone shows a live row above the composer for the children that run.
 
 ## Git panel
 
-Driven threads in a git repository get a Git box:
+Driven sessions in a git repository get a Git box:
 
 - **Checkpoints**: at the start and end of each run, agent-monitor snapshots the work tree to
   `refs/am/cp/<thread>/...` without touching your index, HEAD or branches. Each run has a Diff link.
-- **Diff** between any two checkpoints, the thread base, HEAD and the work tree.
+- **Diff** between any two checkpoints, the session base, HEAD and the work tree.
 - **Restore** a checkpoint. A safety checkpoint comes first, and restore never deletes ignored files.
 - **Commit**, **Push** (never to main, master or the default branch) and **Create PR** (`gh pr create`,
   draft by default). Your own git config and hooks apply. No trailers are added.
-- **Merge** a worktree thread into its origin branch (squash or merge) with `git merge-tree`. Merge
+- **Merge** a worktree session into its origin branch (squash or merge) with `git merge-tree`. Merge
   needs git 2.38 or later, never runs hooks and never pushes.
-- **Review**: a read-only child (Codex by default) reviews the thread's diff. Its findings show as a
+- **Review**: a read-only child (Codex by default) reviews the session's diff. Its findings show as a
   card, grouped by severity, and each one has "Ask the agent to fix".
 - **Open** the folder in your editor, a tmux window or Finder (only from the Mac itself).
 
-Watched threads get a read-only Git box for their folder.
+Watched sessions get a read-only Git box for their folder.
 
 ## Terminal
 
-The Terminal panel opens a login shell (`$SHELL -l`) on a pty in the thread folder. Each thread has one
+The Terminal panel opens a login shell (`$SHELL -l`) on a pty in the session folder. Each session has one
 shell. It stays 30 minutes after the last tab leaves, and a reconnect replays the last 256 KB. At most 6
 shells run at once.
 
 From another device the terminal is off by default. To allow it, turn on `remoteTerminal` on the Mac,
 and use a paired device. The password alone never opens a terminal.
 
-## Notifications
+## Alerts
 
-agent-monitor notifies you when a driven thread needs you, finishes, fails, or reaches a spend
+agent-monitor notifies you when a driven session needs you, finishes, fails, or reaches a spend
 limit. A fan-out sends one notice when all of its children end.
 
 - The web app shows toasts and a notification centre at `/notifications`.
@@ -486,17 +523,16 @@ limit. A fan-out sends one notice when all of its children end.
 - The iPhone app asks for notification permission at its first alert, not at launch, and shows that
   alert after you allow it.
 
-Settings → Notifications sets each kind on or off, quiet hours, and a batch window (20 seconds by
+Settings → Alerts sets each kind on or off, quiet hours, and a batch window (20 seconds by
 default).
 
 ## Approvals window
 
-The Mac app `agent-monitor.app` (`./desk/build.sh`) has no floating panel and no TV Watcher any more.
-It has an **Approvals** window instead. The window hosts the `/approvals` page of the daemon, and it
-shows itself when an agent waits for you:
+The Mac app `agent-monitor.app` (`./desk/build.sh`) has an **Approvals window**. The window hosts the
+`/approvals` page of the daemon, and it shows itself when an agent waits for you:
 
 - **When it shows**: a new item in `GET /api/needs-you` (the list every surface draws): a permission
-  request, a question or plan in a terminal, an MCP prompt, or a driven thread that failed. It does not
+  request, a question or plan in a terminal, an MCP prompt, or a driven session that failed. It does not
   show while agent-monitor.app is the front app (the main window lists the same items); it shows when
   you switch to another app. It opens over full-screen apps and does not take keyboard focus until you
   click it.
@@ -512,16 +548,21 @@ shows itself when an agent waits for you:
   A decision waits 3 seconds with **Undo** before it is sent.
 
 `/approvals` also works in a browser. `/float` and `/tv` stay for browsers and the iPhone; the Mac app
-does not open them. AgentFloat.app, AgentTV.app and AgentBar.app are gone: delete any copy you still have.
+does not open them.
 
+Older Mac apps are gone. `AgentFloat.app` and `AgentTV.app` have no source in this repository. `AgentBar.app`
+(a menu bar helper) has no source here either: the repository ignores the folder, and only an old local
+build can still exist. `agent-monitor.app` is the one Mac app that `desk/build.sh` builds, and `tv/` holds
+only its icon. Delete any old copy you still have. The daemon still accepts the token form that
+AgentBar used to send.
 ## Spend limits
 
-Settings → Limits sets a limit per thread and per day in US dollars (0 means off). Claude and ACP agents
+Settings → Limits sets a limit per session and per day in US dollars (0 means off). Claude and ACP agents
 report their cost. Codex reports tokens only, so agent-monitor prices them with your rates per model,
 or with a built-in price table when you set no rate.
 
-At 80% you get a notice. At 100% the running driven threads of that scope stop, and new turns answer
-402 until you raise the limit or click **Allow this thread once more**.
+At 80% you get a notice. At 100% the running driven sessions of that scope stop, and new turns answer
+402 until you raise the limit or click **Allow this session once more**.
 
 ## Templates and schedules
 
@@ -536,7 +577,7 @@ Worktree workspace does not apply, and Read-only becomes Claude plan mode or the
 A schedule runs a template on a cron expression (5 fields, local time) inside the daemon. No LaunchAgent
 or cron entry is made. Missed runs are not replayed: one catch-up run starts at most, and it is marked.
 A schedule uses the template's Where unless you set it on the schedule. A schedule does not start while
-its previous run still runs: a thread that is not done, or a terminal session whose host still lives.
+its previous run still runs: a session that is not done, or a terminal session whose host still lives.
 
 ## Devices and pairing
 
@@ -617,11 +658,11 @@ session, send keys and read its screen through the control socket `~/.agent-moni
   agent. A host that tmux started with `exec` has no shell to resume it, so it continues the agent at
   once.
 
-To use the host for `claude` and `codex` in zsh, add this line to `~/.zshrc` after the older
+To use the host for `claude` and `codex` in zsh, add this line to `~/.zshrc` after any older
 `claude()` and `codex()` functions, then open a new shell:
 
 ```zsh
-source ~/agent-monitor/bin/shell-functions.zsh
+source /path/to/agent-monitor/bin/shell-functions.zsh
 ```
 
 `claude --tmux` (or `AGENT_MONITOR_TMUX=1`) keeps the tmux behaviour. Pipes, `-p` and `codex exec`
@@ -639,6 +680,38 @@ Control protocol (one JSON object per line, one answer per line):
 
 Every answer has `ok`, and `error` when `ok` is false.
 
+## Security
+
+- **Loopback is trusted.** Requests from `127.0.0.1` without a proxy header need no credential. The
+  hooks, the CLI, the MCP server and agent-monitor.app on the Mac use this. A request through `tailscale serve`
+  counts as remote.
+- **Other devices** need the password or a device token. Password sign-in stores a random session id in
+  the cookie, never the password, and allows 10 failures in 10 minutes. `?token=` is never read.
+- **Host and origin**: the Host of every request must be an IP address, `localhost` or a name in
+  `AGENT_MONITOR_ALLOWED_HOSTS`, which blocks DNS rebinding. Every browser request to `/api/` and
+  `/ws`, reads included, must come from the daemon's own origin.
+- **Folders**: git, file and terminal routes accept a folder only when it is the folder of a watched
+  session or a driven session, or inside one.
+- **Mac only**: adding devices, `remoteTerminal`, `requireDeviceToken` and Open in editor.
+- **Uploads** are images only (sniffed), 10 MB each, 500 MB in total, deleted after 30 days.
+
+## Known limits
+
+- **Driven agents can reach the daemon.** Loopback needs no credential, and driven agents know the
+  daemon URL. An agent that may run one HTTP request (a `curl` that you allowed) can decide its own
+  approvals, add allow rules or start sessions with looser modes. Mitigations: read-only children run
+  only an allowlisted Bash subset without network programs, allow rules never answer read-only
+  sessions, Always never makes a rule wider than the call you saw, and children are capped at their
+  parent's level. A daemon secret for these routes is not built.
+- **Read-only is enforced per agent, not by the OS.** Claude gets denied edit tools and a strict Bash
+  allowlist, Codex its read-only sandbox, ACP agents plan mode and refused writes. An allowlisted
+  program with an unknown side effect still runs. An OS sandbox for read-only children is not built.
+- A driven approval waits for you with no time limit. The approvals setting
+  `drivenApprovalTimeoutSec` (0 to 86400) declines it after that many seconds.
+- Live ACP tool calls and permission prompts were not observed with a real model; that mapping follows
+  the published schema and a fake agent in the tests.
+- Merge needs git 2.38 or later.
+
 ## Environment
 
 | Variable | Use |
@@ -650,8 +723,8 @@ Every answer has `ok`, and `error` when `ok` is false.
 | `AGENT_MONITOR_ALLOWED_HOSTS` | Extra Host names the daemon answers, comma separated (for example the MagicDNS name for `tailscale serve`). |
 | `AGENT_MONITOR_PAIR_BASE` | Base URL of pair links, for example `https://mac.tail1234.ts.net`. |
 | `AGENT_MONITOR_VAPID_SUB` | Web Push contact, a `mailto:` or `https://` URL. Default `mailto:agent-monitor@example.com`. |
-| `AGENT_MONITOR_CLAUDE_BIN` | Path of the `claude` binary for driven threads. |
-| `AGENT_MONITOR_CODEX_BIN` | Path of the `codex` binary for driven threads. |
+| `AGENT_MONITOR_CLAUDE_BIN` | Path of the `claude` binary for driven sessions. |
+| `AGENT_MONITOR_CODEX_BIN` | Path of the `codex` binary for driven sessions. |
 | `AGENT_MONITOR_GH_BIN` | Path of `gh` for Create PR. |
 | `AGENT_MONITOR_MCP_BIN` | The agent-monitor binary that driven agents start as their MCP server. Default: the one in `~/.claude.json`. |
 | `AGENT_MONITOR_SEARCH` | `0` turns the search indexer off. |
@@ -664,42 +737,10 @@ set them yourself.
 
 ## State
 
-Everything lives in `~/.agent-monitor/` (or `AGENT_MONITOR_HOME`): `orch.db` (driven threads),
+Everything lives in `~/.agent-monitor/` (or `AGENT_MONITOR_HOME`): `orch.db` (driven sessions),
 `approvals.db`, `approval-rules.json`, `approval-settings.json`, `search.db`, `sessions.db`,
 `settings.json`, `devices.db`, `auth_sessions.json`, `notify.db`, `vapid.json`, `templates.json`,
 `schedules.json`, `acp-agents.json`, `panes.json`, `talks.log`, `uploads/`, `wt/` (worktrees).
-
-## Security model
-
-- **Loopback is trusted.** Requests from `127.0.0.1` without a proxy header need no credential. The
-  hooks, the CLI, the MCP server and agent-monitor.app on the Mac use this. A request through `tailscale serve`
-  counts as remote.
-- **Other devices** need the password or a device token. Password sign-in stores a random session id in
-  the cookie, never the password, and allows 10 failures in 10 minutes. `?token=` is never read.
-- **Host and origin**: the Host of every request must be an IP address, `localhost` or a name in
-  `AGENT_MONITOR_ALLOWED_HOSTS`, which blocks DNS rebinding. Every browser request to `/api/` and
-  `/ws`, reads included, must come from the daemon's own origin.
-- **Folders**: git, file and terminal routes accept a folder only when it is the folder of a watched
-  session or a driven thread, or inside one.
-- **Mac only**: adding devices, `remoteTerminal`, `requireDeviceToken` and Open in editor.
-- **Uploads** are images only (sniffed), 10 MB each, 500 MB in total, deleted after 30 days.
-
-## Known limits
-
-- **Driven agents can reach the daemon.** Loopback needs no credential, and driven agents know the
-  daemon URL. An agent that may run one HTTP request (a `curl` that you allowed) can decide its own
-  approvals, add allow rules or start threads with looser modes. Mitigations: read-only children run
-  only an allowlisted Bash subset without network programs, allow rules never answer read-only
-  threads, Always never makes a rule wider than the call you saw, and children are capped at their
-  parent's level. A daemon secret for these routes is not built.
-- **Read-only is enforced per agent, not by the OS.** Claude gets denied edit tools and a strict Bash
-  allowlist, Codex its read-only sandbox, ACP agents plan mode and refused writes. An allowlisted
-  program with an unknown side effect still runs. An OS sandbox for read-only children is not built.
-- A driven approval waits for you with no time limit. The approvals setting
-  `drivenApprovalTimeoutSec` (0 to 86400) declines it after that many seconds.
-- Live ACP tool calls and permission prompts were not observed with a real model; that mapping follows
-  the published schema and a fake agent in the tests.
-- Merge needs git 2.38 or later.
 
 ## Repository layout
 
@@ -709,8 +750,8 @@ Everything lives in `~/.agent-monitor/` (or `AGENT_MONITOR_HOME`): `orch.db` (dr
 | `web` | The React and Vite app. `web/embed.go` embeds it in the binary |
 | `ios` | The SwiftUI iPhone app |
 | `rust/am-helper` | The native helper: MCP permission server, `run` and the pty leader |
-| `desk`, `mac` | The Mac apps |
-| `tv` | The TV view |
+| `desk` | The Mac app `agent-monitor.app` (Swift, built by `desk/build.sh`) |
+| `tv` | The icon of the Mac app |
 | `bin` | Scripts: hooks, build scripts, shell functions |
 | `docs` | Design notes, API spec, change log, diagram |
 | `site` | The website |

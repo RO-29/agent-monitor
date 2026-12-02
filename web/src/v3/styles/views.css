@@ -1,0 +1,21 @@
+/* Static spacing and layout helpers for Rules and Intel. */
+.view .sp-mt16{margin-top:16px}
+.view .sp-col6{display:flex;flex-direction:column;gap:6px}
+.view .sp-rule{border-bottom:1px solid var(--line);padding-bottom:6px}
+.view .sp-nofl{flex:none}
+.view .sp-mt12{margin-top:12px}
+.view .sp-mt8{margin-top:8px}
+.view .sp-mt10{margin-top:10px}
+.view .sp-selinline{margin-left:8px;width:auto}
+.view .sp-mt4{margin-top:4px}
+.view .sp-mt18{margin-top:18px}
+.view .sp-m0b10{margin:0 0 10px}
+.view .sp-mb6{margin-bottom:6px}
+.view .sp-ol{margin:0 0 8px;padding-left:18px}
+.view .sp-pillbtn{margin-left:6px;cursor:pointer;border:0}
+.view .sp-auditpad{padding:12px 14px 0}
+.view .sp-maxw480{max-width:480px}
+.view .sp-block{display:block}
+.view .sp-mt6{margin-top:6px}
+.view .sp-wrap6{flex-wrap:wrap;gap:6px}
+.view .sp-info{background:var(--accent-soft);color:var(--accent)}

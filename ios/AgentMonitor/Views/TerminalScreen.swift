@@ -16,7 +16,7 @@ struct TerminalScreen: View {
                 ScrollViewReader { proxy in
                     ScrollView([.vertical, .horizontal]) {
                         Text(screen.isEmpty ? "…" : screen)
-                            .font(.system(size: 11.5, design: .monospaced))
+                            .font(.caption.monospaced())
                             .foregroundStyle(Tok.fg)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: true, vertical: false)
@@ -34,7 +34,7 @@ struct TerminalScreen: View {
                 keyRow
                 HStack(spacing: 8) {
                     TextField("Type into the terminal", text: $input, axis: .vertical)
-                        .font(.system(size: 14, design: .monospaced)).lineLimit(1...3).amField()
+                        .font(.subheadline.monospaced()).lineLimit(1...3).amField()
                     Button("Type") { Task { await type(enter: false) } }.buttonStyle(.am(.ghost)).disabled(input.isEmpty || busy)
                     Button { Task { await type(enter: true) } } label: { Image(systemName: "return") }
                         .buttonStyle(.am()).disabled(busy).accessibilityLabel("Type and press Enter")
@@ -52,7 +52,7 @@ struct TerminalScreen: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach([("Esc", "Escape"), ("↑", "Up"), ("↓", "Down"), ("Tab", "Tab"), ("Enter", "Enter"), ("Ctrl-C", "C-c"), ("⌫", "BSpace")], id: \.1) { label, key in
-                    Button(label) { Task { await press([key]) } }.font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    Button(label) { Task { await press([key]) } }.font(.footnote.weight(.semibold).monospaced())
                         .buttonStyle(.am(.ghost)).disabled(busy)
                 }
             }

@@ -1,6 +1,6 @@
 // Settings → Limits: spend per driven thread and per day, and token rates for agents that report no cost (Codex).
 import { useEffect, useState } from "react";
-import { isMissing } from "../../api/client";
+import { isMissing, useApi, v3, type Budget } from "../../api/client";
 import type { OSpendStatus } from "../../api/orch";
 import { DEFAULT_SPEND, settingsApi, type CodexRate, type SpendSettings } from "../../api/settings";
 import { SpendBar } from "../../components/Spend";
@@ -8,6 +8,7 @@ import { UsagePanel } from "../../components/Usage";
 import { NearLimitWarning, SpendTodayBox } from "../../components/SpendBits";
 import { ConfirmInline } from "../../components/Confirm";
 import { ErrorState, Loading } from "../../components/ui";
+import { Glyph } from "../../components/NavIcon";
 import { SettingsTabs } from "./Tabs";
 import "../../styles/settings.css";
 import "../../styles/p6.css";
@@ -23,6 +24,97 @@ function UsdField({ id, label, value, onChange, hint }: { id: string; label: str
         <input id={id} className="inp mono" inputMode="decimal" value={value} placeholder="0" onChange={(e) => onChange(e.target.value)} />
       </div>
       <small>{hint}</small>
+    </div>
+  );
+}
+
+const BY_LABEL = { all: "All spend", project: "Project", agent: "Agent", machine: "Machine" } as const;
+
+function Budgets() {
+  const api = useApi(() => v3.budgetStatus(), [], { poll: 30000, keep: true });
+  const [scope, setScope] = useState<Budget["scope"]>("day");
+  const [by, setBy] = useState<Budget["by"]>("all");
+  const [match, setMatch] = useState("");
+  const [limit, setLimit] = useState("");
+  const [alertAt, setAlertAt] = useState("80");
+  const [err, setErr] = useState("");
+  const add = async () => {
+    setErr("");
+    try {
+      await v3.saveBudget({ scope, by, match, limitUSD: num(limit), alertAt: (num(alertAt) || 80) / 100 });
+      setMatch("");
+      setLimit("");
+      api.reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  const del = (id: string) =>
+    v3
+      .deleteBudget(id)
+      .then(api.reload)
+      .catch((e) => setErr((e as Error).message));
+  const rows = api.data?.budgets ?? [];
+  return (
+    <div className="sx-col">
+      {api.missing && <div className="sx-warn">This daemon has no budgets yet. Update agent-monitor to use them.</div>}
+      <div className="ibox">
+        <h3>Budgets</h3>
+        <p className="sx-p">A budget counts driven spend in the current day, week (from Monday) or month. You get one alert at the alert level and one at 100%, once per period.</p>
+        {rows.length === 0 && !api.loading && !api.missing && <p className="muted sm">No budgets yet.</p>}
+        {rows.map((b) => (
+          <div key={b.id} className="bdg-row">
+            <SpendBar label={`${b.by === "all" ? "All spend" : b.match} · per ${b.scope}`} spent={b.spent} limit={b.limit} />
+            <ConfirmInline label={`Delete budget ${b.match || "all spend"}`} className="btn ghost sm" onConfirm={() => del(b.id)}>
+              <Glyph name="trash" />
+            </ConfirmInline>
+          </div>
+        ))}
+      </div>
+      <div className="ibox">
+        <h3>Add a budget</h3>
+        <div className="sx-fields">
+          <div className="sx-field">
+            <label htmlFor="bdg-scope">Period</label>
+            <select id="bdg-scope" className="inp" value={scope} onChange={(e) => setScope(e.target.value as Budget["scope"])}>
+              <option value="day">Day</option>
+              <option value="week">Week</option>
+              <option value="month">Month</option>
+            </select>
+          </div>
+          <div className="sx-field">
+            <label htmlFor="bdg-by">Count by</label>
+            <select id="bdg-by" className="inp" value={by} onChange={(e) => setBy(e.target.value as Budget["by"])}>
+              {Object.entries(BY_LABEL).map(([k, l]) => (
+                <option key={k} value={k}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </div>
+          {by !== "all" && (
+            <div className="sx-field">
+              <label htmlFor="bdg-match">{by === "project" ? "Project path" : by === "agent" ? "Agent name" : "Machine name"}</label>
+              <input id="bdg-match" className="inp mono" value={match} placeholder={by === "project" ? "/Users/me/repo" : by === "agent" ? "claude" : "host name"} onChange={(e) => setMatch(e.target.value)} />
+            </div>
+          )}
+          <UsdField id="bdg-limit" label="Limit" value={limit} onChange={setLimit} hint="Spend that fills the bar." />
+          <div className="sx-field">
+            <label htmlFor="bdg-alert">Alert at, %</label>
+            <input id="bdg-alert" className="inp mono" inputMode="numeric" value={alertAt} onChange={(e) => setAlertAt(e.target.value)} />
+          </div>
+        </div>
+        <div className="sx-row end">
+          {err && (
+            <span className="sx-note err-t" role="alert">
+              {err}
+            </span>
+          )}
+          <button className="btn pri" disabled={!num(limit) || (by !== "all" && !match.trim())} onClick={add}>
+            Add budget
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -129,7 +221,7 @@ export default function Limits() {
                     <input className="inp mono" aria-label="Dollars per million input tokens" inputMode="decimal" value={r.in || ""} placeholder="0" onChange={(e) => setRate(i, { in: num(e.target.value) })} />
                     <input className="inp mono" aria-label="Dollars per million output tokens" inputMode="decimal" value={r.out || ""} placeholder="0" onChange={(e) => setRate(i, { out: num(e.target.value) })} />
                     <ConfirmInline label={`Remove ${m || "rate"}`} prompt="Remove?" className="btn ghost sm" onConfirm={() => setRates(rates.filter((_, j) => j !== i))}>
-                      ✕
+                      <Glyph name="trash" />
                     </ConfirmInline>
                   </div>
                 ))}
@@ -155,6 +247,8 @@ export default function Limits() {
           </div>
         </div>
       )}
+      <h3 className="usx-h">Budgets</h3>
+      <Budgets />
     </div>
   );
 }

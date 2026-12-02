@@ -36,17 +36,23 @@ function MenuBody({ path, onTheme, theme, notifyOn, onNotify }: { path: string; 
   return (
     <>
       <div className="mh">Settings</div>
-      {inGroup("settings").map((r) => (
+      {inGroup("settings").filter((r) => !r.advanced).map((r) => (
         <Link key={r.path} to={r.path} className={routeOn(r, path) ? "on" : ""}>
           {r.title}
           <small>{r.note}</small>
         </Link>
       ))}
-      <div className="mh">Advanced tools</div>
+      <div className="mh">Advanced</div>
       {inGroup("tool").map((r) => (
         <Link key={r.path} to={r.path} className={routeOn(r, path) ? "on" : ""}>
           {r.title}
           <small>{r.key ? `g ${r.key}` : r.note}</small>
+        </Link>
+      ))}
+      {inGroup("settings").filter((r) => r.advanced).map((r) => (
+        <Link key={r.path} to={r.path} className={routeOn(r, path) ? "on" : ""}>
+          {r.title}
+          <small>{r.note}</small>
         </Link>
       ))}
       <div className="mh">This browser</div>
@@ -218,7 +224,7 @@ export default function V3Shell() {
   const cur = routeFor(path);
   const placeOn = (p: "work" | "needs" | "settings") =>
     p === "needs"
-      ? cur?.path === "/needs"
+      ? cur?.path === "/needs" || cur?.path === "/rules"
       : p === "work"
         ? cur?.path === "/w" || cur?.path === "/t" || path === "/"
         : cur?.group === "settings" || cur?.group === "tool" || cur?.path === "/settings" || cur?.path === "/m";

@@ -114,7 +114,7 @@ func applyPaneScreen(s *Store, sess *Session, content string) {
 var reOtherPrompt = regexp.MustCompile(`(?i)(\(y/n\)|\[y/n\]|run (this )?command\?|permission required|allow once|allow always|` +
 	`\(esc or n\)|skip \(esc|reject \(|approve\?|do you want to (run|allow|proceed)|enter confirm|enter submit)`)
 
-var otherAgentNames = map[Tool]string{ToolCursor: "Cursor", ToolCursorAgent: "Cursor", ToolOpencode: "OpenCode"}
+var otherAgentNames = map[Tool]string{ToolCursor: "Cursor", ToolCursorAgent: "Cursor", ToolOpencode: "OpenCode", ToolPi: "Pi"}
 
 func applyOtherPaneScreen(s *Store, sess *Session, content string) {
 	open := reOtherPrompt.MatchString(lastLines(content, 12))

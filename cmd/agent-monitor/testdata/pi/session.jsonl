@@ -1,0 +1,7 @@
+{"type":"session","version":3,"id":"11111111-2222-3333-4444-555555555555","timestamp":"2026-03-12T19:12:25.043Z","cwd":"/work/demo"}
+{"type":"model_change","id":"a1","parentId":null,"timestamp":"2026-03-12T19:12:25.045Z","provider":"anthropic","modelId":"model-a"}
+{"type":"thinking_level_change","id":"a2","parentId":"a1","timestamp":"2026-03-12T19:12:25.046Z","thinkingLevel":"medium"}
+{"type":"message","id":"a3","parentId":"a2","timestamp":"2026-03-12T19:13:00.000Z","message":{"role":"user","content":[{"type":"text","text":"first prompt"}],"timestamp":1773343980000}}
+{"type":"message","id":"a4","parentId":"a3","timestamp":"2026-03-12T19:13:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"working"},{"type":"toolCall","id":"call_1","name":"bash","arguments":{"command":"ls"}}],"model":"model-a","usage":{"input":100,"output":20,"cacheRead":5,"cacheWrite":7,"totalTokens":132},"stopReason":"toolUse","timestamp":1773343985000}}
+{"type":"message","id":"a5","parentId":"a4","timestamp":"2026-03-12T19:13:06.000Z","message":{"role":"toolResult","toolCallId":"call_1","toolName":"bash","content":[{"type":"text","text":"file.txt"}],"isError":false,"timestamp":1773343986000}}
+{"type":"message","id":"a6","parentId":"a5","timestamp":"2026-03-12T19:13:10.000Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"model":"model-a","usage":{"input":150,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":160},"stopReason":"stop","timestamp":1773343990000}}

@@ -21,6 +21,7 @@ import { settingsApi } from "../../api/settings";
 import { SpendBar } from "../../components/Spend";
 import { FoldBox } from "../../components/fold";
 import { everyVisible } from "../../../lib/poll";
+import { IconBtn } from "../../components/ui";
 
 function KV({ k, v, mono }: { k: string; v?: string; mono?: boolean }) {
   return (
@@ -100,9 +101,7 @@ function SideClose({ onClose }: { onClose?: () => void }) {
   return (
     <div className="wside-x">
       <b>Details</b>
-      <button className="btn sm ghost" onClick={onClose} aria-label="Close details">
-        ✕
-      </button>
+      <IconBtn icon="close" label="Close details" onClick={onClose} />
     </div>
   );
 }

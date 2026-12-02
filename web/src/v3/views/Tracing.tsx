@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { fmtDur } from "../../lib/format";
 import { useApi, v3 } from "../api/client";
 import type { GraphResponse } from "../api/types";
-import { Load, Spark } from "../components/ui";
+import { Empty, Load, Spark } from "../components/ui";
 import { SINCE } from "./Explore";
 
 const nodeQuery = (id: string, kind: string) =>
@@ -34,7 +34,7 @@ export default function Tracing() {
       <div className="grid2">
         <div className="ibox">
           <h3>Agent graph · last {since}</h3>
-          <Load st={graph} endpoint="/api/graph" isEmpty={(d) => !d.nodes?.length} empty={<div className="state"><b>No agent calls recorded</b></div>}>
+          <Load st={graph} endpoint="/api/graph" isEmpty={(d) => !d.nodes?.length} empty={<Empty title="No agent calls in this range." body={`No agent or subagent call ran in the last ${since}.`} action={SINCE.indexOf(since) < SINCE.length - 1 ? { label: "Try a longer range", onClick: () => setSince(SINCE[SINCE.indexOf(since) + 1]) } : undefined} />}>
             {(d) => <Graph d={d} onNode={(id, kind) => nav(`/explore?since=${since}&q=${encodeURIComponent(nodeQuery(id, kind))}`)} />}
           </Load>
           <div className="xs muted" style={{ marginTop: 6 }}>
@@ -43,7 +43,7 @@ export default function Tracing() {
         </div>
         <div className="ibox">
           <h3>Tool latency · last {since}</h3>
-          <Load st={lat} endpoint="/api/tools/latency" isEmpty={(d) => !d.tools?.length} empty={<div className="state"><b>No tool calls recorded</b></div>}>
+          <Load st={lat} endpoint="/api/tools/latency" isEmpty={(d) => !d.tools?.length} empty={<Empty title="No tool calls in this range." body={`No tool call ran in the last ${since}.`} action={SINCE.indexOf(since) < SINCE.length - 1 ? { label: "Try a longer range", onClick: () => setSince(SINCE[SINCE.indexOf(since) + 1]) } : undefined} />}>
             {(d) => (
               <div style={{ overflowX: "auto" }}>
                 <table className="tbl">

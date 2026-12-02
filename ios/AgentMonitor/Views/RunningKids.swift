@@ -24,7 +24,7 @@ struct RunningKidsBar: View {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(Tok.accent)
+                        Image(systemName: "circle.fill").amIcon(7).foregroundStyle(Tok.accent)
                             .symbolEffect(.pulse, options: .repeating)
                         Text(list.count == 1 ? "1 subagent running" : "\(list.count) subagents running")
                             .font(.footnote.weight(.semibold)).foregroundStyle(Tok.fg)
@@ -78,7 +78,7 @@ struct RunningDrivenBar: View {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(Tok.accent)
+                        Image(systemName: "circle.fill").amIcon(7).foregroundStyle(Tok.accent)
                             .symbolEffect(.pulse, options: .repeating)
                         Text(list.count == 1 ? "1 subagent running" : "\(list.count) subagents running")
                             .font(.footnote.weight(.semibold)).foregroundStyle(Tok.fg)

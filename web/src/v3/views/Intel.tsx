@@ -3,7 +3,8 @@ import { Link } from "react-router-dom";
 import { fmtDuration, fmtUsd } from "../../lib/format";
 import { useApi, v3 } from "../api/client";
 import type { IntelResponse } from "../api/types";
-import { durOr0, Load } from "../components/ui";
+import { durOr0, Empty, Load } from "../components/ui";
+import "../styles/views.css";
 
 const FAM: Record<string, string> = { Bash: "var(--ok)", Read: "var(--read)", Grep: "var(--read)", Edit: "var(--need)", Write: "var(--need)", model: "var(--line-2)", Task: "var(--sub)", Agent: "var(--sub)" };
 
@@ -67,8 +68,8 @@ function Body({ d: raw, range }: { d: IntelResponse; range: string }) {
           ) : (
             <div className="muted">not reported</div>
           )}
-          {d.medianApprovalMs !== undefined && <div className="sm fg2" style={{ marginTop: 6 }}>Median approval took {fmtDuration(d.medianApprovalMs)}.</div>}
-          <Link className="btn sm" to="/rules" style={{ marginTop: 10 }}>
+          {d.medianApprovalMs !== undefined && <div className="sm fg2 sp-mt6">Median approval took {fmtDuration(d.medianApprovalMs)}.</div>}
+          <Link className="btn sm sp-mt10" to="/rules">
             Approval rules
           </Link>
         </div>
@@ -78,9 +79,9 @@ function Body({ d: raw, range }: { d: IntelResponse; range: string }) {
             Agent work time
           </h3>
           {d.workMs !== undefined ? <div className="bignum">{fmtDuration(d.workMs)}</div> : <div className="muted">not reported</div>}
-          {d.peakParallel !== undefined && <div className="sm fg2" style={{ marginTop: 6 }}>Peak {d.peakParallel} agents in parallel.</div>}
+          {d.peakParallel !== undefined && <div className="sm fg2 sp-mt6">Peak {d.peakParallel} agents in parallel.</div>}
           {d.workByAgent && (
-            <div className="sm fg2" style={{ marginTop: 6 }}>
+            <div className="sm fg2 sp-mt6">
               {Object.entries(d.workByAgent)
                 .map(([k, v]) => `${k} ${fmtDuration(v)}`)
                 .join(" · ")}
@@ -98,7 +99,7 @@ function Body({ d: raw, range }: { d: IntelResponse; range: string }) {
               <div className="bignum">
                 {rf[0].count}×<small>same failure</small>
               </div>
-              <div className="sm fg2" style={{ marginTop: 6 }}>
+              <div className="sm fg2 sp-mt6">
                 <code>{rf[0].cmd || rf[0].cmdKey || rf[0].sig}</code>
                 {rf[0].repo ? ` in ${rf[0].repo}` : ""}
                 {rf[0].threads ? `, ${rf[0].threads} threads` : ""}.
@@ -109,10 +110,10 @@ function Body({ d: raw, range }: { d: IntelResponse; range: string }) {
           )}
         </div>
       </div>
-      <div className="grid2" style={{ marginTop: 16 }}>
+      <div className="grid2 sp-mt16">
         <div className="ibox">
           <h3>Where agent time went · {label}</h3>
-          {tools.length === 0 && <div className="muted sm">No tool time reported.</div>}
+          {tools.length === 0 && <Empty title="No tool time yet." body={`No tool call finished ${label}. Time appears as agents run tools.`} />}
           {tools.slice(0, 8).map((t) => (
             <div key={t.name} className="hbar">
               <span className="trunc">{t.name}</span>
@@ -125,7 +126,7 @@ function Body({ d: raw, range }: { d: IntelResponse; range: string }) {
         </div>
         <div className="ibox">
           <h3>Spend by project · {label}</h3>
-          {spend.length === 0 && <div className="muted sm">No spend reported.</div>}
+          {spend.length === 0 && <Empty title="No spend yet." body={`No priced usage was recorded ${label}. Spend appears as sessions report token use.`} />}
           {spend.slice(0, 8).map((s) => (
             <div key={s.name} className="hbar">
               <span className="trunc">{s.name}</span>
@@ -135,16 +136,16 @@ function Body({ d: raw, range }: { d: IntelResponse; range: string }) {
               <span className="v">{fmtUsd(s.usd, s.est)}</span>
             </div>
           ))}
-          {spend.some((s) => s.est) && <div className="xs muted" style={{ marginTop: 6 }}>≈ marks a list-price estimate.</div>}
+          {spend.some((s) => s.est) && <div className="xs muted sp-mt6">≈ marks a list-price estimate.</div>}
         </div>
       </div>
       {(d.outputs?.length || 0) > 0 && (
-        <div className="ibox" style={{ marginTop: 16 }}>
+        <div className="ibox sp-mt16">
           <h3>
             Shipped · {label}
             <span className="muted xs">{d.outputs!.filter((o) => o.kind === "commit").length} commits</span>
           </h3>
-          <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+          <div className="row sp-wrap6">
             {d.outputs!.filter((o) => o.kind !== "commit").slice(0, 30).map((o, i) =>
               o.ref && /^https?:/.test(o.ref) ? (
                 <a key={i} className="pill p-ok" href={o.ref} target="_blank" rel="noreferrer">
@@ -159,12 +160,12 @@ function Body({ d: raw, range }: { d: IntelResponse; range: string }) {
           </div>
         </div>
       )}
-      <div className="ibox" style={{ marginTop: 16 }}>
+      <div className="ibox sp-mt16">
         <h3>Insights</h3>
         {d.insights?.length ? (
           d.insights.map((x, i) => (
             <div key={i} className="insight">
-              <div className="ic" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
+              <div className="ic sp-info">
                 i
               </div>
               <div>

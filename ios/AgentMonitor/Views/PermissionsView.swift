@@ -9,7 +9,7 @@ struct NeedsCards: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let error { InlineError(message: error).padding(.horizontal, 4) }
+            if let error { InlineError(message: error).padding(.horizontal, Tok.s1) }
             SecretCardsSection()
             LoginCardsSection()
             ForEach(store.needsYouItems) { it in
@@ -159,7 +159,7 @@ struct PermissionCard: View {
                 Text(relativeTime(req.createdAt)).font(Typo.xs).foregroundStyle(Tok.muted)
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: Tok.s2) {
                 if let r = req.risk, !r.isEmpty { RiskBadge(risk: r) }
                 Text(sessionName).font(Typo.sm).foregroundStyle(Tok.muted)
             }
@@ -169,17 +169,17 @@ struct PermissionCard: View {
             }
 
             if !req.inputPairs.isEmpty {
-                VStack(spacing: 4) {
+                VStack(spacing: Tok.s1) {
                     ForEach(req.inputPairs.prefix(8), id: \.0) { pair in
                         MetaRow(label: pair.0, value: pair.1, mono: true)
                     }
                 }
-                .padding(8)
+                .padding(Tok.s2)
                 .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))
             .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(Tok.line, lineWidth: 1))
             }
 
-            HStack(spacing: 12) {
+            HStack(spacing: Tok.s3) {
                 Button { Task { await onRespond(false) } } label: {
                     Label("Deny", systemImage: "xmark").frame(maxWidth: .infinity)
                 }
@@ -265,7 +265,7 @@ struct SessionApprovalCard: View {
                     .disabled(working)
                     .sensoryFeedback(.impact(weight: .medium), trigger: tapped)
 
-                HStack(spacing: 8) {
+                HStack(spacing: Tok.s2) {
                     Button { movedCursor = true; Task { await onKeys(["Up"]) } } label: { Image(systemName: "chevron.up") }
                         .buttonStyle(.am()).accessibilityLabel("Up")
                     Button { movedCursor = true; Task { await onKeys(["Down"]) } } label: { Image(systemName: "chevron.down") }
@@ -281,7 +281,7 @@ struct SessionApprovalCard: View {
                 }
 
                 // Free text answers "No, and tell the agent what to do instead".
-                HStack(spacing: 8) {
+                HStack(spacing: Tok.s2) {
                     TextField("Type a reply…", text: $reply, axis: .vertical)
                         .amField().lineLimit(1...4)
                         .focused($replyFocused)
@@ -321,7 +321,7 @@ struct SessionApprovalCard: View {
     @ViewBuilder private var optionButtons: some View {
         let opts = terminalOptions(capture)
         if opts.isEmpty {
-            HStack(spacing: 8) {
+            HStack(spacing: Tok.s2) {
                 ForEach(1...4, id: \.self) { n in
                     Button("\(n)") { tapped += 1; Task { await onKeys(["\(n)"]) } }
                         .font(Typo.mono(14, .semibold))
@@ -333,7 +333,7 @@ struct SessionApprovalCard: View {
             VStack(spacing: 6) {
                 ForEach(opts, id: \.0) { n, label in
                     Button { tapped += 1; Task { await onKeys(["\(n)"]) } } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        HStack(alignment: .firstTextBaseline, spacing: Tok.s2) {
                             Text("\(n)").font(Typo.mono(14, .bold)).foregroundStyle(Tok.muted)
                             Text(label).frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -351,7 +351,7 @@ struct SessionApprovalCard: View {
             .foregroundStyle(mono ? Tok.fg : Tok.fg2)
             .lineLimit(mono ? nil : 5)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(8)
+            .padding(Tok.s2)
             .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))
             .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(Tok.line, lineWidth: 1))
     }
@@ -402,8 +402,8 @@ struct ErrorNeedCard: View {
                         .background(Tok.panel3, in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.displayTitle).font(.headline).foregroundStyle(Tok.fg).lineLimit(2).multilineTextAlignment(.leading)
-                        (Text("\(agentName(item.agent ?? "")) stopped with an error").foregroundColor(Tok.err)
-                            + Text(" · " + relativeTime(item.at)).foregroundColor(Tok.muted))
+                        (Text("\(agentName(item.agent ?? "")) stopped with an error").foregroundStyle(Tok.err)
+                            + Text(" · " + relativeTime(item.at)).foregroundStyle(Tok.muted))
                             .font(.subheadline.weight(.medium)).lineLimit(2)
                     }
                     Spacer(minLength: 0)

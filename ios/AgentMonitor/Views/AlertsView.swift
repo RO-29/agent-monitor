@@ -136,7 +136,7 @@ struct AlertsSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) { AlertsMenu(filter: $filter) }
-                    ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 }
                 .refreshable { await store.loadAlerts() }
                 .task { await store.loadAlerts() }

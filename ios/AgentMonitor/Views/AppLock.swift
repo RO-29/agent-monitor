@@ -49,7 +49,7 @@ private struct LockCover: View {
         ZStack {
             Rectangle().fill(.ultraThickMaterial).ignoresSafeArea()
             VStack(spacing: 14) {
-                Image(systemName: "lock.fill").font(.system(size: 34, weight: .semibold)).foregroundStyle(Tok.fg2)
+                Image(systemName: "lock.fill").amIcon(34, .semibold).foregroundStyle(Tok.fg2)
                 Text("Agent Monitor is locked").font(.headline).foregroundStyle(Tok.fg)
                 if locked {
                     Button("Unlock with Face ID", action: unlock).buttonStyle(.am(.pri))

@@ -13,6 +13,8 @@ struct AgentsActivity: ActivityAttributes {
         var background: Int?
         var bgName: String?
         var bgSince: Date?
+        var approvalId: String? = nil
+        var approvalTitle: String? = nil
     }
     var machine: String
 }
@@ -57,11 +59,14 @@ extension AppStore {
         let oldest = needsYouItems.min { $0.at < $1.at }
         let name = oldest.map { $0.title ?? (($0.cwd ?? "") as NSString).lastPathComponent } ?? ""
         let bg = sessionsByID.values.filter { $0.state != .completed && $0.state != .abandoned }.flatMap { $0.bgRunning ?? [] }
+        let firstApproval = needsYouItems.filter { $0.kind == "approval" && $0.approval != nil }.min { $0.at < $1.at }
         let longest = bg.min { $0.startedAt < $1.startedAt }
         return .init(working: threads(in: .working).count, waiting: needsYouThreadCount, oldestName: name,
                      oldestSince: oldest.map { Date(timeIntervalSince1970: TimeInterval($0.at) / 1000) },
                      background: bg.isEmpty ? nil : bg.count, bgName: longest.map { $0.label.isEmpty ? $0.tool : $0.label },
-                     bgSince: longest.map { Date(timeIntervalSince1970: TimeInterval($0.startedAt) / 1000) })
+                     bgSince: longest.map { Date(timeIntervalSince1970: TimeInterval($0.startedAt) / 1000) },
+                     approvalId: firstApproval?.approval?.id,
+                     approvalTitle: firstApproval.map { $0.title ?? (($0.approval?.summary).flatMap { $0.isEmpty ? nil : $0 } ?? name) })
     }
 }
 

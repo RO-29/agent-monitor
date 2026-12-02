@@ -35,6 +35,7 @@ struct TalksView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { composing = true } label: { Image(systemName: "square.and.pencil") }
+                        .accessibilityLabel("New talk")
                         .disabled(store.panes.isEmpty)
                 }
             }

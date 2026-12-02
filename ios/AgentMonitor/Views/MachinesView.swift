@@ -10,7 +10,7 @@ struct RemoteNeedsSection: View {
             if !items.isEmpty || store.remoteDown[m.id] != nil {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 6) {
-                        Image(systemName: "desktopcomputer").font(.system(size: 12, weight: .semibold))
+                        Image(systemName: "desktopcomputer").font(.caption.weight(.semibold))
                         Text(m.name).font(Typo.meta.weight(.semibold))
                         if !items.isEmpty { Text("\(items.count)").font(Typo.sm).foregroundStyle(Tok.muted) }
                         Spacer(minLength: 0)

@@ -4,6 +4,7 @@ import { FillCtx } from "../../components/Markdown";
 import { showToast } from "../../../app/toast";
 import { gitApi, type ODiff, type ODiffFile } from "../../api/orch";
 import { gitErrorToast, shortSha, type DiffNav } from "./git";
+import { IconBtn } from "../../components/ui";
 
 type Row =
   | { t: "hunk"; text: string; h: number }
@@ -423,9 +424,7 @@ export function DiffView({ threadId, nav, onClose, onFile }: { threadId: string;
   return (
     <div className="wdiff" role="dialog" aria-modal="true" aria-label="Diff" tabIndex={-1} ref={box}>
       <div className="wdiff-h">
-        <button className="btn sm ghost" onClick={onClose} aria-label="Close diff" title="Close (Esc)">
-          ✕
-        </button>
+        <IconBtn icon="close" label="Close diff" title="Close (Esc)" onClick={onClose} />
         <b className="trunc">
           {nav.label ? `${nav.label} · ` : ""}
           <span className="mono rng">{nav.run != null ? `turn ${nav.run} changes` : `${refLabel(nav.from)} → ${refLabel(nav.to)}`}</span>

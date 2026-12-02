@@ -210,7 +210,7 @@ private struct LoginWebSheet: View {
                 .ignoresSafeArea(edges: .bottom)
                 .navigationTitle(url.host ?? "Sign in")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }
 }

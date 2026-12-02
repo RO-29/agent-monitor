@@ -257,7 +257,7 @@ struct MicButton: View {
                 }
                 // A check mark, not a stop square: the stop square next to it stops the agent's turn.
                 Image(systemName: dictation.listening ? "checkmark" : "mic")
-                    .font(.system(size: dictation.listening ? 16 : 18, weight: .bold))
+                    .amIcon(dictation.listening ? 16 : 18, .bold)
                     .foregroundStyle(dictation.listening ? Tok.accent : Tok.fg2)
                     .symbolEffect(.pulse, isActive: dictation.listening)
             }

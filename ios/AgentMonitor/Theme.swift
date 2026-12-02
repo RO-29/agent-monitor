@@ -78,6 +78,25 @@ enum Typo {
     }
 }
 
+extension Tok {
+    static let r1: CGFloat = 8, r2: CGFloat = 12, r3: CGFloat = 16
+    static let s1: CGFloat = 4, s2: CGFloat = 8, s3: CGFloat = 12, s4: CGFloat = 16
+}
+
+/// A fixed-size decorative icon that still scales with Dynamic Type.
+private struct AmIcon: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+    private let weight: Font.Weight
+    init(_ size: CGFloat, _ weight: Font.Weight) { _size = ScaledMetric(wrappedValue: size); self.weight = weight }
+    func body(content: Content) -> some View { content.font(.system(size: size, weight: weight)) }
+}
+
+extension View {
+    func amIcon(_ size: CGFloat, _ weight: Font.Weight = .regular) -> some View { modifier(AmIcon(size, weight)) }
+    /// Shared sheet chrome: drag indicator and app background.
+    func amSheet() -> some View { presentationDragIndicator(.visible).presentationBackground(Tok.bg) }
+}
+
 enum Space {
     static let xs: CGFloat = 4, s: CGFloat = 6, m: CGFloat = 8, l: CGFloat = 12, xl: CGFloat = 16, xxl: CGFloat = 20
     static let gutter: CGFloat = 16

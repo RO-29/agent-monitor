@@ -6,6 +6,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { shortCwd } from "../../../lib/format";
 import { mockWanted } from "../../api/orch";
+import { IconBtn } from "../../components/ui";
 
 type Phase =
   | { k: "connecting"; again: boolean }
@@ -19,27 +20,19 @@ type Phase =
 const FONT = '"IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace';
 const REFUSED = new Set([400, 401, 403, 404, 429]);
 
+const PAL: Record<"dark" | "light", Record<string, string>> = {
+  dark: { background: "#121210", foreground: "#ecebe6", cursor: "#86a3ff", cursorAccent: "#121210", selectionBackground: "rgba(134,163,255,.3)", scrollbarSliderBackground: "rgba(255,255,255,.14)", black: "#2d2c27", red: "#f07068", green: "#5dc48a", yellow: "#f0ae4a", blue: "#7c9cff", magenta: "#a88cf0", cyan: "#4cc3d8", white: "#b0ada3", brightBlack: "#7f7b71", brightRed: "#ff8f87", brightGreen: "#7fdca5", brightYellow: "#ffc56b", brightBlue: "#a8bdff", brightMagenta: "#c3adff", brightCyan: "#7ad8e8", brightWhite: "#ecebe6" },
+  light: { background: "#f4f3ef", foreground: "#1d1c19", cursor: "#2f5bd3", cursorAccent: "#f4f3ef", selectionBackground: "rgba(47,91,211,.22)", scrollbarSliderBackground: "rgba(40,35,20,.18)", black: "#1d1c19", red: "#c23b33", green: "#2c7d4f", yellow: "#9a5a08", blue: "#2b5fd9", magenta: "#7a58c4", cyan: "#0d7f95", white: "#a39e93", brightBlack: "#8b867b", brightRed: "#a3271f", brightGreen: "#1f6a3e", brightYellow: "#94540a", brightBlue: "#2448b0", brightMagenta: "#6340a8", brightCyan: "#0a6676", brightWhite: "#6e6a61" },
+};
+const kebab = (k: string) => k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
+
+// Reads --term-* tokens from term.css; the hex in PAL is the fallback.
 function themeOf(el: Element): ITheme {
   const cs = getComputedStyle(el);
-  const v = (n: string, d: string) => cs.getPropertyValue(n).trim() || d;
-  const light = cs.colorScheme === "light";
-  const base = {
-    background: v("--bg", light ? "#f4f3ef" : "#121210"),
-    foreground: v("--fg", light ? "#1d1c19" : "#ecebe6"),
-    cursor: v("--accent", light ? "#2f5bd3" : "#86a3ff"),
-    cursorAccent: v("--bg", light ? "#f4f3ef" : "#121210"),
-    selectionBackground: light ? "rgba(47,91,211,.22)" : "rgba(134,163,255,.3)",
-    scrollbarSliderBackground: light ? "rgba(40,35,20,.18)" : "rgba(255,255,255,.14)",
-    red: v("--err", ""),
-    green: v("--ok", ""),
-    yellow: v("--need", ""),
-    blue: v("--accent", ""),
-    magenta: v("--sub", ""),
-    cyan: v("--run", ""),
-  };
-  return light
-    ? { ...base, black: "#1d1c19", white: "#a39e93", brightBlack: "#8b867b", brightRed: "#a3271f", brightGreen: "#1f6a3e", brightYellow: "#94540a", brightBlue: "#2448b0", brightMagenta: "#6340a8", brightCyan: "#0a6676", brightWhite: "#6e6a61" }
-    : { ...base, black: "#2d2c27", white: "#b0ada3", brightBlack: "#7f7b71", brightRed: "#ff8f87", brightGreen: "#7fdca5", brightYellow: "#ffc56b", brightBlue: "#a8bdff", brightMagenta: "#c3adff", brightCyan: "#7ad8e8", brightWhite: "#ecebe6" };
+  const pal = PAL[cs.colorScheme === "light" ? "light" : "dark"];
+  const out: Record<string, string> = {};
+  for (const k of Object.keys(pal)) out[k] = cs.getPropertyValue(`--term-${kebab(k)}`).trim() || pal[k];
+  return out as ITheme;
 }
 
 const wsUrl = (path: string, cols: number, rows: number) => {
@@ -326,9 +319,7 @@ export default function TermPanel({ url, cwd, phone, onClose }: { url: string; c
             Reconnect now
           </button>
         )}
-        <button className="btn sm ghost" onClick={onClose} aria-label="Close the terminal" title={phone ? undefined : "Close (ctrl+`)"}>
-          {phone ? "Close" : "×"}
-        </button>
+        <IconBtn icon="close" label="Close the terminal" title={phone ? undefined : "Close (ctrl+`)"} text={phone ? "Close" : undefined} onClick={onClose} />
       </div>
       <div className="wterm-body">
         <div className="wterm-x" ref={host} />

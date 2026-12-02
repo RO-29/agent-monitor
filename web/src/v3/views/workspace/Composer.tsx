@@ -5,6 +5,7 @@ import { IMAGE_TYPES, MAX_FILE, MAX_FILE_LABEL, p7, uploadImage, type OFileHit, 
 import { CleanChip, MicButton, useDictation } from "../../../lib/voice";
 import { HistoryButton, type CmdHistory } from "./bash";
 import { copyWithToast } from "../../components/CopyBtn";
+import { IconBtn } from "../../components/ui";
 
 // ---- fuzzy match ----
 
@@ -210,9 +211,7 @@ function Chips({ a }: { a: Attachments }) {
                 Retry
               </button>
             )}
-            <button className="rm" onClick={() => a.remove(x.key)} aria-label={`Remove ${x.name}`}>
-              ✕
-            </button>
+            <IconBtn icon="close" className="rm" size={11} label={`Remove ${x.name}`} onClick={() => a.remove(x.key)} />
             {busy && !x.queued && <i className="bar" style={{ width: `${Math.round(x.progress * 100)}%` }} />}
           </div>
         );
