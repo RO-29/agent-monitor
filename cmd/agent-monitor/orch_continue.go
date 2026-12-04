@@ -137,7 +137,8 @@ func (m *OrchManager) Continue(in orchContinue) (*OThread, bool, error) {
 	created := false
 	id := m.DrivenID(w.NativeID)
 	if id == "" {
-		if w.Live {
+		// A Resume terminal that has not started its agent yet is not in the process scan.
+		if w.Live || startingResumeFor(in.SessionID) {
 			return nil, false, orchConflict("live")
 		}
 		if w.Agent == string(ToolClaude) && transcriptCodeMode(w.Transcript) {
