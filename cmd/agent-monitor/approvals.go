@@ -109,6 +109,8 @@ type approvalDecision struct {
 	AlwaysScope string `json:"alwaysScope,omitempty"`
 	// ApplySuggestions is the web alias for always + alwaysScope "claude".
 	ApplySuggestions bool `json:"applySuggestions,omitempty"`
+	// ForMinutes opens a window that allows the session's later low and medium requests.
+	ForMinutes int `json:"forMinutes,omitempty"`
 }
 
 // Hook endpoint flavours; each answers in its own JSON shape.
@@ -655,6 +657,10 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 		writeJSON(w, hookResponse(hook, a, *d))
 		return
 	}
+	if d := s.grantDecision(a); d != nil {
+		writeJSON(w, hookResponse(hook, a, *d))
+		return
+	}
 
 	s.mu.Lock()
 	settings := s.settings
@@ -830,6 +836,12 @@ func (s *ApprovalStore) decide(id string, d approvalDecision) (*Approval, int, e
 	default:
 		return nil, http.StatusBadRequest, fmt.Errorf("alwaysScope must be agent-monitor or claude")
 	}
+	if d.ForMinutes != 0 && (d.ForMinutes < 0 || d.ForMinutes > grantMaxMin || d.Behavior != "allow" || a.Kind != "permission" || a.SessionID == "") {
+		return nil, http.StatusBadRequest, fmt.Errorf("forMinutes is 1..30 and needs an allowed permission request with a session")
+	}
+	if d.ForMinutes > 0 && d.limited {
+		return nil, http.StatusForbidden, fmt.Errorf("a session window needs admin access; allow once instead")
+	}
 	if d.Behavior == "allow" && a.Kind == "question" && len(d.Answers) == 0 {
 		return nil, http.StatusBadRequest, fmt.Errorf("answers required for a question")
 	}
@@ -850,6 +862,10 @@ func (s *ApprovalStore) decide(id string, d approvalDecision) (*Approval, int, e
 	}
 	if d.Always && d.Behavior == "allow" && a.Kind == "permission" && d.AlwaysScope != "claude" {
 		s.addAlwaysRule(a)
+	}
+	if d.ForMinutes > 0 {
+		setSessionGrant(a.Agent, a.SessionID, d.ForMinutes, time.Now())
+		s.allowCoveredPending(a.Agent, a.SessionID, by)
 	}
 	return done, http.StatusOK, nil
 }
@@ -983,7 +999,7 @@ func (s *ApprovalStore) list() map[string]any {
 	for i := len(s.recent) - 1; i >= 0; i-- {
 		recent = append(recent, s.recent[i])
 	}
-	return map[string]any{"pending": pending, "recent": recent}
+	return map[string]any{"pending": pending, "recent": recent, "windows": activeGrants(time.Now().UnixMilli())}
 }
 
 func (s *ApprovalStore) routes(mux *http.ServeMux) {

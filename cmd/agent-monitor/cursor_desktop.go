@@ -70,7 +70,7 @@ func cursorWorkspaceFolder(id string) string {
 func startCursorDesktopWatcher(s *Store) {
 	go func() {
 		var stamp string
-		since := int64(0) // top-level chats are few (43 of 259 here); subagent runs are skipped
+		since := int64(0)
 		for ; ; time.Sleep(15 * time.Second) {
 			st := ""
 			for _, f := range []string{"state.vscdb", "state.vscdb-wal"} {
@@ -98,8 +98,8 @@ func scanCursorDesktop(s *Store, since int64) (int64, error) {
 		return 0, nil
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT composerId, COALESCE(workspaceId,''), COALESCE(createdAt,0), COALESCE(lastUpdatedAt,0), COALESCE(value,'')
-		FROM composerHeaders WHERE COALESCE(isSubagent,0)=0 AND COALESCE(isArchived,0)=0 AND lastUpdatedAt > ?`, since)
+	rows, err := db.Query(`SELECT composerId, COALESCE(workspaceId,''), COALESCE(createdAt,0), COALESCE(lastUpdatedAt,0), COALESCE(value,''), COALESCE(isSubagent,0), COALESCE(subagentTypeName,'')
+		FROM composerHeaders WHERE COALESCE(isArchived,0)=0 AND lastUpdatedAt > ?`, since)
 	if err != nil {
 		return 0, err
 	}
@@ -107,15 +107,15 @@ func scanCursorDesktop(s *Store, since int64) (int64, error) {
 	newest := int64(0)
 	now := time.Now().UnixMilli()
 	for rows.Next() {
-		var id, ws, val string
-		var created, updated int64
-		if rows.Scan(&id, &ws, &created, &updated, &val) != nil {
+		var id, ws, val, subType string
+		var created, updated, isSub int64
+		if rows.Scan(&id, &ws, &created, &updated, &val, &isSub, &subType) != nil {
 			continue
 		}
-		var h struct {
-			Name string `json:"name"`
+		name, parent := cursorSubagentParent(val)
+		if isSub != 0 && (parent == "" || now-updated > 3*24*3600_000) {
+			continue // a subagent needs a parent; older ones stay out of the first scan
 		}
-		_ = json.Unmarshal([]byte(val), &h)
 		state := ClassifyAge(now - updated)
 		if state == StateRunning && now-updated > 60_000 {
 			state = StateIdle
@@ -128,8 +128,14 @@ func scanCursorDesktop(s *Store, since int64) (int64, error) {
 		if cwd := cursorWorkspaceFolder(ws); cwd != "" {
 			in.Cwd, in.HasCwd = cwd, true
 		}
-		if h.Name != "" {
-			in.Title, in.HasTitle = h.Name, true
+		if name != "" {
+			in.Title, in.HasTitle = name, true
+		}
+		if isSub != 0 {
+			cursorRecordSub(cursorSub{ID: id, Parent: parent, Name: name, Type: subType, Started: created})
+			if p := cursorSubTranscript(id); p != "" {
+				in.TranscriptPath = p
+			}
 		}
 		s.Upsert(in)
 		newest = max(newest, updated)

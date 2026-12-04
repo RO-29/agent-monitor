@@ -149,6 +149,13 @@ struct HookApprovalCard: View {
                 }
                 .disabled(locked)
                 if sameGroup.count > 1 { groupBox }
+                if a.canWindow {
+                    Button { send(DecideBody(behavior: "allow", forMinutes: 10)) } label: {
+                        Text("Allow this session for 10 min")
+                    }
+                    .buttonStyle(.am(.normal, big: true, full: true))
+                    .disabled(locked)
+                }
                 if a.canAlways {
                     Button { send(DecideBody(behavior: "allow", always: true)) } label: {
                         Text("Always allow")

@@ -60,6 +60,7 @@ func computeChildLinks(sessions []*Session, now int64) []ChildLink {
 			}
 		}
 	}
+	links = append(links, cursorChildLinks()...)
 	sort.Slice(codex, func(i, j int) bool { return codex[i].StartedAt < codex[j].StartedAt })
 	cutoff := now - childLookback.Milliseconds()
 	for _, s := range sessions {

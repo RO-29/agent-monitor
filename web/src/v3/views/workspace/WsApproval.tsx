@@ -673,6 +673,11 @@ function PermAsk({ ask }: { ask: AskInfo }) {
                 Always
               </button>
             )}
+            {!high && ask.approval?.sessionId && (
+              <button className="btn" disabled={d.busy || !ask.loaded} title="Also allow this session's low and medium risk requests for 10 minutes" onClick={() => go("allow", undefined, { forMinutes: 10 })}>
+                Allow 10 min
+              </button>
+            )}
             {claudeRule && (
               <button className="btn cr" disabled={d.busy} onClick={() => go("always", undefined, { applySuggestions: true })}>
                 Always (Claude rule)

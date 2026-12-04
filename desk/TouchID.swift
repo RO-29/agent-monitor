@@ -41,14 +41,36 @@ final class TouchIDGate: NSObject, WKScriptMessageHandlerWithReply {
         set { UserDefaults.standard.set(newValue, forKey: kTouchIDKey) }
     }
 
-    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
-        guard Self.enabled else { return replyHandler(true, nil) }
+    /// One Touch ID covers approvals for this long; a screen lock or sleep ends it.
+    static let grace: TimeInterval = 600
+    private static var okUntil = Date.distantPast
+    private static var watching = false
+
+    private static func watchLock() {
+        guard !watching else { return }
+        watching = true
+        let end: (Notification) -> Void = { _ in okUntil = .distantPast }
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: end)
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: end)
+    }
+
+    /// Calls done(true) without a prompt inside the grace window, else after Touch ID or the Mac password.
+    static func confirm(_ reason: String, _ done: @escaping (Bool) -> Void) {
+        guard enabled else { return done(true) }
+        watchLock()
+        if Date() < okUntil { return done(true) }
         let ctx = LAContext()
         var err: NSError?
-        // Without Touch ID this falls back to the Mac password.
-        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else { return replyHandler(true, nil) }
-        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: (m.body as? String) ?? "approve an agent request") { ok, _ in
-            DispatchQueue.main.async { replyHandler(ok, nil) }
+        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else { return done(true) }
+        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
+            DispatchQueue.main.async {
+                if ok { okUntil = Date().addingTimeInterval(grace) }
+                done(ok)
+            }
         }
+    }
+
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        Self.confirm((m.body as? String) ?? "approve an agent request") { replyHandler($0, nil) }
     }
 }

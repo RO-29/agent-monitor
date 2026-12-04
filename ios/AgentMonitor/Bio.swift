@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import LocalAuthentication
+import UIKit
 
 /// Face ID for approvals: a Secure Enclave key that signs only after Face ID. The daemon holds the public key
 /// and refuses approvals and admin changes from this phone without a fresh signature (HTTP 428, "bio": true).
@@ -34,6 +35,7 @@ enum Bio {
     }
 
     static func forget() {
+        endGrace()
         UserDefaults.standard.removeObject(forKey: blobKey)
         UserDefaults.standard.set(false, forKey: onKey)
     }
@@ -47,13 +49,17 @@ enum Bio {
         let body = req.httpBody ?? Data()
         let hash = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
         let msg = "agent-monitor-bio\n\(req.httpMethod ?? "GET")\n\(path)\n\(ms)\n\(hash)"
-        let ctx = LAContext()
-        ctx.localizedReason = reason
-        await MainActor.run { prompting = true }
-        defer { Task { @MainActor in prompting = false } }
         let sig: P256.Signing.ECDSASignature
         do {
-            sig = try await Task.detached { try key(context: ctx).signature(for: Data(msg.utf8)) }.value
+            let sign: (LAContext) async throws -> P256.Signing.ECDSASignature = { ctx in
+                try await Task.detached { try key(context: ctx).signature(for: Data(msg.utf8)) }.value
+            }
+            if let c = cachedContext(), let s = try? await sign(c) {
+                sig = s
+            } else {
+                endGrace()
+                sig = try await sign(try await passedContext(reason: reason))
+            }
         } catch let e as LAError where e.code == .userCancel || e.code == .appCancel || e.code == .systemCancel {
             throw APIError(message: "Face ID cancelled. Nothing was sent.")
         } catch {
@@ -61,6 +67,38 @@ enum Bio {
             throw error
         }
         return "\(ms).\(sig.derRepresentation.base64EncodedString())"
+    }
+
+    /// One Face ID covers approvals for this long; locking the phone ends it.
+    static let grace: TimeInterval = 600
+    private static let lock = NSLock()
+    private static var passed: (ctx: LAContext, until: Date)?
+    private static var watching = false
+
+    static func endGrace() {
+        lock.lock(); let c = passed?.ctx; passed = nil; lock.unlock()
+        c?.invalidate()
+    }
+
+    private static func cachedContext() -> LAContext? {
+        lock.lock(); defer { lock.unlock() }
+        if !watching {
+            watching = true
+            NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: nil) { _ in endGrace() }
+        }
+        guard let p = passed, Date() < p.until else { return nil }
+        return p.ctx
+    }
+
+    /// A new LAContext that passed Face ID; the Secure Enclave key then signs with it and shows no second prompt.
+    private static func passedContext(reason: String) async throws -> LAContext {
+        let ctx = LAContext()
+        ctx.localizedReason = reason
+        await MainActor.run { prompting = true }
+        defer { Task { @MainActor in prompting = false } }
+        try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
+        lock.lock(); passed = (ctx, Date().addingTimeInterval(grace)); lock.unlock()
+        return ctx
     }
 
     /// A readable reason for the Face ID prompt.

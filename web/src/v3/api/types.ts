@@ -66,6 +66,7 @@ export interface DecideBody {
   surface?: "web" | "mac" | "phone";
   optionId?: string; // ACP: the exact permission option the user picked
   applySuggestions?: boolean; // Claude: also return the CLI's permission_suggestions
+  forMinutes?: number; // also allow this session's later low and medium requests for this long
 }
 export interface Rule {
   id: string;

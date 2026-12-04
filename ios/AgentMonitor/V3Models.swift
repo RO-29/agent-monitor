@@ -76,6 +76,7 @@ struct Approval: Codable, Identifiable, Hashable {
     var canAlways: Bool { kind == "permission" && (alwaysOk ?? (risk != "high")) }
     /// One risk rule for every surface: allowing a high-risk permission asks to confirm first.
     var highRisk: Bool { kind == "permission" && risk == "high" }
+    var canWindow: Bool { kind == "permission" && risk != "high" && !sessionId.isEmpty }
     func needsConfirm(_ b: DecideBody) -> Bool { highRisk && b.behavior == "allow" }
     var terminalShown: Bool { source == "terminal-shown" }
     /// A card decision was typed into the terminal and waits for the terminal to confirm it.
@@ -154,6 +155,8 @@ struct DecideBody: Encodable {
     var answers: [String: String]?
     var surface: String? = "ios"
     var optionId: String?
+    /// Also allows the session's later low and medium requests for this many minutes.
+    var forMinutes: Int?
 
     static func allow() -> DecideBody { DecideBody(behavior: "allow") }
     static func deny(_ msg: String? = nil, interrupt: Bool = false) -> DecideBody {

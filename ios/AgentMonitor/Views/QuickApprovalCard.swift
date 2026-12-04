@@ -40,6 +40,9 @@ struct QuickApprovalCard: View {
             if let c = a.command {
                 Button { copyToPasteboard(cleanCommand(c), label: "Command copied") } label: { Label("Copy Command", systemImage: "terminal") }
             }
+            if a.canWindow, a.options == nil, !locked {
+                Button { send(DecideBody(behavior: "allow", forMinutes: 10), label: "Allowed for 10 min") } label: { Label("Allow Session for 10 Min", systemImage: "timer") }
+            }
             if a.canAlways, a.options == nil, !locked {
                 Button { send(DecideBody(behavior: "allow", always: true), label: "Always allow") } label: { Label("Always Allow \(a.displayTool)", systemImage: "checkmark.seal") }
             }

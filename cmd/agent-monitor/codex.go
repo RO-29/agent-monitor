@@ -48,6 +48,7 @@ func startCodexAdapter(s *Store) {
 			codexStartTail(s, path)
 			return nil
 		})
+		codexApplyTitles(s)
 	}
 	scan()
 	go func() {
@@ -170,6 +171,7 @@ func codexHandleLine(s *Store, fp, line string) {
 			in.FilesTouchedSet, in.HasFiles = len(agg.Files), true
 			in.MessageCountSet, in.HasMessageCount = agg.MessageCount, true
 		}
+		codexTitleInput(s, &in)
 		s.Upsert(in)
 		return
 	}

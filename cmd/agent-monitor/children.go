@@ -613,6 +613,9 @@ func (s *childScan) codexSubNote(text string, ts int64) {
 // ── assembly ──
 
 func sessionChildren(ref watchedRef) (*SessionChildren, error) {
+	if ref.Tool == ToolCursor {
+		return cursorChildren(ref), nil
+	}
 	s := childScanFor(ref.Path)
 	defer s.release()
 	s.mu.Lock()

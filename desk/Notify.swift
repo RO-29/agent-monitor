@@ -214,13 +214,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     // The banner's Allow asks for Touch ID too, like an Allow in the window.
     private func confirmThenAllow(_ id: String) {
-        guard TouchIDGate.enabled else { return decide(id, "allow") }
-        let ctx = LAContext()
-        var err: NSError?
-        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else { return decide(id, "allow") }
-        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "approve an agent request") { [weak self] ok, _ in
-            DispatchQueue.main.async { if ok { self?.decide(id, "allow") } }
-        }
+        TouchIDGate.confirm("approve an agent request") { [weak self] ok in if ok { self?.decide(id, "allow") } }
     }
 
     private func decide(_ id: String, _ behavior: String) {
