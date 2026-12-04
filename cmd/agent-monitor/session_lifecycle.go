@@ -127,6 +127,9 @@ func resumeSession(id, prompt string, attachments []string, origin ...string) (*
 	if pid := agentPidOf(id); (pid > 0 && pidAlive(pid)) || hostForSession(id) != nil {
 		return nil, http.StatusConflict, errors.New("this session still runs in a terminal; open it there or end it first")
 	}
+	if startingResumeFor(id) {
+		return nil, http.StatusConflict, errors.New("a terminal for this session is starting; answer its question on this page or in that terminal")
+	}
 	if o := liveSessionOwner(id); o != nil {
 		where := "another terminal"
 		if o.Tmux != "" {

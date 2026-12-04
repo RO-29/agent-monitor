@@ -260,6 +260,22 @@ var (
 	reResumeArg = regexp.MustCompile(`\bresume\b.*?'?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})'?`)
 )
 
+// startingResumeFor is true while a Resume terminal for id runs and its agent has not linked yet.
+func startingResumeFor(id string) bool {
+	found := false
+	hostResumes.Range(func(k, v any) bool {
+		if v != id || hostRegistry == nil {
+			return true
+		}
+		if h := hostRegistry.Get(k.(string)); h != nil && h.AgentID == "" {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
 // resumeArg is "<agent>:<session>" for a start command that resumes a session, else "".
 func resumeArg(cmd string) string {
 	a, r := reRunAgent.FindStringSubmatch(cmd), reResumeArg.FindStringSubmatch(cmd)
