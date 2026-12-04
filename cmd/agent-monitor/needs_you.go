@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -243,10 +244,49 @@ var hostResumes sync.Map
 func resumedThread(hostID string) string {
 	v, ok := hostResumes.Load(hostID)
 	if !ok {
+		// After a daemon restart the map is empty; the tmux start command still names the session.
+		v = resumeFromPane(hostID)
+		hostResumes.Store(hostID, v)
+	}
+	sid, _ := v.(string)
+	if sid == "" {
 		return ""
 	}
-	sid := v.(string)
 	return firstOf(resumeThreadOf()[sid], sid)
+}
+
+var (
+	reRunAgent  = regexp.MustCompile(`\brun '?(claude|codex)'?`)
+	reResumeArg = regexp.MustCompile(`\bresume\b.*?'?([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})'?`)
+)
+
+// resumeArg is "<agent>:<session>" for a start command that resumes a session, else "".
+func resumeArg(cmd string) string {
+	a, r := reRunAgent.FindStringSubmatch(cmd), reResumeArg.FindStringSubmatch(cmd)
+	if a == nil || r == nil {
+		return ""
+	}
+	return a[1] + ":" + strings.ToLower(r[1])
+}
+
+func resumeFromPane(hostID string) string {
+	if hostRegistry == nil {
+		return ""
+	}
+	h := hostRegistry.Get(hostID)
+	if h == nil || h.TmuxPane == "" {
+		return ""
+	}
+	panes, err := listPanesFn()
+	if err != nil {
+		return ""
+	}
+	for _, p := range panes {
+		if p.PaneID == h.TmuxPane {
+			return resumeArg(p.StartCommand)
+		}
+	}
+	return ""
 }
 
 // hostMenuStale is true when the host's tmux pane is gone, or the host is over a day old and no live pane shows its screen.

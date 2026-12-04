@@ -89,7 +89,8 @@ export function buildRows(st: V3State, live: LiveState, ny?: NeedsYouState): Row
   if (need && ny && st.threadsStatus !== "loading")
     for (const i of ny.items) {
       const tid = [...needThreadIds([i], st.threadOf, st.drivenRowOf)].pop();
-      if (!tid || seen.has(tid) || (i.approval?.drivenId && st.drivenRowOf[i.approval.drivenId])) continue;
+      // An item that names a listed thread (a Resume start menu) shows on that row, not as a second one.
+      if (!tid || seen.has(tid) || (i.threadId && seen.has(i.threadId)) || (i.approval?.drivenId && st.drivenRowOf[i.approval.drivenId])) continue;
       seen.add(tid);
       rows.push({ ...mk(undefined, tid, []), title: i.title || projectName(i.cwd || "") || tid, agent: i.agent || "claude", cwd: i.cwd || "", sinceAt: i.at });
     }
