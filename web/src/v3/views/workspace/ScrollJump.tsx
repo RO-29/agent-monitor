@@ -76,3 +76,23 @@ export function useKeepPlace(el: RefObject<HTMLDivElement | null>) {
     if (f) at.current = { h: f.scrollHeight, top: f.scrollTop, t: Date.now() };
   };
 }
+
+// While pinned, keep the feed at the bottom when the box shrinks (queue, composer) or any turn grows in place.
+export function useStickBottom(el: RefObject<HTMLDivElement | null>, pinned: RefObject<boolean>, key: unknown) {
+  useEffect(() => {
+    const f = el.current;
+    if (!f) return;
+    let raf = 0;
+    const stick = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (pinned.current && f.scrollHeight - f.scrollTop - f.clientHeight > 1) f.scrollTop = f.scrollHeight;
+      });
+    };
+    const ro = new ResizeObserver(stick);
+    ro.observe(f);
+    const mo = new MutationObserver(stick);
+    mo.observe(f, { childList: true, subtree: true, characterData: true });
+    return () => (cancelAnimationFrame(raf), ro.disconnect(), mo.disconnect());
+  }, [el, pinned, key]);
+}

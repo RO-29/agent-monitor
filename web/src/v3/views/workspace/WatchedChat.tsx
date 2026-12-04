@@ -1,5 +1,5 @@
 // Watched (terminal) sessions in the same conversation view as driven threads.
-import { ScrollJump, useKeepPlace } from "./ScrollJump";
+import { ScrollJump, useKeepPlace, useStickBottom } from "./ScrollJump";
 import { SessionLifeBtn } from "./SessionLife";
 import { agentCommands } from "./agentCommands";
 import { FillCtx } from "../../components/Markdown";
@@ -253,6 +253,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     pinned.current = true;
     setMore(false);
   }, [row.id, tab]);
+  useStickBottom(scroller, pinned, `${row.id}|${tab}|${!!linkedPage}`);
 
   const tabs = useSessionTabs(row);
   const curTab = tab || sid;

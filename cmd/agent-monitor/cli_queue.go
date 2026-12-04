@@ -284,7 +284,7 @@ func cliQueueKind(text string) string {
 		return "user"
 	}
 	switch tag := m[1]; {
-	case tag == "task-notification", tag == "agent-message", tag == "system-reminder", tag == "teammate-message",
+	case tag == "task-notification", tag == "event", tag == "agent-message", tag == "system-reminder", tag == "teammate-message",
 		strings.HasSuffix(tag, "-notification"), strings.HasSuffix(tag, "-message"), strings.HasSuffix(tag, "-event"):
 		return "system"
 	}

@@ -1,4 +1,4 @@
-import { ScrollJump, useKeepPlace } from "./ScrollJump";
+import { ScrollJump, useKeepPlace, useStickBottom } from "./ScrollJump";
 import { FillCtx } from "../../components/Markdown";
 import { CostBadge } from "../../components/SpendBits";
 import { insertFor } from "../../../lib/insert";
@@ -918,6 +918,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
   useEffect(() => {
     pinned.current = true;
   }, [t.id]);
+  useStickBottom(feed, pinned, t.id);
   const hlId = useHitFocus({ hit: hit || null, items: detail.items, runs: detail.runs, scroller: feed, pinned });
   const sel = useSelection(t.id);
   const allBlocks = useMemo(() => [...pastBlocks, ...blocks], [pastBlocks, blocks]);
