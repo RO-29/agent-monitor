@@ -50,6 +50,7 @@ import { useUsageLimits } from "../../api/usage";
 import { creditsLine } from "../../components/Usage";
 import { BgLine, BgOutput } from "./bgtasks";
 import { useViewing } from "../../../lib/viewing";
+import { onLiveEvent } from "../../../lib/ws";
 import { pollUnlessPushed } from "../../../lib/threadPush";
 
 export const latestSession = (row: Row) => row.thread?.sessions[row.thread.sessions.length - 1] || row.session?.id || "";
@@ -87,9 +88,17 @@ export function usePane(sessionId: string, on: boolean): PaneInfo {
     void look();
     // Reachability changes rarely; with thread push on, other parts signal activity.
     const stop = pollUnlessPushed(() => void look(), 15_000, 60_000);
+    // A resumed or ended session changes owner: look again on its updates, at most every 3 s.
+    let lastLook = Date.now();
+    const off = onLiveEvent((e) => {
+      if (e.kind !== "upsert" || e.session.id !== sessionId || Date.now() - lastLook < 3000) return;
+      lastLook = Date.now();
+      void look();
+    });
     return () => {
       alive = false;
       stop();
+      off();
     };
   }, [sessionId, on]);
   return p;

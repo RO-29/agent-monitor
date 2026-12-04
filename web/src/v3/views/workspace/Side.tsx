@@ -248,6 +248,19 @@ function TermKV({ row }: { row: Row }) {
     const stop = everyVisible(load, 30_000);
     return () => ((live = false), stop());
   }, [sid]);
+  // Resume or end moves the session to another place: read it again when its state changes.
+  const state = useLive().sessions.get(sid)?.state;
+  useEffect(() => {
+    if (!sid || !state) return;
+    let live = true;
+    const t = window.setTimeout(() => {
+      fetch(`/api/session/${encodeURIComponent(sid)}/place`, { credentials: "same-origin" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => live && j && setP(j as SessionPlace))
+        .catch(() => {});
+    }, 1500);
+    return () => ((live = false), window.clearTimeout(t));
+  }, [sid, state]);
   if (!p?.label) return null;
   return (
     <>

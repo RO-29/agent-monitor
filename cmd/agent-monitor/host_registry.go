@@ -674,6 +674,10 @@ func (w *startMenuWatch) showing(h *HostInfo) bool {
 	}
 	if !w.notified && time.Since(w.since) >= hostMenuNotifyAfter {
 		w.notified = true
+		// Answered already, or a device shows the resumed thread with this menu on it: no alert.
+		if recentlyAnswered(w.hostID) || threadOnScreen(resumedThread(w.hostID), time.Now()) {
+			return true
+		}
 		title := firstOf(p.Title, p.Text)
 		orchMgr.notify(notifyEvent{Kind: "needs-you", Title: firstOf(hostAgentName(h), "The agent") + " asks a question before it starts",
 			Body: clipString(title, 160) + ". Answer it on the new thread screen or in its terminal."})
