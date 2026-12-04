@@ -244,7 +244,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const keepPlace = useKeepPlace(scroller);
   const pinned = useRef(true);
   const lastText = f?.items.length ? f.items[f.items.length - 1].text?.length || 0 : 0;
-  const size = `${f?.items.length || 0}:${asks.length}:${sent.list.length}:${lastText}`;
+  const size = `${f?.items.length || 0}:${asks.length}:${sent.list.length}:${lastText}:${prompt?.key || ""}`;
   // Before paint, so a thread never shows its top for a frame on open.
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -468,11 +468,6 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             <i style={{ width: "40%" }} />
           </div>
         )}
-        {!oldTab && !asks.length && prompt && (
-          <Boundary what="This prompt">
-            <PromptCard item={prompt} onOpenPane={session ? () => shell.openPane(session) : undefined} />
-          </Boundary>
-        )}
         {!f && feed.error === "waiting" && <div className="state">No transcript yet. The agent is waiting on its terminal.</div>}
         {!f && feed.error && feed.error !== "waiting" && <div className="werr">Could not read this session: {feed.error}</div>}
         {continued && !oldTab && (
@@ -499,6 +494,12 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           </Fragment>
         ))}
         {!oldTab && <PendingBubbles list={sent.list} drop={sent.drop} />}
+        {/* After the turns: a menu on the terminal waits now, so it goes where the reader is. */}
+        {!oldTab && !asks.length && prompt && (
+          <Boundary what="This prompt">
+            <PromptCard item={prompt} onOpenPane={session ? () => shell.openPane(session) : undefined} />
+          </Boundary>
+        )}
         {!oldTab && <RunningKids sid={tab || latestSession(row)} data={kids} />}
         {!oldTab && (q.activity || running) && (
           <div className="wactivity" role="status" aria-live="polite">
