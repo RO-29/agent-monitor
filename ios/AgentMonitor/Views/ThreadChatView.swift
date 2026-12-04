@@ -739,6 +739,8 @@ struct ThreadChatView: View {
                 case .driven(let id): await drivenLoop(id)
                 }
             }
+            // Back from the background: read now, not at the next 20 s safety read.
+            .onChange(of: scenePhase) { _, p in if p == .active { store.threadWake.wakeAll() } }
         }
     }
 

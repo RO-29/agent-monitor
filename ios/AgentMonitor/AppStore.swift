@@ -557,7 +557,12 @@ final class AppStore {
         connection = .connecting
         let conn = LiveConnection(
             onEvent: { [weak self] ev in self?.apply(ev) },
-            onState: { [weak self] st in self?.connection = st }
+            onState: { [weak self] st in
+                guard let self else { return }
+                self.connection = st
+                // A dropped socket sends no pushes; fall back to polling and wake waiting feeds now.
+                if st != .connected { self.threadPush = false; self.needsYouPush = false; self.threadWake.wakeAll() }
+            }
         )
         live = conn
         conn.start()
@@ -1043,6 +1048,8 @@ final class ThreadWake {
         }
         timer.cancel()
     }
+
+    func wakeAll() { for k in Array(waiters.keys) { resume(k) } }
 
     private func resume(_ k: UUID) { waiters.removeValue(forKey: k)?.cont.resume() }
 }
