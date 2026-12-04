@@ -81,6 +81,12 @@ struct ThreadChatView: View {
     /// A terminal that the daemon started and whose agent has not linked a session yet.
     private var hostID: String? { thread == nil && threadID.hasPrefix("host:") ? String(threadID.dropFirst(5)) : nil }
     private var hostItem: NeedsYouItem? { store.needsYouItems.first { $0.sessionId == threadID } }
+    /// A terminal started by Resume for this thread that waits on its start menu, for example "trust this folder".
+    private var resumeHostID: String? {
+        guard hostID == nil else { return nil }
+        let it = store.needsYouItems.first { $0.kind == "prompt" && $0.threadId == threadID && ($0.sessionId ?? "").hasPrefix("host:") }
+        return it?.sessionId.map { String($0.dropFirst(5)) }
+    }
     private var hostTitle: String {
         let folder = ((hostItem?.cwd ?? "") as NSString).lastPathComponent
         let who = agentName(hostItem?.agent ?? "claude")
@@ -624,6 +630,7 @@ struct ThreadChatView: View {
                     }
                     ForEach(asks) { a in HookApprovalCard(a: a, showHeader: false) }
                     // The card polls /question itself and shows only while a question is open in the terminal.
+                    if let rh = resumeHostID { HostWaitCard(hostID: rh, resumed: true) }
                     if case .watched(let sid) = target, asks.isEmpty, agent == "claude", hostID == nil {
                         TermQuestionCard(api: api, sessionID: sid)
                     }
@@ -1559,6 +1566,8 @@ enum ChatSeen {
 struct HostWaitCard: View {
     @Environment(AppStore.self) private var store
     let hostID: String
+    /// Started by Resume for the thread on screen: on link, stay here instead of opening the thread again.
+    var resumed = false
     @State private var prompt: OHostPrompt?
     @State private var tail: [String] = []
     @State private var answering = false
@@ -1619,7 +1628,7 @@ struct HostWaitCard: View {
                 gone = false
                 if let aid = h.agentId, !aid.isEmpty {
                     await store.loadThreads()
-                    store.openThread(aid)
+                    if resumed { await store.loadNeedsYou() } else { store.openThread(aid) }
                     return
                 }
                 if !answering, h.prompt != prompt { prompt = h.prompt; error = nil }

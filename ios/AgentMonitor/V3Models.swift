@@ -786,7 +786,7 @@ struct NeedsYouItem: Decodable, Identifiable {
     var kind: String            // approval | mcp | question | prompt | error
     var key: String
     var sessionId: String?
-    var threadId: String?       // a driven thread, for "error" items
+    var threadId: String?       // a driven thread for "error" items; the resumed thread for a Resume start menu
     var agent: String?
     var cwd: String?
     var title: String?

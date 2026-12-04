@@ -150,6 +150,7 @@ func resumeSession(id, prompt string, attachments []string, origin ...string) (*
 		}
 		return nil, http.StatusInternalServerError, err
 	}
+	hostResumes.Store(started.HostID, id)
 	return started, http.StatusCreated, nil
 }
 

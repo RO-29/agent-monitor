@@ -18,7 +18,7 @@ type NeedsYouItem struct {
 	Kind       string             `json:"kind"`
 	Key        string             `json:"key"`
 	SessionID  string             `json:"sessionId,omitempty"`
-	ThreadID   string             `json:"threadId,omitempty"` // a driven thread, for "error" items
+	ThreadID   string             `json:"threadId,omitempty"` // a driven thread for "error" items; the resumed thread for a Resume start menu
 	Agent      string             `json:"agent,omitempty"`
 	Cwd        string             `json:"cwd,omitempty"`
 	Title      string             `json:"title,omitempty"`
@@ -206,7 +206,11 @@ func needsYouHosts() []NeedsYouItem {
 	}
 	var out []NeedsYouItem
 	for _, h := range hostRegistry.List() {
-		if h.AgentID != "" || recentlyAnswered(h.HostID) {
+		if h.AgentID != "" {
+			hostResumes.Delete(h.HostID)
+			continue
+		}
+		if recentlyAnswered(h.HostID) {
 			continue
 		}
 		if hostMenuStale(&h) {
@@ -225,9 +229,24 @@ func needsYouHosts() []NeedsYouItem {
 		m.Agent, m.Folder = hostAgentName(&h), h.Cwd
 		out = append(out, NeedsYouItem{Kind: "prompt", Key: "hp:" + h.HostID, SessionID: t, Agent: m.Agent, Cwd: h.Cwd,
 			Title: firstOf(m.Title, clipString(m.Text, 80), "A question in the terminal"), At: h.RegisteredAt, Answerable: true,
-			Message: strings.TrimSpace(m.Title + "\n" + m.Text), PromptKey: key, Menu: m})
+			Message: strings.TrimSpace(m.Title + "\n" + m.Text), PromptKey: key, Menu: m, ThreadID: resumedThread(h.HostID)})
 	}
 	return out
+}
+
+var resumeThreadOf = cachedThreadOf
+
+// hostResumes maps a terminal started by Resume to the session it resumes, until the agent links.
+var hostResumes sync.Map
+
+// resumedThread is the thread a resumed terminal belongs to, so its start menu shows on that thread's page.
+func resumedThread(hostID string) string {
+	v, ok := hostResumes.Load(hostID)
+	if !ok {
+		return ""
+	}
+	sid := v.(string)
+	return firstOf(resumeThreadOf()[sid], sid)
 }
 
 // hostMenuStale is true when the host's tmux pane is gone, or the host is over a day old and no live pane shows its screen.

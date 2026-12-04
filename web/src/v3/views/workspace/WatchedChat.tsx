@@ -7,7 +7,7 @@ import { CostBadge } from "../../components/SpendBits";
 import { insertFor } from "../../../lib/insert";
 import { DetailsBtn, ListShowBtn, TopBarItem, TopReveal } from "./barToggles";
 import { clearSent, useDraft } from "../../../lib/draft";
-import { Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api/client";
 import type { Session } from "../../../api/types";
@@ -245,7 +245,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const pinned = useRef(true);
   const lastText = f?.items.length ? f.items[f.items.length - 1].text?.length || 0 : 0;
   const size = `${f?.items.length || 0}:${asks.length}:${sent.list.length}:${lastText}`;
-  useEffect(() => {
+  // Before paint, so a thread never shows its top for a frame on open.
+  useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [size, row.id, tab]);

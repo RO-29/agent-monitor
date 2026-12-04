@@ -9,7 +9,7 @@ import { splitFileNote } from "../../../lib/fileNote";
 import { clearSent, useDraft } from "../../../lib/draft";
 import { useDocTitle } from "../../../lib/title";
 import { usd } from "../../components/Spend";
-import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NewLine, PendingBubbles, sinceText, useNewMark, usePendingSends } from "./sendMarks";
 import { Link, useNavigate } from "react-router-dom";
 import { showToast } from "../../../app/toast";
@@ -911,7 +911,8 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
   // Stick to the bottom while new content arrives, unless the reader scrolled up.
   const pinned = useRef(true);
   const lastLen = detail.items.reduce((n, i) => n + (i.text?.length || 0), 0) + detail.items.length + asks.length + pastBlocks.length + sent.list.length;
-  useEffect(() => {
+  // Before paint, so a thread never shows its top for a frame on open.
+  useLayoutEffect(() => {
     const el = feed.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [lastLen, t.id]);
