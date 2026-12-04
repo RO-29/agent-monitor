@@ -129,6 +129,8 @@ final class AppStore {
     var reviewTasks = 0
     /// Counts "login" and "secret" events, so those cards reload at once instead of polling fast.
     var cardsTick = 0
+    /// Counts "cursor" events, so an open Cursor chat reloads its state at once.
+    var cursorTick = 0
 
     // New thread sheet, reachable from every tab; `newThreadFolder` preselects a folder.
     var showNewThread = false
@@ -998,6 +1000,7 @@ final class AppStore {
 
         case .unknown(let kind):
             if kind == "login" || kind == "secret" { cardsTick &+= 1 }
+            if kind == "cursor" { cursorTick &+= 1 }
             if kind == "board" {
                 boardTick &+= 1
                 Task { await loadReviewTasks() }

@@ -211,7 +211,7 @@ function RulesBox() {
   );
 }
 
-const norm = (s: ApprovalSettings) => JSON.stringify([s.holdSeconds, s.questionHoldSeconds, s.approvalsMode ?? "hold", s.bioMinRisk ?? "medium", s.bioTrustMin ?? 10, !!s.skipWhenFocused]);
+const norm = (s: ApprovalSettings) => JSON.stringify([s.holdSeconds, s.questionHoldSeconds, s.approvalsMode ?? "hold", s.bioMinRisk ?? "medium", s.bioTrustMin ?? 10, s.cursorHoldMin ?? 30, !!s.skipWhenFocused]);
 
 function SettingsBox() {
   const res = useApi(() => v3.approvalSettings(), []);
@@ -282,6 +282,14 @@ function SettingsBox() {
                 minutes
               </span>
               <span className="xs muted">Set 0 to check every time. A high risk approval always needs a new check.</span>
+            </div>
+            <div className="rl-field">
+              <span className="rl-sentence">
+                Cursor: after a turn, wait
+                <input className="inp rl-num" aria-label="Minutes Cursor waits for a message" type="number" min={0} max={55} value={s.cursorHoldMin ?? 30} onChange={(e) => edit({ cursorHoldMin: Math.min(55, num(e.target.value)) })} />
+                minutes for a message while you are away from the Mac
+              </span>
+              <span className="xs muted">Set 0 to turn this off.</span>
             </div>
             <label className="rl-check">
               <input type="checkbox" checked={s.skipWhenFocused} onChange={(e) => edit({ skipWhenFocused: e.target.checked })} />

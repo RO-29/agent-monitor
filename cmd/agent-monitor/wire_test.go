@@ -377,7 +377,7 @@ func TestCursorHooksKeepForeignEntries(t *testing.T) {
 	r := e.one("cursor-agent", "hook")
 	wantAction(t, r, "added")
 	got := e.read(".cursor/hooks.json")
-	if strings.Count(got, "cursor-hook.sh") != 2 || !strings.Contains(got, "adapter.py") {
+	if strings.Count(got, "cursor-hook.sh") != 3 || !strings.Contains(got, "adapter.py") || !strings.Contains(got, `"loop_limit": null`) {
 		t.Fatalf("hooks.json:\n%s", got)
 	}
 	e.unwire("cursor-agent")
@@ -767,7 +767,7 @@ func TestDryRunCardListsExactFilesAndEntries(t *testing.T) {
 	if claudeHook == nil || claudeHook.File != "~/.claude/settings.json" || len(claudeHook.Entries) != 6 || claudeHook.Entries[0] != "Notification: added" {
 		t.Fatalf("claude hook = %+v", claudeHook)
 	}
-	if cursorHook == nil || cursorHook.File != "~/.cursor/hooks.json" || len(cursorHook.Entries) != 2 {
+	if cursorHook == nil || cursorHook.File != "~/.cursor/hooks.json" || len(cursorHook.Entries) != 3 || cursorHook.Entries[2] != "stop: added" {
 		t.Fatalf("cursor hook = %+v", cursorHook)
 	}
 	if e.read(".claude/settings.json") != "{}" {

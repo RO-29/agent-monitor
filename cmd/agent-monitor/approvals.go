@@ -89,6 +89,8 @@ type ApprovalSettings struct {
 	BioMinRisk string `json:"bioMinRisk,omitempty"`
 	// BioTrustMin: minutes one signature covers the same session's low and medium approvals; nil = 10, 0 = off.
 	BioTrustMin *int `json:"bioTrustMin,omitempty"`
+	// CursorHoldMin: minutes a finished Cursor turn waits for a message while you are away; nil = 30, 0 = off.
+	CursorHoldMin *int `json:"cursorHoldMin,omitempty"`
 }
 
 type approvalDecision struct {
@@ -654,10 +656,12 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 	}
 
 	if d := s.ruleDecision(a); d != nil {
+		cursorAfterDecision(hook, a, *d)
 		writeJSON(w, hookResponse(hook, a, *d))
 		return
 	}
 	if d := s.grantDecision(a); d != nil {
+		cursorAfterDecision(hook, a, *d)
 		writeJSON(w, hookResponse(hook, a, *d))
 		return
 	}
@@ -739,6 +743,7 @@ func (s *ApprovalStore) answerHook(w http.ResponseWriter, hook string, a *Approv
 		passHook(w, hook)
 		return
 	}
+	cursorAfterDecision(hook, a, d)
 	writeJSON(w, hookResponse(hook, a, d))
 }
 
@@ -1089,6 +1094,7 @@ func (s *ApprovalStore) routes(mux *http.ServeMux) {
 					ApprovalsMode            *string `json:"approvalsMode"`
 					BioMinRisk               *string `json:"bioMinRisk"`
 					BioTrustMin              *int    `json:"bioTrustMin"`
+					CursorHoldMin            *int    `json:"cursorHoldMin"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 					bad(http.StatusBadRequest, "bad json")
@@ -1108,6 +1114,10 @@ func (s *ApprovalStore) routes(mux *http.ServeMux) {
 					bad(http.StatusBadRequest, "bioMinRisk must be low, medium or high")
 					return
 				}
+				if v := in.CursorHoldMin; v != nil && (*v < 0 || *v > 55) {
+					bad(http.StatusBadRequest, "cursorHoldMin must be 0..55")
+					return
+				}
 				if v := in.BioTrustMin; v != nil && (*v < 0 || *v > 120) {
 					bad(http.StatusBadRequest, "bioTrustMin must be 0..120")
 					return
@@ -1117,6 +1127,9 @@ func (s *ApprovalStore) routes(mux *http.ServeMux) {
 					return
 				}
 				s.mu.Lock()
+				if in.CursorHoldMin != nil {
+					s.settings.CursorHoldMin = in.CursorHoldMin
+				}
 				if in.DrivenApprovalTimeoutSec != nil {
 					s.settings.DrivenApprovalTimeoutSec = *in.DrivenApprovalTimeoutSec
 				}

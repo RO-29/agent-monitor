@@ -41,6 +41,8 @@ struct Composer: View {
     @State private var promptAt = Date.distantPast
     @State private var showPrompts = false
     @State private var histAt = Date.distantPast
+    @State private var cursorChat: CursorChatState?
+    @State private var cursorIdle = false
 
     private var sessionID: String? { if case .watched(let s) = target { return s } else { return nil } }
     private var drivenID: String? { if case .driven(let d) = target { return d } else { return nil } }
@@ -51,7 +53,11 @@ struct Composer: View {
         default: return agentName(agent)
         }
     }
-    private var reachable: Bool { drivenID != nil ? !closed : (pane?.sendable ?? true) }
+    /// A Cursor desktop chat: id "cursor:<id>", no terminal pane, and the daemon knows its chat state.
+    private var cursorDesktop: Bool {
+        (sessionID ?? "").hasPrefix("cursor:") && cursorChat != nil && pane?.sendable != true && pane?.registered != true
+    }
+    private var reachable: Bool { drivenID != nil ? !closed : cursorDesktop ? true : (pane?.sendable ?? true) }
     private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !tray.ids.isEmpty }
     private var canSend: Bool { reachable && !sending && !tray.uploading && hasContent }
     private var draftKey: String { "chat:" + (draftID ?? sessionID ?? drivenID ?? "") }
@@ -132,6 +138,13 @@ struct Composer: View {
                 Label(closed ? "This thread is closed." : "This session runs in a terminal agent-monitor cannot reach.",
                       systemImage: closed ? "lock" : "terminal")
                     .font(.footnote).foregroundStyle(Tok.muted).padding(.horizontal, 6)
+            }
+            if cursorDesktop, let c = cursorChat { cursorBar(c) }
+            if cursorIdle, cursorDesktop {
+                Button { Task { await openInCursor() } } label: {
+                    Label("Open in Cursor on the Mac", systemImage: "macwindow")
+                }
+                .buttonStyle(.am(.ghost)).disabled(acting).padding(.horizontal, 6)
             }
             if let error {
                 Text(error).font(.footnote).foregroundStyle(Tok.err).padding(.horizontal, 6)
@@ -232,7 +245,7 @@ struct Composer: View {
                     .accessibilityLabel("Hide keyboard")
                 } else if api.via == nil {
                     AttachButton(tray: tray)
-                        .disabled(!reachable)
+                        .disabled(!reachable || cursorDesktop)
                 }
                 HStack(alignment: .bottom, spacing: 0) {
                     TextField(placeholder, text: $text, axis: .vertical)
@@ -364,6 +377,66 @@ struct Composer: View {
             #endif
             restoreDraft()
             if let sid = sessionID { await refreshLoop(sid) }
+        }
+        .task(id: "\(sessionID ?? "")#\(store.cursorTick)") {
+            guard let sid = sessionID, sid.hasPrefix("cursor:") else { return }
+            while !Task.isCancelled {
+                await loadCursor(sid)
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+            }
+        }
+    }
+
+    private func loadCursor(_ sid: String) async {
+        guard let c = try? await api.cursorChat(sid) else { return }
+        cursorChat = c
+        if c.listening { cursorIdle = false }
+    }
+
+    private func cursorBar(_ c: CursorChatState) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if c.listening {
+                cursorRow("Cursor waits for your message", "End turn") { try await api.cursorRelease($0) }
+            }
+            if !c.queued.isEmpty {
+                cursorRow("\(c.queued.count) queued", "Clear") { try await api.cursorClear($0) }
+            }
+            if !c.bridge {
+                Text("Install the agent-monitor extension in Cursor (bin/install-cursor-ext.sh) to answer its prompts here.")
+                    .font(.caption).foregroundStyle(Tok.muted)
+            }
+        }
+        .padding(.horizontal, 6)
+    }
+
+    private func cursorRow(_ label: String, _ button: String, _ call: @escaping (String) async throws -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(label).font(.caption).foregroundStyle(Tok.fg2).lineLimit(1)
+            Spacer()
+            Button(button) {
+                guard let sid = sessionID else { return }
+                Task {
+                    acting = true
+                    defer { acting = false }
+                    do { try await call(sid); error = nil } catch { self.error = error.localizedDescription }
+                    await loadCursor(sid)
+                }
+            }
+            .buttonStyle(.am(.ghost)).disabled(acting)
+        }
+    }
+
+    private func openInCursor() async {
+        guard let sid = sessionID else { return }
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        acting = true
+        defer { acting = false }
+        do {
+            try await api.cursorOpen(sid, text: body)
+            error = nil
+            status = "Opened in Cursor on the Mac. The text is on the Mac clipboard."
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 
@@ -556,6 +629,15 @@ struct Composer: View {
             } else if let d = drivenID {
                 try await api.drivenSend(d, text: body, attachments: ids)
                 status = nil
+            } else if let sid = sessionID, cursorDesktop {
+                guard ids.isEmpty else {
+                    error = "Cursor takes text only from the phone. Remove the files and send again."
+                    return
+                }
+                let queued = try await api.cursorSend(sid, text: body)
+                status = queued ? "Queued. Cursor gets it when this turn ends." : "Sent to Cursor."
+                cursorIdle = false
+                await loadCursor(sid)
             } else if let sid = sessionID {
                 let sent = try await api.cliSendFull(sid, text: body, attachments: ids)
                 status = sent.queued ? "\(cliName) is busy and queued the message." : nil
@@ -585,6 +667,11 @@ struct Composer: View {
             if let refreshSid { await loadQueue(refreshSid) }
         } catch let e as APIError where !ids.isEmpty && (e.status == 400 || e.status == 415) {
             error = "This daemon did not take the attachments (\(e.message)). Update agent-monitor on the Mac, or send text only."
+            status = nil
+        } catch let e as APIError where e.status == 409 && cursorDesktop {
+            // Idle: keep the text and offer to open the chat on the Mac.
+            cursorIdle = true
+            error = "Cursor is not waiting for a message. Your text stays in the box."
             status = nil
         } catch {
             // 409: a prompt is open in the terminal, or the terminal cannot be reached.

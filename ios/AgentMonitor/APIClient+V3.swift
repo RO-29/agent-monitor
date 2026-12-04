@@ -151,3 +151,57 @@ extension APIClient {
         return tok
     }
 }
+
+// MARK: - Cursor desktop chats
+
+struct CursorChatState: Decodable {
+    var listening = false
+    var listeningSince: Int64 = 0
+    var queued: [String] = []
+    var bridge = false
+    var officialBridge = false
+
+    private enum K: String, CodingKey { case listening, listeningSince, queued, bridge, officialBridge }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        listening = (try? c.decode(Bool.self, forKey: .listening)) ?? false
+        listeningSince = (try? c.decode(Int64.self, forKey: .listeningSince)) ?? 0
+        queued = (try? c.decode([String].self, forKey: .queued)) ?? []
+        bridge = (try? c.decode(Bool.self, forKey: .bridge)) ?? false
+        officialBridge = (try? c.decode(Bool.self, forKey: .officialBridge)) ?? false
+    }
+}
+
+extension APIClient {
+    func cursorChat(_ sessionID: String) async throws -> CursorChatState {
+        try await get("/api/cursor/chat/\(enc(sessionID))", as: CursorChatState.self)
+    }
+
+    /// Answers true when Cursor queued the message because its turn still runs; a 409 error means Cursor is idle.
+    func cursorSend(_ sessionID: String, text: String) async throws -> Bool {
+        struct R: Decodable { var status: String? }
+        let data = try await post("/api/cursor/chat/\(enc(sessionID))/send", body: ["text": text])
+        return (try? JSONDecoder().decode(R.self, from: data))?.status == "queued"
+    }
+
+    func cursorOpen(_ sessionID: String, text: String) async throws {
+        try await post("/api/cursor/chat/\(enc(sessionID))/open", body: ["text": text])
+    }
+
+    func cursorClear(_ sessionID: String) async throws {
+        try await post("/api/cursor/chat/\(enc(sessionID))/clear", body: [:])
+    }
+
+    func cursorRelease(_ sessionID: String) async throws {
+        try await post("/api/cursor/chat/\(enc(sessionID))/release", body: [:])
+    }
+
+    func approvalCursorHoldMin() async -> Int {
+        struct S: Decodable { var cursorHoldMin: Int? }
+        return (try? await get("/api/approvals/settings", as: S.self))?.cursorHoldMin ?? 30
+    }
+
+    func setApprovalCursorHoldMin(_ v: Int) async throws {
+        try await post("/api/approvals/settings", body: ["cursorHoldMin": v])
+    }
+}

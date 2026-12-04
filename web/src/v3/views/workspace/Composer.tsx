@@ -163,11 +163,11 @@ export type Attachments = ReturnType<typeof useAttachments>;
 export const extOf = (name: string) => (/\.([a-z0-9]{1,5})$/i.exec(name)?.[1] || "file").toUpperCase();
 
 /** The paperclip button and its hidden file input. */
-export function AttachButton({ a, disabled }: { a: Attachments; disabled?: boolean }) {
+export function AttachButton({ a, disabled, off }: { a: Attachments; disabled?: boolean; off?: string }) {
   const inp = useRef<HTMLInputElement>(null);
   return (
     <>
-      <button type="button" className="wclip" onClick={() => inp.current?.click()} disabled={disabled} aria-label="Attach files" title="Attach images, PDFs or text files (or drop or paste them)">
+      <button type="button" className="wclip" onClick={() => inp.current?.click()} disabled={disabled} aria-label="Attach files" title={off || "Attach images, PDFs or text files (or drop or paste them)"}>
         <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden>
           <path d="M10.5 4.5 5.8 9.2a1.3 1.3 0 0 0 1.9 1.9l5-5a2.6 2.6 0 0 0-3.7-3.7l-5.2 5.2a3.9 3.9 0 0 0 5.5 5.5L13.5 9" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
         </svg>
@@ -282,6 +282,8 @@ export interface ComposerProps {
   skills?: boolean;
   commands?: PickCommand[];
   attach?: Attachments;
+  /** Set: the attach button stays visible but disabled, with this title. */
+  attachOff?: string;
   top?: React.ReactNode;
   className?: string;
   children?: React.ReactNode;
@@ -645,7 +647,7 @@ export function Composer(p: ComposerProps) {
       </div>
       {(p.children || p.attach || p.voice !== false) && (
         <div className="wcomp-f">
-          {p.attach && <AttachButton a={p.attach} disabled={p.disabled} />}
+          {p.attach && <AttachButton a={p.attach} disabled={p.disabled || !!p.attachOff} off={p.attachOff} />}
           {p.voice !== false && <MicButton d={dict} disabled={p.disabled} />}
           {inBash && <span className="wbash-tag">Bash mode</span>}
           {p.bash && p.history && (

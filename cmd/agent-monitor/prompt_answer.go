@@ -354,6 +354,15 @@ func registerPromptAnswerRoute(mux *http.ServeMux) {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
 			return
 		}
+		if id := r.PathValue("id"); strings.HasPrefix(in.Key, "cursor-wait:") {
+			if code, err := cursorAnswerWait(id, in.Answer, in.Key); err != nil {
+				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
+				return
+			}
+			logAnswer(id, requestDeviceName(r), in.Answer, "", "")
+			writeJSON(w, map[string]any{"ok": true})
+			return
+		}
 		if code, err := answerPromptBy(requestDeviceName(r), r.PathValue("id"), in.Answer, in.Key, in.Option); err != nil {
 			writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 			return

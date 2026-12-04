@@ -32,6 +32,7 @@ import { isMissing, v3 } from "../../api/client";
 import { Composer, useAttachments } from "./Composer";
 import { EditTitle, PaneCtx, startRename } from "../../components/EditTitle";
 import { cliApi, queueApi, useQueue } from "../../api/queue";
+import { cursorApi, useCursorChat } from "../../api/cursor";
 import { QueueList, type QueueListHandle } from "./QueueList";
 import { Boundary } from "../../components/Boundary";
 import { askFromApproval, AskAnnouncer, WsApproval } from "./WsApproval";
@@ -278,7 +279,9 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     return () => shell.setFind(undefined);
   }, [row.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const continued = useMemo(() => [...orch.threads.values()].find((x) => x.nativeId && nativeSid(x) === sid), [orch.threads, sid]);
-  const mode: "tmux" | "continue" | "off" = owned ? (pane.ok && pane.target ? "tmux" : "off") : drivable && orch.status !== "missing" ? "continue" : "off";
+  // A Cursor desktop chat has no pane: messages go to the chat itself.
+  const cursorChat = row.agent === "cursor" && !pane.ok;
+  const mode: "tmux" | "continue" | "cursor" | "off" = cursorChat ? "cursor" : owned ? (pane.ok && pane.target ? "tmux" : "off") : drivable && orch.status !== "missing" ? "continue" : "off";
   const offWhy = owned
     ? "Runs in a terminal agent-monitor cannot reach. Type in that terminal."
     : !drivable
@@ -311,12 +314,40 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     await queueApi.add(row.id, body, { session: pane.target || sid });
   };
   const att = useAttachments(row.id, "new");
+  const cur = useCursorChat(sid, mode === "cursor");
+  const openInCursor = async (body: string) => {
+    try {
+      await cursorApi.open(sid, body);
+      showToast("Opened in Cursor on the Mac", "The text is on the clipboard: paste it and press Enter.");
+    } catch (e) {
+      showToast("Not opened", (e as Error).message, { kind: "alert" });
+    }
+  };
+  const sendCursor = async (body: string) => {
+    try {
+      const r = await cursorApi.send(sid, body);
+      setText(clearSent(body));
+      showToast(r.status === "queued" ? "Queued. Cursor gets it when this turn ends" : "Sent to Cursor");
+    } catch (e) {
+      if ((e as { status?: number }).status === 409) showToast("Cursor is idle", "Your text stays in the box.", { action: "Open in Cursor", onClick: () => void openInCursor(body) });
+      else showToast("Send failed", (e as Error).message, { kind: "alert" });
+    } finally {
+      void cur.reload();
+    }
+  };
   const bashOk = mode === "tmux" && (row.agent === "claude" || row.agent === "codex");
   const cmdHist = useCmdHistory(sid, bashOk);
   const send = async (again?: string) => {
     const body = again ? "!" + again : text.trim();
     const ids = again ? [] : att.ids;
     if (busy || mode === "off" || att.uploading || (mode === "tmux" && !body && !ids.length)) return;
+    if (mode === "cursor") {
+      if (!body) return;
+      setBusy(true);
+      await sendCursor(body);
+      setBusy(false);
+      return;
+    }
     if (!again && att.failed) return void showToast("A file did not upload", "Retry it or remove it, then send.", { kind: "alert" });
     setBusy(true);
     try {
@@ -506,7 +537,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         {/* After the turns: a menu on the terminal waits now, so it goes where the reader is. */}
         {!oldTab && !asks.length && prompt && (
           <Boundary what="This prompt">
-            <PromptCard item={prompt} onOpenPane={session ? () => shell.openPane(session) : undefined} />
+            <PromptCard item={prompt} onOpenPane={session && !prompt.promptKey?.startsWith("cursor-wait:") ? () => shell.openPane(session) : undefined} />
           </Boundary>
         )}
         {!oldTab && <RunningKids sid={tab || latestSession(row)} data={kids} />}
@@ -593,6 +624,23 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           {[...(q.statusLine || []), ...(credits ? [credits] : [])].slice(0, statusOpen ? undefined : 1).join("\n")}
         </pre>
       )}
+      {mode === "cursor" && cur.chat && (
+        <div className="wcur muted xs" role="status">
+          {cur.chat.listening && (
+            <span>
+              Cursor waits for your message{" "}
+              <button className="lk" onClick={() => void cursorApi.release(sid).then(cur.reload, (e: Error) => showToast("Not ended", e.message, { kind: "alert" }))}>End turn</button>
+            </span>
+          )}
+          {cur.chat.queued.length > 0 && (
+            <span>
+              {cur.chat.queued.length} queued{" "}
+              <button className="lk" onClick={() => void cursorApi.clear(sid).then(cur.reload, (e: Error) => showToast("Not cleared", e.message, { kind: "alert" }))}>Clear</button>
+            </span>
+          )}
+          {!cur.chat.bridge && <span>Install the agent-monitor extension in Cursor to answer its prompts from here: run bin/install-cursor-ext.sh</span>}
+        </div>
+      )}
       <Composer
         value={text}
         onChange={setText}
@@ -606,10 +654,11 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         onRunCmd={bashOk ? (cmd) => void send(cmd) : undefined}
         onEmptyUp={() => qref.current?.selectNewest() ?? false}
         disabled={mode === "off"}
-        placeholder={cliQueues ? `${cliName} is working.${touch ? "" : " ⌘↵ adds the message to its own queue."} @ inserts a file` : mode === "tmux" ? (bashOk ? "Message the agent · ! command · / commands · @ file" : "Message the agent · @ file") : mode === "continue" ? `Continue this session here (message optional).${touch ? "" : " ⌘↵"}` : offWhy}
+        placeholder={cliQueues ? `${cliName} is working.${touch ? "" : " ⌘↵ adds the message to its own queue."} @ inserts a file` : mode === "tmux" ? (bashOk ? "Message the agent · ! command · / commands · @ file" : "Message the agent · @ file") : mode === "cursor" ? "Message the Cursor chat" : mode === "continue" ? `Continue this session here (message optional).${touch ? "" : " ⌘↵"}` : offWhy}
         cwd={row.cwd}
         files
         attach={mode === "off" ? undefined : att}
+        attachOff={mode === "cursor" ? "Attachments are not supported for Cursor chats" : undefined}
       >
           <span className="wchip" title={agentName(row.agent)}>
             <span className={`wag ${row.agent === "codex" ? "cx" : row.agent === "claude" ? "cl" : ""}`} />
@@ -634,7 +683,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                 Esc
               </button>
             )}
-            <button className="wsend" onClick={() => void send()} disabled={busy || mode === "off" || att.uploading || (!text.trim() && !att.ids.length)} aria-label={cliQueues ? "Queue" : "Send"} title={touch ? (cliQueues ? `Add to the ${cliName} queue` : "Send") : cliQueues ? `Add to the ${cliName} queue (⌘↵)` : "Send (⌘↵)"}>
+            <button className="wsend" onClick={() => void send()} disabled={busy || mode === "off" || att.uploading || (!text.trim() && (mode === "cursor" || !att.ids.length))} aria-label={cliQueues ? "Queue" : "Send"} title={touch ? (cliQueues ? `Add to the ${cliName} queue` : "Send") : cliQueues ? `Add to the ${cliName} queue (⌘↵)` : "Send (⌘↵)"}>
               ↑
             </button>
             </>

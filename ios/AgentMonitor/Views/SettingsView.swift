@@ -15,6 +15,8 @@ struct SettingsView: View {
     @State private var bioOn = Bio.enabled
     @State private var bioBusy = false
     @State private var bioMsg: String?
+    @State private var cursorHold = 30
+    @State private var cursorHoldLoaded = false
 
     var body: some View {
         @Bindable var store = store
@@ -108,6 +110,24 @@ struct SettingsView: View {
                     Text(Bio.available || bioOn
                          ? "With Face ID for approvals, the Mac accepts an approval or a settings change from this phone only with a Face ID signature from this phone. A copied token cannot approve. Allow and Yes on a notification open the app first."
                          : "This phone has no Face ID set up, so Face ID for approvals is not available.")
+                }
+                .listRowBackground(Tok.panel)
+
+                Section {
+                    Stepper(value: $cursorHold, in: 0...55) {
+                        LabeledContent("Cursor waits for a message after a turn (minutes)") {
+                            Text(cursorHold == 0 ? "Off" : "\(cursorHold)").font(.subheadline.monospacedDigit())
+                        }
+                    }
+                    .task { cursorHold = await APIClient.shared.approvalCursorHoldMin(); cursorHoldLoaded = true }
+                    .onChange(of: cursorHold) { _, v in
+                        guard cursorHoldLoaded else { return }
+                        Task { try? await APIClient.shared.setApprovalCursorHoldMin(v) }
+                    }
+                } header: {
+                    header("Approvals")
+                } footer: {
+                    Text("After a Cursor turn ends, the Mac keeps the chat open for your message for this long. 0 turns it off.")
                 }
                 .listRowBackground(Tok.panel)
 

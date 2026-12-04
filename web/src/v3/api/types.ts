@@ -96,6 +96,7 @@ export interface ApprovalSettings {
   approvalsMode?: "both" | "hold";
   bioMinRisk?: "low" | "medium" | "high";
   bioTrustMin?: number;
+  cursorHoldMin?: number;
 }
 export interface HooksSnippet {
   claude: unknown;

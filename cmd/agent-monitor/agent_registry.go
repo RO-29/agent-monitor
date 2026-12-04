@@ -71,9 +71,14 @@ var agentRegistry = []agentKind{
 	}},
 	{ID: "cursor-agent", Binaries: []string{"cursor-agent"}, Dirs: []string{".cursor"}, Wire: []wireStep{
 		mcpStep(mcpJSON{agent: "cursor-agent", file: ".cursor/mcp.json", path: []string{"mcpServers"}, build: buildCommandArgs, read: readCommandArgs}),
-		hookStep(hookJSON{agent: "cursor-agent", file: ".cursor/hooks.json", events: []string{"beforeShellExecution", "beforeMCPExecution"},
+		hookStep(hookJSON{agent: "cursor-agent", file: ".cursor/hooks.json", events: []string{"beforeShellExecution", "beforeMCPExecution", "stop"},
 			script: "cursor-hook.sh", fresh: "{\n  \"version\": 1,\n  \"hooks\": {}\n}\n",
-			elem: func(_, cmd string) any { return obj{{"command", cmd}, {"timeout", 180}} }}),
+			elem: func(ev, cmd string) any {
+				if ev == "stop" { // stop may wait for a message from agent-monitor and may send many follow-ups
+					return obj{{"command", cmd}, {"timeout", 3600}, {"loop_limit", nil}}
+				}
+				return obj{{"command", cmd}, {"timeout", 180}}
+			}}),
 	}},
 	{ID: "pi", Binaries: []string{"pi"}, Dirs: []string{".pi"}, Wire: []wireStep{
 		mcpStep(mcpJSON{agent: "pi", file: ".pi/agent/mcp.json", path: []string{"mcpServers"}, read: readCommandArgs,

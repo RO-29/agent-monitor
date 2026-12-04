@@ -63,6 +63,7 @@ var accessRules = []accessRule{
 	// Inputs that only processes on this Mac send: hooks, agent and host registration, permission servers.
 	{"", "/events/", "", levelLocal},
 	{"", "/api/approvals/hook/", "", levelLocal},
+	{"", "/api/cursor/ext/", "", levelLocal},          // the agent-monitor extension inside Cursor
 	{"POST", "/api/secrets/request$", "", levelLocal}, // only the MCP helper on this Mac opens a card
 	{"POST", "/api/runs$", "", levelLocal},            // run_interactive from the MCP helper on this Mac
 	{"POST", "/api/runs/start$", "", LevelAdmin},      // any shell command: admin, so Face ID too
@@ -111,6 +112,8 @@ var accessRules = []accessRule{
 	// Driving the agents.
 	{"POST", "/api/approvals/", "/decide", LevelControl},
 	{"POST", "/api/session/prompt/", "", LevelControl},
+	{"POST", "/api/cursor/chat/", "", LevelControl},
+	{"GET HEAD", "/api/cursor/", "", LevelView},
 	{"POST", "/api/logins/", "", LevelControl},
 	{"POST", "/api/v3/mark$", "", LevelControl},
 	{"POST", "/api/session/end/", "", LevelControl},

@@ -228,6 +228,8 @@ struct SessionApprovalCard: View {
 
     private var canSend: Bool { !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !working }
     private var sid: String { item.sessionId ?? "" }
+    /// A "cursor-wait:" prompt has no terminal: only Yes and No answer it.
+    private var cursorWait: Bool { (item.promptKey ?? "").hasPrefix("cursor-wait:") }
     private var who: String { agentName(item.agent ?? "") }
     private var accent: Color { waitingOnly ? Tok.accent : Tok.need }
     private var hasMenu: Bool { item.answerable && !(item.menu?.options.isEmpty ?? true) && onOption != nil }
@@ -288,15 +290,19 @@ struct SessionApprovalCard: View {
                 promptBox(capture.isEmpty ? (item.message ?? "…") : cleanTail(capture, 16), mono: !capture.isEmpty)
 
                 // A digit picks and confirms an option, so no Enter follows it.
-                optionButtons
-                    .disabled(working)
-                    .sensoryFeedback(.impact(weight: .medium), trigger: tapped)
+                if !cursorWait {
+                    optionButtons
+                        .disabled(working)
+                        .sensoryFeedback(.impact(weight: .medium), trigger: tapped)
+                }
 
                 HStack(spacing: Tok.s2) {
+                    if !cursorWait {
                     Button { movedCursor = true; Task { await onKeys(["Up"]) } } label: { Image(systemName: "chevron.up").frame(minWidth: 44, minHeight: 44) }
                         .buttonStyle(.am()).accessibilityLabel("Up")
                     Button { movedCursor = true; Task { await onKeys(["Down"]) } } label: { Image(systemName: "chevron.down").frame(minWidth: 44, minHeight: 44) }
                         .buttonStyle(.am()).accessibilityLabel("Down")
+                    }
                     Button { let m = movedCursor; movedCursor = false; Task { if m { await onKeys(["Enter"]) } else { await onAnswer(true) } } } label: {
                         Label("Yes", systemImage: "checkmark").lineLimit(1).frame(maxWidth: .infinity, minHeight: 44)
                     }.buttonStyle(.am(.allow))
@@ -308,6 +314,7 @@ struct SessionApprovalCard: View {
                 }
 
                 // Free text answers "No, and tell the agent what to do instead".
+                if !cursorWait {
                 HStack(spacing: Tok.s2) {
                     TextField("Type a reply…", text: $reply, axis: .vertical)
                         .amField().lineLimit(1...4)
@@ -324,11 +331,12 @@ struct SessionApprovalCard: View {
                         .disabled(!canSend)
                         .accessibilityLabel("Send reply")
                 }
+                }
             }
         }
         .overlay(alignment: .topTrailing) { if working { ProgressView().padding(6) } }
         .askCard(accent)
-        .task(id: sid) { if item.answerable && !sid.isEmpty { await pollCapture() } }
+        .task(id: sid) { if item.answerable && !sid.isEmpty && !cursorWait { await pollCapture() } }
         .onChange(of: item.promptKey) { movedCursor = false } // a new prompt starts at choice 1
         .onDisappear { polling = false }
     }

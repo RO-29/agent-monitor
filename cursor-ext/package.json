@@ -1,0 +1,16 @@
+{
+  "name": "agent-monitor-cursor",
+  "publisher": "agent-monitor",
+  "displayName": "agent-monitor bridge",
+  "description": "Lets the agent-monitor daemon drive Cursor composer actions.",
+  "version": "0.1.0",
+  "engines": { "vscode": "^1.80.0" },
+  "main": "./extension.js",
+  "extensionKind": ["ui"],
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "agentMonitor.bridgeStatus", "title": "agent-monitor: Bridge status" }
+    ]
+  }
+}
