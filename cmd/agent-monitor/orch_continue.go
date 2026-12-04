@@ -130,6 +130,10 @@ func (m *OrchManager) Continue(in orchContinue) (*OThread, bool, error) {
 	if strings.TrimSpace(in.SessionID) == "" {
 		return nil, false, orchBadRequest("sessionId is required")
 	}
+	// A Resume terminal that has not started its agent yet is not in the process scan.
+	if startingResumeFor(in.SessionID) {
+		return nil, false, orchConflict("live")
+	}
 	w, err := m.watched(in.SessionID)
 	if err != nil {
 		return nil, false, err
@@ -137,8 +141,7 @@ func (m *OrchManager) Continue(in orchContinue) (*OThread, bool, error) {
 	created := false
 	id := m.DrivenID(w.NativeID)
 	if id == "" {
-		// A Resume terminal that has not started its agent yet is not in the process scan.
-		if w.Live || startingResumeFor(in.SessionID) {
+		if w.Live {
 			return nil, false, orchConflict("live")
 		}
 		if w.Agent == string(ToolClaude) && transcriptCodeMode(w.Transcript) {

@@ -127,7 +127,8 @@ func resumeSession(id, prompt string, attachments []string, origin ...string) (*
 	if pid := agentPidOf(id); (pid > 0 && pidAlive(pid)) || hostForSession(id) != nil {
 		return nil, http.StatusConflict, errors.New("this session still runs in a terminal; open it there or end it first")
 	}
-	if d := orchDrivenFor([]string{id}); d != "" {
+	// Only a driven agent that runs now blocks; an idle or closed thread hands over to the terminal.
+	if d := orchDrivenFor([]string{id}); d != "" && orchMgr.procAlive(d) {
 		return nil, http.StatusConflict, errors.New("this session continues in an agent-monitor thread; open that thread")
 	}
 	if startingResumeFor(id) {
