@@ -662,43 +662,47 @@ struct ThreadChatView: View {
             }
             .environment(\.canFillComposer, true)
             .overlay(alignment: .topTrailing) {
-                if !atTop && loaded {
-                    Button {
-                        withAnimation { proxy.scrollTo("top", anchor: .top) }
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Tok.fg)
-                            .frame(width: 40, height: 40)
-                            .background(.regularMaterial, in: Circle())
-                            .overlay(Circle().stroke(Tok.line, lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                Group {
+                    if !atTop && loaded {
+                        Button {
+                            withAnimation { proxy.scrollTo("top", anchor: .top) }
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Tok.fg)
+                                .frame(width: 40, height: 40)
+                                .background(.regularMaterial, in: Circle())
+                                .overlay(Circle().stroke(Tok.line, lineWidth: 0.5))
+                                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        }
+                        .padding(.trailing, 16).padding(.top, 10)
+                        .transition(.scale.combined(with: .opacity))
+                        .accessibilityLabel("Go to top")
                     }
-                    .padding(.trailing, 16).padding(.top, 10)
-                    .transition(.scale.combined(with: .opacity))
-                    .accessibilityLabel("Go to top")
                 }
+                .animation(.snappy, value: atTop)
             }
-            .animation(.snappy, value: atTop)
             .overlay(alignment: .bottomTrailing) {
-                if !atBottom && loaded {
-                    Button {
-                        withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Tok.fg)
-                            .frame(width: 44, height: 44)
-                            .background(.regularMaterial, in: Circle())
-                            .overlay(Circle().stroke(Tok.line, lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                Group {
+                    if !atBottom && loaded {
+                        Button {
+                            withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                        } label: {
+                            Image(systemName: "arrow.down")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Tok.fg)
+                                .frame(width: 44, height: 44)
+                                .background(.regularMaterial, in: Circle())
+                                .overlay(Circle().stroke(Tok.line, lineWidth: 0.5))
+                                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        }
+                        .padding(.trailing, 16).padding(.bottom, 12)
+                        .transition(.scale.combined(with: .opacity))
+                        .accessibilityLabel("Scroll to the latest message")
                     }
-                    .padding(.trailing, 16).padding(.bottom, 12)
-                    .transition(.scale.combined(with: .opacity))
-                    .accessibilityLabel("Scroll to the latest message")
                 }
+                .animation(.snappy, value: atBottom)
             }
-            .animation(.snappy, value: atBottom)
             .task(id: jump) { if let jump { await jumpTo(jump, target, proxy) } }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if selecting {
@@ -727,7 +731,9 @@ struct ThreadChatView: View {
                     .background(GeometryReader { g in
                         Color.clear.onChange(of: g.size.height) { old, new in
                             guard new != old, atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 else { return }
-                            withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                            // No slide: rows that come and go one by one (Working, Alert, mode line) made the chat bounce.
+                            var t = Transaction(); t.disablesAnimations = true
+                            withTransaction(t) { proxy.scrollTo("bottom", anchor: .bottom) }
                         }
                     })
                     }
