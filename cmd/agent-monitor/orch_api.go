@@ -180,6 +180,9 @@ func (m *OrchManager) routes(mux *http.ServeMux) {
 				orchWriteErr(w, orchBadRequest("bad json"))
 				return
 			}
+			if denyNoApprovals(w, r, "", in.PermissionMode, in.Sandbox) {
+				return
+			}
 			child, err := m.Delegate(id, in)
 			if err != nil {
 				orchWriteErr(w, err)

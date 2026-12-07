@@ -79,6 +79,8 @@ export function ThreadView({ threadId, embedded }: { threadId: string; embedded?
     return () => window.removeEventListener("keydown", onKey);
   }, [embedded, threadId, nav]);
 
+  const profiles = useClaudeProfiles();
+
   if (th.missing) return <Empty title="Thread not found">No thread with id <code>{threadId}</code>.</Empty>;
   if (th.error && !thread) return <ErrorState error={th.error} onRetry={th.reload} />;
   if (!thread || !merged) return <Loading rows={8} />;
@@ -91,7 +93,6 @@ export function ThreadView({ threadId, embedded }: { threadId: string; embedded?
     else n.set("mode", m);
     setSp(n, { replace: true });
   };
-  const profiles = useClaudeProfiles();
   const resume = session ? resumeCommand({ ...session, configDir: profileDir(profiles, session.profile) }) : null;
   const sIdx = sessions.indexOf(sessionId);
   const title = displayOf(merged, firstMsgOf(merged, live));

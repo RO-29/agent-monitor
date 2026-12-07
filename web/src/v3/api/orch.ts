@@ -730,7 +730,13 @@ export async function loadOrchThreads() {
   void loadCosts();
   try {
     const r = await orchApi.threads();
-    s.threads = new Map((r.threads || []).map((t) => [t.id, t]));
+    // Merge: a thread created or updated while the request ran must not be lost.
+    const m = new Map((r.threads || []).map((t) => [t.id, t]));
+    for (const [id, o] of s.threads) {
+      const n = m.get(id);
+      if (n ? toMs(o.updatedAt) > toMs(n.updatedAt) : Date.now() - toMs(o.createdAt) < 30_000) m.set(id, o);
+    }
+    s.threads = m;
     if (!es) s.seq = Math.max(s.seq, r.seq || 0);
     s.status = "ok";
     s.error = "";
@@ -914,7 +920,8 @@ async function optimistic(id: string, patch: Partial<OThread>, call: () => Promi
     const r = await call();
     if (r?.thread?.id === id) rememberThread(r.thread);
   } catch (e) {
-    if (was) patchThread(id, was);
+    // Revert only the patched keys: an update that arrived meanwhile stays.
+    if (was) patchThread(id, Object.fromEntries(Object.keys(patch).map((k) => [k, (was as unknown as Record<string, unknown>)[k]])) as Partial<OThread>);
     throw e;
   }
 }

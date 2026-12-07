@@ -610,7 +610,7 @@ export function Composer(p: ComposerProps) {
               setSel((s) => (s + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length);
               return;
             }
-            if (rows.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
+            if (rows.length && !e.nativeEvent.isComposing && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
               e.preventDefault();
               rows[Math.min(sel, rows.length - 1)].pick();
               return;

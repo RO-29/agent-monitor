@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -199,7 +200,7 @@ func servePeerProxy(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "no such peer"})
 		return
 	}
-	if !peerRouteAllowed(r.Method, rest) {
+	if slices.ContainsFunc(strings.Split(rest, "/"), func(seg string) bool { return seg == "." || seg == ".." }) || !peerRouteAllowed(r.Method, rest) {
 		writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "agent-monitor does not pass this route to other machines"})
 		return
 	}

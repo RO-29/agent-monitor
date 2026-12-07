@@ -411,6 +411,7 @@ export function UsagePanel() {
   const many = st.data.machines > 1;
   return (
     <>
+      {st.error && <div className="sx-warn">These readings are old. The last refresh failed: {st.error}</div>}
       {[...st.data.groups].sort((x, y) => Number(!isInstalled(x.a)) - Number(!isInstalled(y.a)) || byOrder(x.a, y.a)).map((g) => (
         <AgentCard key={g.key} a={g.a} now={now} who={whoText(g, many)} others={g.all} />
       ))}

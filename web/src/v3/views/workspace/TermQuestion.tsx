@@ -37,7 +37,7 @@ export function useTermQuestion(sessionId: string, on: boolean, machine?: string
     void look();
     let last = Date.now();
     const t = window.setInterval(() => {
-      if (threadPushOn() && Date.now() - last < PUSHED_POLL_MS) return;
+      if (document.hidden || (threadPushOn() && Date.now() - last < PUSHED_POLL_MS)) return;
       last = Date.now();
       void look();
     }, 3000);

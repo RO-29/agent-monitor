@@ -1065,3 +1065,8 @@
 }
 .ws .wcur{display:flex;flex-wrap:wrap;gap:2px 14px;margin:0 28px 4px}
 .ws .wcur .lk{background:none;border:0;padding:0;color:var(--accent,inherit);text-decoration:underline;cursor:pointer;font:inherit}
+@media (pointer:coarse){
+  .v3 .ws .wsend,.v3 .ws .wclip,.v3 .ws .wnew{min-width:36px;min-height:36px}
+  .v3 .ws .wmach-f,.v3 .ws .wmore,.v3 .ws .wdots{min-height:36px}
+}
+@media (hover:none){.v3 .ws .wdots{opacity:.55}}

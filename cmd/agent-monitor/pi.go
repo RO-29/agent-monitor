@@ -42,6 +42,9 @@ type piMessage struct {
 		Output     int64 `json:"output"`
 		CacheRead  int64 `json:"cacheRead"`
 		CacheWrite int64 `json:"cacheWrite"`
+		Cost       *struct {
+			Total float64 `json:"total"`
+		} `json:"cost"`
 	} `json:"usage"`
 }
 

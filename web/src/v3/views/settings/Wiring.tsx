@@ -81,8 +81,10 @@ export default function Wiring() {
       .catch((e) => setErr(e instanceof Error ? e.message : String(e)));
   useEffect(() => {
     load();
-    const t = window.setInterval(load, 15000);
-    return () => window.clearInterval(t);
+    const t = window.setInterval(() => document.hidden || load(), 15000);
+    const vis = () => document.hidden || load();
+    document.addEventListener("visibilitychange", vis);
+    return () => (window.clearInterval(t), document.removeEventListener("visibilitychange", vis));
   }, []);
 
   const answer = async (kind: string, value: string) => {

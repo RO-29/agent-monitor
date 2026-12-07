@@ -1,10 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestScanPiJSONL(t *testing.T) {
@@ -40,5 +42,44 @@ func TestScanPiJSONLSkipsOversizeLine(t *testing.T) {
 	agg, err := scanPiJSONL(fp, nil, 0)
 	if err != nil || agg.SessionID != "s1" || agg.MessageCount != 0 {
 		t.Fatalf("agg=%+v err=%v", agg, err)
+	}
+}
+
+func TestPiUsageScanner(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "--work--")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.UnixMilli(1_800_000_000_000)
+	at := now.Add(-time.Hour).UnixMilli()
+	old := now.Add(-9 * 24 * time.Hour).UnixMilli()
+	lines := []string{
+		`{"type":"session","id":"s1","cwd":"/w","timestamp":"2027-01-15T07:00:00Z"}`,
+		`{"type":"model_change","modelId":"sonnet-x"}`,
+		fmt.Sprintf(`{"type":"message","message":{"role":"assistant","timestamp":%d,"usage":{"input":100,"output":50,"cacheRead":10,"cacheWrite":5,"cost":{"total":0.25}}}}`, at),
+		fmt.Sprintf(`{"type":"message","message":{"role":"assistant","model":"gpt-y","timestamp":%d,"usage":{"input":1000000,"output":0}}}`, at),
+		fmt.Sprintf(`{"type":"message","message":{"role":"assistant","timestamp":%d,"usage":{"input":7,"output":7}}}`, old),
+		fmt.Sprintf(`{"type":"message","message":{"role":"user","timestamp":%d}}`, at),
+	}
+	p := filepath.Join(dir, "a.jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p, now, now); err != nil {
+		t.Fatal(err)
+	}
+	s := newPiUsageScanner(root, func() time.Time { return now })
+	s.root = root
+	s.scan()
+	ms := s.modelTotals(now.Add(-5 * time.Hour).UnixMilli())
+	if m := ms["sonnet-x"]; m == nil || m.InTokens != 100 || m.OutTokens != 50 || m.CacheRead != 10 || m.CacheWrite != 5 || m.CostUSD != 0.25 || m.Messages != 1 {
+		t.Fatalf("sonnet-x %+v", m)
+	}
+	if m := ms["gpt-y"]; m == nil || m.Messages != 1 || m.CostUSD != 1.25 {
+		t.Fatalf("gpt-y %+v", m)
+	}
+	if len(ms) != 2 || !s.estimated() {
+		t.Fatalf("models %v estimated %v", len(ms), s.estimated())
 	}
 }

@@ -181,6 +181,9 @@ func registerSessionLifecycleRoutes(mux *http.ServeMux) {
 				return
 			}
 		}
+		if denyBang(w, r, in.Prompt) {
+			return
+		}
 		started, code, err := resumeSession(r.PathValue("id"), in.Prompt, in.Attachments, requestOrigin(r))
 		if err != nil {
 			writeJSONStatus(w, code, map[string]any{"error": err.Error()})

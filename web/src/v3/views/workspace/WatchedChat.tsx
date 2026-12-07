@@ -510,6 +510,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         )}
         {!f && feed.error === "waiting" && <div className="state">No transcript yet. The agent is waiting on its terminal.</div>}
         {!f && feed.error && feed.error !== "waiting" && <div className="werr">Could not read this session: {feed.error}</div>}
+        {f && feed.error && feed.error !== "waiting" && <div className="werr">Cannot refresh this session: {feed.error}. The page tries again.</div>}
         {continued && !oldTab && (
           <div className="wnote-tab">
             This session was also continued in agent-monitor. <Link to={`/w/${encodeURIComponent(continued.id)}`}>Open that thread</Link>

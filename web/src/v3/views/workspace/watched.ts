@@ -396,5 +396,5 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
   }, [ver]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (mode === "legacy") return { feed: legacy.feed, full: legacy.full, error: legacy.error, more: false, earlierBusy: false, source: "legacy" };
-  return { feed, full: true, error: feed ? "" : error, more: st.current.more, loadEarlier: st.current.more ? loadEarlier : undefined, earlierBusy: busy, source: mode === "items" ? "items" : "" };
+  return { feed, full: true, error, more: st.current.more, loadEarlier: st.current.more ? loadEarlier : undefined, earlierBusy: busy, source: mode === "items" ? "items" : "" };
 }

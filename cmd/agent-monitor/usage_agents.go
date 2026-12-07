@@ -344,16 +344,6 @@ func (u *usageLimits) cursorUsage(now time.Time) agentUsage {
 	default:
 		a.Note = "Cursor keeps no plan, token or credit data locally; messages count code-writing requests only."
 	}
-	return a
-}
-
-func (u *usageLimits) piUsage() agentUsage {
-	a := agentUsage{Agent: "pi", Installed: u.installed("pi"), Source: "none", Windows: []usageWindow{}, Local: []usageLocal{}, Models: []usageModel{},
-		LocalSource: "none"}
-	if a.Installed {
-		a.Note = "pi is installed, but agent-monitor does not read its local usage yet."
-	} else {
-		a.Note = "pi is not installed: no pi binary on PATH or in the known install dirs."
-	}
+	u.applyCursorLogin(&a, now)
 	return a
 }

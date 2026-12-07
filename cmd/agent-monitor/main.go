@@ -247,7 +247,7 @@ func runServer() {
 			tmuxPanes = len(ps)
 		}
 		writeJSON(w, map[string]any{
-			"ok": true, "sessions": len(store.All()), "loading": !sessionsLoaded.Load(),
+			"ok": true, "sessions": store.Len(), "loading": !sessionsLoaded.Load(),
 			"tmuxPanes": tmuxPanes, "registeredPanes": len(paneRegistry.List()),
 			"machine": selfMachineName(), "level": callerLevel(r).String(),
 		})

@@ -253,6 +253,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
         const r = await p7.runTemplate(tpl.id, dir.trim(), tplVars.length ? Object.fromEntries(tplVars.map((k) => [k, vars[k].trim()])) : undefined);
         if (r.terminal) term.follow(tpl.agent, r.terminal);
         else if (r.thread) go(`/w/${encodeURIComponent(r.thread.id)}`);
+        else showToast("The template started nothing", "The daemon returned no thread and no terminal.", { kind: "alert" });
         setPrompt(clearSent(prompt));
         att.clear();
         setBusy(false);
@@ -269,6 +270,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
         setPrompt(clearSent(prompt));
         att.clear();
         go(`/w/compare/${encodeURIComponent(g.group)}`);
+        setBusy(false);
         return;
       }
       if (inTerm) {
@@ -286,6 +288,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
       setPrompt(clearSent(prompt));
       att.clear();
       go(`/w/${encodeURIComponent(t.id)}`);
+      setBusy(false);
     } catch (e) {
       const st = e instanceof ApiError ? e.status : 0;
       if (st === 422 && fanFilled.length) setFail({ kind: "fanout", msg: (e as Error).message });

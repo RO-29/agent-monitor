@@ -35,6 +35,8 @@ type searchIndex struct {
 	firstPassMs  int64
 	firstPassAt  int64
 	bytesIndexed int64
+	spansN       int64 // last spans count, valid while spansFor is bytesIndexed+1
+	spansFor     int64
 	totalFiles   int
 	states       map[string]*searchFileState
 	repoOfCwd    map[string]string
@@ -834,7 +836,17 @@ func (ix *searchIndex) status() searchStatus {
 	_ = ix.r.QueryRow(`SELECT COUNT(*) FROM files WHERE size >= 0`).Scan(&n)
 	s.IndexedFiles = n
 	_ = ix.r.QueryRow(`SELECT COALESCE(MAX(id),0) FROM docs`).Scan(&s.Docs)
-	_ = ix.r.QueryRow(`SELECT COUNT(*) FROM spans`).Scan(&s.Spans)
+	// The spans count is a full table scan: run it only after new bytes were indexed.
+	ix.mu.Lock()
+	fresh := ix.spansFor == s.BytesIndexed+1
+	s.Spans = ix.spansN
+	ix.mu.Unlock()
+	if !fresh {
+		_ = ix.r.QueryRow(`SELECT COUNT(*) FROM spans`).Scan(&s.Spans)
+		ix.mu.Lock()
+		ix.spansN, ix.spansFor = s.Spans, s.BytesIndexed+1
+		ix.mu.Unlock()
+	}
 	for _, suf := range []string{"", "-wal"} {
 		if st, err := os.Stat(ix.path + suf); err == nil {
 			s.DBBytes += st.Size()

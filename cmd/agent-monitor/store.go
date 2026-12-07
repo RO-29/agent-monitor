@@ -140,6 +140,12 @@ func (s *Store) Get(id string) *Session {
 	return nil
 }
 
+func (s *Store) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sessions)
+}
+
 func (s *Store) All() []*Session {
 	s.mu.Lock()
 	defer s.mu.Unlock()
