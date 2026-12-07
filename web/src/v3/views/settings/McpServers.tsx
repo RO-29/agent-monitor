@@ -71,7 +71,7 @@ export default function McpServers() {
           <h2>MCP servers</h2>
           <p>The MCP servers of each agent CLI on this Mac. A server that needs sign-in opens a card where you finish the sign-in, also from a phone.</p>
         </div>
-        <button className="btn" disabled={waiting} onClick={() => void load(true)}>
+        <button className="btn mcp-tap" disabled={waiting} onClick={() => void load(true)}>
           {waiting ? "Reading…" : "Refresh all"}
         </button>
       </div>
@@ -102,7 +102,7 @@ export default function McpServers() {
                   </div>
                   <span className={`chip ${cls}`}>{label}</span>
                   {s.transport !== "stdio" && (
-                    <button className={`btn ${s.state === "needs-auth" ? "pri" : "ghost"}`} disabled={busy === key} onClick={() => void signIn(g, s)}>
+                    <button className={`btn mcp-tap mcp-wide ${s.state === "needs-auth" ? "pri" : "ghost"}`} disabled={busy === key} onClick={() => void signIn(g, s)}>
                       {s.state === "needs-auth" ? "Sign in" : "Sign in again"}
                     </button>
                   )}
