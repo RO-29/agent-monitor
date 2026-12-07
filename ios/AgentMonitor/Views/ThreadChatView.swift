@@ -549,6 +549,14 @@ struct ThreadChatView: View {
                 }
                 AgentGlyph(agent: agent, size: 11)
                 Text(thread?.repoName ?? session?.project ?? ((driven?.cwd ?? "") as NSString).lastPathComponent).lineLimit(1)
+                if let p = thread?.profile, !p.isEmpty {
+                    Text(p).font(.caption2.weight(.semibold)).lineLimit(1)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .foregroundStyle(Tok.fg2)
+                        .overlay(RoundedRectangle(cornerRadius: Radius.chip).stroke(Tok.muted.opacity(0.6), lineWidth: 1))
+                        .layoutPriority(1)
+                        .accessibilityLabel("Claude login \(p)")
+                }
             }
             .font(.caption.weight(.medium))
             .foregroundStyle(Tok.muted)
@@ -621,9 +629,6 @@ struct ThreadChatView: View {
                             .foregroundStyle(Tok.muted)
                             .padding(.leading, 4)
                             .accessibilityElement(children: .combine)
-                    }
-                    if case .watched(let sid) = target, let runs = session?.bgRunning, !runs.isEmpty {
-                        BgRunsCard(api: api, sessionID: sid, runs: runs)
                     }
                     if let e = driven?.error, !e.isEmpty, driven?.status == "error" {
                         InlineError(message: e)
@@ -727,10 +732,9 @@ struct ThreadChatView: View {
                         .padding(.horizontal, 12).padding(.bottom, 8)
                 } else if !fullscreen {
                     VStack(spacing: 6) {
-                    if drivenID == nil, let sid = sessionID { RunningKidsBar(sessionID: sid, kids: kids) }
-                    if drivenID != nil {
-                        RunningDrivenBar(kids: drivenKids) { store.workspacePath.append(store.resolveThreadID($0)) }
-                    }
+                    RunningWorkBar(api: api, sessionID: drivenID == nil ? sessionID : nil, kids: drivenID == nil ? kids : [],
+                                   drivenKids: drivenID == nil ? [] : drivenKids,
+                                   bgRuns: drivenID == nil ? session?.bgRunning ?? [] : []) { store.workspacePath.append(store.resolveThreadID($0)) }
                     Composer(target: target, agent: agent,
                              busyCLI: running || session?.state == .awaitingPermission,
                              model: session?.model ?? thread?.model, cwd: session?.cwd ?? thread?.cwd ?? driven?.cwd ?? "",

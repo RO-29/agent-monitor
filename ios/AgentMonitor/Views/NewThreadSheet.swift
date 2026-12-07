@@ -17,6 +17,7 @@ struct NewThreadSheet: View {
     @State private var sandbox = "read-only"
     @State private var model = ""
     @State private var worktree = false
+    @AppStorage("newThread.claudeLogin") private var loginPick = ""
     @State private var busy = false
     @State private var error: String?
     @State private var starting: String?
@@ -86,7 +87,7 @@ struct NewThreadSheet: View {
                 let fallback = store.recentFolders(20).first { !Self.isTempPath($0) }
                 cwd = store.newThreadFolder.flatMap { Self.isTempPath($0) ? nil : $0 } ?? fallback ?? ""
             }
-            if store.orchAgents == nil { await store.loadOrchAgents() }
+            if store.orchAgents == nil || store.claudeLogins.isEmpty { await store.loadOrchAgents() }
             #if DEBUG
             if DebugRoute.screen == "new:sample" {
                 prompt = "Add a share button to the thread screen. Use the screenshot and the notes for the layout."
@@ -190,6 +191,12 @@ struct NewThreadSheet: View {
                             Text("Sonnet").tag("sonnet")
                         }
                     }
+                    if kind == "claude", store.claudeLogins.count > 1 {
+                        Picker("Login", selection: loginBinding) {
+                            ForEach(store.claudeLogins) { Text($0.label).tag($0.isDefault ? "" : $0.name) }
+                        }
+                        .accessibilityHint("The Claude login this thread runs under")
+                    }
                 }
                 if place == .headless {
                     Toggle("New git worktree", isOn: $worktree)
@@ -241,6 +248,12 @@ struct NewThreadSheet: View {
             }
         }
     }
+
+    /// The saved choice, or the default login when that login is gone.
+    private var loginName: String {
+        store.claudeLogins.contains { !$0.isDefault && $0.name == loginPick } ? loginPick : ""
+    }
+    private var loginBinding: Binding<String> { Binding(get: { loginName }, set: { loginPick = $0 }) }
 
     private var promptEmpty: Bool { prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -396,6 +409,7 @@ struct NewThreadSheet: View {
         let m = model.trimmingCharacters(in: .whitespaces)
         if !m.isEmpty { body["model"] = m }
         if kind == "codex" { body["sandbox"] = sandbox } else { body["permissionMode"] = perm }
+        if kind == "claude", store.claudeLogins.count > 1, !loginName.isEmpty { body["profile"] = loginName }
         do {
             if place == .terminal {
                 body["agent"] = kind

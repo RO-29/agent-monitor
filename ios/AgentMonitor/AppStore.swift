@@ -140,6 +140,8 @@ final class AppStore {
     var orchAgents: [OAgentInfo]?
     /// Config dir of each Claude login that is not the default one, by profile name (GET /api/claude/profiles).
     var claudeDirs: [String: String] = [:]
+    /// Every Claude login with its masked account label (GET /api/claude/profiles); the new-thread form offers a choice from two on.
+    var claudeLogins: [ClaudeLogin] = []
 
     var connection: ConnectionState = .disconnected("")
     var lastError: String?
@@ -790,9 +792,11 @@ final class AppStore {
 
     func loadOrchAgents() async {
         if let a = try? await APIClient.shared.orchAgents(), !a.isEmpty { orchAgents = a }
-        struct Profiles: Decodable { struct P: Decodable { var name: String; var dir: String }; var profiles: [P]? }
+        struct Profiles: Decodable { struct P: Decodable { var name: String; var dir: String; var account: String?; var `default`: Bool? }; var profiles: [P]? }
         if let r = try? await APIClient.shared.get("/api/claude/profiles", as: Profiles.self) {
-            claudeDirs = Dictionary((r.profiles ?? []).filter { !$0.name.isEmpty }.map { ($0.name, $0.dir) }, uniquingKeysWith: { a, _ in a })
+            let rows = r.profiles ?? []
+            claudeLogins = rows.map { ClaudeLogin(name: $0.name, dir: $0.dir, account: $0.account ?? "", isDefault: $0.default == true || $0.name.isEmpty) }
+            claudeDirs = Dictionary(rows.filter { !$0.name.isEmpty }.map { ($0.name, $0.dir) }, uniquingKeysWith: { a, _ in a })
         }
     }
 
@@ -1086,4 +1090,13 @@ final class BackgroundTask {
         UIApplication.shared.endBackgroundTask(id)
         id = .invalid
     }
+}
+
+struct ClaudeLogin: Hashable, Identifiable {
+    var name: String
+    var dir: String
+    var account: String
+    var isDefault: Bool
+    var id: String { dir }
+    var label: String { [isDefault ? "default" : name, account].filter { !$0.isEmpty }.joined(separator: " · ") }
 }

@@ -17,6 +17,7 @@ struct Composer: View {
     /// The machine the thread runs on; peers go through the primary server's proxy.
     var api: APIClient = .shared
     @Environment(AppStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var text = ""
     @State private var sending = false
@@ -147,9 +148,9 @@ struct Composer: View {
                 .buttonStyle(.am(.ghost)).disabled(acting).padding(.horizontal, 6)
             }
             if let error {
-                Text(error).font(.footnote).foregroundStyle(Tok.err).padding(.horizontal, 6)
+                Text(error).font(.footnote).foregroundStyle(Tok.err).lineLimit(4).padding(.horizontal, 6)
             } else if let status {
-                Text(status).font(.footnote).foregroundStyle(Tok.muted).padding(.horizontal, 6)
+                Text(status).font(.footnote).foregroundStyle(Tok.muted).lineLimit(3).padding(.horizontal, 6)
             }
             if !tray.isEmpty {
                 AttachmentChips(tray: tray).padding(.horizontal, 4)
@@ -188,6 +189,7 @@ struct Composer: View {
                 .padding(.horizontal, 6)
             }
             if !slashHits.isEmpty {
+                ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(slashHits, id: \.0) { c in
                         Button { text = "/\(c.0) " } label: {
@@ -201,6 +203,8 @@ struct Composer: View {
                         .buttonStyle(.plain)
                     }
                 }
+                }
+                .frame(maxHeight: 180)
                 .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.line, lineWidth: 1))
                 .padding(.horizontal, 4)
@@ -251,7 +255,7 @@ struct Composer: View {
                     TextField(placeholder, text: $text, axis: .vertical)
                         .font(bashMode ? .body.monospaced() : .body)
                         .foregroundStyle(Tok.fg)
-                        .lineLimit(1...6)
+                        .lineLimit(1...(typeSize.isAccessibilitySize ? 3 : 6))
                         .focused($focused)
                         .disabled(!reachable)
                         .padding(.leading, 14).padding(.vertical, 10)
@@ -552,7 +556,7 @@ struct Composer: View {
                 }
                 if let live = it.live, !live.isEmpty {
                     Text(live).font(Typo.mono(11.5)).foregroundStyle(Tok.fg2)
-                        .lineLimit(8).frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(4).frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }
               }
