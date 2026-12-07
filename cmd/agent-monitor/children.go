@@ -1469,7 +1469,7 @@ func subagentItems(ref watchedRef, agentID string, after int64) (*WatchedItems, 
 	if after > s.p.off || (reset && after >= 0) {
 		out.Reset, after = true, -1
 	}
-	s.p.collect(out, after, -1)
+	s.p.collect(out, after, -1, -1)
 	if len(out.Items) > subItemsCap {
 		out.Items, out.More = out.Items[len(out.Items)-subItemsCap:], true
 		out.Reset = out.Reset || after >= 0

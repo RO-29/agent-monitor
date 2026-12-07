@@ -153,20 +153,130 @@ func TestWatchedInterruptOnlyOnUserLines(t *testing.T) {
 }
 
 func TestWatchedPageItemBudget(t *testing.T) {
-	turn := func(off int64, n int) *wTurn { return &wTurn{off: off, items: make([]*wItem, n)} }
+	turn := func(off int64, n int) *wTurn {
+		tt := &wTurn{off: off}
+		for i := 0; i < n; i++ {
+			tt.items = append(tt.items, &wItem{off: off})
+		}
+		return tt
+	}
 	p := &wParser{turns: []*wTurn{turn(10, 5), turn(20, watchedPageItems), turn(30, 3), turn(40, 2)}}
-	if got := p.budgetFrom(10); got != 30 {
+	if got := p.budgetFrom(10, -1); got != 30 {
 		t.Fatalf("from %d, want 30", got)
 	}
-	if got := p.budgetFrom(40); got != 40 {
+	if got := p.budgetFrom(40, -1); got != 40 {
 		t.Fatalf("from %d, want 40", got)
 	}
 	big := &wParser{turns: []*wTurn{turn(10, 5), turn(20, watchedPageItems+1)}}
-	if got := big.budgetFrom(10); got != 20 {
-		t.Fatalf("the newest turn always fits: from %d", got)
+	if got := big.budgetFrom(10, -1); got != 20 {
+		t.Fatalf("one line over the budget stays whole: from %d", got)
 	}
 	small := &wParser{turns: []*wTurn{turn(10, 5), turn(20, 5)}}
-	if got := small.budgetFrom(10); got != 10 {
+	if got := small.budgetFrom(10, -1); got != 10 {
 		t.Fatalf("from %d, want 10", got)
+	}
+	if got := p.budgetFrom(10, 20); got != 10 {
+		t.Fatalf("an upper bound drops the newer turns: from %d, want 10", got)
+	}
+}
+
+// bashPairs returns n Bash tool calls with results: two transcript lines and one item each.
+func bashPairs(from, n int) []any {
+	var recs []any
+	for i := from; i < from+n; i++ {
+		id := "t" + strconv.Itoa(i)
+		recs = append(recs,
+			cAsst(10+i, "m"+strconv.Itoa(i), "tool_use", map[string]any{"type": "tool_use", "id": id, "name": "Bash", "input": map[string]any{"command": "c" + strconv.Itoa(i)}}),
+			cResult(10+i, id, "ok"+strconv.Itoa(i), false))
+	}
+	return recs
+}
+
+// walkPages reads the first page, then follows Earlier to the start; pages are newest first.
+func walkPages(t *testing.T, ref watchedRef) []*WatchedItems {
+	t.Helper()
+	res, err := watchedItemsFor(ref, -1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := []*WatchedItems{res}
+	for res.Earlier != nil {
+		if len(pages) > 50 {
+			t.Fatal("paging does not end")
+		}
+		if res, err = watchedItemsFor(ref, -1, *res.Earlier); err != nil {
+			t.Fatal(err)
+		}
+		pages = append(pages, res)
+	}
+	return pages
+}
+
+// One turn longer than the budget is cut inside; the pages hold every item once, in order.
+func TestWatchedPagesSplitOneLongTurn(t *testing.T) {
+	const n = 3000
+	path := filepath.Join(t.TempDir(), "long.jsonl")
+	jsonl(t, path, append([]any{cUser(1, "go")}, bashPairs(0, n)...)...)
+	ref := claudeRef(path)
+	ref.ID = "claude:longturn"
+	pages := walkPages(t, ref)
+	if len(pages) < 3 {
+		t.Fatalf("%d pages for %d items", len(pages), n)
+	}
+	var cmds []string
+	users := 0
+	for i := len(pages) - 1; i >= 0; i-- {
+		pg := pages[i]
+		if len(pg.Items) > watchedPageItems {
+			t.Fatalf("page %d holds %d items, budget %d", i, len(pg.Items), watchedPageItems)
+		}
+		if len(pg.Runs) != 1 {
+			t.Fatalf("page %d holds %d runs", i, len(pg.Runs))
+		}
+		for _, it := range pg.Items {
+			if it.Kind == "user" {
+				users++
+			} else {
+				cmds = append(cmds, it.Command)
+			}
+		}
+	}
+	if users != 1 || len(cmds) != n {
+		t.Fatalf("users %d commands %d, want 1 and %d", users, len(cmds), n)
+	}
+	for i, c := range cmds {
+		if c != "c"+strconv.Itoa(i) {
+			t.Fatalf("item %d is %q: duplicate or out of order", i, c)
+		}
+	}
+}
+
+// A command that starts before a cut and ends after it is complete in the older page.
+func TestWatchedPagePendingAcrossCut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pend.jsonl")
+	recs := []any{cUser(1, "go"),
+		cAsst(2, "ms", "tool_use", map[string]any{"type": "tool_use", "id": "slow", "name": "Bash", "input": map[string]any{"command": "sleep"}})}
+	recs = append(recs, bashPairs(0, 1500)...)
+	recs = append(recs, cResult(5000, "slow", "slow done", false))
+	jsonl(t, path, recs...)
+	ref := claudeRef(path)
+	ref.ID = "claude:pendcut"
+	pages := walkPages(t, ref)
+	if len(pages) < 2 {
+		t.Fatalf("%d pages", len(pages))
+	}
+	found := 0
+	for i, pg := range pages {
+		for _, it := range pg.Items {
+			if it.Command == "sleep" {
+				found++
+				if it.Status != "completed" || it.Output != "slow done" {
+					t.Fatalf("page %d shows the slow command as %q output %q", i, it.Status, it.Output)
+				}
+			}
+		}
+	}
+	if found != 1 {
+		t.Fatalf("slow command in %d pages", found)
 	}
 }

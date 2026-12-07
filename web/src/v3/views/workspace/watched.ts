@@ -378,7 +378,11 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
     setBusy(true);
     try {
       const r = await p7.watchedItems(sessionId, { before: s.earlier }, machine);
-      for (const it of r.items || []) if (!s.items.has(it.id)) s.items.set(it.id, it);
+      // Older items go first in the map, so items with equal start times keep their transcript order across the seam.
+      const items = new Map<string, OItem>();
+      for (const it of r.items || []) if (!s.items.has(it.id)) items.set(it.id, it);
+      s.items.forEach((it, id) => items.set(id, it));
+      s.items = items;
       for (const ru of r.runs || []) if (!s.runs.has(ru.id)) s.runs.set(ru.id, ru);
       s.more = !!r.more;
       s.earlier = r.earlier;

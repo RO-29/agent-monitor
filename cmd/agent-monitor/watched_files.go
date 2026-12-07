@@ -27,7 +27,7 @@ func watchedSessionFiles(ref watchedRef) ([]string, error) {
 	}
 	p.refreshBg()
 	out := &WatchedItems{}
-	p.collect(out, -1, 0)
+	p.collect(out, -1, 0, -1)
 	return editedPaths(out.Items), nil
 }
 

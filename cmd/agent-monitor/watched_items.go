@@ -39,6 +39,7 @@ var skippedLine = []byte{}
 type wItem struct {
 	it  *OItem
 	mod int64 // offset of the line that last changed it
+	off int64 // offset of the line that created it
 	bg  *wBg  // a ! command Claude Code moved to the background
 }
 
@@ -275,18 +276,34 @@ func watchedItemsFor(ref watchedRef, after, before int64) (*WatchedItems, error)
 
 	if before >= 0 {
 		k := sort.Search(len(starts), func(i int) bool { return starts[i] >= before })
-		first := max(0, k-watchedPageTurns)
 		out.Cursor = before
 		if k == 0 {
 			return out, nil
 		}
-		p := s.newParser(starts[first])
-		if err := p.advance(f, before); err != nil {
+		end := s.ix.off // end of the turn that holds before
+		if k < len(starts) {
+			end = starts[k]
+		}
+		var p *wParser
+		var first int
+		var pageFrom int64
+		// Grow the window turn by turn until the budget is full, so a short page does not parse 40 turns.
+		for w := 2; ; w *= 2 {
+			first = max(0, k-min(w, watchedPageTurns))
+			p = s.newParser(starts[first])
+			if err := p.advance(f, before); err != nil {
+				return nil, err
+			}
+			pageFrom = p.budgetFrom(starts[first], before)
+			if first == 0 || pageFrom > starts[first] || w >= watchedPageTurns {
+				break
+			}
+		}
+		if err := p.finishPending(f, pageFrom, before, end); err != nil {
 			return nil, err
 		}
 		p.refreshBg()
-		pageFrom := p.budgetFrom(starts[first])
-		p.collect(out, -1, pageFrom)
+		p.collect(out, -1, pageFrom, before)
 		if first > 0 || pageFrom > starts[first] {
 			out.More, out.Earlier = true, &pageFrom
 		}
@@ -317,10 +334,10 @@ func watchedItemsFor(ref watchedRef, after, before int64) (*WatchedItems, error)
 	s.tail.refreshBg()
 	out.Cursor, out.Reset = s.tail.off, reset
 	if after >= 0 {
-		s.tail.collect(out, after, -1)
+		s.tail.collect(out, after, -1, -1)
 	} else {
-		pageFrom := s.tail.budgetFrom(from)
-		s.tail.collect(out, -1, pageFrom)
+		pageFrom := s.tail.budgetFrom(from, -1)
+		s.tail.collect(out, -1, pageFrom, -1)
 		if first > 0 || pageFrom > from {
 			out.More, out.Earlier = true, &pageFrom
 		}
@@ -665,6 +682,17 @@ func (p *wParser) line(off int64, b []byte) {
 }
 
 func (p *wParser) startTurn(off, ts int64, prompt string) {
+	p.sealTurn(off, ts)
+	runID := fmt.Sprintf("%s@%d", p.thread, off)
+	t := &wTurn{off: off, model: p.model, lastTs: ts, runMod: off,
+		run: &ORun{ID: runID, ThreadID: p.thread, Index: p.si, Prompt: prompt, Status: "running", StartedAt: ts}}
+	p.turns = append(p.turns, t)
+	p.cur = t
+	t.user = p.add(off, 0, &OItem{Kind: "user", Status: "completed", Text: prompt, StartedAt: ts, EndedAt: ts})
+}
+
+// sealTurn ends the open turn and its open ! command, as a following turn at off does.
+func (p *wParser) sealTurn(off, ts int64) {
 	if c := p.cur; c != nil && c.run.Status == "running" {
 		c.run.Status, c.run.EndedAt, c.runMod = "completed", c.lastTs, off
 		p.closeOrphans(c, off, c.lastTs, "completed")
@@ -675,12 +703,6 @@ func (p *wParser) startTurn(off, ts int64, prompt string) {
 			p.complete(off, wi, "completed", max(ts, wi.it.StartedAt), "", nil)
 		}
 	}
-	runID := fmt.Sprintf("%s@%d", p.thread, off)
-	t := &wTurn{off: off, model: p.model, lastTs: ts, runMod: off,
-		run: &ORun{ID: runID, ThreadID: p.thread, Index: p.si, Prompt: prompt, Status: "running", StartedAt: ts}}
-	p.turns = append(p.turns, t)
-	p.cur = t
-	t.user = p.add(off, 0, &OItem{Kind: "user", Status: "completed", Text: prompt, StartedAt: ts, EndedAt: ts})
 }
 
 // startCmdTurn opens a turn with a slash command: the command item comes first, then the prompt.
@@ -761,7 +783,7 @@ func (p *wParser) add(off int64, n int, it *OItem) *wItem {
 		it.ID = fmt.Sprintf("%s@%d.%d", p.thread, off, n)
 	}
 	it.ThreadID, it.RunID = p.thread, t.run.ID
-	wi := &wItem{it: it, mod: off}
+	wi := &wItem{it: it, mod: off, off: off}
 	t.items = append(t.items, wi)
 	return wi
 }
@@ -1538,41 +1560,90 @@ func (p *wParser) codexItem(off, ts int64, pl *wCodexPayload) {
 
 // ── output ──
 
-// collect appends items and runs: changed at or after `since` (since>=0), or
-// every turn starting at or after `from` (from>=0), or all (both <0).
-// budgetFrom returns the offset of the oldest turn at or after from that a page of watchedPageItems items can hold; the newest turn always fits.
-func (p *wParser) budgetFrom(from int64) int64 {
-	n := 0
-	for i := len(p.turns) - 1; i >= 0; i-- {
-		t := p.turns[i]
-		if t.off < from {
-			break
-		}
-		if n += len(t.items); n > watchedPageItems && i < len(p.turns)-1 {
-			return p.turns[i+1].off
+// budgetFrom returns the offset from which at most watchedPageItems items start in [from,to); the cut may fall inside a turn. to<0 means no upper bound.
+func (p *wParser) budgetFrom(from, to int64) int64 {
+	var offs []int64
+	for _, t := range p.turns {
+		for _, wi := range t.items {
+			if wi.off >= from && (to < 0 || wi.off < to) {
+				offs = append(offs, wi.off)
+			}
 		}
 	}
-	return from
+	if len(offs) <= watchedPageItems {
+		return from
+	}
+	sort.Slice(offs, func(i, j int) bool { return offs[i] < offs[j] })
+	i := len(offs) - watchedPageItems
+	c := offs[i]
+	if offs[i-1] != c {
+		return c
+	}
+	for i < len(offs) && offs[i] == c { // the items of one line stay together
+		i++
+	}
+	if i == len(offs) {
+		return c // one line holds more than the budget
+	}
+	return offs[i]
 }
 
-func (p *wParser) collect(out *WatchedItems, since, from int64) {
-	for _, t := range p.turns {
-		if from >= 0 && t.off < from {
-			continue
+// finishPending parses on, up to end, until every item of [from,before) is complete, so a cut does not leave one running.
+func (p *wParser) finishPending(f *os.File, from, before, end int64) error {
+	step := int64(4 << 20)
+	for p.off < end && p.startedIn(from, before) {
+		to, prev := min(end, p.off+step), p.off
+		if err := p.advance(f, to); err != nil {
+			return err
 		}
-		if since < 0 || t.runMod >= since {
+		if p.off == prev {
+			if to == end {
+				break
+			}
+			step *= 2
+		}
+	}
+	if p.off >= end && end < p.ix.off {
+		p.sealTurn(end, 0)
+	}
+	return nil
+}
+
+// startedIn reports a tool item created in [from,to) that has no result yet; background commands finish through refreshBg.
+func (p *wParser) startedIn(from, to int64) bool {
+	for _, t := range p.turns {
+		for _, wi := range t.items {
+			if wi.off >= from && wi.off < to && wi.it.Status == "started" && wi.bg == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// collect appends items and runs: changed at or after `since` (since>=0), or
+// those created in [from,to) (from>=0; to<0 is no upper bound), or all (both <0).
+func (p *wParser) collect(out *WatchedItems, since, from, to int64) {
+	ranged := from >= 0
+	for _, t := range p.turns {
+		in := !ranged || t.off >= from && (to < 0 || t.off < to)
+		for _, wi := range t.items {
+			if ranged && (wi.off < from || to >= 0 && wi.off >= to) {
+				continue
+			}
+			in = true
+			if since < 0 || wi.mod >= since {
+				it := *wi.it
+				out.Items = append(out.Items, &it)
+			}
+		}
+		if in && (since < 0 || t.runMod >= since) {
 			r := *t.run
 			if r.Usage != nil {
 				u := *r.Usage
 				r.Usage = &u
 			}
 			out.Runs = append(out.Runs, &r)
-		}
-		for _, wi := range t.items {
-			if since < 0 || wi.mod >= since {
-				it := *wi.it
-				out.Items = append(out.Items, &it)
-			}
 		}
 	}
 }
