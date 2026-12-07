@@ -236,3 +236,21 @@ func TestWireSecondClaudeDir(t *testing.T) {
 		t.Fatalf("the second config dir got %d hook plans", hooks)
 	}
 }
+
+func TestClaudePaneOfSessionFile(t *testing.T) {
+	me := os.Getpid()
+	reg := claudePaneOfSessionFile(claudeSessionFile{Pid: me, SessionID: "s1", Cwd: "/w", Kind: "interactive", Tmux: "my.name:@3.%12"})
+	if reg == nil || reg.PaneID != "%12" || reg.AgentID != sid(ToolClaude, "s1") || reg.Pid != me || reg.Source != "session-file" {
+		t.Fatalf("reg %+v", reg)
+	}
+	for _, sf := range []claudeSessionFile{
+		{Pid: me, SessionID: "s1", Kind: "interactive"},
+		{Pid: me, SessionID: "s1", Kind: "sdk", Tmux: "a:@1.%1"},
+		{Pid: me, Kind: "interactive", Tmux: "a:@1.%1"},
+		{Pid: 0, SessionID: "s1", Kind: "interactive", Tmux: "a:@1.%1"},
+	} {
+		if claudePaneOfSessionFile(sf) != nil {
+			t.Fatalf("want nil for %+v", sf)
+		}
+	}
+}

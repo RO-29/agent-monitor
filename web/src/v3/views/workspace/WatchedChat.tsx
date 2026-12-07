@@ -296,7 +296,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const [cliAll, setCliAll] = useState(false);
   const q = useQueue(row.id, sid, owned, { cliAll, bump: session?.cliQueued || 0, fast: running || sent.list.some((p) => Date.now() - p.at < 120_000) });
   const usage = useUsageLimits(60_000);
-  const credits = creditsLine(usage.data?.agents.find((a) => a.agent === row.agent));
+  const credits = creditsLine(usage.data?.agents.find((a) => a.agent === row.agent && (a.profile || "").split(",").includes(row.session?.profile || row.thread?.profile || "")));
   const qref = useRef<QueueListHandle>(null);
   // A reachable terminal gets the message at once, as if typed: a busy CLI queues it itself.
   const busyNow = running || session?.state === "awaiting-permission";

@@ -357,6 +357,12 @@ func claudeProfileRoutes(mux *http.ServeMux) {
 // startClaudeProfileWatch finds new transcripts in every profile; a profile without hooks reports nothing by itself.
 func startClaudeProfileWatch(s *Store, every time.Duration) {
 	go func() {
+		for {
+			syncClaudeSessionPanes()
+			time.Sleep(5 * time.Second)
+		}
+	}()
+	go func() {
 		dirMod := map[string]time.Time{}
 		for {
 			time.Sleep(every)
@@ -380,4 +386,43 @@ func startClaudeProfileWatch(s *Store, every time.Duration) {
 			}
 		}
 	}()
+}
+
+// claudeSessionFile is <config dir>/sessions/<pid>.json, which Claude Code writes for each running process.
+type claudeSessionFile struct {
+	Pid       int    `json:"pid"`
+	SessionID string `json:"sessionId"`
+	Cwd       string `json:"cwd"`
+	Kind      string `json:"kind"`
+	Tmux      string `json:"tmux"` // "session:@window.%pane"
+}
+
+// syncClaudeSessionPanes registers the tmux pane of each running Claude session that no hook or wrapper registered.
+func syncClaudeSessionPanes() {
+	if paneRegistry == nil {
+		return
+	}
+	for _, p := range claudeProfiles() {
+		files, _ := filepath.Glob(filepath.Join(p.Dir, "sessions", "*.json"))
+		for _, f := range files {
+			var sf claudeSessionFile
+			if b, err := os.ReadFile(f); err != nil || json.Unmarshal(b, &sf) != nil {
+				continue
+			}
+			if reg := claudePaneOfSessionFile(sf); reg != nil && hostForSession(reg.AgentID) == nil {
+				if old := paneRegistry.Get(reg.AgentID); old == nil || (old.Source == reg.Source && (old.PaneID != reg.PaneID || old.Pid != reg.Pid)) {
+					paneRegistry.Register(reg)
+				}
+			}
+		}
+	}
+}
+
+func claudePaneOfSessionFile(sf claudeSessionFile) *PaneRegistration {
+	i := strings.LastIndex(sf.Tmux, ".%")
+	if sf.Kind != "interactive" || sf.SessionID == "" || i < 0 || sf.Pid <= 0 || !pidAlive(sf.Pid) {
+		return nil
+	}
+	return &PaneRegistration{AgentID: sid(ToolClaude, sf.SessionID), Tool: ToolClaude, SessionID: sf.SessionID, PaneID: sf.Tmux[i+1:],
+		Cwd: sf.Cwd, Pid: sf.Pid, Source: "session-file"}
 }
