@@ -166,6 +166,10 @@ func serveWatchedItems(w http.ResponseWriter, r *http.Request, id string) {
 		writeJSON(w, res)
 		return
 	}
+	if ref.Tool == ToolOpencode {
+		serveOpencodeItems(w, ref, after)
+		return
+	}
 	if ref.Tool != ToolClaude && ref.Tool != ToolCodex {
 		writeJSONStatus(w, http.StatusNotImplemented, map[string]any{"error": "chat items are not read for " + string(ref.Tool) + " yet"})
 		return

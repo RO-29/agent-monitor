@@ -64,6 +64,10 @@ func serveWatchedFiles(w http.ResponseWriter, id string) {
 		var items []*OItem
 		items, _, err = cursorTranscriptItems(ref.ID, ref.Path)
 		paths = editedPaths(items)
+	case ref.Tool == ToolOpencode:
+		var items []*OItem
+		items, _, err = opencodeItemsFor(ref.ID, ref.Path)
+		paths = editedPaths(items)
 	default:
 		writeJSONStatus(w, http.StatusNotImplemented, map[string]any{"error": "edited files are not read for " + string(ref.Tool) + " yet"})
 		return

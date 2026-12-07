@@ -276,6 +276,7 @@ func (ix *searchIndex) pass() {
 		time.Sleep(2 * time.Millisecond)
 	}
 	ix.indexOpencode()
+	ix.indexCursor()
 }
 
 func (ix *searchIndex) loadFileRows() map[string][2]int64 {

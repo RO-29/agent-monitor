@@ -1,0 +1,175 @@
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	cursorIndexMark   = "cursor#"
+	opencodeFilesMark = "opencode.files#"
+)
+
+// itemOps turns chat items (Cursor, opencode storage files) into the prompt, reply, command and file docs the other agents produce.
+func (ix *searchIndex) itemOps(st *searchFileState, items []*OItem, fallbackTs int64) []searchOp {
+	var ops []searchOp
+	for _, it := range items {
+		ts := it.StartedAt
+		if ts == 0 {
+			ts = fallbackTs
+		}
+		base := searchDoc{Session: st.session, Agent: st.agent, Cwd: st.cwd, Repo: st.repo, Ts: ts, Turn: st.turn}
+		text := strings.TrimSpace(it.Text)
+		switch it.Kind {
+		case "user":
+			if text == "" {
+				continue
+			}
+			st.turn++
+			d := base
+			d.Turn, d.Kind, d.Text = st.turn, "prompt", clipString(text, 8192)
+			ops = append(ops, searchOp{doc: &d})
+		case "agent":
+			if text == "" {
+				continue
+			}
+			d := base
+			d.Kind, d.Text = "reply", clipString(text, 8192)
+			ops = append(ops, searchOp{doc: &d})
+		case "command", "fileChange", "other":
+			name, input, raw := "Bash", map[string]any{"command": it.Command}, it.Command
+			switch it.Kind {
+			case "fileChange":
+				paths := make([]string, 0, len(it.Files))
+				for _, f := range it.Files {
+					paths = append(paths, f.Path)
+				}
+				name, input, raw = "Edit", map[string]any{"file_path": strings.Join(paths, " ")}, it.Text
+			case "other":
+				name, input, raw = strings.Fields(it.Text + " tool")[0], map[string]any{}, it.Text
+			}
+			ops = append(ops, ix.toolOp(st, base, it.ID, spanID("s", it.ID), name, input, raw))
+			if it.Status == "started" {
+				continue
+			}
+			code := -1
+			if it.ExitCode != nil {
+				code = *it.ExitCode
+			}
+			ops = append(ops, searchOp{res: &spanResult{Ref: it.ID, Ts: firstNonZero(it.EndedAt, ts), IsErr: it.Status == "failed", Code: code, Text: it.Output, Turn: st.turn, Detect: true}})
+		}
+	}
+	return ops
+}
+
+// cursorReadItems picks the reader that serves /api/session/cursor:<id>/items for the transcript path.
+func cursorReadItems(id, path string) ([]*OItem, []*ORun, error) {
+	if deskID, ok := strings.CutPrefix(path, cursorDeskPrefix); ok {
+		return cursorDesktopItems(id, deskID)
+	}
+	if isCursorTranscript(path) {
+		return cursorTranscriptItems(id, path)
+	}
+	return cursorItemsFor(id, path)
+}
+
+// indexCursor re-indexes each Cursor session of the store whose last activity moved since the stored mark.
+func (ix *searchIndex) indexCursor() {
+	if store == nil {
+		return
+	}
+	var all []*Session
+	for _, s := range store.All() {
+		if s.Tool == ToolCursor && s.TranscriptPath != "" {
+			all = append(all, s)
+		}
+	}
+	known := ix.loadFileRows()
+	ix.mu.Lock()
+	ix.totalFiles += len(all)
+	ix.mu.Unlock()
+	for _, s := range all {
+		if k, ok := known[cursorIndexMark+s.ID]; ok && k[1] == s.LastActivityAt {
+			continue
+		}
+		items, _, err := cursorReadItems(s.ID, s.TranscriptPath)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				log.Printf("search: index cursor %s: %v", s.ID, err)
+			}
+			continue
+		}
+		st := &searchFileState{path: cursorIndexMark + s.ID, agent: "cursor", session: s.ID, cwd: s.Cwd, mtime: s.LastActivityAt,
+			skipRef: map[string]bool{}, closedRef: map[string]bool{}}
+		st.repo = ix.repoFor(s.Cwd)
+		if err := ix.purgeSession(st.session); err != nil {
+			log.Printf("search: index cursor %s: %v", s.ID, err)
+			continue
+		}
+		if err := ix.apply(st, ix.itemOps(st, items, s.LastActivityAt), 0); err != nil {
+			log.Printf("search: index cursor %s: %v", s.ID, err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// indexOpencodeFiles indexes the pre-SQLite storage layout (session/<project>/ses_*.json plus message and part dirs).
+func (ix *searchIndex) indexOpencodeFiles() {
+	root := filepath.Join(homeDir(), ".local", "share", "opencode", "storage")
+	metas, _ := filepath.Glob(filepath.Join(root, "session", "*", "ses_*.json"))
+	known := ix.loadFileRows()
+	ix.mu.Lock()
+	ix.totalFiles += len(metas)
+	ix.mu.Unlock()
+	for _, fp := range metas {
+		data, err := readJSONCapped(fp)
+		var rec opencodeSession
+		if err != nil || json.Unmarshal(data, &rec) != nil || rec.ID == "" {
+			continue
+		}
+		msgDir := filepath.Join(root, "message", rec.ID)
+		stamp := opencodeFilesStamp(rec.Time.Updated, msgDir, ocPartRoot(msgDir))
+		if k, ok := known[opencodeFilesMark+rec.ID]; ok && k[1] == stamp {
+			continue
+		}
+		msgs, err := ocLoadFiles(msgDir)
+		if err != nil && !os.IsNotExist(err) {
+			log.Printf("search: index opencode %s: %v", rec.ID, err)
+			continue
+		}
+		items, _ := opencodeBuild("opencode:"+rec.ID, msgs)
+		st := &searchFileState{path: opencodeFilesMark + rec.ID, agent: "opencode", session: "opencode:" + rec.ID, cwd: rec.Directory, mtime: stamp,
+			skipRef: map[string]bool{}, closedRef: map[string]bool{}}
+		st.repo = ix.repoFor(rec.Directory)
+		if err := ix.purgeSession(st.session); err != nil {
+			log.Printf("search: index opencode %s: %v", rec.ID, err)
+			continue
+		}
+		if err := ix.apply(st, ix.itemOps(st, items, rec.Time.Updated), 0); err != nil {
+			log.Printf("search: index opencode %s: %v", rec.ID, err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// opencodeFilesStamp is the newest of the session's updated time and the mtimes of its message dir and part dirs.
+func opencodeFilesStamp(updated int64, msgDir, partRoot string) int64 {
+	stamp := updated
+	touch := func(p string) {
+		if fi, err := os.Stat(p); err == nil {
+			stamp = max(stamp, fi.ModTime().UnixMilli())
+		}
+	}
+	touch(msgDir)
+	es, _ := os.ReadDir(msgDir)
+	for _, e := range es {
+		if n, ok := strings.CutSuffix(e.Name(), ".json"); ok && !e.IsDir() {
+			touch(filepath.Join(partRoot, n))
+		}
+	}
+	return stamp
+}

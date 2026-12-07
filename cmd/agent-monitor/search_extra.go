@@ -75,6 +75,7 @@ func (ix *searchIndex) parsePiLine(st *searchFileState, line []byte, ops []searc
 // indexOpencode re-indexes each OpenCode session whose time_updated moved past the stored one.
 func (ix *searchIndex) indexOpencode() {
 	if !pathExists(opencodeDBPath()) {
+		ix.indexOpencodeFiles()
 		return
 	}
 	db, err := opencodeDB()
