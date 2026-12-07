@@ -271,6 +271,7 @@ func (e *orchEnv) acpSetup(m *OrchManager, extraEnv ...string) {
 	}
 	m.acpCancelGrace = 300 * time.Millisecond
 	m.agents.version = func(string) string { return "fake 1.0" }
+	m.agents.listModels = func(string, string) []any { return nil }
 }
 
 func (e *orchEnv) createACP(prompt, mode string) *OThread {

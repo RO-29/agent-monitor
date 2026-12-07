@@ -338,7 +338,11 @@ function AgentCard({ a, now, who, others }: { a: AgentUsage; now: number; who?: 
         {nameOf(a)}
         {a.plan && <span className="chip t">{a.plan}</span>}
         {credits && <span className="chip">{credits}</span>}
-        {a.stale && <span className="pill p-mute">old reading</span>}
+        {a.stale && (
+          <span className="pill p-mute" title={`Claude Code rewrites this plan reading${a.sourcePath ? ` in ${a.sourcePath}` : ""} itself, and not on every session. Which action triggers the rewrite is unknown.`}>
+            old reading
+          </span>
+        )}
         {a.measuredAt && <span className="muted">{`reading ${fmtAgo(a.measuredAt)}${a.machine && others && others.length > 1 ? ` on ${a.machine}` : ""}`}</span>}
       </h3>
       {who && <p className="uwho">{who}</p>}

@@ -43,12 +43,15 @@ var acpBuiltins = []acpAgent{
 
 var acpIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
 
-const orchAgentCacheTTL = 10 * time.Minute
+const orchAgentCacheTTL = 5 * time.Minute
 
 type orchAgentProbe struct {
-	at      time.Time
-	path    string
-	version string
+	at         time.Time
+	path       string
+	mtime      int64
+	version    string
+	models     []any
+	refreshing bool
 }
 
 type orchAgents struct {
@@ -59,10 +62,12 @@ type orchAgents struct {
 	images map[string]bool
 	// version runs `<path> --version`; tests replace it.
 	version func(path string) string
+	// listModels reads the offline model list of an agent; tests replace it.
+	listModels func(id, path string) []any
 }
 
 func newOrchAgents() *orchAgents {
-	return &orchAgents{probes: map[string]orchAgentProbe{}, models: map[string][]any{}, images: map[string]bool{}, version: binaryVersion}
+	return &orchAgents{probes: map[string]orchAgentProbe{}, models: map[string][]any{}, images: map[string]bool{}, version: binaryVersion, listModels: listAgentModels}
 }
 
 func (a *orchAgents) setImages(id string, ok bool) {
@@ -177,17 +182,39 @@ func binaryVersion(path string) string {
 	return clipString(strings.TrimSpace(firstLine(strings.TrimSpace(string(out)))), 80)
 }
 
-// probe returns the cached path and version of one binary.
-func (a *orchAgents) probe(key, command string) orchAgentProbe {
+// fileMtime is the modification time of path (symlinks followed), or 0.
+func fileMtime(path string) int64 {
+	if fi, err := os.Stat(path); err == nil {
+		return fi.ModTime().UnixNano()
+	}
+	return 0
+}
+
+// probe returns the cached path, version and models of one binary. A new path or mtime reprobes at once;
+// an expired entry is served while one background refresh runs.
+func (a *orchAgents) probe(key, id, command string) orchAgentProbe {
+	path := resolveBinary(command)
+	mt := fileMtime(path)
 	a.mu.Lock()
 	p, ok := a.probes[key]
-	a.mu.Unlock()
-	if ok && time.Since(p.at) < orchAgentCacheTTL {
+	if ok && p.path == path && p.mtime == mt {
+		if time.Since(p.at) >= orchAgentCacheTTL && !p.refreshing {
+			p.refreshing = true
+			a.probes[key] = p
+			go a.refresh(key, id, path, mt)
+		}
+		a.mu.Unlock()
 		return p
 	}
-	p = orchAgentProbe{at: time.Now(), path: resolveBinary(command)}
-	if p.path != "" {
-		p.version = a.version(p.path)
+	a.mu.Unlock()
+	return a.refresh(key, id, path, mt)
+}
+
+func (a *orchAgents) refresh(key, id, path string, mt int64) orchAgentProbe {
+	p := orchAgentProbe{at: time.Now(), path: path, mtime: mt}
+	if path != "" {
+		p.version = a.version(path)
+		p.models = a.listModels(id, path)
 	}
 	a.mu.Lock()
 	a.probes[key] = p
@@ -212,8 +239,11 @@ func (m *OrchManager) Agents() []orchAgentInfo {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			p := m.agents.probe(out[i].ID+"\x00"+cmds[i], cmds[i])
+			p := m.agents.probe(out[i].ID+"\x00"+cmds[i], out[i].ID, cmds[i])
 			out[i].Installed, out[i].Path, out[i].Version = p.path != "", p.path, p.version
+			if out[i].Models == nil {
+				out[i].Models = p.models
+			}
 		}(i)
 	}
 	wg.Wait()

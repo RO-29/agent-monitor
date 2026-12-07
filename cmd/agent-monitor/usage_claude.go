@@ -64,7 +64,10 @@ func parseClaudeUtilization(fetchedAtMs int64, raw json.RawMessage) *claudeCache
 // applyClaudeUtilization overlays the cached reading from ~/.claude.json on the statusLine windows.
 func (u *usageLimits) applyClaudeUtilization(a *agentUsage, now time.Time) {
 	u.claudeConfig(now)
-	u.applyClaudeCached(a, u.claudePlan.usage, "claude", "Claude Code cached usage (~/.claude.json)", now)
+	u.applyClaudeCached(a, u.claudePlan.usage, "claude", "Claude Code cached usage ("+u.homeRel(u.claudeCfg)+")", now)
+	if c := u.claudePlan.usage; c != nil && c.FetchedAtMs > 0 {
+		a.SourcePath = u.homeRel(u.claudeCfg)
+	}
 }
 
 // applyClaudeCached overlays one login's cached reading; hk keys its history and peaks ("claude" for the default login).

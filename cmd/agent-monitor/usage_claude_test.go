@@ -80,6 +80,13 @@ func TestUsageClaudeCachedStale(t *testing.T) {
 	}
 }
 
+func TestUsageClaudeSourceNamesRealFile(t *testing.T) {
+	a := claudeWith(t, claudeCfgJSON("acct-1", "acct-1", usageNow.Add(-5*time.Minute), true))
+	if a.Source != "Claude Code cached usage (~/.claude.json)" || a.SourcePath != "~/.claude.json" {
+		t.Fatalf("source %q path %q", a.Source, a.SourcePath)
+	}
+}
+
 func TestUsageCodexFlags(t *testing.T) {
 	cases := []struct {
 		reached, spend, want string

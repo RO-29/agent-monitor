@@ -1,7 +1,7 @@
 // New thread: folder, agent, where it runs (a tmux terminal or headless), the fields that apply, prompt.
 import { clearSent, useDraft } from "../../../lib/draft";
 import { useDocTitle } from "../../../lib/title";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError } from "../../api/client";
 import { showToast } from "../../../app/toast";
@@ -97,10 +97,24 @@ export function toSpec(r: FanRow): OChildSpec {
 export function ModelPick({ agent, agents, value, onChange, full }: { agent: string; agents: OAgentInfo[]; value: string; onChange: (v: string) => void; full?: boolean }) {
   const kind = kindOf(agent, agents);
   const cls = `inp${full ? " wfull" : ""}`;
-  if (kind === "codex") return <input className={cls} value={value} placeholder="Codex default" aria-label="Model" onChange={(e) => onChange(e.target.value)} />;
-  const models = kind === "claude" ? [{ id: "opus", name: "Opus" }, { id: "sonnet", name: "Sonnet" }] : modelsOf(agents.find((a) => a.id === agent));
+  const listId = useId();
+  const served = modelsOf(agents.find((a) => a.id === agent));
+  if (kind !== "claude")
+    return (
+      <>
+        <input className={cls} value={value} list={listId} placeholder={`${agentLabel(agent)} default`} aria-label="Model" onChange={(e) => onChange(e.target.value)} />
+        <datalist id={listId}>
+          {served.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.name || m.id}
+            </option>
+          ))}
+        </datalist>
+      </>
+    );
+  const models = served.length ? served : [{ id: "opus", name: "Opus" }, { id: "sonnet", name: "Sonnet" }];
   return (
-    <select className={cls} value={value} aria-label="Model" disabled={kind === "acp" && !models.length} onChange={(e) => onChange(e.target.value)}>
+    <select className={cls} value={value} aria-label="Model" onChange={(e) => onChange(e.target.value)}>
       <option value="">{agentLabel(agent)} default</option>
       {models.map((m) => (
         <option key={m.id} value={m.id}>
@@ -223,7 +237,6 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
   const termOff = !TERM_AGENTS.has(kind) ? `${agentLabel(agent)} runs headless only.` : parOn ? "Parallel runs are headless, each in its own worktree." : fan.length ? "Subagents run headless, so the lead does too." : "";
   const where: OWhere = termOff ? "headless" : whereSel;
   const inTerm = where === "terminal";
-  const acpModels = kind === "acp" ? modelsOf(agents.find((a) => a.id === agent)) : [];
   const usable = agents.find((a) => a.id === agent)?.installed !== false;
   const fanFilled = fan.filter((r) => r.prompt.trim());
   const fanHalf = fan.some((r) => r.title.trim() && !r.prompt.trim());
@@ -547,7 +560,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
                     )}
                     <label>
                       <h4 className="wh">Model (optional)</h4>
-                      <input className="inp wfull" value={model} placeholder="Codex default" onChange={(e) => setModel(e.target.value)} />
+                      <ModelPick agent="codex" agents={agents} value={model} onChange={setModel} full />
                     </label>
                   </div>
                 ) : (
@@ -568,15 +581,10 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
                         <h4 className="wh">Model</h4>
                         <ModelPick agent="claude" agents={agents} value={claudeModel} onChange={setClaudeModel} full />
                       </label>
-                    ) : acpModels.length > 0 ? (
-                      <label>
-                        <h4 className="wh">Model</h4>
-                        <ModelPick agent={agent} agents={agents} value={acpModel} onChange={setAcpModel} full />
-                      </label>
                     ) : (
                       <label>
                         <h4 className="wh">Model</h4>
-                        <span className="wfhint">{agentLabel(agent)} uses its own configured model.</span>
+                        <ModelPick agent={agent} agents={agents} value={acpModel} onChange={setAcpModel} full />
                       </label>
                     )}
                   </div>
