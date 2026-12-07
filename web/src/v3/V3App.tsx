@@ -32,6 +32,7 @@ const LimitsPage = lazy(() => import("./views/settings/Limits"));
 const VoicePage = lazy(() => import("./views/settings/Voice"));
 const StoragePage = lazy(() => import("./views/settings/Storage"));
 const WiringPage = lazy(() => import("./views/settings/Wiring"));
+const McpServersPage = lazy(() => import("./views/settings/McpServers"));
 const CommandsPage = lazy(() => import("./views/Commands"));
 const TemplatesPage = lazy(() => import("./views/settings/Templates"));
 const SchedulesPage = lazy(() => import("./views/settings/Schedules"));
@@ -173,6 +174,7 @@ export default function V3App() {
         <Route path="/settings/voice" element={<Suspense fallback={<PageFallback />}><VoicePage /></Suspense>} />
         <Route path="/settings/storage" element={<Suspense fallback={<PageFallback />}><StoragePage /></Suspense>} />
         <Route path="/settings/agents" element={<Suspense fallback={<PageFallback />}><WiringPage /></Suspense>} />
+        <Route path="/settings/mcp" element={<Suspense fallback={<PageFallback />}><McpServersPage /></Suspense>} />
         <Route path="/commands" element={<Suspense fallback={<PageFallback />}><CommandsPage /></Suspense>} />
         <Route path="/settings/automations" element={<Suspense fallback={<PageFallback />}><AutomationsPage /></Suspense>}>
           <Route index element={<Suspense fallback={<PageFallback />}><TemplatesPage /></Suspense>} />

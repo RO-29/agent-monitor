@@ -116,6 +116,7 @@ var accessRules = []accessRule{
 	{"POST", "/api/cursor/chat/", "", LevelControl},
 	{"GET HEAD", "/api/cursor/", "", LevelView},
 	{"POST", "/api/logins/", "", LevelControl},
+	{"POST", "/api/mcp/servers/", "", LevelControl}, // fixed sign-in or sign-out command of one listed server
 	{"POST", "/api/v3/mark$", "", LevelControl},
 	{"POST", "/api/session/end/", "", LevelControl},
 	{"POST", "/api/session/resume/", "", LevelControl},
@@ -141,6 +142,7 @@ var accessRules = []accessRule{
 	{"GET HEAD", "/ws$", "", LevelView},
 	{"GET HEAD", "/api/needs-you$", "", LevelView},
 	{"GET HEAD", "/api/logins$", "", LevelView},
+	{"GET HEAD", "/api/mcp/servers$", "", LevelView},
 	{"GET HEAD", "/api/sessions$", "", LevelView},
 	{"GET HEAD", "/api/bg/output$", "", LevelAdmin}, // command output, as sensitive as a pane
 	{"GET HEAD", "/api/debug/requests$", "", levelLocal},

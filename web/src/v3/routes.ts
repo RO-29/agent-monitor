@@ -44,6 +44,7 @@ export const ROUTES: RouteDef[] = [
   { path: "/settings/voice", title: "Voice", group: "settings", tab: true, advanced: true, note: "speech" },
   { path: "/settings/storage", title: "Storage", group: "settings", tab: true, advanced: true, note: "disk use" },
   { path: "/settings/agents", title: "Agents", group: "settings", tab: true, advanced: true, note: "hooks, wiring" },
+  { path: "/settings/mcp", title: "MCP servers", group: "settings", tab: true, advanced: true, note: "sign-in" },
   { path: "/settings/automations", title: "Automations", group: "settings", tab: true, note: "templates, schedules", also: ["/settings/templates", "/settings/schedules"] },
 ];
 

@@ -187,6 +187,9 @@ struct SettingsView: View {
                     NavigationLink(value: SettingsRoute.agents) {
                         row("Agents", "cpu", Tok.run, badge: store.attentionCount, total: store.sessionsByID.count)
                     }
+                    NavigationLink(value: SettingsRoute.mcp) {
+                        row("MCP servers", "server.rack", Tok.accent, badge: 0, total: nil)
+                    }
                     NavigationLink(value: SettingsRoute.talks) {
                         row("Talks", "bubble.left.and.bubble.right", Tok.sub, badge: store.pendingTalks.count, total: store.talksByID.count)
                     }
@@ -222,6 +225,7 @@ struct SettingsView: View {
                 case .commands: HistoryView()
                 case .machines: MachinesSettingsView()
                 case .rules: RuleSuggestionsView()
+                case .mcp: McpServersView()
                 }
             }
             .sensoryFeedback(.success, trigger: pairedHaptic)

@@ -8,7 +8,7 @@ enum AppTab: Hashable {
 
 /// Screens pushed inside the Settings tab.
 enum SettingsRoute: Hashable {
-    case server, agents, talks, panes, alerts, storage, commands, machines, rules
+    case server, agents, talks, panes, alerts, storage, commands, machines, rules, mcp
 }
 
 enum ConnectionState: Equatable {

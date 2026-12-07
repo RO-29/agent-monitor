@@ -108,3 +108,9 @@
   .sx .sx-add > input{flex-basis:100%}
   .sx .sx-add > button{width:100%;justify-content:center}
 }
+.v3 .chip.ok{background:var(--ok-soft);color:var(--ok)}
+.v3 .chip.need{background:var(--need-soft);color:var(--need)}
+.sx .mcp-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--line)}
+.sx .mcp-row .mcp-name{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
+.sx .mcp-row small{display:block;color:var(--fg-2)}
+@media (max-width:640px){.sx .mcp-row .btn,.sx .mcp-head .btn{min-height:44px;padding:0 16px}.sx .mcp-row .btn{flex:1 1 100%}}

@@ -21,6 +21,7 @@ func registerV3Routes(mux *http.ServeMux) {
 	registerDeviceRoutes(mux)      // devices.go: per-device tokens
 	registerSecretRoutes(mux)      // secrets.go: request_secret cards
 	registerLoginRoutes(mux)       // logins.go: sign-in, password and run cards
+	registerMCPRoutes(mux)         // mcp_servers.go: MCP servers per agent CLI and their sign-in
 	registerBgOutputRoute(mux)     // bg_output.go: live output of a background task
 	registerBoardRoutes(mux)       // board.go: task board that agents claim and complete
 	registerBoardGitHubRoutes(mux) // board_github.go: GitHub issue import and issue comment
