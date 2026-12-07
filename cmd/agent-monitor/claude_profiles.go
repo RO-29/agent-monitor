@@ -410,8 +410,12 @@ func syncClaudeSessionPanes() {
 				continue
 			}
 			if reg := claudePaneOfSessionFile(sf); reg != nil && hostForSession(reg.AgentID) == nil {
-				if old := paneRegistry.Get(reg.AgentID); old == nil || (old.Source == reg.Source && (old.PaneID != reg.PaneID || old.Pid != reg.Pid)) {
+				old := paneRegistry.Get(reg.AgentID)
+				switch {
+				case old == nil || (old.Source == reg.Source && (old.PaneID != reg.PaneID || old.Pid != reg.Pid)):
 					paneRegistry.Register(reg)
+				case old.AgentID == reg.AgentID && old.PaneID == reg.PaneID && old.Pid == 0:
+					paneRegistry.SetPid(reg.AgentID, reg.Pid) // a hook gives no pid, and the pane command can read as a shell
 				}
 			}
 		}

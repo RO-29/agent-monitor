@@ -111,3 +111,16 @@ func TestPaneRegisterReplacesSameSessionOtherPrefix(t *testing.T) {
 		t.Fatalf("want one entry on %%2, got %+v", l)
 	}
 }
+
+func TestPaneRegistrySetPid(t *testing.T) {
+	t.Setenv("AGENT_MONITOR_HOME", t.TempDir())
+	stubPaneProbe(t, map[string]Tool{testClaudeSID: ToolClaude})
+	pr := NewPaneRegistry()
+	id := sid(ToolClaude, testClaudeSID)
+	pr.Register(&PaneRegistration{AgentID: id, Tool: ToolClaude, SessionID: testClaudeSID, PaneID: "%1", Source: "hook"})
+	pr.SetPid(id, 42)
+	pr.SetPid(id, 43)
+	if r := pr.Get(id); r == nil || r.Pid != 42 {
+		t.Fatalf("reg %+v", r)
+	}
+}

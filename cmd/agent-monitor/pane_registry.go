@@ -294,6 +294,18 @@ func (pr *PaneRegistry) GarbageCollect(panes []TmuxPane) []string {
 	return dropped
 }
 
+// SetPid records the agent's pid on a registration that has none.
+func (pr *PaneRegistry) SetPid(agentID string, pid int) {
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	if r := pr.byAgentID[agentID]; r != nil && r.Pid == 0 {
+		cp := *r
+		cp.Pid = pid
+		pr.byAgentID[agentID] = &cp
+		pr.persistLocked()
+	}
+}
+
 // pidAlive probes the pid with signal 0.
 func pidAlive(pid int) bool {
 	if pid <= 0 {
