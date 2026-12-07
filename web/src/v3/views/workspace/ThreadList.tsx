@@ -202,8 +202,9 @@ function RowBtn({ r, sel, child, inProj, onMenu }: { r: WRow; sel: boolean; chil
   const rid = r.openId || r.id;
   const keep = sp.get("beside");
   const to = keep && keep !== rid ? `/w/${enc(rid)}?beside=${enc(keep)}` : `/w/${enc(rid)}`;
+  const noTr = !!r.watched?.thread?.noTranscript;
   return (
-    <div className={`wth-w ${child ? "wsubrow" : ""} ${!r.peer ? "has-menu" : ""} ${inProj && r.group === "settled" && !sel ? "wrecede" : ""}`}>
+    <div className={`wth-w ${child ? "wsubrow" : ""} ${noTr ? "wnotr" : ""} ${!r.peer ? "has-menu" : ""} ${inProj && r.group === "settled" && !sel ? "wrecede" : ""}`}>
       <Link to={to} className={`wth ${child ? "wsubrow" : ""}`} role="option" aria-selected={sel} data-id={r.id} onContextMenu={ctx} onClick={(e) => e.altKey && openBeside(rid) && e.preventDefault()} title={`${r.title} · ${status}${sel ? "" : " (⌥-click opens it beside)"}`}>
         <span className={`wsd ${dc} ${dc === "run" ? "wpulse" : ""}`} aria-hidden />
         <span className="ti">{r.title}</span>
@@ -219,6 +220,7 @@ function RowBtn({ r, sel, child, inProj, onMenu }: { r: WRow; sel: boolean; chil
             {!inProj && <span className="trunc">{r.repo || "no project"}</span>}
             {r.branch && !note && <span className="trunc br">{r.branch}</span>}
             {note && <span className={`nt ${note.cls}`}>{note.text}</span>}
+            {noTr && <span className="wnotr-m" title="The transcript file of this session is gone">no transcript</span>}
             {cost != null && cost >= 0.1 && <span className="wrcost" title="Spent in this thread">{fmtUsd(cost)}</span>}
           </span>
         )}

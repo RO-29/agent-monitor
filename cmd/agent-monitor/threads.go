@@ -237,12 +237,12 @@ func sharedRef(members []*Session) string {
 // threadTitle: the newest member with an AI title wins; else the first prompt.
 func threadTitle(members []*Session, ref string) string {
 	for i := len(members) - 1; i >= 0; i-- {
-		if t := strings.TrimSpace(members[i].Title); t != "" && !strings.HasPrefix(t, "<") && !claudeLooksLikeMeta(t) {
+		if t := stripHeadingMark(members[i].Title); t != "" && !strings.HasPrefix(t, "<") && !claudeLooksLikeMeta(t) {
 			return t
 		}
 	}
 	for i := len(members) - 1; i >= 0; i-- {
-		if t := strings.TrimSpace(firstNonEmptyLine(members[i].FirstMessage)); t != "" && !claudeLooksLikeMeta(t) {
+		if t := stripHeadingMark(firstNonEmptyLine(members[i].FirstMessage)); t != "" && !claudeLooksLikeMeta(t) {
 			return clipString(t, 100)
 		}
 	}

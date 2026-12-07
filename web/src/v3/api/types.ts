@@ -220,6 +220,7 @@ export interface V3Thread extends Thread {
   outcomeLine?: string;
   shipped?: Shipped[];
   errorsOpen?: number;
+  noTranscript?: boolean;
   activity?: number[];
   activityErr?: number[];
   stackId?: string;

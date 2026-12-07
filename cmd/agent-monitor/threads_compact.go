@@ -41,6 +41,7 @@ type threadCompact struct {
 	Repo            string      `json:"repo"`
 	OutcomeLine     string      `json:"outcomeLine,omitempty"`
 	ErrorsOpen      int         `json:"errorsOpen"`
+	NoTranscript    bool        `json:"noTranscript,omitempty"`
 }
 
 func compactThread(t ThreadV3) threadCompact {
@@ -49,7 +50,7 @@ func compactThread(t ThreadV3) threadCompact {
 		ParentThread: t.ParentThread, ChildKind: t.ChildKind, ChildCount: t.ChildCount, ChildAttention: t.ChildAttention,
 		Approvals: t.Approvals, LiveActivity: t.LiveActivity, Profile: t.Profile, Account: t.Account, DrivenID: t.DrivenID, Handover: t.Handover,
 		TerminalSession: t.TerminalSession, Kind: t.Kind, Status: t.Status, Group: t.Group, Phase: t.Phase, Mark: t.Mark, SpendUSD: t.SpendUSD,
-		Display: t.Display, Repo: t.Repo, OutcomeLine: t.OutcomeLine, ErrorsOpen: t.ErrorsOpen}
+		Display: t.Display, Repo: t.Repo, OutcomeLine: t.OutcomeLine, ErrorsOpen: t.ErrorsOpen, NoTranscript: t.NoTranscript}
 }
 
 // keepAnyAge marks a thread the recent-only list never drops: pinned, needs the user, running, or open driven.

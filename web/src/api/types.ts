@@ -64,6 +64,7 @@ export interface Session {
   account?: string;
   /** User messages waiting in the CLI's own queue (Claude Code). */
   cliQueued?: number;
+  transcriptMissing?: boolean;
   recentEvents: RecentEvent[];
 }
 

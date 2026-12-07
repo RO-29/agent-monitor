@@ -969,6 +969,9 @@
 .ws .wgrp.wproj{text-transform:none;letter-spacing:0;color:var(--fg-2)}
 .ws .wproj-h{display:inline-flex;align-items:center;gap:7px;min-width:0;font-weight:600}
 .ws .wproj-h .wsd{margin-left:2px}
+.ws .wth-w.wnotr .wth{opacity:.62}
+.ws .wth-w.wnotr:hover .wth,.ws .wth-w.wnotr:focus-within .wth{opacity:1}
+.ws .wnotr-m{font-size:10px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 4px;white-space:nowrap}
 .ws .wth-w.wrecede .wth{opacity:.62}
 .ws .wth-w.wrecede:hover .wth,.ws .wth-w.wrecede:focus-within .wth{opacity:1}
 /* Task board (views/Tasks.tsx). */

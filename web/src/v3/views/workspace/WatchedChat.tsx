@@ -244,6 +244,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const now = useTick(running);
   const [more, setMore] = useState(false);
   const f = feed.feed;
+  const transcriptGone = !!(session?.transcriptMissing || t?.noTranscript);
   const blocks = useMemo(() => (f ? blocksOf(f.items, f.runs) : []), [f]);
   const kidCtx = useMemo(() => childCtxOf(tab || latestSession(row), kids || null), [tab, row, kids]);
   // The items endpoint pages on the daemon; the legacy path holds the whole transcript and slices here.
@@ -526,7 +527,13 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           </div>
         )}
         {oldTab && <div className="wnote-tab">Earlier session of this thread. Messages you send go to the newest session.</div>}
-        {f && blocks.length === 0 && <div className="state">No messages in this session yet.</div>}
+        {f && blocks.length === 0 && transcriptGone && (
+          <div className="state">
+            <b>The transcript of this session is no longer on disk.</b>
+            {agentName(row.agent)} removed it. The title, dates and cost stay available.
+          </div>
+        )}
+        {f && blocks.length === 0 && !transcriptGone && <div className="state">No messages in this session yet.</div>}
         {hidden > 0 && (
           <button className="wearlier" onClick={() => (keepPlace(), setMore(true))}>
             Show {hidden} earlier {hidden === 1 ? "turn" : "turns"}

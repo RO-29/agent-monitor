@@ -71,6 +71,7 @@ func withPhase(in []*Session) []*Session {
 	for i, s := range in {
 		cp := *s
 		cp.Phase = sessionPhase(s, need, today)
+		cp.TranscriptMissing = sessionTranscriptMissing(s)
 		if s.Tool == ToolClaude && s.State != StateCompleted && s.State != StateAbandoned {
 			cp.BgRunning = runningBg(s.TranscriptPath)
 			for _, e := range takeBgEnded(s.TranscriptPath) {

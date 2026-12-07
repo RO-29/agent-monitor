@@ -101,6 +101,7 @@ export interface WatchedItems {
   more: boolean;
   earlier?: number;
   reset?: boolean;
+  missing?: boolean;
 }
 /** One subagent or agent a watched session started (GET /api/session/{id}/children). */
 export interface SessionChild {

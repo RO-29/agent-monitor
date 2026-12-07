@@ -346,7 +346,7 @@ func (s *Store) Upsert(in UpsertInput) *Session {
 
 	switch {
 	case in.HasTitle:
-		next.Title = in.Title
+		next.Title = stripHeadingMark(in.Title)
 	case prev != nil:
 		next.Title = prev.Title
 	}

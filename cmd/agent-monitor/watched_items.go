@@ -117,6 +117,7 @@ type WatchedItems struct {
 	More    bool     `json:"more"`
 	Earlier *int64   `json:"earlier,omitempty"`
 	Reset   bool     `json:"reset,omitempty"`
+	Missing bool     `json:"missing,omitempty"` // the transcript file was deleted
 }
 
 func serveWatchedItems(w http.ResponseWriter, r *http.Request, id string) {
@@ -171,7 +172,7 @@ func serveWatchedItems(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	res, err := watchedItemsFor(ref, after, before)
 	if errors.Is(err, fs.ErrNotExist) { // a new session writes its transcript with the first prompt
-		writeJSON(w, &WatchedItems{ID: ref.ID, Agent: ref.Tool, Items: []*OItem{}, Runs: []*ORun{}})
+		writeJSON(w, &WatchedItems{ID: ref.ID, Agent: ref.Tool, Items: []*OItem{}, Runs: []*ORun{}, Missing: store != nil && sessionTranscriptMissing(store.Get(ref.ID))})
 		return
 	}
 	if err != nil {

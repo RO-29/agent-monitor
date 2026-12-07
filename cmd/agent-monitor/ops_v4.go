@@ -24,14 +24,15 @@ type Shipped struct {
 }
 
 type V4Fields struct {
-	Display     string    `json:"display"`
-	Repo        string    `json:"repo"`
-	OutcomeLine string    `json:"outcomeLine,omitempty"`
-	Shipped     []Shipped `json:"shipped,omitempty"`
-	ErrorsOpen  int       `json:"errorsOpen"`
-	Activity    []int     `json:"activity,omitempty"`
-	ActivityErr []int     `json:"activityErr,omitempty"`
-	StackID     string    `json:"stackId,omitempty"`
+	Display      string    `json:"display"`
+	Repo         string    `json:"repo"`
+	OutcomeLine  string    `json:"outcomeLine,omitempty"`
+	Shipped      []Shipped `json:"shipped,omitempty"`
+	ErrorsOpen   int       `json:"errorsOpen"`
+	NoTranscript bool      `json:"noTranscript,omitempty"`
+	Activity     []int     `json:"activity,omitempty"`
+	ActivityErr  []int     `json:"activityErr,omitempty"`
+	StackID      string    `json:"stackId,omitempty"`
 }
 
 type Stack struct {
@@ -114,6 +115,13 @@ func threadsResponse(all, driven bool) map[string]any {
 	return map[string]any{"threads": out, "threadOf": v.threadOf, "stacks": stacks}
 }
 
+const staleErrorsAge = 7 * 24 * time.Hour
+
+// staleSettled is true for an abandoned or completed thread with no activity for a week: its errors no longer count as open.
+func staleSettled(t *ThreadV3, now int64) bool {
+	return (t.State == StateAbandoned || t.State == StateCompleted) && now-t.LastAt > staleErrorsAge.Milliseconds()
+}
+
 // enrichV4 fills the v4 fields on every thread and returns the stacks among them.
 func enrichV4(out []ThreadV3, v *threadView, now int64) []Stack {
 	hourAgo := alignUp(now) - activityLen*bucketMs
@@ -134,6 +142,7 @@ func enrichV4(out []ThreadV3, v *threadView, now int64) []Stack {
 				t.Profile, t.Account = s.Profile, s.Account
 			}
 		}
+		t.NoTranscript = threadNoTranscript(t.Sessions, v.byID)
 		if t.Kind == "driven" {
 			t.ErrorsOpen = t.Errors
 			continue
@@ -158,6 +167,9 @@ func enrichV4(out []ThreadV3, v *threadView, now int64) []Stack {
 		}
 		// Errors from sessions without a cached trace count as open.
 		t.ErrorsOpen = max(open+t.Errors-traceErrs, open, 0)
+		if staleSettled(t, now) {
+			t.ErrorsOpen = 0
+		}
 		t.Shipped = mergeShipped(ships)
 	}
 	items := make([]stackItem, 0)
