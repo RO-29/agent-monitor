@@ -8,25 +8,78 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 var reSafeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
 
 // bgOutputPath finds tasks/<task>.output for a Claude session; both ids are checked so no path can escape.
+// It looks under every temp root Claude Code can print (/tmp and /private/tmp are the same place on macOS).
 func bgOutputPath(session, task string) string {
 	uuid := strings.TrimPrefix(session, "claude:")
 	if !reSafeID.MatchString(uuid) || !reSafeID.MatchString(task) {
 		return ""
 	}
-	pat := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(taskOutputGlob())))), "*", uuid, "tasks", task+".output")
-	m, _ := filepath.Glob(pat)
-	if len(m) == 0 {
-		return ""
+	pats := []string{filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(taskOutputGlob())))), "*", uuid, "tasks", task+".output")}
+	for _, r := range bgTempRoots() {
+		pats = append(pats, filepath.Join(r, "claude-"+strconv.Itoa(os.Getuid()), "*", uuid, "tasks", task+".output"))
 	}
-	return m[0]
+	for _, pat := range pats {
+		if m, _ := filepath.Glob(pat); len(m) > 0 {
+			return m[0]
+		}
+	}
+	return ""
+}
+
+// bgTranscripts is a session's transcript and its recent subagent transcripts: a subagent's background command is logged there.
+func bgTranscripts(path string) []string {
+	if path == "" {
+		return nil
+	}
+	out := []string{path}
+	dir := filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")
+	files, _ := filepath.Glob(filepath.Join(dir, "agent-*.jsonl"))
+	type fm struct {
+		p string
+		t time.Time
+	}
+	var recent []fm
+	cut := time.Now().Add(-bgMaxAge)
+	for _, f := range files {
+		if fi, err := os.Stat(f); err == nil && fi.ModTime().After(cut) {
+			recent = append(recent, fm{f, fi.ModTime()})
+		}
+	}
+	sort.Slice(recent, func(i, j int) bool { return recent[i].t.After(recent[j].t) })
+	for i, f := range recent {
+		if i >= bgSubagentScanMax {
+			break
+		}
+		out = append(out, f.p)
+	}
+	return out
+}
+
+const bgSubagentScanMax = 16
+
+// bgRunsOf lists the open background runs of a session and of its subagents.
+func bgRunsOf(path string) []BgRun {
+	var out []BgRun
+	seen := map[string]bool{}
+	for _, p := range bgTranscripts(path) {
+		for _, r := range runningBg(p) {
+			if !seen[r.ID] {
+				seen[r.ID] = true
+				out = append(out, r)
+			}
+		}
+	}
+	return out
 }
 
 // bgOutputTail returns the last bytes of a task's output; a subagent's JSONL becomes its last replies.
@@ -111,19 +164,28 @@ func agentReplies(jsonl string) string {
 
 func registerBgOutputRoute(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/bg/output", func(w http.ResponseWriter, r *http.Request) {
-		p := bgOutputPath(r.URL.Query().Get("session"), r.URL.Query().Get("task"))
-		if p == "" {
-			writeJSONStatus(w, http.StatusNotFound, map[string]string{"error": "no output file for this task"})
+		sess, task := r.URL.Query().Get("session"), r.URL.Query().Get("task")
+		done, isDone := bgTaskDone(transcriptOfSession(sess), task)
+		p := bgOutputPath(sess, task)
+		txt, size, err := "", int64(0), error(nil)
+		if p != "" {
+			txt, size, err = bgOutputTail(p, 24<<10)
+		}
+		if p == "" || os.IsNotExist(err) {
+			out := map[string]any{"error": "output no longer on disk", "gone": true}
+			if isDone {
+				out["done"], out["status"], out["summary"] = true, done.Status, done.Summary
+			}
+			writeJSONStatus(w, http.StatusNotFound, out)
 			return
 		}
-		txt, size, err := bgOutputTail(p, 24<<10)
 		if err != nil {
 			writeJSONStatus(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 			return
 		}
 		out := map[string]any{"text": txt, "size": size}
-		if d, ok := bgTaskDone(transcriptOfSession(r.URL.Query().Get("session")), r.URL.Query().Get("task")); ok {
-			out["done"], out["status"], out["summary"] = true, d.Status, d.Summary
+		if isDone {
+			out["done"], out["status"], out["summary"] = true, done.Status, done.Summary
 		}
 		writeJSON(w, out)
 	})
@@ -139,7 +201,7 @@ func registerBgOutputRoute(mux *http.ServeMux) {
 			if s.Tool != ToolClaude || s.State == StateCompleted || s.State == StateAbandoned || s.TranscriptPath == "" {
 				continue
 			}
-			if runs := runningBg(s.TranscriptPath); len(runs) > 0 {
+			if runs := bgRunsOf(s.TranscriptPath); len(runs) > 0 {
 				out = append(out, item{Session: s.ID, Title: s.Title, Cwd: s.Cwd, Runs: runs})
 			}
 		}

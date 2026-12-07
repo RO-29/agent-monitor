@@ -106,7 +106,7 @@ const skillBasePrefix = "Base directory for this skill:"
 
 // ── ! commands moved to the background ──
 
-var reBgMoved = regexp.MustCompile(`moved to the background \(ID: ([A-Za-z0-9_-]+)\)\. Output is being written to: (\S+?\.output)\b`)
+var reBgMoved = regexp.MustCompile(`moved to the background \(ID: ([A-Za-z0-9_-]+)\)[^\n]*?\bOutput is being written to: (\S+?\.output)\b`)
 
 var reBgExit = regexp.MustCompile(`exit code (-?\d+)`)
 
@@ -148,30 +148,43 @@ func defaultBgTempRoots() []string {
 	return out
 }
 
-// bgPathAllowed accepts only <temp root>/claude-<uid>/<project>/<session>/tasks/<id>.output, as Claude Code prints it.
-func bgPathAllowed(p, id string) bool {
+// bgPathShape checks the spelling of <temp root>/claude-<uid>/<project>/<session>/tasks/<id>.output, as Claude Code prints it.
+func bgPathShape(p, id string) bool {
 	if !filepath.IsAbs(p) || filepath.Clean(p) != p || filepath.Base(p) != id+".output" {
 		return false
 	}
+	return bgUnderRoots(p)
+}
+
+func bgUnderRoots(path string) bool {
 	want := "claude-" + strconv.Itoa(os.Getuid())
-	under := func(path string) bool {
-		for _, r := range bgTempRoots() {
-			rel, err := filepath.Rel(r, path)
-			if err != nil || strings.HasPrefix(rel, "..") {
-				continue
-			}
-			parts := strings.Split(rel, string(filepath.Separator))
-			if len(parts) == 5 && parts[0] == want && parts[3] == "tasks" {
-				return true
-			}
+	for _, r := range bgTempRoots() {
+		rel, err := filepath.Rel(r, path)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			continue
 		}
-		return false
+		parts := strings.Split(rel, string(filepath.Separator))
+		if len(parts) == 5 && parts[0] == want && parts[3] == "tasks" {
+			return true
+		}
 	}
-	if !under(p) {
+	return false
+}
+
+// bgPathAllowed is bgPathShape plus a check that the resolved directory is still under a temp root.
+func bgPathAllowed(p, id string) bool {
+	if !bgPathShape(p, id) {
 		return false
 	}
 	dir, err := filepath.EvalSymlinks(filepath.Dir(p))
-	return err == nil && under(filepath.Join(dir, filepath.Base(p)))
+	return err == nil && bgUnderRoots(filepath.Join(dir, filepath.Base(p)))
+}
+
+const bgGoneText = "(output no longer on disk)"
+
+func bgFileGone(p string) bool {
+	_, err := os.Stat(p)
+	return os.IsNotExist(err)
 }
 
 // readBgOutput reads the last bgReadCap bytes of a validated output file owned by this user.
@@ -236,6 +249,8 @@ func (p *wParser) refreshBg() {
 			bg.size, bg.mtime = st.Size(), st.ModTime()
 			it.Output = bgTail(out, st.Size() > bgReadCap)
 			changed = true
+		} else if !ok && it.Output == "" && bgPathShape(bg.path, bg.id) && bgFileGone(bg.path) {
+			it.Output, changed = bgGoneText, true
 		}
 		start := time.UnixMilli(it.StartedAt)
 		last := start

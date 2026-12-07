@@ -71,6 +71,7 @@ var (
 	reHeredoc     = regexp.MustCompile(`<<-?\s*['"]?(\w+)['"]?`)
 	reQuoted      = regexp.MustCompile(`"((?:[^"\\]|\\.){8,})"|'([^']{8,})'`)
 	reNoteToolID  = regexp.MustCompile(`<tool-use-id>([^<]+)</tool-use-id>`)
+	reNoteTaskID  = regexp.MustCompile(`<task-id>([^<]+)</task-id>`)
 	reNoteStatus  = regexp.MustCompile(`<status>([^<]+)</status>`)
 	bTaskNoteTag  = []byte("task-notification")
 	bSubNote      = []byte("subagent_notification")
@@ -158,8 +159,9 @@ type childCall struct {
 }
 
 type childNote struct {
-	status string
-	ts     int64
+	status  string
+	ts      int64
+	interim bool // the agent stopped to wait on its own background work and may resume
 }
 
 // childScan is the incremental parse of one parent transcript.
@@ -298,6 +300,46 @@ func turnPromptOf(tool Tool, line []byte) (string, int64) {
 	return text, ts
 }
 
+// noteBlocks records each <task-notification> in text; the later notice of a task wins.
+func (s *childScan) noteBlocks(text string, ts int64) {
+	for _, blk := range strings.Split(text, "</task-notification>") {
+		key := ""
+		if m := reNoteToolID.FindStringSubmatch(blk); m != nil {
+			key = strings.TrimSpace(m[1])
+		} else if m := reNoteTaskID.FindStringSubmatch(blk); m != nil {
+			key = noteTaskKey(m[1]) // a repeat notice names the task id only
+		}
+		if key == "" {
+			continue
+		}
+		st := ""
+		if sm := reNoteStatus.FindStringSubmatch(blk); sm != nil {
+			st = strings.TrimSpace(sm[1])
+		}
+		s.notes[key] = childNote{status: st, ts: ts, interim: noticeInterim(blk)}
+	}
+}
+
+func noteTaskKey(task string) string { return "task:" + strings.TrimSpace(task) }
+
+// noteFor is the latest notice of a subagent, found by its tool-use id or its task id.
+func (s *childScan) noteFor(toolUseID, agentID string) (childNote, bool) {
+	a, okA := s.notes[toolUseID]
+	b, okB := s.notes[noteTaskKey(agentID)]
+	switch {
+	case okA && okB && b.ts >= a.ts:
+		return b, true
+	case okA:
+		return a, true
+	}
+	return b, okB && agentID != ""
+}
+
+// noticeInterim: the agent stopped with background work of its own still running, so the notice is not its end.
+func noticeInterim(notice string) bool {
+	return strings.Contains(notice, "stopped with background work of its own still running")
+}
+
 func (s *childScan) add(c *childCall) {
 	if c.callID != "" {
 		if _, dup := s.byID[c.callID]; dup {
@@ -324,6 +366,7 @@ func (s *childScan) claudeLine(thread string, off int64, line []byte) {
 	}
 	var j struct {
 		wClaudeLine
+		Operation     string          `json:"operation"`
 		ToolUseResult json.RawMessage `json:"toolUseResult"`
 	}
 	if json.Unmarshal(line, &j) != nil {
@@ -332,22 +375,26 @@ func (s *childScan) claudeLine(thread string, off int64, line []byte) {
 	if j.Cwd != "" {
 		s.cwd = j.Cwd
 	}
+	ts := parseTimestamp(j.Timestamp)
+	if hasNote && !j.IsSidechain {
+		// A repeat notice of a task is logged only as a queue entry or an attachment, not as a user line.
+		switch {
+		case j.Type == "queue-operation" && j.Operation == "enqueue":
+			s.noteBlocks(j.Content, ts)
+		case j.Type == "attachment" && j.Attachment != nil && j.Attachment.Type == "queued_command":
+			var prompt string
+			if json.Unmarshal(j.Attachment.Prompt, &prompt) == nil {
+				s.noteBlocks(prompt, ts)
+			}
+		}
+	}
 	if j.IsSidechain || j.Message == nil {
 		return
 	}
-	ts := parseTimestamp(j.Timestamp)
 	if j.Type == "user" && (hasNote || hasBang) && !hasRes {
 		text, _ := claudeUserText(j.Message.Content)
 		if hasNote {
-			for _, blk := range strings.Split(text, "</task-notification>") {
-				if m := reNoteToolID.FindStringSubmatch(blk); m != nil {
-					st := ""
-					if sm := reNoteStatus.FindStringSubmatch(blk); sm != nil {
-						st = strings.TrimSpace(sm[1])
-					}
-					s.notes[strings.TrimSpace(m[1])] = childNote{status: st, ts: ts}
-				}
-			}
+			s.noteBlocks(text, ts)
 		}
 		if hasBang && !j.IsMeta {
 			cmd, in, out, hasOut := bangParts(text)
@@ -398,7 +445,7 @@ func (s *childScan) claudeLine(thread string, off int64, line []byte) {
 			}
 			if c.kind == "agent" && !p.IsError {
 				res := claudeResultText(p.Content)
-				if strings.Contains(res, "running in background") {
+				if strings.Contains(res, "running in background") || strings.Contains(res, "moved to the background (ID: ") {
 					c.bg = true
 				} else if mm := reExitCode.FindStringSubmatch(res[:min(len(res), 200)]); mm != nil && mm[1] != "0" {
 					c.failed = true
@@ -737,9 +784,11 @@ func (s *childScan) claudeSubagent(ch *SessionChild, c *childCall, m *subagentMe
 		}
 	}
 	live := st != nil && now-st.mod < childLiveWindow.Milliseconds()
-	n, hasNote := s.notes[c.callID]
+	n, hasNote := s.noteFor(c.callID, ch.AgentID)
 	switch {
-	case hasNote && noteStatus(n.status) != "":
+	case hasNote && n.interim && (live || now-n.ts < childLiveWindow.Milliseconds()):
+		ch.Status, ch.EndedAt = "running", 0
+	case hasNote && !n.interim && noteStatus(n.status) != "":
 		ch.Status, ch.EndedAt = noteStatus(n.status), n.ts
 		if live && st.lastTs > n.ts+2000 {
 			ch.Status, ch.EndedAt = "running", 0
