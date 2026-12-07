@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds AgentMonitor for iOS and publishes it for an install over the internet (Tailscale HTTPS), for when the
+# Builds AgentMonitor for iOS on the build Mac and publishes it for an install over the internet (Tailscale HTTPS), for when the
 # iPhone is not on the same Wi-Fi or USB. Open the printed link on the iPhone in Safari, then tap Install.
 # Needs once: `tailscale serve --bg 7777` (HTTPS on the Mac's ts.net name, forwarded to the daemon).
 # Works with a paid Apple team only: iOS 27 downloads a free-team build from the link but does not install it.
@@ -25,11 +25,31 @@ HOST=$(tailscale status --json | /usr/bin/python3 -c 'import json,sys; print(jso
 TOKEN=$(cat "$OTA/token")
 BASE="https://$HOST/ios-ota/$TOKEN"
 
-# The free team's profile lists the registered iPhones, so a generic build installs on them.
-log "build $(git -C "$REPO" rev-parse --short HEAD) for team $TEAM"
-xcodebuild -project "$REPO/ios/AgentMonitor.xcodeproj" -scheme AgentMonitor -configuration Release \
-  -destination 'generic/platform=iOS' -derivedDataPath "$STATE/build" -allowProvisioningUpdates \
-  DEVELOPMENT_TEAM="$TEAM" AM_DEFAULT_SERVER="${AM_DEFAULT_SERVER:-}" CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$BUILD" MARKETING_VERSION="1.0.$BUILD" build -quiet
+# The build Mac compiles and signs; this Mac only packs and serves the result.
+BH="${AM_BUILD_HOST:?set AM_BUILD_HOST=user@host in ~/.config/agent-monitor/build.env}"
+BD="${AM_BUILD_DIR:-am-build}"
+SHA=$(git -C "$REPO" rev-parse --short HEAD)
+log "build $SHA for team $TEAM on $BH"
+# Signing needs the login keychain: an ssh shell has it locked, the build Mac's tmux server has it open.
+ssh "$BH" bash -s <<EOF
+set -euo pipefail
+export PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+cd ~/$BD && git fetch -q origin && git checkout -q --detach $SHA
+tmux list-sessions >/dev/null 2>&1 || { echo "no tmux server on the build Mac: start tmux in its Terminal once"; exit 1; }
+cat > /tmp/am-ios-build.sh <<'S'
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+cd ~/$BD && xcodebuild -project ios/AgentMonitor.xcodeproj -scheme AgentMonitor -configuration Release \
+  -destination 'generic/platform=iOS' -derivedDataPath ~/am-ios-build -allowProvisioningUpdates \
+  DEVELOPMENT_TEAM=$TEAM AM_DEFAULT_SERVER=$(printf %q "${AM_DEFAULT_SERVER:-}") CODE_SIGN_STYLE=Automatic \
+  CURRENT_PROJECT_VERSION=$BUILD MARKETING_VERSION=1.0.$BUILD build -quiet > /tmp/am-ios-build.log 2>&1
+echo \$? > /tmp/am-ios-build.rc
+S
+rm -f /tmp/am-ios-build.rc
+tmux run-shell "bash /tmp/am-ios-build.sh" || true
+[[ "\$(cat /tmp/am-ios-build.rc 2>/dev/null)" == 0 ]] || { grep -v "warning:" /tmp/am-ios-build.log | tail -25; echo "IOS BUILD FAILED"; exit 1; }
+EOF
+mkdir -p "$STATE/build/Build/Products/Release-iphoneos"
+rsync -a --delete "$BH:am-ios-build/Build/Products/Release-iphoneos/AgentMonitor.app" "$STATE/build/Build/Products/Release-iphoneos/"
 APP="$STATE/build/Build/Products/Release-iphoneos/AgentMonitor.app"
 [[ -d "$APP" ]] || { log "no app at $APP"; exit 1; }
 
