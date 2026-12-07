@@ -146,10 +146,18 @@ var accessRules = []accessRule{
 	{"GET HEAD", "/api/debug/requests$", "", levelLocal},
 	{"POST", "/api/bg/stop$", "", LevelControl},
 	{"GET HEAD", "/api/bg/running$", "", LevelView},
-	{"POST", "/api/viewing$", "", LevelView},     // only marks a finished notice read while its thread is on screen
+	{"POST", "/api/viewing$", "", LevelView}, // only marks a finished notice read while its thread is on screen
+	// Transcript content can carry secrets: a view device sees the lists, not the text.
+	{"GET HEAD", "/api/session/", "/items", LevelControl},
+	{"GET HEAD", "/api/session/", "/full", LevelControl},
+	{"GET HEAD", "/api/session/", "/files", LevelControl},
+	{"GET HEAD", "/api/thread/", "", LevelControl},
+	{"GET HEAD", "/api/v3/thread/", "", LevelControl},
+	{"GET HEAD", "/api/v3/trace/", "", LevelControl},
+	{"GET HEAD", "/api/approvals$", "", LevelControl},
+	{"GET HEAD", "/api/orch/threads/", "", LevelControl},
 	{"POST", "/api/thread-wait$", "", LevelView}, // a peer waits for changes to threads it shows
 	{"GET HEAD", "/api/threads$", "", LevelView},
-	{"GET HEAD", "/api/thread/", "", LevelView},
 	{"GET HEAD", "/api/v3/", "", LevelView},
 	{"GET HEAD", "/api/approvals$", "", LevelView},
 	{"GET HEAD", "/api/errors$", "", LevelView},

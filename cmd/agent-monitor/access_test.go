@@ -19,9 +19,13 @@ func TestRouteLevel(t *testing.T) {
 		{"GET", "/debug/pprof/heap", levelLocal},
 		{"GET", "/api/needs-you", LevelView},
 		{"GET", "/ws", LevelView},
-		{"GET", "/api/session/claude:x/items", LevelView},
+		{"GET", "/api/session/claude:x/items", LevelControl},
+		{"GET", "/api/session/claude:x/children/a1/items", LevelControl},
+		{"GET", "/api/v3/thread/claude:x", LevelControl},
+		{"GET", "/api/v3/threads", LevelView},
+		{"GET", "/api/orch/threads", LevelView},
 		{"GET", "/api/session/claude:x/place", LevelView},
-		{"GET", "/api/orch/threads/ot_1", LevelView},
+		{"GET", "/api/orch/threads/ot_1", LevelControl},
 		{"GET", "/w/ot_1", LevelView}, // the app page
 		{"POST", "/api/approvals/ap_1/decide", LevelControl},
 		{"POST", "/api/session/prompt/claude:x", LevelControl},
@@ -80,6 +84,9 @@ func accessHarness(t *testing.T) (http.Handler, map[string]string) {
 func remoteReq(method, path, token, ip string) *http.Request {
 	r := httptest.NewRequest(method, path, strings.NewReader("{}"))
 	r.RemoteAddr = ip + ":40000"
+	if isLoopbackRemote(r.RemoteAddr) {
+		r.Host = "127.0.0.1:7777"
+	}
 	if token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}

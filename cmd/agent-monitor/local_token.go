@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -103,7 +104,22 @@ func localTokenMatches(got string) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
-func localStrict() bool { return os.Getenv("AGENT_MONITOR_LOCAL_STRICT") == "1" }
+// localStrict is true when an unverified loopback write must sign in: always with AGENT_MONITOR_LOCAL_STRICT=1, never with =0,
+// else when the Host is not this machine's loopback name, which is what a local reverse proxy forwards.
+func localStrict(r *http.Request) bool {
+	switch os.Getenv("AGENT_MONITOR_LOCAL_STRICT") {
+	case "1":
+		return true
+	case "0":
+		return false
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	return host != "localhost" && host != "127.0.0.1" && host != "::1"
+}
 
 func stateChanging(method string) bool {
 	switch method {

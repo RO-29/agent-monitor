@@ -58,6 +58,9 @@ func setRequire(on bool) {
 func (e *devEnv) do(method, path, body, addr string, mod func(r *http.Request)) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	r.RemoteAddr = addr
+	if isLoopbackRemote(addr) {
+		r.Host = "localhost:7777" // a process on this Mac; another Host is a proxied request
+	}
 	if body != "" {
 		r.Header.Set("Content-Type", "application/json")
 	}
@@ -173,7 +176,7 @@ func TestDevicesAuth(t *testing.T) {
 	}
 	// Password works while the requirement is off, and stops when it is on.
 	pw := func(r *http.Request) { r.Header.Set("Authorization", "Bearer pw") }
-	if w := e.do("GET", "/api/secret", "", remoteAddr, pw); w.Code != 200 {
+	if w := e.do("GET", "/api/sessions", "", remoteAddr, pw); w.Code != 200 {
 		t.Fatalf("password %d", w.Code)
 	}
 	setRequire(true)
@@ -363,7 +366,7 @@ func TestBearerGuessesAreLimited(t *testing.T) {
 	if w := e.do("GET", "/api/secret", "", "100.64.0.9:5000", bearer("hunter2-long-pw")); w.Code != 429 {
 		t.Fatalf("after the limit: %d", w.Code)
 	}
-	if w := e.do("GET", "/api/secret", "", "100.64.0.10:5000", bearer("hunter2-long-pw")); w.Code != 200 {
+	if w := e.do("GET", "/api/sessions", "", "100.64.0.10:5000", bearer("hunter2-long-pw")); w.Code != 200 {
 		t.Fatalf("another address: %d", w.Code)
 	}
 }

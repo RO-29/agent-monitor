@@ -63,7 +63,7 @@ func wantsHTML(r *http.Request) bool {
 func authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// In strict mode an unverified local write signs in like a remote device.
-		if localCaller(r) && !(localStrict() && stateChanging(r.Method) && !localTokenMatches(r.Header.Get(localTokenHeader))) {
+		if localCaller(r) && !(localStrict(r) && stateChanging(r.Method) && !localTokenMatches(r.Header.Get(localTokenHeader))) {
 			localAuth(w, r, next)
 			return
 		}
@@ -128,7 +128,17 @@ func authMiddleware(next http.Handler) http.Handler {
 				return
 			}
 			if passwordAuthed(r) {
-				next.ServeHTTP(w, withCaller(r, caller{level: LevelAdmin}))
+				// The password has no Face ID gate, so it gives control; admin needs a paired device.
+				lvl := LevelControl
+				if os.Getenv("AGENT_MONITOR_PASSWORD_ADMIN") == "1" {
+					lvl = LevelAdmin
+				}
+				if lvl < need {
+					logAccess(r, nil, need, http.StatusForbidden)
+					writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "the password gives control access; this needs admin: pair this device"})
+					return
+				}
+				next.ServeHTTP(w, withCaller(r, caller{level: lvl}))
 				return
 			}
 			if bearer {

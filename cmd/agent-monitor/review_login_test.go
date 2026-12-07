@@ -20,9 +20,18 @@ func TestReviewF11PasswordSession(t *testing.T) {
 	if w.Code != 200 || cookie == nil || cookie.Value == "pw" || strings.Contains(cookie.Value, "pw") && len(cookie.Value) < 20 {
 		t.Fatalf("login cookie %d %+v", w.Code, cookie)
 	}
-	if w := e.do("GET", "/api/secret", "", remoteAddr, func(r *http.Request) { r.AddCookie(cookie) }); w.Code != 200 {
+	if w := e.do("GET", "/api/sessions", "", remoteAddr, func(r *http.Request) { r.AddCookie(cookie) }); w.Code != 200 {
 		t.Fatalf("session cookie %d", w.Code)
 	}
+	// The password has no Face ID gate: it gives control, and admin routes need a paired device.
+	if w := e.do("GET", "/api/secret", "", remoteAddr, func(r *http.Request) { r.AddCookie(cookie) }); w.Code != 403 {
+		t.Fatalf("password session on an admin route: %d", w.Code)
+	}
+	t.Setenv("AGENT_MONITOR_PASSWORD_ADMIN", "1")
+	if w := e.do("GET", "/api/secret", "", remoteAddr, func(r *http.Request) { r.AddCookie(cookie) }); w.Code != 200 {
+		t.Fatalf("password admin opt-in: %d", w.Code)
+	}
+	t.Setenv("AGENT_MONITOR_PASSWORD_ADMIN", "")
 	if w := e.do("GET", "/api/secret", "", remoteAddr, func(r *http.Request) { r.AddCookie(&http.Cookie{Name: authCookieName, Value: "pw"}) }); w.Code != 401 {
 		t.Fatalf("password as cookie accepted: %d", w.Code)
 	}

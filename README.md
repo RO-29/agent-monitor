@@ -694,13 +694,16 @@ Every answer has `ok`, and `error` when `ok` is false.
 
 - **Local token (opt-in).** The daemon writes `~/.agent-monitor/local-token` (and `local-token.hdr`) at each start, mode 0600.
   Hooks, the CLI, the MCP helper and the desk app send it as `X-AM-Local`. Loopback stays Admin without it.
-  With `AGENT_MONITOR_LOCAL_STRICT=1`, a loopback POST/PUT/PATCH/DELETE without the token must sign in like a
-  remote device, so a browser on the Mac signs in once. Use the command hooks from `agent-monitor install` in this mode.
+  A loopback POST/PUT/PATCH/DELETE without the token whose `Host` is not `localhost`, `127.0.0.1` or `::1` must sign in
+  like a remote device: that is the request a local reverse proxy forwards. With `AGENT_MONITOR_LOCAL_STRICT=1` this
+  holds for every `Host`, so a browser on the Mac signs in once; `=0` turns the check off. Use the command hooks from `agent-monitor install` in this mode.
   Every local state-changing call is logged in `access.log` as caller `local` or `local:verified`.
 - **Loopback is trusted.** Requests from `127.0.0.1` without a proxy header need no credential. The
   hooks, the CLI, the MCP server and agent-monitor.app on the Mac use this. A request through `tailscale serve`
   counts as remote.
-- **Other devices** need the password or a device token. Password sign-in stores a random session id in
+- **Other devices** need the password or a device token. The password gives control access only: admin routes
+  need a paired device, because the password has no Face ID gate (`AGENT_MONITOR_PASSWORD_ADMIN=1` restores the old rule).
+  A view device reads the lists; transcript text, approvals and thread detail need control. Password sign-in stores a random session id in
   the cookie, never the password, and allows 10 failures in 10 minutes. `?token=` is never read.
 - **Host and origin**: the Host of every request must be an IP address, `localhost` or a name in
   `AGENT_MONITOR_ALLOWED_HOSTS`, which blocks DNS rebinding. Every browser request to `/api/` and

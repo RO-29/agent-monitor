@@ -115,10 +115,11 @@ func resetLoginLimiter() {
 	loginFails.mu.Unlock()
 }
 
-// loginClientIP is the peer address, or the first X-Forwarded-For hop from a local proxy.
+// loginClientIP is the peer address, or the last X-Forwarded-For hop from a local proxy: the client can forge the earlier ones.
 func loginClientIP(r *http.Request) string {
 	if isLoopbackRemote(r.RemoteAddr) {
-		if f := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); f != "" {
+		hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+		if f := strings.TrimSpace(hops[len(hops)-1]); f != "" {
 			return f
 		}
 	}

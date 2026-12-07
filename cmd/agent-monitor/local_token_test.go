@@ -11,6 +11,7 @@ import (
 func localReq(method, token string) *http.Request {
 	r := httptest.NewRequest(method, "/api/session/prompt/claude:x", strings.NewReader("{}"))
 	r.RemoteAddr = "127.0.0.1:40000"
+	r.Host = "localhost:7777"
 	if token != "" {
 		r.Header.Set(localTokenHeader, token)
 	}
@@ -103,5 +104,24 @@ func TestLocalNonStrictAllowsAndLogs(t *testing.T) {
 	}
 	if strings.Contains(log, readLocalToken()) {
 		t.Fatal("the token must never reach the access log")
+	}
+}
+
+func TestLocalWriteThroughProxyHostMustSignIn(t *testing.T) {
+	t.Setenv("AGENT_MONITOR_LOCAL_STRICT", "")
+	h := localHandler()
+	r := localReq("POST", "")
+	r.Host = "monitor.example.com"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code == 200 {
+		t.Fatal("an unverified loopback write with a foreign Host was admitted")
+	}
+	r = localReq("GET", "")
+	r.Host = "monitor.example.com"
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("a loopback read got %d", w.Code)
 	}
 }
