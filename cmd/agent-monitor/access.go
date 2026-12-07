@@ -107,6 +107,7 @@ var accessRules = []accessRule{
 	{"POST", "/api/orch/threads/", "/pr", LevelAdmin},
 	{"POST", "/api/orch/threads/", "/merge", LevelAdmin},
 	{"POST", "/api/orch/threads/", "/worktree/remove", LevelAdmin},
+	{"POST", "/api/orch/threads/", "/open", LevelAdmin}, // opens an editor or a terminal on this machine
 	{"", "/api/orch/files$", "", LevelAdmin},
 
 	// Driving the agents.

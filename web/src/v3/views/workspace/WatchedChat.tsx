@@ -49,6 +49,7 @@ import { NewLine, PendingBubbles, sinceText, useNewMark, usePendingSends } from 
 import { useDocTitle } from "../../../lib/title";
 import { useUsageLimits } from "../../api/usage";
 import { creditsLine } from "../../components/Usage";
+import { useClaudeProfiles } from "../../api/orch";
 import { BgLine, BgOutput } from "./bgtasks";
 import { useViewing } from "../../../lib/viewing";
 import { onLiveEvent } from "../../../lib/ws";
@@ -203,6 +204,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const lv = useLive();
   const orch = useOrch();
   const nav = useNavigate();
+  const profiles = useClaudeProfiles();
+  const unwired = row.agent === "claude" ? profiles.find((p) => !p.hooks && p.name === (row.session?.profile || row.thread?.profile || "") && profiles.length > 1) : undefined;
   const [qp, setQp] = useSearchParams();
   const endedTask = qp.get("bgtask") || "";
   const shell = useShell();
@@ -382,7 +385,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           showToast("Resumed in a terminal", ids.length ? "This session uses Code Mode, which runs only in a terminal. Send the message with its files there." : "This session uses Code Mode, which runs only in a terminal. Your message goes there.");
           return;
         }
-        if (ids.length) await sendMessage(d.id, body, ids);
+        // The thread exists now: a failed file send must not make a retry start a second thread.
+        if (ids.length) await sendMessage(d.id, body, ids).catch((e) => showToast("The thread started, but the files were not sent", (e as Error).message, { kind: "alert" }));
         setText(clearSent(body));
         att.clear();
         if (window.location.pathname === from) nav(`/w/${encodeURIComponent(d.id)}`); // not when the user went elsewhere meanwhile
@@ -514,6 +518,11 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         {continued && !oldTab && (
           <div className="wnote-tab">
             This session was also continued in agent-monitor. <Link to={`/w/${encodeURIComponent(continued.id)}`}>Open that thread</Link>
+          </div>
+        )}
+        {unwired && (
+          <div className="wnote-tab">
+            The Claude login "{unwired.name}" has no agent-monitor hooks. Approval prompts from it show only in its terminal. <Link to="/settings/agents">Confirm the wiring</Link>, then start a new session.
           </div>
         )}
         {oldTab && <div className="wnote-tab">Earlier session of this thread. Messages you send go to the newest session.</div>}

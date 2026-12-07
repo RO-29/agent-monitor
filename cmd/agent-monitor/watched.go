@@ -3,6 +3,8 @@ package main
 import (
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 )
 
 // watchedRef identifies a watched (terminal) session, whatever prefix the caller used.
@@ -48,7 +50,25 @@ func resolveWatched(id string) watchedRef {
 }
 
 // listPanesFn is swapped by tests.
-var listPanesFn = listTmuxPanes
+var listPanesFn = listTmuxPanesCached
+
+var panesCache struct {
+	sync.Mutex
+	at    time.Time
+	panes []TmuxPane
+	err   error
+}
+
+// listTmuxPanesCached serves the 1 s tickers: one tmux fork a second, not one for each viewed thread. Callers must not change the slice.
+func listTmuxPanesCached() ([]TmuxPane, error) {
+	panesCache.Lock()
+	defer panesCache.Unlock()
+	if time.Since(panesCache.at) > time.Second {
+		panesCache.panes, panesCache.err = listTmuxPanes()
+		panesCache.at = time.Now()
+	}
+	return panesCache.panes, panesCache.err
+}
 
 var shellCommands = map[string]bool{"zsh": true, "-zsh": true, "bash": true, "-bash": true, "sh": true, "fish": true, "login": true, "tmux": true}
 

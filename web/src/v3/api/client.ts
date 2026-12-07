@@ -200,7 +200,10 @@ export function useApi<T>(fn: () => Promise<T>, deps: unknown[], opts: { poll?: 
     const t = window.setInterval(() => {
       if (!document.hidden) run();
     }, opts.poll);
-    return () => window.clearInterval(t);
+    // A tab that comes back reads at once, not after one more interval.
+    const vis = () => document.hidden || run();
+    document.addEventListener("visibilitychange", vis);
+    return () => (window.clearInterval(t), document.removeEventListener("visibilitychange", vis));
   }, deps); // eslint-disable-line react-hooks/exhaustive-deps
 
   return { data, error, missing, loading, stale: loading && data !== null, reload: run, setData };

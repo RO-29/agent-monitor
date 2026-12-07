@@ -22,7 +22,8 @@ import (
 
 const (
 	watchedPageTurns = 40
-	watchedTailMax   = 160 // trim the live tail back to watchedPageTurns*2 past this
+	watchedPageItems = 1200 // a page also stops at this many items, so one long session does not send thousands at once
+	watchedTailMax   = 160  // trim the live tail back to watchedPageTurns*2 past this
 	watchedCacheMax  = 16
 	watchedIdleTTL   = 5 * time.Minute
 	codexDupWindowMs = 30_000
@@ -279,10 +280,10 @@ func watchedItemsFor(ref watchedRef, after, before int64) (*WatchedItems, error)
 			return nil, err
 		}
 		p.refreshBg()
-		p.collect(out, 0, -1)
-		if first > 0 {
-			e := starts[first]
-			out.More, out.Earlier = true, &e
+		pageFrom := p.budgetFrom(starts[first])
+		p.collect(out, -1, pageFrom)
+		if first > 0 || pageFrom > starts[first] {
+			out.More, out.Earlier = true, &pageFrom
 		}
 		return out, nil
 	}
@@ -313,10 +314,10 @@ func watchedItemsFor(ref watchedRef, after, before int64) (*WatchedItems, error)
 	if after >= 0 {
 		s.tail.collect(out, after, -1)
 	} else {
-		s.tail.collect(out, -1, from)
-		if first > 0 {
-			e := starts[first]
-			out.More, out.Earlier = true, &e
+		pageFrom := s.tail.budgetFrom(from)
+		s.tail.collect(out, -1, pageFrom)
+		if first > 0 || pageFrom > from {
+			out.More, out.Earlier = true, &pageFrom
 		}
 	}
 	s.tail.trim()
@@ -1534,6 +1535,21 @@ func (p *wParser) codexItem(off, ts int64, pl *wCodexPayload) {
 
 // collect appends items and runs: changed at or after `since` (since>=0), or
 // every turn starting at or after `from` (from>=0), or all (both <0).
+// budgetFrom returns the offset of the oldest turn at or after from that a page of watchedPageItems items can hold; the newest turn always fits.
+func (p *wParser) budgetFrom(from int64) int64 {
+	n := 0
+	for i := len(p.turns) - 1; i >= 0; i-- {
+		t := p.turns[i]
+		if t.off < from {
+			break
+		}
+		if n += len(t.items); n > watchedPageItems && i < len(p.turns)-1 {
+			return p.turns[i+1].off
+		}
+	}
+	return from
+}
+
 func (p *wParser) collect(out *WatchedItems, since, from int64) {
 	for _, t := range p.turns {
 		if from >= 0 && t.off < from {

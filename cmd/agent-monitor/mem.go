@@ -10,9 +10,9 @@ import (
 	"time"
 )
 
-// Defaults when GOMEMLIMIT or GOGC is unset: a 160 MiB soft limit, and a heap goal of 1.5x the live heap.
+// Defaults when GOMEMLIMIT or GOGC is unset: a 320 MiB soft limit, and a heap goal of 1.5x the live heap.
 const (
-	defaultMemLimit  = 160 << 20
+	defaultMemLimit  = 320 << 20
 	defaultGCPercent = 50
 )
 

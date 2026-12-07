@@ -151,3 +151,22 @@ func TestWatchedInterruptOnlyOnUserLines(t *testing.T) {
 		t.Fatal("a real interrupt line is not seen")
 	}
 }
+
+func TestWatchedPageItemBudget(t *testing.T) {
+	turn := func(off int64, n int) *wTurn { return &wTurn{off: off, items: make([]*wItem, n)} }
+	p := &wParser{turns: []*wTurn{turn(10, 5), turn(20, watchedPageItems), turn(30, 3), turn(40, 2)}}
+	if got := p.budgetFrom(10); got != 30 {
+		t.Fatalf("from %d, want 30", got)
+	}
+	if got := p.budgetFrom(40); got != 40 {
+		t.Fatalf("from %d, want 40", got)
+	}
+	big := &wParser{turns: []*wTurn{turn(10, 5), turn(20, watchedPageItems+1)}}
+	if got := big.budgetFrom(10); got != 20 {
+		t.Fatalf("the newest turn always fits: from %d", got)
+	}
+	small := &wParser{turns: []*wTurn{turn(10, 5), turn(20, 5)}}
+	if got := small.budgetFrom(10); got != 10 {
+		t.Fatalf("from %d, want 10", got)
+	}
+}
