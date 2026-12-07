@@ -7,6 +7,8 @@ struct Composer: View {
     let agent: String
     let busyCLI: Bool
     var model: String? = nil
+    /// The Claude login of the thread ("" or nil: the default one); picks the usage card.
+    var profile: String? = nil
     var cwd: String = ""
     var nativeID: String = ""
     var closed = false
@@ -737,7 +739,7 @@ struct Composer: View {
                 pane = try? await api.watchedPane(sid)
             }
             if n % 12 == 0, let u = try? await api.usageLimits() {
-                credits = u.agents?.first { $0.agent == agentKey(agent) }?.creditsLine
+                credits = u.agents?.first { $0.agent == agentKey(agent) && ($0.profile ?? "") == (profile ?? "") }?.creditsLine
             }
             await loadQueue(sid)
             n += 1

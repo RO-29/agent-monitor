@@ -35,7 +35,8 @@ struct UsageStrip: View {
                 let split = Set(rows.map { $0.a.agent }.filter { a in rows.filter { $0.a.agent == a }.count > 1 })
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, g in
                     if i > 0 { Rectangle().fill(Tok.line).frame(height: 0.5) }
-                    AgentUsageRow(a: g.a, who: machines > 1 || split.contains(g.a.agent) ? g.who(many: machines > 1) : nil, key: g.id)
+                    AgentUsageRow(a: g.a, who: machines > 1 || split.contains(g.a.agent) ? g.who(many: machines > 1) : nil,
+                                  login: split.contains(g.a.agent) && agentKey(g.a.agent) == "claude" ? (g.a.profile ?? "default") : nil, key: g.id)
                 }
             }
         }
@@ -99,11 +100,13 @@ struct UsageStrip: View {
 private struct AgentUsageRow: View {
     let a: AgentUsage
     var who: String? = nil
+    var login: String? = nil
     @AppStorage private var open: Bool
 
-    init(a: AgentUsage, who: String? = nil, key: String? = nil) {
+    init(a: AgentUsage, who: String? = nil, login: String? = nil, key: String? = nil) {
         self.a = a
         self.who = who
+        self.login = login
         _open = AppStorage(wrappedValue: false, "usage.open." + (key.map { $0.contains("acct:") ? $0 : agentKey(a.agent) } ?? agentKey(a.agent)))
     }
 
@@ -113,6 +116,14 @@ private struct AgentUsageRow: View {
     }
 
     private var notInstalled: Bool { a.installed == false }
+    /// Under the name: organisation or account, plan, and the credits spend when the card has one.
+    private var subline: String {
+        var parts: [String] = []
+        if let who, !who.isEmpty { parts.append(who) }
+        if let p = a.plan, !p.isEmpty { parts.append(planLabel(p)) }
+        if let sp = spend { parts.append(String(format: "%.0f of %.0f%@ credits", sp.spent, sp.limit, sp.currency.isEmpty ? "" : " " + sp.currency)) }
+        return parts.joined(separator: " · ")
+    }
     private var hasData: Bool { a.hasReading || a.hasModels || a.hasLocal }
 
     var body: some View {
@@ -121,11 +132,14 @@ private struct AgentUsageRow: View {
                 HStack(spacing: 8) {
                     AgentGlyph(agent: a.agent, size: 15)
                     Text(agentName(a.agent)).font(.subheadline.weight(.semibold)).foregroundStyle(notInstalled ? Tok.muted : Tok.fg)
-                    if let p = a.plan, !p.isEmpty {
-                        Text(planLabel(p)).font(.caption.weight(.medium)).foregroundStyle(Tok.muted)
+                    if let login {
+                        Text(login).font(.caption2.weight(.medium)).foregroundStyle(Tok.fg2).lineLimit(1)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(Tok.line, lineWidth: 1))
                     }
                     Spacer(minLength: 6)
                     summary
+                    if a.stale == true { Text("old").font(.caption2).foregroundStyle(Tok.need) }
                     if !notInstalled, hasData || a.note != nil {
                         Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
                             .rotationEffect(.degrees(open ? 90 : 0))
@@ -136,8 +150,8 @@ private struct AgentUsageRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityValue(open ? "Expanded" : "Collapsed")
-            if let who, !who.isEmpty {
-                Text(who).font(.caption).foregroundStyle(Tok.muted).lineLimit(1).padding(.leading, 23).padding(.top, -8)
+            if !subline.isEmpty {
+                Text(subline).font(.caption).foregroundStyle(Tok.muted).lineLimit(2).padding(.leading, 23).padding(.top, -8)
             }
             if open {
                 VStack(alignment: .leading, spacing: 12) {

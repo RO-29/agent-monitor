@@ -564,6 +564,8 @@ struct AgentUsage: Decodable, Hashable {
     /// The subscription (hashed key, masked email, organisation) and, in fleet readings, the machine.
     var account: UsageAccount?
     var machine: String?
+    /// The Claude login this card reads; nil for the default one.
+    var profile: String?
     var hasReading: Bool { windows.contains { $0.usedPercent != nil } }
     var hasLocal: Bool { (local ?? []).contains { $0.tokens.total + $0.tokens.cacheRead + $0.tokens.cacheCreate > 0 } }
     var hasModels: Bool { !(models ?? []).isEmpty }
@@ -574,7 +576,7 @@ struct AgentUsage: Decodable, Hashable {
         self.windows = windows; self.local = local; self.models = models; self.credits = credits
     }
 
-    private enum K: String, CodingKey { case agent, plan, note, installed, windows, local, models, credits, alert, stale, measuredAt, account, machine }
+    private enum K: String, CodingKey { case agent, plan, note, installed, windows, local, models, credits, alert, stale, measuredAt, account, machine, profile }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: K.self)
         agent = try c.decode(String.self, forKey: .agent)
@@ -590,6 +592,7 @@ struct AgentUsage: Decodable, Hashable {
         measuredAt = try? c.decodeIfPresent(Int64.self, forKey: .measuredAt)
         account = try? c.decodeIfPresent(UsageAccount.self, forKey: .account)
         machine = try? c.decodeIfPresent(String.self, forKey: .machine)
+        profile = try? c.decodeIfPresent(String.self, forKey: .profile)
     }
 }
 
@@ -606,7 +609,8 @@ struct UsageGroup: Identifiable {
     var machines: [String]
 
     func who(many: Bool) -> String {
-        let acct = [a.account?.label, a.account?.org].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let org = a.account?.org ?? ""
+        let acct = org.isEmpty ? (a.account?.label ?? "") : org
         let whereText = many && !machines.isEmpty ? "on " + machines.joined(separator: ", ") : ""
         return [acct, whereText].filter { !$0.isEmpty }.joined(separator: " · ")
     }

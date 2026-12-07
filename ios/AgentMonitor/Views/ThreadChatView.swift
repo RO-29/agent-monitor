@@ -737,7 +737,7 @@ struct ThreadChatView: View {
                                    bgRuns: drivenID == nil ? session?.bgRunning ?? [] : []) { store.workspacePath.append(store.resolveThreadID($0)) }
                     Composer(target: target, agent: agent,
                              busyCLI: running || session?.state == .awaitingPermission,
-                             model: session?.model ?? thread?.model, cwd: session?.cwd ?? thread?.cwd ?? driven?.cwd ?? "",
+                             model: session?.model ?? thread?.model, profile: thread?.profile, cwd: session?.cwd ?? thread?.cwd ?? driven?.cwd ?? "",
                              nativeID: session?.sessionId ?? String((sessionID ?? "").split(separator: ":", maxSplits: 1).last ?? ""),
                              closed: driven?.status == "closed",
                              onHistory: canRunBash && sessionID != nil ? { showHistory = true } : nil,
