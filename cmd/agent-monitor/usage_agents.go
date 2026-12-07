@@ -80,6 +80,7 @@ func (c *cachedPlan) read(path string, now time.Time) {
 			AccountUUID       string `json:"accountUuid"`
 			EmailAddress      string `json:"emailAddress"`
 			OrganizationName  string `json:"organizationName"`
+			OrganizationUUID  string `json:"organizationUuid"`
 			OrganizationType  string `json:"organizationType"`
 			UserRateLimitTier string `json:"userRateLimitTier"`
 			BillingType       string `json:"billingType"`
@@ -96,7 +97,12 @@ func (c *cachedPlan) read(path string, now time.Time) {
 		return
 	}
 	c.plan = claudePlanLabel(cfg.OauthAccount.OrganizationType, cfg.OauthAccount.UserRateLimitTier)
-	c.acct = newUsageAccount(cfg.OauthAccount.AccountUUID, cfg.OauthAccount.EmailAddress, cfg.OauthAccount.OrganizationName)
+	// One person in two organisations has two plans: the organisation is part of the identity.
+	id := cfg.OauthAccount.AccountUUID
+	if id != "" && cfg.OauthAccount.OrganizationUUID != "" {
+		id += "/" + cfg.OauthAccount.OrganizationUUID
+	}
+	c.acct = newUsageAccount(id, cfg.OauthAccount.EmailAddress, cfg.OauthAccount.OrganizationName)
 	c.usage = nil
 	if k := cfg.Cached; k != nil && k.AccountUUID != "" && k.AccountUUID == cfg.OauthAccount.AccountUUID {
 		c.usage = parseClaudeUtilization(k.FetchedAtMs, k.Utilization)

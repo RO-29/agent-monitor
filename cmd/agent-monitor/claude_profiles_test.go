@@ -196,6 +196,17 @@ func TestUsageSecondClaudeLogin(t *testing.T) {
 	if got := findLocal(agents[0], "weekly").Tokens.Output; got != 100 {
 		t.Fatalf("default login tokens %d", got)
 	}
+	// One person in another organisation is another plan: its own card.
+	org := func(o string) string {
+		return strings.Replace(claudeCfgJSON("acct-1", "acct-1", usageNow, false), `"accountUuid":"acct-1","organizationType"`, `"accountUuid":"acct-1","organizationUuid":"`+o+`","organizationType"`, 1)
+	}
+	writeFile(t, filepath.Join(home, ".claude.json"), org("org-a"))
+	writeFile(t, filepath.Join(work, ".claude.json"), org("org-b"))
+	agents = usageWithProfiles(t, home)
+	if last = agents[len(agents)-1]; last.Profile != "work" || last.Account.Key == agents[0].Account.Key {
+		t.Fatalf("two organisations of one person must be two cards: %+v", last.Account)
+	}
+	writeFile(t, filepath.Join(home, ".claude.json"), claudeCfgJSON("acct-1", "acct-1", usageNow.Add(-time.Minute), false))
 	// The same login in both dirs is one card with both dirs' tokens.
 	writeFile(t, filepath.Join(work, ".claude.json"), claudeCfgJSON("acct-1", "acct-1", usageNow, false))
 	agents = usageWithProfiles(t, home)
