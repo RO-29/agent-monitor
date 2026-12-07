@@ -56,6 +56,7 @@ type usageScannerDisk struct {
 type usageStateFile struct {
 	Version       int
 	Claude, Codex usageScannerDisk
+	ClaudeExtra   []usageScannerDisk
 }
 
 // snapshot copies the scanner for saving; pending readings must already be in the history.
@@ -138,6 +139,10 @@ func (u *usageLimits) loadState() {
 		u.claude.files, u.claude.seen = map[string]*usageFile{}, map[uint64]usageSeen{}
 		u.codex.files, u.codex.seen = map[string]*usageFile{}, map[uint64]usageSeen{}
 	}
+	u.savedExtra = map[string]usageScannerDisk{}
+	for _, d := range sf.ClaudeExtra {
+		u.savedExtra[d.Root] = d
+	}
 }
 
 // saveState writes the scan positions; caller holds u.mu.
@@ -146,6 +151,9 @@ func (u *usageLimits) saveState() {
 		return
 	}
 	sf := usageStateFile{Version: usageStateVersion, Claude: u.claude.snapshot(), Codex: u.codex.snapshot()}
+	for _, e := range u.claudeExtra {
+		sf.ClaudeExtra = append(sf.ClaudeExtra, e.scan.snapshot())
+	}
 	if err := writeGobAtomic(u.statePath, sf); err != nil {
 		log.Printf("scanpos: usage state not saved: %v", err)
 		return

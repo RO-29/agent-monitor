@@ -31,10 +31,17 @@ func mcpSnapshot(b []byte) map[string]string {
 
 // claudeMCPStep reads ~/.claude.json but writes only through the claude CLI, because live sessions rewrite that file.
 func (c *wireCtx) claudeMCPStep() wireResult {
-	path := filepath.Join(c.home, ".claude.json")
+	return c.claudeMCPStepFor(filepath.Join(c.home, ".claude.json"), "")
+}
+
+// claudeMCPStepFor wires one Claude config dir; dir is "" for the default login in ~/.claude.json.
+func (c *wireCtx) claudeMCPStepFor(path, dir string) wireResult {
 	res := c.res("claude", "mcp", path)
 	cmd, args := c.bin(), mcpArgs
 	snippet := "run: claude mcp add --scope user " + wireName + " -- " + cmd + " " + strings.Join(args, " ")
+	if dir != "" {
+		snippet = "run: CLAUDE_CONFIG_DIR=" + shellQuote(dir) + " " + strings.TrimPrefix(snippet, "run: ")
+	}
 	raw, _ := os.ReadFile(path)
 	prev := c.led.find("claude", res.File, wireName)
 	if c.force["claude"] && prev != nil && prev.Removed {
@@ -78,7 +85,11 @@ func (c *wireCtx) claudeMCPStep() wireResult {
 		c.backupOnce(path, raw, modeOf(path))
 	}
 	before := mcpSnapshot(raw)
-	if err := wireRun(cli, "mcp", "add", "--scope", "user", wireName, "--", cmd, args[0]); err != nil {
+	run := []string{cli, "mcp", "add", "--scope", "user", wireName, "--", cmd, args[0]}
+	if dir != "" {
+		run = append([]string{"/usr/bin/env", "CLAUDE_CONFIG_DIR=" + dir}, run...)
+	}
+	if err := wireRun(run[0], run[1:]...); err != nil {
 		res.Detail = ""
 		return c.failed(res, err, snippet)
 	}

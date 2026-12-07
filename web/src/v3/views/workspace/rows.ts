@@ -278,3 +278,7 @@ export function cmdLabel(cmd: string): string {
   for (let m = CMD_NOISE.exec(s); m && m[0].length < s.length; m = CMD_NOISE.exec(s)) s = s.slice(m[0].length);
   return s;
 }
+
+/** The Claude login a row runs under, when it is not the default one. */
+export const profileOf = (r: WRow) => r.driven?.profile || r.watched?.session?.profile || r.watched?.thread?.profile || "";
+export const accountOf = (r: WRow) => r.watched?.session?.account || r.watched?.thread?.account || "";

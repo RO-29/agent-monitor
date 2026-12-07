@@ -727,6 +727,19 @@ Every answer has `ok`, and `error` when `ok` is false.
   the published schema and a fake agent in the tests.
 - Merge needs git 2.38 or later.
 
+## More than one Claude login
+
+Claude Code keeps one login in each config dir. agent-monitor reads every config dir on the machine:
+`~/.claude`, each `~/.claude-*` dir (for example `~/.claude-work`), the dirs in `AGENT_MONITOR_CLAUDE_DIRS`,
+and each dir that a hook reports. `GET /api/claude/profiles` lists them.
+
+- A session from another dir shows its dir name (`work`) in the thread list.
+- Usage shows one card for each login. Two dirs on one login share one card.
+- Resume and Continue here run the session under the config dir that owns it.
+- New thread has a Login picker when the machine has more than one login.
+- Start such a session through the session host: `alias claude-work='CLAUDE_CONFIG_DIR=$HOME/.claude-work claude'`.
+  `command claude` skips the session host, so prompts cannot be answered from other devices.
+
 ## Environment
 
 | Variable | Use |
@@ -738,6 +751,7 @@ Every answer has `ok`, and `error` when `ok` is false.
 | `AGENT_MONITOR_ALLOWED_HOSTS` | Extra Host names the daemon answers, comma separated (for example the MagicDNS name for `tailscale serve`). |
 | `AGENT_MONITOR_PAIR_BASE` | Base URL of pair links, for example `https://mac.tail1234.ts.net`. |
 | `AGENT_MONITOR_VAPID_SUB` | Web Push contact, a `mailto:` or `https://` URL. Default `mailto:agent-monitor@example.com`. |
+| `AGENT_MONITOR_CLAUDE_DIRS` | More Claude config dirs to read, separated by `:`. `~/.claude` and `~/.claude-*` are found without it. |
 | `AGENT_MONITOR_CLAUDE_BIN` | Path of the `claude` binary for driven sessions. |
 | `AGENT_MONITOR_CODEX_BIN` | Path of the `codex` binary for driven sessions. |
 | `AGENT_MONITOR_GH_BIN` | Path of `gh` for Create PR. |

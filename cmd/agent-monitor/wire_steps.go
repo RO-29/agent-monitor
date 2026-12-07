@@ -267,7 +267,10 @@ func nodeHasHook(b []byte, n *jnode, script, own string) bool {
 }
 
 func (c *wireCtx) hookStep(s hookJSON) wireResult {
-	path := filepath.Join(c.home, s.file)
+	path := s.file // absolute for a config dir outside the usual place
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(c.home, s.file)
+	}
 	res := c.res(s.agent, "hook", path)
 	script := filepath.Join(c.installDir, "bin", s.script)
 	if st, err := os.Stat(script); err != nil || st.IsDir() {

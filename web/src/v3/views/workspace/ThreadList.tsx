@@ -9,7 +9,7 @@ import { fmtAgo, fmtUsd } from "../../../lib/format";
 import { pinThread, settleThread, snoozeThread, useOrch } from "../../api/orch";
 import { typing } from "../../ctx";
 import { overlayOpen } from "../../keys";
-import { GROUPS, type WRow, type WTree } from "./rows";
+import { GROUPS, accountOf, profileOf, type WRow, type WTree } from "./rows";
 import { agentKey } from "../../components/AgentIcon";
 import { loadOlderThreads, loadThreads, useV3 } from "../../live";
 import { v3 } from "../../api/client";
@@ -212,6 +212,7 @@ function RowBtn({ r, sel, child, inProj, onMenu }: { r: WRow; sel: boolean; chil
           <span className="r2">
             <AgentIcon agent={r.agent} size={14} />
                         {placeText(r) && placeText(r) !== "Terminal" && <span className={`wplace p-${(r.watched?.session?.entrypoint || (r.driven ? "thread" : "")).replace(/[^a-z-]/g, "")}`}>{placeText(r)}</span>}
+            {profileOf(r) && <span className="wplace wprof" title={`Claude login: ${[profileOf(r), accountOf(r)].filter(Boolean).join(" · ")}`}>{profileOf(r)}</span>}
             {r.pinned && <PinIcon />}
             {r.machine && <span className="wmach-r peer" title={`Runs on ${r.machine}`}>{r.machine}</span>}
             {!inProj && <ProjectIcon name={r.repo} cwd={r.peer ? undefined : r.cwd} size={13} />}

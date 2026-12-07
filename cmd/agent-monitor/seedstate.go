@@ -235,7 +235,11 @@ func (c *seedCache) codexSeed(path string) (codexAggregate, error) {
 // seedTranscripts lists the files the claude and codex adapters seed from.
 func seedTranscripts() (claude, codex []string) {
 	cut := time.Now().Add(-365 * 24 * time.Hour)
-	ms, _ := filepath.Glob(filepath.Join(homeDir(), ".claude", "projects", "*", "*.jsonl"))
+	var ms []string
+	for _, root := range claudeProjectRoots() {
+		m, _ := filepath.Glob(filepath.Join(root, "*", "*.jsonl"))
+		ms = append(ms, m...)
+	}
 	for _, m := range ms {
 		if st, err := os.Stat(m); err == nil && !st.ModTime().Before(cut) {
 			claude = append(claude, m)

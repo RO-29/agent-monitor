@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/http"
-	"path/filepath"
 	"strings"
 )
 
@@ -39,7 +38,7 @@ func resolveWatched(id string) watchedRef {
 	if raw == "" || strings.ContainsAny(raw, "/*?[") {
 		return watchedRef{ID: id, Tool: claimed, RawID: raw}
 	}
-	if m, _ := filepath.Glob(filepath.Join(claudeConfigDir(), "projects", "*", raw+".jsonl")); len(m) > 0 {
+	if m := claudeTranscriptsOf(raw); len(m) > 0 {
 		return watchedRef{ID: sid(ToolClaude, raw), Tool: ToolClaude, RawID: raw, Path: m[0], Resolved: true}
 	}
 	if p := codexRolloutPath(raw); p != "" {

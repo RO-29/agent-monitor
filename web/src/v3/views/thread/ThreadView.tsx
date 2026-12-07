@@ -9,6 +9,7 @@ import { fmtClock, fmtDate, fmtDur, fmtDuration, fmtTok, fmtUsd, modelShort, res
 import { useLive } from "../../../lib/ws";
 import { BOUNDARY, costWeight, outputHref, shortTool, stripAnsi, useTrace, type TraceState } from "../../../pages/trace/lib";
 import { useApi, v3 } from "../../api/client";
+import { profileDir, useClaudeProfiles } from "../../api/orch";
 import type { Approval, ChildRun, V3Thread } from "../../api/types";
 import type { PermissionRequest } from "../../../api/types";
 import { DiffView, diffLines, LegacyPermCard, PaneAnswerCard } from "../../components/ApprovalCard";
@@ -90,7 +91,8 @@ export function ThreadView({ threadId, embedded }: { threadId: string; embedded?
     else n.set("mode", m);
     setSp(n, { replace: true });
   };
-  const resume = session ? resumeCommand(session) : null;
+  const profiles = useClaudeProfiles();
+  const resume = session ? resumeCommand({ ...session, configDir: profileDir(profiles, session.profile) }) : null;
   const sIdx = sessions.indexOf(sessionId);
   const title = displayOf(merged, firstMsgOf(merged, live));
   const kids = children.data?.children || [];

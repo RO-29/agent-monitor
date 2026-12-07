@@ -32,5 +32,6 @@ func registerV3Routes(mux *http.ServeMux) {
 	registerUsageRoutes(mux)   // usage_limits.go: plan usage windows and local token totals
 	registerCommandRoutes(mux) // session_cmds.go: ! command history across sessions
 	registerWiringRoutes(mux)  // wire_run.go: agent wiring status, first-run confirmation, agent registry
+	claudeProfileRoutes(mux)   // claude_profiles.go: the Claude config dirs (logins) on this machine
 	registerVoiceRoutes(mux)   // voice.go: dictation cleanup through ~/voice-dictation/clean.sh
 }

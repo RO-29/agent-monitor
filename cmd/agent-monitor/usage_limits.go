@@ -63,6 +63,7 @@ type agentUsage struct {
 	MeasuredAt  int64         `json:"measuredAt,omitempty"` // ms of the plan reading
 	Plan        string        `json:"plan,omitempty"`
 	Account     *usageAccount `json:"account,omitempty"`
+	Profile     string        `json:"profile,omitempty"` // Claude config dir names of a login that is not the default one
 	Note        string        `json:"note,omitempty"`
 	Windows     []usageWindow `json:"windows"`
 	Local       []usageLocal  `json:"local"`
@@ -648,6 +649,9 @@ type usageLimits struct {
 	cursorDB    string
 	claudeCfg   string // ~/.claude.json: only oauthAccount plan fields are decoded
 	claudePlan  cachedPlan
+	claudeDirs  func() []claudeProfile // every Claude config dir; the one under claude is skipped
+	claudeExtra map[string]*claudeUsageProfile
+	savedExtra  map[string]usageScannerDisk // saved scan positions of extra dirs, by root
 	codexRPC    codexRPCState
 	codexRead   func(context.Context) (json.RawMessage, error)
 	home        string
@@ -691,6 +695,9 @@ func newUsageLimits(home, histPath string, now func() time.Time) *usageLimits {
 		now = time.Now
 	}
 	return &usageLimits{
+		claudeDirs: func() []claudeProfile {
+			return discoverClaudeProfiles(home, "", os.Getenv("AGENT_MONITOR_CLAUDE_DIRS"), nil)
+		},
 		claudeState: filepath.Join(home, ".dietclaude", "state.json"),
 		claude:      newUsageScanner(filepath.Join(home, ".claude", "projects"), false, now),
 		codex:       newUsageScanner(filepath.Join(home, ".codex", "sessions"), true, now),
@@ -727,8 +734,11 @@ func (u *usageLimits) compute() *usageLimitsResp {
 	u.claude.scan()
 	u.codex.scan()
 	u.opencode.scan()
+	extra := u.syncClaudeExtra()
 	out := &usageLimitsResp{GeneratedAt: now.UnixMilli(), Agents: []agentUsage{
 		u.claudeUsage(now), u.codexUsage(now), u.opencodeUsage(now), u.cursorUsage(now), u.piUsage()}}
+	// Extra logins go last: clients group cards by agent and account, not by position.
+	out.Agents = append(out.Agents, u.claudeExtraUsage(&out.Agents[0], extra, now)...)
 	u.hist.save()
 	if now.Sub(u.savedAt) >= usageSaveEvery {
 		u.saveState()
@@ -973,7 +983,8 @@ func (u *usageLimits) shutdown() {
 
 func registerUsageRoutes(mux *http.ServeMux) {
 	usageLimitsSvc = newUsageLimits(homeDir(), filepath.Join(stateDir(), "usage-history.json"), nil)
-	go usageLimitsSvc.get() // the first transcript scan takes seconds
+	usageLimitsSvc.claudeDirs = claudeProfiles // also the dirs learned from hooks
+	go usageLimitsSvc.get()                    // the first transcript scan takes seconds
 	onShutdown(usageLimitsSvc.shutdown)
 	mux.HandleFunc("GET /api/usage/limits", func(w http.ResponseWriter, r *http.Request) {
 		usageLimitsSvc.kickCodexAmounts()

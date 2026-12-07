@@ -223,6 +223,8 @@ export interface V3Thread extends Thread {
   activity?: number[];
   activityErr?: number[];
   stackId?: string;
+  profile?: string; // Claude config dir name of the newest session, when not the default
+  account?: string; // its masked login
   drivenId?: string; // set when an orchestrator thread drives this session
   handover?: "driven" | "terminal"; // driven rows with a native session: who owns it now
   terminalSession?: string; // the session a terminal took over

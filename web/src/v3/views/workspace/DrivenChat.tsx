@@ -1246,7 +1246,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
             {t.model ? ` · ${t.model}` : ""}
           </span>
           <span className="wchip">{t.agent === "codex" ? t.sandbox || "read-only" : permModeLabel(t.permissionMode || "manual")}</span>
-          <ResumeChip tool={t.agent} sessionId={t.nativeId} cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd} />
+          <ResumeChip tool={t.agent} sessionId={t.nativeId} cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd} profile={t.profile} />
           <span className="sp" />
           {(running || bashRun) && (
             <button className="btn sm" onClick={() => stop()} title={bashRun ? "Stop the running ! command" : "Interrupt the running turn"}>

@@ -100,9 +100,10 @@ export const pct = (a: number, b: number) => (b > 0 ? Math.min(100, (a / b) * 10
 const shq = (v: string) => (/^[\w@%+=:,./~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`);
 
 /** Shell command that reopens a session in its folder; only Claude and Codex have a resume flag. */
-export function resumeCommand(s: { tool: Tool; sessionId: string; cwd: string }): string | null {
+export function resumeCommand(s: { tool: Tool; sessionId: string; cwd: string; configDir?: string }): string | null {
   const cd = s.cwd ? `cd ${shq(s.cwd)} && ` : "";
-  if (s.tool === "claude") return `${cd}claude --resume ${s.sessionId}`;
+  // A session of another login resumes only under its own config dir.
+  if (s.tool === "claude") return `${cd}${s.configDir ? `CLAUDE_CONFIG_DIR=${shq(s.configDir)} ` : ""}claude --resume ${s.sessionId}`;
   if (s.tool === "codex") return `${cd}codex resume ${s.sessionId}`;
   return null;
 }

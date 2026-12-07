@@ -26,6 +26,8 @@ type threadCompact struct {
 	ChildAttention  int         `json:"childAttention"`
 	Approvals       int         `json:"approvals"`
 	LiveActivity    string      `json:"liveActivity,omitempty"`
+	Profile         string      `json:"profile,omitempty"`
+	Account         string      `json:"account,omitempty"`
 	DrivenID        string      `json:"drivenId,omitempty"`
 	Handover        string      `json:"handover,omitempty"`
 	TerminalSession string      `json:"terminalSession,omitempty"`
@@ -45,7 +47,7 @@ func compactThread(t ThreadV3) threadCompact {
 	return threadCompact{ID: t.ID, Title: t.Title, Cwd: t.Cwd, Ref: t.Ref, Tools: t.Tools, Sessions: t.Sessions, State: t.State,
 		StartedAt: t.StartedAt, LastAt: t.LastAt, Turns: t.Turns, Attention: t.Attention, Model: t.Model,
 		ParentThread: t.ParentThread, ChildKind: t.ChildKind, ChildCount: t.ChildCount, ChildAttention: t.ChildAttention,
-		Approvals: t.Approvals, LiveActivity: t.LiveActivity, DrivenID: t.DrivenID, Handover: t.Handover,
+		Approvals: t.Approvals, LiveActivity: t.LiveActivity, Profile: t.Profile, Account: t.Account, DrivenID: t.DrivenID, Handover: t.Handover,
 		TerminalSession: t.TerminalSession, Kind: t.Kind, Status: t.Status, Group: t.Group, Phase: t.Phase, Mark: t.Mark, SpendUSD: t.SpendUSD,
 		Display: t.Display, Repo: t.Repo, OutcomeLine: t.OutcomeLine, ErrorsOpen: t.ErrorsOpen}
 }

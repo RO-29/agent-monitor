@@ -9,6 +9,7 @@ import (
 
 func TestPromptHistory(t *testing.T) {
 	cfg, cx := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir()) // the real ~/.claude is one more profile otherwise
 	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
 	t.Setenv("CODEX_HOME", cx)
 	claude := strings.Join([]string{

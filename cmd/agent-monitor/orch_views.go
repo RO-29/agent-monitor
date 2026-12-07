@@ -180,6 +180,12 @@ func drivenRowsV3(now int64) []ThreadV3 {
 	out := make([]ThreadV3, 0, len(aggs))
 	for _, a := range aggs {
 		row := drivenRowV3(a, now)
+		if a.th.Profile != "" {
+			row.Profile = a.th.Profile
+			if p, ok := claudeProfileByName(a.th.Profile); ok {
+				row.Account = claudeAccountLabel(p)
+			}
+		}
 		if a.th.NativeID != "" {
 			row.Handover = "driven"
 			if h := orchMgr.handover(a.th.ID); h.Terminal {

@@ -483,6 +483,8 @@ type orchCreate struct {
 	Sandbox        string `json:"sandbox,omitempty"`
 	ApprovalPolicy string `json:"approvalPolicy,omitempty"`
 	PermissionMode string `json:"permissionMode,omitempty"`
+	// Profile is a Claude config dir name from /api/claude/profiles.
+	Profile string `json:"profile,omitempty"`
 	// Children are started with the thread (fan-out).
 	Children []orchChildSpec `json:"children,omitempty"`
 	// Workspace is "here" (default), "worktree" or "read-only" for a root thread.
@@ -680,6 +682,10 @@ func (m *OrchManager) newThread(in orchCreate, nativeID string) (*OThread, error
 			return nil, orchBadRequest("permissionMode must be manual, acceptEdits, plan or auto")
 		}
 		th.PermissionMode = in.PermissionMode
+		if _, ok := claudeDirForProfile(in.Profile); !ok {
+			return nil, orchBadRequest("profile is not a Claude config dir on this machine")
+		}
+		th.Profile = in.Profile
 		if th.NativeID == "" {
 			th.NativeID = newUUID()
 		}

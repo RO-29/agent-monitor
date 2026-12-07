@@ -35,6 +35,8 @@ type OThread struct {
 	Error          string `json:"error,omitempty"`
 	ApprovalPolicy string `json:"approvalPolicy,omitempty"`
 	PermissionMode string `json:"permissionMode,omitempty"`
+	// Profile names the Claude config dir (login) the thread runs under; "" is the default one.
+	Profile string `json:"profile,omitempty"`
 
 	// Phase 3: lineage and server-derived list state.
 	Children     []string   `json:"children,omitempty"`

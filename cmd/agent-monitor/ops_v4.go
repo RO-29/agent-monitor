@@ -129,6 +129,11 @@ func enrichV4(out []ThreadV3, v *threadView, now int64) []Stack {
 			})
 		}
 		t.OutcomeLine = memo("o\x00"+firstOf(t.LastOutcome, t.LastPoint), func(k string) string { return outcomeLine(k[2:]) })
+		if n := len(t.Sessions); n > 0 && t.Profile == "" {
+			if s := v.byID[t.Sessions[n-1]]; s != nil {
+				t.Profile, t.Account = s.Profile, s.Account
+			}
+		}
 		if t.Kind == "driven" {
 			t.ErrorsOpen = t.Errors
 			continue

@@ -365,9 +365,16 @@ func roFindOK(args []string, cwd string) bool {
 
 // ── D6: continue in the parent checkout after the worktree is gone ──
 
-// claudeProjectDir is where Claude keeps the transcripts of sessions started in cwd.
-func claudeProjectDir(cwd string) string {
-	return filepath.Join(claudeConfigDir(), "projects", regexp.MustCompile(`[^a-zA-Z0-9]`).ReplaceAllString(cwd, "-"))
+var claudeProjectEncRe = regexp.MustCompile(`[^a-zA-Z0-9]`)
+
+// claudeProjectDirs is where each Claude config dir keeps the transcripts of sessions started in cwd.
+func claudeProjectDirs(cwd string) []string {
+	enc := claudeProjectEncRe.ReplaceAllString(cwd, "-")
+	var out []string
+	for _, root := range claudeProjectRoots() {
+		out = append(out, filepath.Join(root, enc))
+	}
+	return out
 }
 
 // copyClaudeSession puts the session transcript under the new cwd's project so --resume finds it there.
@@ -375,12 +382,13 @@ func copyClaudeSession(native, cwd string) {
 	if native == "" {
 		return
 	}
-	dst := filepath.Join(claudeProjectDir(cwd), native+".jsonl")
-	if pathExists(dst) {
+	matches := claudeTranscriptsOf(native)
+	if len(matches) == 0 {
 		return
 	}
-	matches, _ := filepath.Glob(filepath.Join(claudeConfigDir(), "projects", "*", native+".jsonl"))
-	if len(matches) == 0 {
+	// The copy stays in the config dir that owns the session.
+	dst := filepath.Join(filepath.Dir(filepath.Dir(matches[0])), claudeProjectEncRe.ReplaceAllString(cwd, "-"), native+".jsonl")
+	if pathExists(dst) {
 		return
 	}
 	b, err := os.ReadFile(matches[0])

@@ -58,13 +58,15 @@ func (u *usageLimits) claudePlanName(now time.Time) string {
 
 // claudeConfig decodes only the oauthAccount plan fields and cachedUsageUtilization of ~/.claude.json; nothing else is kept or logged.
 // The file is read at most every claudePlanRecheck, so the usage reading can lag the file by that long.
-func (u *usageLimits) claudeConfig(now time.Time) {
-	c := &u.claudePlan
+func (u *usageLimits) claudeConfig(now time.Time) { u.claudePlan.read(u.claudeCfg, now) }
+
+// read decodes one .claude.json into c; see claudeConfig.
+func (c *cachedPlan) read(path string, now time.Time) {
 	if c.loaded && now.Sub(c.at) < claudePlanRecheck {
 		return
 	}
 	c.at, c.loaded = now, true
-	st, err := os.Stat(u.claudeCfg)
+	st, err := os.Stat(path)
 	if err != nil {
 		c.plan, c.usage, c.acct, c.mod = "", nil, nil, time.Time{}
 		return
@@ -88,7 +90,7 @@ func (u *usageLimits) claudeConfig(now time.Time) {
 			Utilization json.RawMessage `json:"utilization"`
 		} `json:"cachedUsageUtilization"`
 	}
-	b, err := os.ReadFile(u.claudeCfg)
+	b, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(b, &cfg) != nil || cfg.OauthAccount == nil {
 		c.plan, c.usage, c.acct = "", nil, nil
 		return

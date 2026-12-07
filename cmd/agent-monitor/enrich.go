@@ -527,7 +527,11 @@ func promoteLearning(sess *Session, text, kind string) (string, error) {
 		cwd = homeDir()
 	}
 	enc := "-" + strings.ReplaceAll(strings.TrimPrefix(cwd, "/"), "/", "-")
-	dir := filepath.Join(homeDir(), ".claude", "projects", enc, "memory")
+	cfgDir := claudeConfigDir()
+	if p, ok := claudeProfileOfPath(sess.TranscriptPath); ok {
+		cfgDir = p.Dir
+	}
+	dir := filepath.Join(cfgDir, "projects", enc, "memory")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}

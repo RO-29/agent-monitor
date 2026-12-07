@@ -403,6 +403,11 @@ func (s *Store) Upsert(in UpsertInput) *Session {
 	if in.HasTranscript {
 		next.TranscriptPath = in.TranscriptPath
 	}
+	if prev != nil && prev.TranscriptPath == next.TranscriptPath {
+		next.Profile, next.Account = prev.Profile, prev.Account
+	} else if next.Tool == ToolClaude && next.TranscriptPath != "" {
+		next.Profile, next.Account = claudeSessionProfile(next.TranscriptPath)
+	}
 	if in.Tokens != nil {
 		next.Tokens = *in.Tokens
 	}

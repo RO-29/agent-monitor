@@ -91,7 +91,7 @@ function miniSummary(agents: AgentUsage[]): string {
 
 /** Who a card belongs to: the account and, with several machines, where it is used. */
 export function whoText(g: UsageGroup, many: boolean): string {
-  const acct = g.a.account ? [g.a.account.label, g.a.account.org].filter(Boolean).join(" · ") : "";
+  const acct = [g.a.profile, g.a.account?.label, g.a.account?.org].filter(Boolean).join(" · ");
   const where = many && g.machines.length ? `on ${g.machines.join(", ")}` : "";
   return [acct, where].filter(Boolean).join(" · ");
 }

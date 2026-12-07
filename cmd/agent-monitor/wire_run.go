@@ -43,13 +43,36 @@ func (c *wireCtx) runAll() []wireResult {
 			out = append(out, wireResult{Agent: k.ID, Kind: "mcp", Action: "skipped: not installed", Dry: c.dry})
 			continue
 		}
-		for _, st := range k.Wire {
+		steps := k.Wire
+		if k.ID == "claude" {
+			steps = append(append([]wireStep{}, steps...), c.claudeExtraSteps()...)
+		}
+		for _, st := range steps {
 			r := st.Run(c)
 			if r.Kind == "" {
 				r.Kind = st.Kind
 			}
 			out = append(out, r)
 		}
+	}
+	return out
+}
+
+// claudeExtraSteps wires every other Claude config dir (another login) the same way as ~/.claude.
+func (c *wireCtx) claudeExtraSteps() []wireStep {
+	profiles := discoverClaudeProfiles(c.home, "", os.Getenv("AGENT_MONITOR_CLAUDE_DIRS"), nil)
+	if c.home == homeDir() {
+		profiles = claudeProfiles()
+	}
+	var out []wireStep
+	for _, p := range profiles {
+		if p.Dir == filepath.Join(c.home, ".claude") {
+			continue
+		}
+		out = append(out,
+			wireStep{"mcp", func(c *wireCtx) wireResult { return c.claudeMCPStepFor(p.Cfg, p.Dir) }},
+			hookStep(hookJSON{agent: "claude", file: filepath.Join(p.Dir, "settings.json"), events: claudeEvents, script: "claude-hook.sh",
+				elem: bucketElem(func(string) int { return 2000 }), fresh: "{\n}\n"}))
 	}
 	return out
 }

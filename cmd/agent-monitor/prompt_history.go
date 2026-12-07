@@ -40,11 +40,14 @@ var promptCache = struct {
 	files map[string]*promptFile
 }{files: map[string]*promptFile{}}
 
-func promptFiles() map[string]string {
-	return map[string]string{
-		"claude": filepath.Join(claudeConfigDir(), "history.jsonl"),
-		"codex":  filepath.Join(codexHome(), "history.jsonl"),
+type promptSource struct{ agent, path string }
+
+func promptFiles() []promptSource {
+	out := []promptSource{{"codex", filepath.Join(codexHome(), "history.jsonl")}}
+	for _, p := range claudeProfiles() {
+		out = append(out, promptSource{"claude", filepath.Join(p.Dir, "history.jsonl")})
 	}
+	return out
 }
 
 // readPromptFile parses the tail of one history file; the cache holds until its size or mtime changes.
@@ -132,8 +135,8 @@ func parseHistoryLine(agent string, line []byte) (PromptItem, bool) {
 // prompts merges both files newest first, drops repeats of the same text, and applies the filters.
 func prompts(session, query string, bash string, limit int) []PromptItem {
 	var all []PromptItem
-	for agent, p := range promptFiles() {
-		all = append(all, readPromptFile(agent, p)...)
+	for _, src := range promptFiles() {
+		all = append(all, readPromptFile(src.agent, src.path)...)
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].At > all[j].At })
 	q := strings.ToLower(strings.TrimSpace(query))

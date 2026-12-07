@@ -22,9 +22,10 @@ type terminalStart struct {
 	ApprovalPolicy string   `json:"approvalPolicy,omitempty"`
 	Args           []string `json:"args,omitempty"` // raw flags, loopback callers only
 	Attachments    []string `json:"attachments,omitempty"`
-	Resume         string   `json:"resume,omitempty"` // a Claude or Codex session id to resume
-	CodeMode       bool     `json:"-"`                // the resumed Claude session started in Code Mode
-	Origin         string   `json:"-"`                // who asked agent-monitor to start it: "this Mac" or a device name
+	Resume         string   `json:"resume,omitempty"`  // a Claude or Codex session id to resume
+	Profile        string   `json:"profile,omitempty"` // a Claude config dir name from /api/claude/profiles; "" is the default login
+	CodeMode       bool     `json:"-"`                 // the resumed Claude session started in Code Mode
+	Origin         string   `json:"-"`                 // who asked agent-monitor to start it: "this Mac" or a device name
 }
 
 type terminalStarted struct {
@@ -133,6 +134,20 @@ func startTerminal(in terminalStart) (*terminalStarted, error) {
 		}
 		in.Prompt = withFilePaths(in.Prompt, ups)
 	}
+	// A session resumes only under the config dir (login) that owns its transcript.
+	envPrefix := ""
+	if in.Agent == "claude" {
+		dir, ok := claudeDirForProfile(in.Profile)
+		if !ok {
+			return nil, errTerminalBadRequest{"profile is not a Claude config dir on this machine"}
+		}
+		if dir == "" && in.Resume != "" {
+			dir = claudeDirOfNative(in.Resume)
+		}
+		envPrefix = claudeShellPrefix(dir)
+	} else if in.Profile != "" {
+		return nil, errTerminalBadRequest{"profile is a Claude option"}
+	}
 	exe, err := agentMonitorExe()
 	if err != nil {
 		return nil, err
@@ -150,7 +165,7 @@ func startTerminal(in terminalStart) (*terminalStarted, error) {
 	for _, a := range append(flags, in.Args...) {
 		parts = append(parts, shellQuote(a))
 	}
-	if err := tmuxNewSessionFn(name, cwd, strings.Join(parts, " ")); err != nil {
+	if err := tmuxNewSessionFn(name, cwd, envPrefix+strings.Join(parts, " ")); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(in.Prompt) == "" {
@@ -211,7 +226,7 @@ func (m *OrchManager) launch(in orchCreate) (*orchLaunched, error) {
 		}
 		return &orchLaunched{Thread: th}, nil
 	}
-	ts := terminalStart{Agent: in.Agent, Cwd: in.Cwd, Prompt: in.Prompt, Model: in.Model, ApprovalPolicy: in.ApprovalPolicy, Attachments: in.Attachments}
+	ts := terminalStart{Agent: in.Agent, Cwd: in.Cwd, Prompt: in.Prompt, Model: in.Model, ApprovalPolicy: in.ApprovalPolicy, Attachments: in.Attachments, Profile: in.Profile}
 	if in.Agent == "claude" {
 		ts.PermissionMode = in.PermissionMode
 		if in.Workspace == "read-only" && (ts.PermissionMode == "" || ts.PermissionMode == "manual") {

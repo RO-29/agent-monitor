@@ -9,6 +9,7 @@ import { showToast } from "../../../app/toast";
 import { typing } from "../../ctx";
 import { CopyBtn } from "../../components/ui";
 import { resumeCommand } from "../../../lib/format";
+import { profileDir, useClaudeProfiles } from "../../api/orch";
 import type { Tool } from "../../../api/types";
 
 export interface CopyOpt {
@@ -244,8 +245,9 @@ export function SelectBox({ id }: { id: string }) {
 }
 
 /** Composer chip that copies the terminal resume command (the same one as Resume on the trace page). */
-export function ResumeChip({ tool, sessionId, cwd }: { tool: string; sessionId: string; cwd: string }) {
-  const cmd = sessionId ? resumeCommand({ tool: tool as Tool, sessionId, cwd }) : null;
+export function ResumeChip({ tool, sessionId, cwd, profile }: { tool: string; sessionId: string; cwd: string; profile?: string }) {
+  const profiles = useClaudeProfiles();
+  const cmd = sessionId ? resumeCommand({ tool: tool as Tool, sessionId, cwd, configDir: profileDir(profiles, profile) }) : null;
   if (!cmd) return null;
   return <CopyBtn text={cmd} label="Resume ⧉" className="wchip wresume" title={`Copy: ${cmd}`} />;
 }

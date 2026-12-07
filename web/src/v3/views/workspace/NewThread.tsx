@@ -6,7 +6,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { ApiError } from "../../api/client";
 import { showToast } from "../../../app/toast";
 import { projectName } from "../../../lib/format";
-import { agentCls, agentLabel, createThread, modelsOf, toMs, useAgents, useOrch, type OAgent, type OAgentInfo, type OApprovalPolicy, type OChildSpec, type OPermissionMode, type ORootWorkspace, type OSandbox, type OWhere, type OWorkspace } from "../../api/orch";
+import { agentCls, agentLabel, createThread, modelsOf, toMs, useAgents, useOrch, type OAgent, type OAgentInfo, type OApprovalPolicy, type OChildSpec, type OPermissionMode, type ORootWorkspace, type OSandbox, type OWhere, type OWorkspace, useClaudeProfiles } from "../../api/orch";
 import { useV3 } from "../../live";
 import { PERM_MODES, permModeLabel } from "./rows";
 import { tplVars as varsOf, tplWhere, p7, type OTemplate } from "../../api/p7";
@@ -167,6 +167,9 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
   const [claudeModel, setClaudeModel] = useState("");
   const [acpModel, setAcpModel] = useState("");
   const [perm, setPerm] = useState<OPermissionMode>("manual");
+  const logins = useClaudeProfiles();
+  const [login, setLogin] = useState("");
+  const loginOf = logins.find((p) => p.name === login && !p.default);
   const [prompt, setPrompt] = useDraft("new");
   useDocTitle("New thread");
   const att = useAttachments("new");
@@ -270,7 +273,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
       }
       if (inTerm) {
         const tb = { agent: kind as "claude" | "codex", cwd: dir.trim(), prompt: fillVars(prompt.trim(), vv), attachments: files };
-        await term.start(kind === "codex" ? { ...tb, sandbox, approvalPolicy: policy, model: model.trim() || undefined } : { ...tb, permissionMode: perm, model: claudeModel || undefined });
+        await term.start(kind === "codex" ? { ...tb, sandbox, approvalPolicy: policy, model: model.trim() || undefined } : { ...tb, permissionMode: perm, model: claudeModel || undefined, profile: loginOf?.name });
         setPrompt(clearSent(prompt));
         att.clear();
         setBusy(false);
@@ -278,7 +281,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
       }
       const base = { agent, cwd: dir.trim(), attachments: files, prompt: fillVars(prompt.trim(), vv), children: fanFilled.length ? fanFilled.map((r) => toSpec({ ...r, prompt: fillVars(r.prompt, vv) })) : undefined, workspace: wspace === "worktree" ? wspace : undefined };
       const t = await createThread(
-        kind === "codex" ? { ...base, sandbox, model: model.trim() || undefined } : kind === "claude" ? { ...base, permissionMode: perm, model: claudeModel || undefined } : { ...base, permissionMode: perm === "acceptEdits" ? perm : "manual", model: acpModel || undefined },
+        kind === "codex" ? { ...base, sandbox, model: model.trim() || undefined } : kind === "claude" ? { ...base, permissionMode: perm, model: claudeModel || undefined, profile: loginOf?.name } : { ...base, permissionMode: perm === "acceptEdits" ? perm : "manual", model: acpModel || undefined },
       );
       setPrompt(clearSent(prompt));
       att.clear();
@@ -422,6 +425,15 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
                   {(kind === "acp" ? ACP_MODES : PERM_MODES).map((m) => (
                     <option key={m.key} value={m.key}>
                       {m.label}
+                    </option>
+                  ))}
+                </ChipSelect>
+              )}
+              {kind === "claude" && logins.length > 1 && (
+                <ChipSelect label="Login" title="Claude login (config dir) this thread runs under" value={loginOf?.name || ""} shown={<><span className="wchip-k">Login:</span>{loginOf?.name || "default"}</>} onChange={setLogin}>
+                  {logins.map((p) => (
+                    <option key={p.dir} value={p.default ? "" : p.name}>
+                      {[p.default ? "default" : p.name, p.account].filter(Boolean).join(" · ")}
                     </option>
                   ))}
                 </ChipSelect>

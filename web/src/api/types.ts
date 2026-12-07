@@ -58,6 +58,10 @@ export interface Session {
   bgTasksCount?: number;
   bgRunning?: { id: string; label: string; tool: string; startedAt: number; task?: string }[]; // background tasks that have not finished
   transcriptPath?: string;
+  /** Claude config dir name when it is not the default one, such as "work". */
+  profile?: string;
+  /** Masked login of that config dir; set when this machine has several. */
+  account?: string;
   /** User messages waiting in the CLI's own queue (Claude Code). */
   cliQueued?: number;
   recentEvents: RecentEvent[];

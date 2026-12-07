@@ -973,6 +973,7 @@ func loadSessionSources(s *Store) (flush func()) {
 	}
 	wg.Wait()
 	seeds.end()
+	startClaudeProfileWatch(s, 15*time.Second)
 	startSeedStateRefresh(10 * time.Minute)
 	// Durable history: the store is mirrored to SQLite every 2 minutes and on shutdown.
 	if db, err := OpenSessionDB(); err != nil {

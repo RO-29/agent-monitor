@@ -1171,7 +1171,14 @@ func codexCandFromFile(path string) *childCand {
 }
 
 func claudeTranscriptsBetween(dir string, from, to int64) []*childCand {
-	pd := claudeProjectDir(dir)
+	var out []*childCand
+	for _, pd := range claudeProjectDirs(dir) {
+		out = append(out, claudeTranscriptsIn(pd, from, to)...)
+	}
+	return out
+}
+
+func claudeTranscriptsIn(pd string, from, to int64) []*childCand {
 	ents, _ := os.ReadDir(pd)
 	var out []*childCand
 	for _, e := range ents {

@@ -323,6 +323,8 @@ type ThreadV3 struct {
 	ChildErrors    int    `json:"childErrors"`
 	Approvals      int    `json:"approvals"`
 	LiveActivity   string `json:"liveActivity,omitempty"`
+	Profile        string `json:"profile,omitempty"` // Claude config dir name of the newest session, when not the default
+	Account        string `json:"account,omitempty"` // its masked login, when this machine has several
 	DrivenID       string `json:"drivenId,omitempty"`
 	// Handover on a driven row with a native session: "driven" or "terminal"; TerminalSession names the session then.
 	Handover        string `json:"handover,omitempty"`

@@ -226,11 +226,12 @@ func listTranscripts() []searchFile {
 		}
 		out = append(out, searchFile{path: p, agent: agent, size: st.Size(), mtime: st.ModTime().UnixMilli()})
 	}
-	cl := filepath.Join(homeDir(), ".claude", "projects")
-	for _, pat := range []string{"*/*.jsonl", "*/*/subagents/*.jsonl"} {
-		ms, _ := filepath.Glob(filepath.Join(cl, pat))
-		for _, m := range ms {
-			add(m, "claude")
+	for _, cl := range claudeProjectRoots() {
+		for _, pat := range []string{"*/*.jsonl", "*/*/subagents/*.jsonl"} {
+			ms, _ := filepath.Glob(filepath.Join(cl, pat))
+			for _, m := range ms {
+				add(m, "claude")
+			}
 		}
 	}
 	cx := filepath.Join(homeDir(), ".codex", "sessions")

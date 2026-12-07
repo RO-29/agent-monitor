@@ -65,6 +65,8 @@ type Session struct {
 	BgTasksCount      int            `json:"bgTasksCount,omitempty"`
 	BgRunning         []BgRun        `json:"bgRunning,omitempty"`      // set per response by withPhase
 	TranscriptPath    string         `json:"transcriptPath,omitempty"` // for /api/session/:id/full
+	Profile           string         `json:"profile,omitempty"`        // Claude config dir name when it is not the default one, such as "work"
+	Account           string         `json:"account,omitempty"`        // masked login of that config dir; set when this machine has several
 	CLIQueued         int            `json:"cliQueued,omitempty"`      // user messages in the CLI's own queue
 	RecentEvents      []RecentEvent  `json:"recentEvents"`
 }

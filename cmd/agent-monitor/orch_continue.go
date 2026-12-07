@@ -151,7 +151,11 @@ func (m *OrchManager) Continue(in orchContinue) (*OThread, bool, error) {
 		if model == "" && w.Agent == "codex" {
 			model = w.Model
 		}
-		th, err := m.newThread(orchCreate{Agent: w.Agent, Cwd: w.Cwd, Model: model, PermissionMode: in.PermissionMode}, w.NativeID)
+		profile := ""
+		if p, ok := claudeProfileOfPath(w.Transcript); ok && w.Agent == string(ToolClaude) {
+			profile = p.Name
+		}
+		th, err := m.newThread(orchCreate{Agent: w.Agent, Cwd: w.Cwd, Model: model, PermissionMode: in.PermissionMode, Profile: profile}, w.NativeID)
 		if err != nil {
 			return nil, false, err
 		}

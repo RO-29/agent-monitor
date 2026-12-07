@@ -1,5 +1,5 @@
 // Orchestrator (driven threads) API: types per V3-SPEC "Orchestrator" phases 0 to 2, REST calls, SSE store.
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ApiError, isMissing } from "./client";
 import type { DecideBody } from "./types";
 
@@ -36,6 +36,8 @@ export interface OThread {
   model: string;
   sandbox: string;
   permissionMode?: OPermissionMode;
+  /** Claude config dir name the thread runs under; unset is the default login. */
+  profile?: string;
   status: OThreadStatus;
   nativeId: string;
   parentId?: string;
@@ -183,10 +185,41 @@ export interface OCreateBody {
   model?: string;
   sandbox?: OSandbox;
   permissionMode?: OPermissionMode;
+  profile?: string;
   children?: OChildSpec[];
   workspace?: ORootWorkspace;
   attachments?: string[];
 }
+/** One Claude config dir on this machine: its own login, transcripts and settings. */
+export interface ClaudeProfile {
+  name: string;
+  dir: string;
+  account?: string;
+  default?: boolean;
+  hooks: boolean;
+}
+let profilesP: Promise<ClaudeProfile[]> | null = null;
+/** The Claude logins on this machine; one fetch per page load. An older daemon gives none. */
+export function claudeProfiles(): Promise<ClaudeProfile[]> {
+  profilesP ??= req<{ profiles: ClaudeProfile[] }>("GET", "/api/claude/profiles").then(
+    (r) => r.profiles || [],
+    () => [],
+  );
+  return profilesP;
+}
+export function useClaudeProfiles(): ClaudeProfile[] {
+  const [list, setList] = useState<ClaudeProfile[]>([]);
+  useEffect(() => {
+    let live = true;
+    claudeProfiles().then((l) => live && setList(l));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return list;
+}
+/** The config dir a resume command must name; undefined for the default login. */
+export const profileDir = (list: ClaudeProfile[], name?: string) => (name ? list.find((p) => p.name === name && !p.default)?.dir : undefined);
 export type ORootWorkspace = "here" | "worktree";
 // Session host: "terminal" runs `agent-monitor run <agent>` in a new tmux session; "headless" is a driven thread.
 export type OWhere = "terminal" | "headless";
@@ -200,6 +233,7 @@ export interface OTerminalBody {
   sandbox?: OSandbox;
   approvalPolicy?: OApprovalPolicy;
   attachments?: string[];
+  profile?: string;
 }
 export interface OTerminalStart {
   session: string;

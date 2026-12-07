@@ -49,6 +49,9 @@ func handleHook(s *Store, tool Tool, p ClaudeHookPayload) {
 	// TranscriptPath and the detail view renders no messages/tools.
 	if p.TranscriptPath != "" {
 		base.TranscriptPath, base.HasTranscript = p.TranscriptPath, true
+		if tool == ToolClaude {
+			learnClaudeDir(p.TranscriptPath)
+		}
 	}
 
 	switch evt {
@@ -362,42 +365,55 @@ func getNested(m map[string]any, keys ...string) any {
 // dashboard shows long-running CC processes that started before the hook was
 // installed.
 func startClaudeAdapter(s *Store) {
-	root := filepath.Join(homeDir(), ".claude", "projects")
-	if !pathExists(root) {
-		return
-	}
 	cutoff := time.Now().Add(-365 * 24 * time.Hour).UnixMilli()
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		projectPath := filepath.Join(root, e.Name())
-		cwd := decodeClaudeProjectDir(e.Name())
-		files, err := os.ReadDir(projectPath)
+	for _, root := range claudeProjectRoots() {
+		entries, err := os.ReadDir(root)
 		if err != nil {
 			continue
 		}
-		for _, f := range files {
-			name := f.Name()
-			if !strings.HasSuffix(name, ".jsonl") {
-				continue
+		for _, e := range entries {
+			if e.IsDir() {
+				scanClaudeProject(s, filepath.Join(root, e.Name()), e.Name(), cutoff, false)
 			}
-			fp := filepath.Join(projectPath, name)
-			st, err := os.Stat(fp)
-			if err != nil || st.ModTime().UnixMilli() < cutoff {
-				continue
-			}
-			sessionID := strings.TrimSuffix(name, ".jsonl")
-			ageMs := time.Since(st.ModTime()).Milliseconds()
-			state := ClassifyAge(ageMs)
-			seedClaudeFromTranscript(s, fp, sessionID, cwd, state, st.ModTime().UnixMilli())
-			ensureClaudeTail(s, fp, sessionID, cwd)
 		}
 	}
+}
+
+// scanClaudeProject seeds and tails the transcripts of one project dir; onlyNew skips sessions already tailed.
+func scanClaudeProject(s *Store, projectPath, enc string, cutoff int64, onlyNew bool) {
+	files, err := os.ReadDir(projectPath)
+	if err != nil {
+		return
+	}
+	cwd := ""
+	for _, f := range files {
+		name := f.Name()
+		if !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		sessionID := strings.TrimSuffix(name, ".jsonl")
+		if onlyNew && claudeTailed(sessionID) {
+			continue
+		}
+		fp := filepath.Join(projectPath, name)
+		st, err := os.Stat(fp)
+		if err != nil || st.ModTime().UnixMilli() < cutoff {
+			continue
+		}
+		if cwd == "" {
+			cwd = decodeClaudeProjectDir(enc)
+		}
+		state := ClassifyAge(time.Since(st.ModTime()).Milliseconds())
+		seedClaudeFromTranscript(s, fp, sessionID, cwd, state, st.ModTime().UnixMilli())
+		ensureClaudeTail(s, fp, sessionID, cwd)
+	}
+}
+
+func claudeTailed(sessionID string) bool {
+	claudeTailMu.Lock()
+	defer claudeTailMu.Unlock()
+	_, ok := claudeTails[sessionID]
+	return ok
 }
 
 func decodeClaudeProjectDir(dir string) string {

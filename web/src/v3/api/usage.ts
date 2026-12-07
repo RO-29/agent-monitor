@@ -68,6 +68,8 @@ export interface AgentUsage {
   stale?: boolean;
   /** The subscription: a hashed key, a masked email and the organisation. */
   account?: { key: string; label?: string; org?: string };
+  /** Claude config dir names of a login that is not the default one, such as "work". */
+  profile?: string;
   /** Set in fleet readings: the machine the reading came from. */
   machine?: string;
   /** In a merged card: the machine the local token counts came from. */

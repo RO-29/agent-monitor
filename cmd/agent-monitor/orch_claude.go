@@ -54,12 +54,20 @@ func claudeConfigDir() string {
 	return filepath.Join(homeDir(), ".claude")
 }
 
+// claudeDirOfThread is the config dir a thread's claude must run under; "" keeps the daemon's own.
+func claudeDirOfThread(th *OThread) string {
+	if dir := claudeDirOfNative(th.NativeID); dir != "" {
+		return dir // an existing transcript resumes only under its own dir
+	}
+	dir, _ := claudeDirForProfile(th.Profile)
+	return dir
+}
+
 func claudeSessionExists(native string) bool {
 	if native == "" {
 		return false
 	}
-	m, _ := filepath.Glob(filepath.Join(claudeConfigDir(), "projects", "*", native+".jsonl"))
-	return len(m) > 0
+	return len(claudeTranscriptsOf(native)) > 0
 }
 
 func defaultClaudeConfig() orchClaudeConfig {
@@ -411,14 +419,17 @@ func claudeAskRules(th *OThread, mode string, readOnly bool) []string {
 		return nil
 	}
 	// Permission rules accept no mcp__* wildcard, so mirror the user's MCP allow rules instead.
-	return append(ask, userMCPAllowRules(th.Cwd)...)
+	return append(ask, userMCPAllowRules(th.Cwd, claudeDirOfThread(th))...)
 }
 
 var claudeMCPRuleRe = regexp.MustCompile(`^mcp__[\w-]+(?:__(?:[\w.-]+|\*))?$`)
 
 // userMCPAllowRules reads the MCP allow rules from the user and project settings files.
-func userMCPAllowRules(cwd string) []string {
-	files := []string{filepath.Join(claudeConfigDir(), "settings.json"), filepath.Join(claudeConfigDir(), "settings.local.json")}
+func userMCPAllowRules(cwd, cfgDir string) []string {
+	if cfgDir == "" {
+		cfgDir = claudeConfigDir()
+	}
+	files := []string{filepath.Join(cfgDir, "settings.json"), filepath.Join(cfgDir, "settings.local.json")}
 	if cwd != "" {
 		files = append(files, filepath.Join(cwd, ".claude", "settings.json"), filepath.Join(cwd, ".claude", "settings.local.json"))
 	}
@@ -480,6 +491,7 @@ func (d *claudeDriver) ensureProcess() (*claudeProc, error) {
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
 	}
+	cmd.Env = claudeSpawnEnv(cmd.Env, claudeDirOfThread(th))
 	cmd.Env = append(cmd.Env, "AGENT_MONITOR_DRIVEN="+d.id)
 	cmd.Env = append(cmd.Env, d.m.orchProcEnv(th)...)
 	if len(mcpArgs) > 0 {
