@@ -225,6 +225,8 @@ struct V3Thread: Decodable, Identifiable, Hashable {
     var kind: String?
     var status: String?
     var group: String?   // a driven thread's server group (settle and snooze included)
+    /// Claude config dir name of the newest session ("work" for ~/.claude-work); nil for the default login.
+    var profile: String?
     /// Set on a thread of another machine: its name, this Mac's grant there, and its id on that machine.
     var machine: String?
     var level: String?

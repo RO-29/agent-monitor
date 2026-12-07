@@ -138,6 +138,8 @@ final class AppStore {
 
     // Agents the daemon can start (GET /api/orch/agents); nil until loaded.
     var orchAgents: [OAgentInfo]?
+    /// Config dir of each Claude login that is not the default one, by profile name (GET /api/claude/profiles).
+    var claudeDirs: [String: String] = [:]
 
     var connection: ConnectionState = .disconnected("")
     var lastError: String?
@@ -788,6 +790,10 @@ final class AppStore {
 
     func loadOrchAgents() async {
         if let a = try? await APIClient.shared.orchAgents(), !a.isEmpty { orchAgents = a }
+        struct Profiles: Decodable { struct P: Decodable { var name: String; var dir: String }; var profiles: [P]? }
+        if let r = try? await APIClient.shared.get("/api/claude/profiles", as: Profiles.self) {
+            claudeDirs = Dictionary((r.profiles ?? []).filter { !$0.name.isEmpty }.map { ($0.name, $0.dir) }, uniquingKeysWith: { a, _ in a })
+        }
     }
 
     /// Child threads of a thread row (parentThread links).

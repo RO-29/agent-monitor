@@ -324,7 +324,7 @@ struct WorkspaceView: View {
     }
 
     private func row(_ t: V3Thread, _ g: ThreadGroup) -> some View {
-        let resume = resumeCommand(tool: t.agent, sessionID: nativeID(t), cwd: t.cwd)
+        let resume = resumeCommand(tool: t.agent, sessionID: nativeID(t), cwd: t.cwd, configDir: store.claudeDirs[t.profile ?? ""])
         return ThreadRow(t: t, group: g)
             .background {
                 if sizeClass == .regular { Color.clear } else { NavigationLink(value: t.id) { EmptyView() }.opacity(0) }
@@ -497,6 +497,14 @@ struct ThreadRow: View {
                             .foregroundStyle(Tok.accent)
                             .background(Tok.accentSoft, in: RoundedRectangle(cornerRadius: 4))
                             .accessibilityLabel("on \(m)")
+                    }
+                    if let p = t.profile, !p.isEmpty {
+                        Text(p)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .foregroundStyle(Tok.fg2)
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Tok.muted.opacity(0.6), lineWidth: 1))
+                            .accessibilityLabel("Claude login \(p)")
                     }
                     if group == .working || group == .need, subtitle != t.repoName {
                         Text(t.repoName).foregroundStyle(Tok.muted)

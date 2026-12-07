@@ -11,6 +11,7 @@ struct ThreadDetailsSheet: View {
     var onOpenLinked: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppStore.self) private var store: AppStore?
     @State private var place: SessionPlace?
     @State private var kids: [SessionChild] = []
     @State private var kidsError: String?
@@ -59,7 +60,7 @@ struct ThreadDetailsSheet: View {
                             }
                         }
                     }
-                    if let cmd = resumeCommand(tool: agent, sessionID: session?.sessionId ?? nativeID, cwd: cwd) {
+                    if let cmd = resumeCommand(tool: agent, sessionID: session?.sessionId ?? nativeID, cwd: cwd, configDir: store?.claudeDirs[thread?.profile ?? ""]) {
                         FoldRow("Resume in a terminal", systemImage: "terminal", key: "details.resume", openByDefault: false) {
                             Text(cmd).font(.footnote.monospaced()).foregroundStyle(Tok.fg2).textSelection(.enabled)
                             Button {
@@ -293,13 +294,16 @@ struct ThreadDetailsSheet: View {
 }
 
 /// Shell command that reopens a session in its folder; only Claude and Codex have a resume flag (format.ts).
-func resumeCommand(tool: String, sessionID: String, cwd: String) -> String? {
+func resumeCommand(tool: String, sessionID: String, cwd: String, configDir: String? = nil) -> String? {
     guard !sessionID.isEmpty else { return nil }
-    let safe = cwd.range(of: #"^[\w@%+=:,./~-]+$"#, options: .regularExpression) != nil
-    let q = safe ? cwd : "'" + cwd.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
-    let cd = cwd.isEmpty ? "" : "cd \(q) && "
+    func quote(_ s: String) -> String {
+        s.range(of: #"^[\w@%+=:,./~-]+$"#, options: .regularExpression) != nil ? s : "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+    let cd = cwd.isEmpty ? "" : "cd \(quote(cwd)) && "
+    // A session of a second Claude login resumes only under its own config dir.
+    let env = (configDir ?? "").isEmpty ? "" : "CLAUDE_CONFIG_DIR=\(quote(configDir!)) "
     switch agentKey(tool) {
-    case "claude": return "\(cd)claude --resume \(sessionID)"
+    case "claude": return "\(cd)\(env)claude --resume \(sessionID)"
     case "codex": return "\(cd)codex resume \(sessionID)"
     default: return nil
     }
