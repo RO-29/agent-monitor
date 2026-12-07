@@ -621,7 +621,9 @@ struct UsageGroup: Identifiable {
         var out: [UsageGroup] = []
         for a in list {
             if a.installed == false, installed.contains(a.agent) { continue }
-            let key = a.agent + "|" + (a.account.map { "acct:" + $0.key } ?? (a.installed == false ? "off" : "m:" + (a.machine ?? "")))
+            // The account key differs between machines, so the organisation and masked email identify the subscription.
+            let named = [a.account?.org, a.account?.label].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "/")
+            let key = a.agent + "|" + (a.account.map { "acct:" + (named.isEmpty ? $0.key : named) } ?? (a.installed == false ? "off" : "m:" + (a.machine ?? "")))
             func fresh(_ u: AgentUsage) -> Int64 { u.hasReading || u.credits != nil ? max(u.measuredAt ?? 1, 1) : 0 }
             if let i = out.firstIndex(where: { $0.id == key }) {
                 if let m = a.machine, !out[i].machines.contains(m) { out[i].machines.append(m) }
@@ -629,6 +631,7 @@ struct UsageGroup: Identifiable {
                     var n = a
                     n.local = out[i].a.local
                     n.models = out[i].a.models
+                    n.profile = n.profile ?? out[i].a.profile
                     out[i].a = n
                 }
             } else {

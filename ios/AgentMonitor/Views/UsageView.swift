@@ -13,7 +13,10 @@ struct UsageStrip: View {
 
     /// One row per subscription, in agent order; an agent with no reading anywhere keeps one row.
     private var rows: [UsageGroup] {
-        let groups = UsageGroup.group(usage)
+        // A machine's row with no data is noise when the same agent has a row with data.
+        func empty(_ a: AgentUsage) -> Bool { a.installed != false && !a.hasReading && !a.hasModels && !a.hasLocal && a.credits == nil }
+        let all = UsageGroup.group(usage)
+        let groups = all.filter { g in !empty(g.a) || !all.contains { $0.a.agent == g.a.agent && !empty($0.a) } }
         var out: [UsageGroup] = []
         for k in Self.order {
             let g = groups.filter { agentKey($0.a.agent) == k }
@@ -116,6 +119,8 @@ private struct AgentUsageRow: View {
     }
 
     private var notInstalled: Bool { a.installed == false }
+    /// The percent summary goes under the name when the title row has a login chip or three windows.
+    private var below: Bool { a.hasReading && (login != nil || a.windows.filter { $0.usedPercent != nil }.count > 2) }
     /// Under the name: organisation or account, plan, and the credits spend when the card has one.
     private var subline: String {
         var parts: [String] = []
@@ -138,8 +143,8 @@ private struct AgentUsageRow: View {
                             .overlay(RoundedRectangle(cornerRadius: 5).stroke(Tok.line, lineWidth: 1))
                     }
                     Spacer(minLength: 6)
-                    summary
-                    if a.stale == true { Text("old").font(.caption2).foregroundStyle(Tok.need) }
+                    if !below { summary.lineLimit(1).fixedSize() }
+                    if a.stale == true, !below { Text("old").font(.caption2).foregroundStyle(Tok.need) }
                     if !notInstalled, hasData || a.note != nil {
                         Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
                             .rotationEffect(.degrees(open ? 90 : 0))
@@ -150,6 +155,13 @@ private struct AgentUsageRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityValue(open ? "Expanded" : "Collapsed")
+            if below {
+                HStack(spacing: 8) {
+                    summary.lineLimit(1)
+                    if a.stale == true { Text("old reading").font(.caption2).foregroundStyle(Tok.need) }
+                }
+                .padding(.leading, 23).padding(.top, -8)
+            }
             if !subline.isEmpty {
                 Text(subline).font(.caption).foregroundStyle(Tok.muted).lineLimit(2).padding(.leading, 23).padding(.top, -8)
             }
