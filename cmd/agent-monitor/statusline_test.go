@@ -153,8 +153,9 @@ func TestUsageClaudeNewestSourcePerLogin(t *testing.T) {
 
 	writeSL(t, filepath.Join(home, ".dietclaude", "state.json"), usageNow.Add(-10*time.Second), 12, 22)
 	def = newU().get().Agents[0]
-	if w := findWin(def, "5h"); w.UsedPercent == nil || *w.UsedPercent != 12 || def.Source != "Claude Code statusLine (dietclaude copy)" {
-		t.Fatalf("a newer third-party copy wins for the default login: %+v %q", w, def.Source)
+	// Every login writes that copy, so a newer one must not replace the login's own reading.
+	if w := findWin(def, "5h"); w.UsedPercent == nil || *w.UsedPercent != 11 || def.Source != "agent-monitor status line collector" {
+		t.Fatalf("the shared third-party copy replaced the default login's own reading: %+v %q", w, def.Source)
 	}
 }
 
