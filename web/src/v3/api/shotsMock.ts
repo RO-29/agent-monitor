@@ -39,9 +39,29 @@ export const PROFILES = [
   { name: "work", dir: "/Users/dev/.claude-work", account: "w***@example.test", hooks: false, models: [M("sonnet", "Sonnet 4.5", "configured", "verified"), M("opus", "Opus", "alias", "denied")] },
 ];
 
+type ShotBudget = { id: string; scope: string; by: string; match?: string; limitUSD: number; alertAt: number; spent: number };
+let budgets: ShotBudget[] = [
+  { id: "b1", scope: "day", by: "all", limitUSD: 25, alertAt: 0.8, spent: 18.46 },
+  { id: "b2", scope: "week", by: "project", match: "/Users/dev/agent-monitor", limitUSD: 80, alertAt: 0.8, spent: 71.2 },
+  { id: "b3", scope: "month", by: "agent", match: "codex", limitUSD: 150, alertAt: 0.9, spent: 152.4 },
+];
+const budgetsFetch = (p: string, method: string, empty: boolean): Response | null => {
+  if (p === "/api/budgets/status") return json(200, { budgets: (empty ? [] : budgets).map((b) => ({ ...b, limit: b.limitUSD, fraction: b.spent / b.limitUSD })) });
+  if (p === "/api/budgets" && method === "POST") {
+    budgets = [...budgets, { id: `b${budgets.length + 1}`, scope: "day", by: "all", limitUSD: 10, alertAt: 0.8, spent: 0 }];
+    return json(200, budgets[budgets.length - 1]);
+  }
+  if (p.startsWith("/api/budgets/") && method === "DELETE") {
+    budgets = budgets.filter((b) => !p.endsWith(`/${b.id}`));
+    return json(200, {});
+  }
+  return null;
+};
+
 function shotsFetch(url: string, method: string): Response | null {
   const p = url.split("?")[0];
   const sp = new URLSearchParams(location.search);
+  if (p.startsWith("/api/budgets")) return budgetsFetch(p, method, sp.get("bdg") === "empty");
   if (p === "/api/usage/limits") return json(200, { generatedAt: now, agents: USAGE });
   if (p === "/api/fleet/usage") return json(404, { error: "not found" });
   if (p === "/api/claude/profiles") return json(200, { profiles: PROFILES });

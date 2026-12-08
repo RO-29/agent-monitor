@@ -1,12 +1,12 @@
 // Settings → Templates: saved thread setups (agent, workspace, prompt, subagents, review), edit, copy, run in a folder.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { showToast } from "../../../app/toast";
 import { projectName, shortCwd } from "../../../lib/format";
 import { isMissing } from "../../api/client";
 import { agentCls, agentLabel, useAgents, type OPermissionMode, type OSandbox } from "../../api/orch";
 import { tplVars, tplWhere, p7, type OTemplate, type OTemplateWorkspace } from "../../api/p7";
-import { TERM_AGENTS, TermStarting, useTermStart, WherePick } from "../workspace/TermStart";
+import { TERM_AGENTS, TermStarting, useTermStart } from "../workspace/TermStart";
 import { ErrorState, Loading } from "../../components/ui";
 import { ACP_MODES, agentSub, FanRowEdit, kindOf, ModelPick, newFan, toSpec, useRecentFolders, type FanRow } from "../workspace/NewThread";
 import { PERM_MODES, permModeLabel } from "../workspace/rows";
@@ -15,6 +15,8 @@ import "../../styles/settings.css";
 import "../../styles/p6.css";
 import "../../styles/workspace.css";
 import "../../styles/p7.css";
+import "../../styles/newthread.css";
+import "../../styles/settingsform.css";
 
 export const WS_LABEL: Record<string, string> = { here: "This checkout", worktree: "New worktree", "read-only": "Read only", shared: "This checkout" };
 
@@ -100,21 +102,41 @@ function RunPanel({ t, onClose }: { t: OTemplate; onClose: () => void }) {
 }
 
 let fk = 0;
-function TemplateForm({ init, onSave, onCancel }: { init: OTemplate; onSave: (t: OTemplate) => Promise<void>; onCancel: () => void }) {
+const WS_HINT: Record<string, string> = { here: "The folder as it is.", worktree: "A new am/ branch in its own worktree.", "read-only": "Reads only, edits nothing." };
+const WHERE_HINT = { terminal: "A new tmux session. Attach any time, answer here or there.", headless: "agent-monitor drives the agent. No terminal." };
+
+function Row({ id, label, hint, children }: { id?: string; label: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="sf-row tp-r">
+      <div className="sf-lbl">
+        {id ? <label htmlFor={id}>{label}</label> : <b>{label}</b>}
+        {hint && <span className="sf-hint">{hint}</span>}
+      </div>
+      <div className="sf-ctl">{children}</div>
+    </div>
+  );
+}
+
+function TemplateForm({ init, onSave, onCancel, onDuplicate, onDelete }: { init: OTemplate; onSave: (t: OTemplate) => Promise<void>; onCancel: () => void; onDuplicate: () => void; onDelete: () => Promise<void> }) {
   const reg = useAgents();
   const agents = reg.list;
   const [t, setT] = useState<OTemplate>(init);
   const [fan, setFan] = useState<FanRow[]>(() => (init.children || []).map((c) => ({ ...newFan(c.agent), key: ++fk, title: c.title, prompt: c.prompt, workspace: c.workspace, model: c.model || "" })));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [tried, setTried] = useState(false);
+  const [ask, setAsk] = useState(false);
   const set = (p: Partial<OTemplate>) => setT({ ...t, ...p });
   const kind = kindOf(t.agent, agents);
   const modes = kind === "acp" ? ACP_MODES : PERM_MODES;
   const fanHalf = fan.some((r) => r.title.trim() && !r.prompt.trim());
   const termOff = !TERM_AGENTS.has(kind) ? `${agentLabel(t.agent)} runs headless only.` : fan.length ? "A template with subagents runs headless." : "";
   const inTerm = !termOff && t.where === "terminal";
-  const can = !!t.name.trim() && !!t.prompt.trim() && !fanHalf && !busy;
+  const nameErr = tried && !t.name.trim() ? "Give the template a name." : "";
+  const promptErr = tried && !t.prompt.trim() ? "Write what the agent should do." : "";
   const save = async () => {
+    setTried(true);
+    if (!t.name.trim() || !t.prompt.trim() || fanHalf) return;
     setBusy(true);
     setErr("");
     try {
@@ -126,108 +148,140 @@ function TemplateForm({ init, onSave, onCancel }: { init: OTemplate; onSave: (t:
     }
     setBusy(false);
   };
+  const remove = async () => {
+    setBusy(true);
+    try {
+      await onDelete();
+    } catch (e) {
+      setErr((e as Error).message);
+      setAsk(false);
+    }
+    setBusy(false);
+  };
   return (
-    <div className="ibox p7-form">
-      <h3>{init.id ? `Edit ${init.name}` : "New template"}</h3>
-      <div className="sx-fields p7-two">
-        <label className="sx-field">
-          <span>Name</span>
-          <input className="inp" value={t.name} autoFocus placeholder="Fix and review" onChange={(e) => set({ name: e.target.value })} />
-        </label>
-        <label className="sx-field">
-          <span>Description (optional)</span>
-          <input className="inp" value={t.description || ""} placeholder="One line for the list" onChange={(e) => set({ description: e.target.value })} />
-        </label>
-      </div>
-      <h4 className="wh">Prompt</h4>
-      <textarea className="inp wfull p7-prompt" rows={4} value={t.prompt} placeholder="What the agent does. {{cwd}}, {{branch}}, {{date}} and your own {{name}} variables work." onChange={(e) => set({ prompt: e.target.value })} />
-      <span className="wfhint">
-        Built in: <code>{"{{cwd}}"}</code> <code>{"{{branch}}"}</code> <code>{"{{date}}"}</code>. Any other <code>{"{{name}}"}</code> is asked for when the template runs.
-      </span>
+    <>
+      <Row id="tp-name" label="Name" hint="Shown in this list and in New thread.">
+        <input id="tp-name" className={`sf-inp${nameErr ? " bad" : ""}`} value={t.name} autoFocus={!init.id} placeholder="Fix and review" aria-invalid={!!nameErr || undefined} onChange={(e) => set({ name: e.target.value })} />
+        {nameErr && <p className="sf-err" role="alert">{nameErr}</p>}
+      </Row>
+      <Row id="tp-desc" label="Description" hint="Optional. One line for the list.">
+        <input id="tp-desc" className="sf-inp" value={t.description || ""} placeholder="What this template is for" onChange={(e) => set({ description: e.target.value })} />
+      </Row>
+      <Row id="tp-prompt" label="Prompt" hint="What the agent does each time you run the template.">
+        <textarea id="tp-prompt" className={`sf-inp${promptErr ? " bad" : ""}`} rows={5} value={t.prompt} placeholder="Fix {{issue}} in {{cwd}}. Run the tests before you stop." aria-invalid={!!promptErr || undefined} onChange={(e) => set({ prompt: e.target.value })} />
+        {promptErr && <p className="sf-err" role="alert">{promptErr}</p>}
+        <span className="sf-hint tp-vars">
+          Built in: <code>{"{{cwd}}"}</code> <code>{"{{branch}}"}</code> <code>{"{{date}}"}</code>. Any other <code>{"{{name}}"}</code> is asked for when the template runs.
+        </span>
+      </Row>
+      <Row id="tp-agent" label="Agent">
+        <select id="tp-agent" className="inp nt-sel sf-narrow" value={t.agent} onChange={(e) => set({ agent: e.target.value as OTemplate["agent"], model: "" })}>
+          {agents.map((a) => (
+            <option key={a.id} value={a.id} disabled={!a.installed}>
+              {a.name}
+              {a.installed ? "" : " (not installed)"}
+            </option>
+          ))}
+        </select>
+      </Row>
+      <Row label="Model" hint="Empty uses the agent default.">
+        <div className="tp-model">
+          <ModelPick agent={t.agent} agents={agents} value={t.model || ""} onChange={(model) => set({ model })} full />
+        </div>
+      </Row>
+      <Row label="Where it runs" hint={termOff || WHERE_HINT[inTerm ? "terminal" : "headless"]}>
+        <div className="tp-seg" role="radiogroup" aria-label="Where it runs">
+          <button type="button" role="radio" aria-checked={inTerm} disabled={!!termOff} title={termOff || undefined} onClick={() => set({ where: "terminal" })}>
+            In a terminal
+          </button>
+          <button type="button" role="radio" aria-checked={!inTerm} onClick={() => set({ where: "headless" })}>
+            Headless
+          </button>
+        </div>
+      </Row>
       {!inTerm && (
-        <>
-          <h4 className="wh">Workspace</h4>
-          <div className="wpick three" role="radiogroup" aria-label="Workspace">
+        <Row label="Workspace" hint={WS_HINT[t.workspace] || ""}>
+          <div className="tp-seg" role="radiogroup" aria-label="Workspace">
             {(["here", "worktree", "read-only"] as OTemplateWorkspace[]).map((w) => (
-              <button key={w} className="wopt" role="radio" aria-checked={t.workspace === w} aria-pressed={t.workspace === w} onClick={() => set({ workspace: w, sandbox: kind === "codex" ? (w === "read-only" ? "read-only" : t.sandbox || "workspace-write") : t.sandbox })}>
-                <b>{WS_LABEL[w]}</b>
-                <span>{w === "here" ? "The folder as it is" : w === "worktree" ? "A new am/ branch in its own worktree" : "Reads only, edits nothing"}</span>
+              <button key={w} type="button" role="radio" aria-checked={t.workspace === w} onClick={() => set({ workspace: w, sandbox: kind === "codex" ? (w === "read-only" ? "read-only" : t.sandbox || "workspace-write") : t.sandbox })}>
+                {WS_LABEL[w]}
               </button>
             ))}
           </div>
-        </>
+        </Row>
       )}
-      <h4 className="wh">Agent</h4>
-      <div className="wpick wagents" role="radiogroup" aria-label="Agent">
-        {agents.map((a) => (
-          <button key={a.id} className={`wopt ${a.installed ? "" : "off"}`} role="radio" aria-checked={t.agent === a.id} aria-pressed={t.agent === a.id} disabled={!a.installed} onClick={() => set({ agent: a.id, model: "" })}>
-            <b>
-              <span className={`wag ${agentCls(a.id)}`} />
-              <span className="trunc">{a.name}</span>
-            </b>
-            <span>{agentSub(a)}</span>
+      {kind === "codex" ? (
+        <Row id="tp-sandbox" label="File access" hint="Whether the agent may change files.">
+          <select id="tp-sandbox" className="inp nt-sel sf-narrow" value={t.sandbox || "read-only"} disabled={!inTerm && t.workspace === "read-only"} onChange={(e) => set({ sandbox: e.target.value as OSandbox })}>
+            <option value="read-only">Read only</option>
+            <option value="workspace-write">Can edit files</option>
+          </select>
+        </Row>
+      ) : (
+        <Row id="tp-perm" label="Permissions" hint="How the agent asks before it acts.">
+          <select id="tp-perm" className="inp nt-sel sf-narrow" value={t.permissionMode || "manual"} onChange={(e) => set({ permissionMode: e.target.value as OPermissionMode })}>
+            {modes.map((m) => (
+              <option key={m.key} value={m.key}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </Row>
+      )}
+      <Row label="Subagents" hint="Optional. Each one runs its own prompt next to the main thread, up to 8.">
+        {fan.length > 0 && (
+          <div className="wfan">
+            {fan.map((r, i) => (
+              <FanRowEdit key={r.key} r={r} i={i} agents={agents} onChange={(n) => setFan((f) => f.map((x) => (x.key === r.key ? n : x)))} onRemove={() => setFan((f) => f.filter((x) => x.key !== r.key))} />
+            ))}
+          </div>
+        )}
+        <div className="sf-line">
+          <button className="btn sm" disabled={fan.length >= 8} onClick={() => setFan((f) => [...f, { ...newFan(f.length % 2 ? "codex" : "claude"), key: ++fk }])}>
+            Add subagent
           </button>
-        ))}
-      </div>
-      <h4 className="wh">Where</h4>
-      <WherePick where={inTerm ? "terminal" : "headless"} onChange={(where) => set({ where })} termOff={termOff} />
-      <div className="wfields">
-        {kind === "codex" ? (
-          <label>
-            <h4 className="wh">Sandbox</h4>
-            <select className="inp wfull" value={t.sandbox || "read-only"} disabled={!inTerm && t.workspace === "read-only"} onChange={(e) => set({ sandbox: e.target.value as OSandbox })}>
-              <option value="read-only">Read only</option>
-              <option value="workspace-write">Workspace write</option>
-            </select>
-          </label>
-        ) : (
-          <label>
-            <h4 className="wh">Permission mode</h4>
-            <select className="inp wfull" value={t.permissionMode || "manual"} onChange={(e) => set({ permissionMode: e.target.value as OPermissionMode })}>
-              {modes.map((m) => (
-                <option key={m.key} value={m.key}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <label>
-          <h4 className="wh">Model</h4>
-          <ModelPick agent={t.agent} agents={agents} value={t.model || ""} onChange={(model) => set({ model })} full />
-        </label>
-      </div>
-      <h4 className="wh">Subagents (optional)</h4>
-      {fan.length > 0 && (
-        <div className="wfan">
-          {fan.map((r, i) => (
-            <FanRowEdit key={r.key} r={r} i={i} agents={agents} onChange={(n) => setFan((f) => f.map((x) => (x.key === r.key ? n : x)))} onRemove={() => setFan((f) => f.filter((x) => x.key !== r.key))} />
-          ))}
+          {tried && fanHalf && <span className="sf-err" role="alert">Each subagent with a title also needs a prompt.</span>}
         </div>
-      )}
-      <div className="wfan-add">
-        <button className="btn sm" disabled={fan.length >= 8} onClick={() => setFan((f) => [...f, { ...newFan(f.length % 2 ? "codex" : "claude"), key: ++fk }])}>
-          ＋ Add subagent
-        </button>
-        {fanHalf && <span className="muted sm">Each subagent with a title also needs a prompt.</span>}
-      </div>
-      <div className="p7-sw">
-        <Switch on={!!t.review} label="Review when the run ends" hint="Codex reads the diff in a read-only thread and lists findings." onChange={(review) => set({ review })} />
-      </div>
-      <div className="sx-row end">
-        {err && (
-          <span className="sx-note err-t" role="alert">
-            {err}
+      </Row>
+      <Row label="Review" hint="Codex reads the diff in a read-only thread and lists findings.">
+        <div className="tp-switch">
+          <Switch on={!!t.review} label="Review when the run ends" onChange={(review) => set({ review })} />
+        </div>
+      </Row>
+      <div className="sf-foot tp-foot">
+        {ask ? (
+          <span className="tp-confirm">
+            <span>Delete {init.name}? Schedules that use it stop running.</span>
+            <button className="btn sm deny" disabled={busy} onClick={remove}>
+              Delete
+            </button>
+            <button className="btn sm ghost" onClick={() => setAsk(false)}>
+              Keep
+            </button>
           </span>
+        ) : (
+          <>
+            {init.id && (
+              <button className="btn ghost deny tp-del" onClick={() => setAsk(true)}>
+                Delete
+              </button>
+            )}
+            {err && <span className="sf-err sf-lead" role="alert">{err}</span>}
+            <button className="btn ghost" onClick={onCancel}>
+              Cancel
+            </button>
+            {init.id && (
+              <button className="btn" onClick={onDuplicate}>
+                Duplicate
+              </button>
+            )}
+            <button className="btn pri" disabled={busy} onClick={save}>
+              {busy ? "Saving…" : "Save template"}
+            </button>
+          </>
         )}
-        <button className="btn ghost" onClick={onCancel}>
-          Cancel
-        </button>
-        <button className="btn pri" disabled={!can} onClick={save}>
-          {busy ? "Saving…" : "Save template"}
-        </button>
       </div>
-    </div>
+    </>
   );
 }
 
@@ -238,8 +292,8 @@ export default function Templates() {
   const [err, setErr] = useState("");
   const [missing, setMissing] = useState(false);
   const [edit, setEdit] = useState<OTemplate | null>(null);
-  const [run, setRun] = useState("");
-  const [del, setDel] = useState("");
+  const [ek, setEk] = useState(0);
+  const [run, setRun] = useState(false);
   const load = () =>
     p7.templates().then(
       (l) => {
@@ -251,67 +305,39 @@ export default function Templates() {
   useEffect(() => {
     void load();
   }, []);
+  const open = (t: OTemplate | null) => {
+    setRun(false);
+    setEk((n) => n + 1);
+    setEdit(t);
+  };
+  const dup = (t: OTemplate) => open({ ...structuredClone(t), id: "", builtin: false, name: `${t.name} copy` });
   const save = async (t: OTemplate) => {
     await p7.saveTemplate(t);
-    setEdit(null);
+    open(null);
     showToast(t.id ? "Template saved" : "Template added", t.name);
     void load();
   };
   const remove = async (t: OTemplate) => {
-    try {
-      await p7.deleteTemplate(t.id);
-      setDel("");
-      void load();
-    } catch (e) {
-      showToast("Could not delete", (e as Error).message, { kind: "alert" });
-    }
+    await p7.deleteTemplate(t.id);
+    open(null);
+    showToast("Template deleted", t.name);
+    void load();
   };
   const builtin = (list || []).filter((t) => t.builtin);
   const own = (list || []).filter((t) => !t.builtin);
-  const row = (t: OTemplate) => (
-    <li key={t.id} className="p7-row">
-      <div className="p7-rm">
-        <div className="p7-rt">
+  const item = (t: OTemplate) => (
+    <li key={t.id}>
+      <button className={`tp-item ${edit?.id === t.id ? "on" : ""}`} aria-current={edit?.id === t.id || undefined} onClick={() => open(structuredClone(t))}>
+        <span className="tp-item-t">
           <span className={`wag ${agentCls(t.agent)}`} aria-hidden />
           <b>{t.name}</b>
-          <span className="muted">{agentLabel(t.agent)}</span>
-        </div>
-        {t.description && <div className="p7-rd">{t.description}</div>}
-        <div className="p7-rs">{tplMeta(t)}</div>
-      </div>
-      <div className="p7-ra">
-        <button className="wlink" onClick={() => setRun(run === t.id ? "" : t.id)}>
-          Run
-        </button>
-        {t.builtin ? (
-          <button className="wlink" onClick={() => setEdit({ ...structuredClone(t), id: "", builtin: false, name: `${t.name} copy` })}>
-            Copy
-          </button>
-        ) : (
-          <>
-            <button className="wlink" onClick={() => setEdit(structuredClone(t))}>
-              Edit
-            </button>
-            <button className="wlink" onClick={() => setDel(del === t.id ? "" : t.id)}>
-              Delete
-            </button>
-          </>
-        )}
-      </div>
-      {del === t.id && (
-        <div className="sx-confirm">
-          <span>Delete {t.name}? Schedules that use it stop running.</span>
-          <button className="btn sm dng" onClick={() => remove(t)}>
-            Delete
-          </button>
-          <button className="btn sm ghost" onClick={() => setDel("")}>
-            Cancel
-          </button>
-        </div>
-      )}
-      {run === t.id && <RunPanel t={t} onClose={() => setRun("")} />}
+          <em>{agentLabel(t.agent)}</em>
+        </span>
+        <span className="tp-item-s">{t.description || tplMeta(t)}</span>
+      </button>
     </li>
   );
+  const ro = !!edit?.builtin;
   return (
     <div>
       <div className="viewhead auto-vh">
@@ -319,36 +345,103 @@ export default function Templates() {
           <h2>Templates</h2>
           <p>Saved setups for new threads: agent, workspace, prompt and subagents. Run one in any folder, start one from New thread, or put one on a schedule.</p>
         </div>
-        {!edit && (
-          <button className="btn pri" onClick={() => setEdit({ ...BLANK })} disabled={missing}>
-            New template
-          </button>
-        )}
+        <button className="btn pri" onClick={() => open({ ...BLANK })} disabled={missing}>
+          New template
+        </button>
       </div>
       {err && !list ? (
         <ErrorState error={err} onRetry={load} />
       ) : !list ? (
         <Loading rows={3} />
       ) : (
-        <div className="sx-col">
-          {missing && <div className="sx-warn">This daemon has no template routes yet. Update agent-monitor to save and run templates.</div>}
-          {edit && <TemplateForm key={edit.id || "new"} init={edit} onSave={save} onCancel={() => setEdit(null)} />}
-          {own.length > 0 && (
-            <div className="ibox">
-              <h3>Yours</h3>
-              <ul className="p7-list">{own.map(row)}</ul>
+        <>
+          {missing && <div className="sf-warn">This daemon has no template routes yet. Update agent-monitor to save and run templates.</div>}
+          {!missing && !list.length ? (
+            <div className="sf tp-none">
+              <div className="sf-card sf-empty">
+                <p>
+                  <b>No templates yet</b>
+                  A template saves an agent, a prompt and run settings, so you can start the same kind of thread again in any folder. Create the first one.
+                </p>
+                <button className="btn pri" onClick={() => open({ ...BLANK })}>
+                  New template
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className={`tp ${edit ? "open" : ""}`}>
+              <div className={`tp-side ${edit ? "tp-hide" : ""}`}>
+                <section className="tp-grp" aria-label="Your templates">
+                  <h3 className="tp-grp-h">Yours</h3>
+                  {own.length > 0 ? (
+                    <ul className="tp-list">{own.map(item)}</ul>
+                  ) : (
+                    <div className="sf-card sf-empty">
+                      <p>You have no templates of your own yet. Create one, or duplicate a built-in template to start from it.</p>
+                    </div>
+                  )}
+                </section>
+                {builtin.length > 0 && (
+                  <section className="tp-grp" aria-label="Built-in templates">
+                    <h3 className="tp-grp-h">Built in</h3>
+                    <ul className="tp-list">{builtin.map(item)}</ul>
+                  </section>
+                )}
+              </div>
+              <div className={`tp-main ${edit ? "" : "tp-hide"}`}>
+                {edit ? (
+                  <div className="sf-card">
+                    <div className="tp-ed-h">
+                      <button className="btn ghost tp-back" onClick={() => open(null)} aria-label="Back to all templates">
+                        ‹ Templates
+                      </button>
+                      <h3>{edit.id ? (ro ? edit.name : `Edit ${edit.name}`) : edit.name ? edit.name : "New template"}</h3>
+                      {edit.id && (
+                        <button className="btn" aria-expanded={run} onClick={() => setRun(!run)}>
+                          Run
+                        </button>
+                      )}
+                    </div>
+                    {run && edit.id && (
+                      <div className="tp-run">
+                        <RunPanel t={edit} onClose={() => setRun(false)} />
+                      </div>
+                    )}
+                    {ro ? (
+                      <>
+                        {edit.description && (
+                          <Row label="Description">
+                            <span>{edit.description}</span>
+                          </Row>
+                        )}
+                        <Row label="Prompt" hint="Built-in templates cannot change.">
+                          <pre className="tp-ro">{edit.prompt}</pre>
+                        </Row>
+                        <Row label="Settings">
+                          <span>{tplMeta(edit)}</span>
+                        </Row>
+                        <div className="sf-foot">
+                          <button className="btn pri" onClick={() => dup(edit)}>
+                            Duplicate to edit
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <TemplateForm key={ek} init={edit} onSave={save} onCancel={() => open(null)} onDuplicate={() => dup(edit)} onDelete={() => remove(edit)} />
+                    )}
+                  </div>
+                ) : (
+                  <div className="sf-card sf-empty">
+                    <p>
+                      <b>Pick a template to edit</b>
+                      Choose one from the list, or select New template. A template saves an agent, a prompt and run settings so you can start the same kind of thread again.
+                    </p>
+                  </div>
+                )}
+              </div>
             </div>
           )}
-          {builtin.length > 0 && (
-            <div className="ibox">
-              <h3>
-                Built in <span className="muted">copy to change</span>
-              </h3>
-              <ul className="p7-list">{builtin.map(row)}</ul>
-            </div>
-          )}
-          {!missing && !list.length && <div className="muted">No templates yet.</div>}
-        </div>
+        </>
       )}
     </div>
   );
