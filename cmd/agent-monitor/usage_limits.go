@@ -819,7 +819,11 @@ func (u *usageLimits) claudeUsage(now time.Time) agentUsage {
 	a := agentUsage{Agent: "claude", Installed: u.installed("claude"), Source: "Claude Code statusLine (dietclaude copy)", SourcePath: u.claudeState,
 		LocalSource: "Claude Code transcripts in ~/.claude/projects, cost at public list prices", Plan: u.claudePlanName(now), Account: u.claudeAccount(now)}
 	defDir := filepath.Join(u.home, ".claude")
-	rd := newestStatus(readStatusFile(u.claudeState, a.Source), u.ownStatus(defDir))
+	// Every login writes the one dietclaude file, so it is used only when this login has no collector file.
+	rd := u.ownStatus(defDir)
+	if rd == nil {
+		rd = readStatusFile(u.claudeState, a.Source)
+	}
 	if rd != nil && rd.path != u.claudeState {
 		a.Source, a.SourcePath = rd.source, u.homeRel(rd.path)
 	}
