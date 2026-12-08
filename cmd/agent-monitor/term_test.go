@@ -158,7 +158,10 @@ func TestTermResize(t *testing.T) {
 	c := e.open("/api/term?cwd=" + e.dir + "&cols=90&rows=20")
 	readUntil(t, c, "")
 	_ = c.WriteMessage(websocket.BinaryMessage, []byte("stty size; echo s-$((1))\n"))
-	readUntil(t, c, "20 90")
+	// BSD stty writes back the winsize it read when it exits, so wait for the s- marker (printed after stty exits) before resizing.
+	if out, _ := readUntil(t, c, "s-1"); !strings.Contains(out, "20 90") {
+		t.Fatalf("initial size not 20 90: %q", out)
+	}
 	_ = c.WriteJSON(map[string]any{"type": "resize", "cols": 132, "rows": 41})
 	// The resize lands asynchronously; under a loaded test run it can miss the first stty, so ask again until it shows.
 	// One reader goroutine, because a websocket read error (a deadline included) ends the connection for good.
