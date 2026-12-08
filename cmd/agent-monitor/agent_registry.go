@@ -72,11 +72,16 @@ var agentRegistry = []agentKind{
 	}},
 	{ID: "cursor-agent", Binaries: []string{"cursor-agent"}, Dirs: []string{".cursor"}, Wire: []wireStep{
 		mcpStep(mcpJSON{agent: "cursor-agent", file: ".cursor/mcp.json", path: []string{"mcpServers"}, build: buildCommandArgs, read: readCommandArgs}),
-		hookStep(hookJSON{agent: "cursor-agent", file: ".cursor/hooks.json", events: []string{"beforeShellExecution", "beforeMCPExecution", "stop"},
+		hookStep(hookJSON{agent: "cursor-agent", file: ".cursor/hooks.json", events: cursorHookEventList,
 			script: "cursor-hook.sh", fresh: "{\n  \"version\": 1,\n  \"hooks\": {}\n}\n",
 			elem: func(ev, cmd string) any {
-				if ev == "stop" { // stop may wait for a message from agent-monitor and may send many follow-ups
+				switch ev {
+				case "stop": // stop may wait for a message from agent-monitor and may send many follow-ups
 					return obj{{"command", cmd}, {"timeout", 3600}, {"loop_limit", nil}}
+				case "preToolUse": // shell and MCP calls arrive through their own hooks
+					return obj{{"command", cmd}, {"timeout", 180}, {"matcher", cursorPreToolMatcher}}
+				case "sessionStart", "sessionEnd", "beforeSubmitPrompt", "subagentStart", "subagentStop":
+					return obj{{"command", cmd}, {"timeout", 10}}
 				}
 				return obj{{"command", cmd}, {"timeout", 180}}
 			}}),

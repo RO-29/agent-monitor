@@ -39,7 +39,7 @@ func approvalText(kind, tool string, input map[string]any) string {
 			s = str(input["command"])
 		}
 	default:
-		for _, k := range []string{"command", "cmd", "file_path", "notebook_path", "path", "pattern", "url", "query", "description"} {
+		for _, k := range []string{"command", "cmd", "file_path", "notebook_path", "path", "pattern", "url", "query", "search_term", "description"} {
 			if v, ok := input[k]; ok {
 				if arr, ok := v.([]any); ok {
 					parts := make([]string, 0, len(arr))
@@ -79,7 +79,7 @@ func isPatchTool(tool string) bool {
 
 func isFileWriteTool(tool string) bool {
 	switch tool {
-	case "Write", "Edit", "MultiEdit", "NotebookEdit":
+	case "Write", "Edit", "MultiEdit", "NotebookEdit", "StrReplace", "Delete":
 		return true
 	}
 	return isPatchTool(tool)

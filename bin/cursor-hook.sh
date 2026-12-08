@@ -1,13 +1,36 @@
 #!/usr/bin/env bash
-# Cursor hook: shell and MCP requests go to agent-monitor for a decision; "stop" asks it for a follow-up message.
+# Cursor hook: shell, MCP and tool requests go to agent-monitor for a decision; "stop" asks it for a follow-up message.
+# Lifecycle events (session start and end, prompt submit, subagents) only report state and answer at once.
 set -u
 PAYLOAD=$(cat 2>/dev/null) || PAYLOAD='{}'
 MONITOR_URL=${AGENT_MONITOR_URL:-http://127.0.0.1:${AGENT_MONITOR_PORT:-7777}}
 # Local token header file (mode 0600, written by the daemon); sent only to a loopback daemon.
 AM_LOCAL_HDR=/dev/null
 case "$MONITOR_URL" in http://127.0.0.1*|http://localhost*) [ -r "${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/local-token.hdr" ] && AM_LOCAL_HDR="${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/local-token.hdr" ;; esac
+report() {
+  curl -s --max-time 3 -X POST -H 'Content-Type: application/json' -H @"$AM_LOCAL_HDR" \
+    --data-binary "$PAYLOAD" "$MONITOR_URL/api/approvals/hook/cursor-event" >/dev/null 2>&1
+}
 case "$PAYLOAD" in
+*'"hook_event_name":"sessionStart"'*|*'"hook_event_name": "sessionStart"'*|\
+*'"hook_event_name":"sessionEnd"'*|*'"hook_event_name": "sessionEnd"'*|\
+*'"hook_event_name":"subagentStop"'*|*'"hook_event_name": "subagentStop"'*)
+  report
+  printf '%s\n' '{}'
+  exit 0
+  ;;
+*'"hook_event_name":"beforeSubmitPrompt"'*|*'"hook_event_name": "beforeSubmitPrompt"'*)
+  report
+  printf '%s\n' '{"continue":true}'
+  exit 0
+  ;;
+*'"hook_event_name":"subagentStart"'*|*'"hook_event_name": "subagentStart"'*)
+  report
+  printf '%s\n' '{"permission":"allow"}'
+  exit 0
+  ;;
 *'"hook_event_name":"stop"'*|*'"hook_event_name": "stop"'*)
+  report & # the chat is idle now, even while the stop hook waits for a message
   resp=$(curl -s --max-time 3550 -X POST -H 'Content-Type: application/json' -H @"$AM_LOCAL_HDR" \
     --data-binary "$PAYLOAD" -w '\n%{http_code}' "$MONITOR_URL/api/approvals/hook/cursor-stop" 2>/dev/null) || resp=''
   status=${resp##*$'\n'}

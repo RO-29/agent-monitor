@@ -344,7 +344,7 @@ function DiffLines({ lines }: { lines: Line[] }) {
 }
 
 const SHELL = new Set(["Bash", "shell", "exec_command", "local_shell", "unified_exec"]);
-const FILE_WRITE = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch", "ApplyPatch"]);
+const FILE_WRITE = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit", "StrReplace", "Delete", "apply_patch", "ApplyPatch"]);
 const cmdText = (v: unknown) => (typeof v === "string" ? v : Array.isArray(v) ? v.map(String).join(" ") : "");
 
 /** The exact thing the user approves: the full command, the diff of an edit, or the full tool input. */
@@ -379,6 +379,11 @@ function AskBody({ ask }: { ask: AskInfo }) {
         <span className="mono">{a.toolName}</span>
         {a.cwd && <span className="muted"> in {shortCwd(a.cwd)}</span>}
       </div>
+      {a.notes?.map((n) => (
+        <div key={n} className="wnote-s">
+          {n}
+        </div>
+      ))}
       {cmd && (SHELL.has(a.toolName) || !diff) ? (
         <>
           <FullText text={cmd} label="Command" />

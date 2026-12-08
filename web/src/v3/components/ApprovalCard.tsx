@@ -18,7 +18,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : Array.
 export function diffLines(tool: string, input: Record<string, unknown>, max = 200): Line[] | null {
   const cap = (ls: Line[]) => (ls.length > max ? [...ls.slice(0, max), { k: "h" as const, t: `… ${ls.length - max} more lines` }] : ls);
   const fp = str(input.file_path || input.path);
-  if (tool === "Edit" && (input.old_string !== undefined || input.new_string !== undefined)) {
+  if ((tool === "Edit" || tool === "StrReplace") && (input.old_string !== undefined || input.new_string !== undefined)) {
     return cap([{ k: "h", t: `@@ ${shortCwd(fp)}` }, ...str(input.old_string).split("\n").map((t) => ({ k: "r" as const, t: "- " + t })), ...str(input.new_string).split("\n").map((t) => ({ k: "a" as const, t: "+ " + t }))]);
   }
   if (tool === "MultiEdit" && Array.isArray(input.edits)) {

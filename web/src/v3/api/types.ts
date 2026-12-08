@@ -29,6 +29,7 @@ export interface Approval {
   suggestions?: object[];
   questions?: Question[];
   plan?: string;
+  notes?: string[]; // facts beside the tool: sandbox escalation, Auto-review reason, a prompt the agent still shows
   createdAt: number;
   holdUntil: number;
   passable?: boolean; // a held request whose agent has a terminal: "Answer in terminal" releases it there

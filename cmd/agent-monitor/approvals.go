@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -34,6 +35,7 @@ type Approval struct {
 	Suggestions []any            `json:"suggestions,omitempty"`
 	Questions   []map[string]any `json:"questions,omitempty"`
 	Plan        string           `json:"plan,omitempty"`
+	Notes       []string         `json:"notes,omitempty"` // facts the card shows beside the tool (sandbox escalation, Auto-review reason)
 	CreatedAt   int64            `json:"createdAt"`
 	HoldUntil   int64            `json:"holdUntil"`
 	// Passable: a held hook of a session with a terminal, so "Answer in terminal" can release it there.
@@ -351,17 +353,30 @@ type hookPayload struct {
 	WorkspaceRoots []string `json:"workspace_roots"`
 	MCPServer      string   `json:"mcp_server_name"`
 	CursorVersion  string   `json:"cursor_version"`
+	SubagentType   string   `json:"subagent_type"`
+	Reason         string   `json:"reason"`
+	raw            map[string]any
 }
 
-// cursorPayload maps a Cursor permission hook onto the fields Claude's hook uses.
-func cursorPayload(p hookPayload) hookPayload {
+// cursorBase sets the session and folder of a Cursor hook.
+func cursorBase(p hookPayload) hookPayload {
 	p.SessionID = firstOf(p.ConversationID, p.SessionID)
 	if p.Cwd == "" && len(p.WorkspaceRoots) > 0 {
 		p.Cwd = p.WorkspaceRoots[0]
 	}
-	if p.HookEventName == "beforeMCPExecution" {
+	return p
+}
+
+// cursorPayload maps a Cursor permission hook onto the fields Claude's hook uses.
+func cursorPayload(p hookPayload) hookPayload {
+	p = cursorBase(p)
+	switch p.HookEventName {
+	case "beforeMCPExecution":
 		p.ToolName = "mcp__" + p.MCPServer + "__" + p.ToolName
-	} else {
+		_, p.ToolInput = cursorToolOf("", p.ToolInput)
+	case "preToolUse":
+		p.ToolName, p.ToolInput = cursorToolOf(p.ToolName, p.ToolInput)
+	default:
 		p.ToolName, p.ToolInput = "Bash", map[string]any{"command": p.Command}
 	}
 	return p
@@ -618,12 +633,36 @@ func (s *ApprovalStore) denyDecision(a *Approval) *approvalDecision {
 
 func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.Request) {
 	var p hookPayload
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&p); err != nil {
+	body, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+	if err := json.Unmarshal(body, &p); err != nil {
 		passHook(w, hook)
 		return
 	}
 	if hook == hookCursor {
+		_ = json.Unmarshal(body, &p.raw)
 		p = cursorPayload(p)
+		if p.HookEventName == "preToolUse" {
+			w = cursorOutWriter{w}
+		}
+		// preToolUse and the older before* hooks can report one call: one card answers both.
+		if key := cursorDupKey(p); key != "" {
+			e, first := cursorDupJoin(key, p.HookEventName)
+			if first {
+				dw := &dupWriter{ResponseWriter: w}
+				w = dw
+				defer cursorDupFinish(key, e, dw)
+			} else {
+				select {
+				case <-e.done:
+					if len(e.body) > 0 {
+						_, _ = w.Write(append(append([]byte{}, e.body...), '\n'))
+						return
+					}
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}
 	}
 	// A driven thread answers through its own channel; the user's hook passes with no opinion.
 	if drivenSessionFn != nil && p.SessionID != "" && drivenSessionFn(p.SessionID) {
@@ -631,6 +670,9 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 		return
 	}
 	a := buildApproval(hook, p)
+	if hook == hookCursor && a.ToolName == "Read" && !cursorInWorkspace(str(a.Input["file_path"]), p.WorkspaceRoots, p.Cwd) {
+		a.noAutoAllow = true // the allow rule for Read covers the workspace only
+	}
 
 	s.mu.Lock()
 	holdAll := s.settings.ApprovalsMode == approvalsModeHold && s.settings.ModeSet
@@ -690,7 +732,11 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 		hold = settings.QuestionHoldSeconds
 	}
 	a.HoldUntil = a.CreatedAt + int64(hold)*1000
-	a.Passable = hook != hookCursor && s.reachable != nil && s.reachable(a.SessionID)
+	// A Cursor CLI hook answers "ask" and the CLI shows its prompt; a desktop chat has no terminal prompt to hand back to.
+	a.Passable = (hook != hookCursor || cursorFromCLI(p.CursorVersion)) && s.reachable != nil && s.reachable(a.SessionID)
+	if hook == hookCursor {
+		a.Notes = cursorNotes(p, a, cursorFromCLI(p.CursorVersion))
+	}
 	pa := &pendingApproval{a: a, hook: hook, reply: make(chan approvalDecision, 1)}
 	s.mu.Lock()
 	s.pending[a.ID] = pa
@@ -1023,6 +1069,8 @@ func (s *ApprovalStore) routes(mux *http.ServeMux) {
 			switch parts[1] {
 			case hookClaudePermission, hookClaudePretool, hookCodex, hookCursor:
 				s.handleHook(parts[1], w, r)
+			case "cursor-event":
+				s.handleCursorEvent(w, r)
 			default:
 				bad(http.StatusNotFound, "unknown hook")
 			}

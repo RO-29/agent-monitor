@@ -364,6 +364,14 @@ func TestCursorHooksCreateFileAndUnwireDeletesIt(t *testing.T) {
 	if len(m.Hooks["beforeShellExecution"]) != 1 || m.Hooks["beforeMCPExecution"][0].Timeout != 180 {
 		t.Fatalf("hooks = %+v", m.Hooks)
 	}
+	for _, ev := range cursorHookEventList {
+		if len(m.Hooks[ev]) != 1 {
+			t.Fatalf("event %s not wired: %+v", ev, m.Hooks)
+		}
+	}
+	if !strings.Contains(got, `"matcher": "`+cursorPreToolMatcher+`"`) || m.Hooks["sessionEnd"][0].Timeout != 10 {
+		t.Fatalf("preToolUse matcher or lifecycle timeout missing:\n%s", got)
+	}
 	e.unwire("cursor-agent")
 	if e.read(".cursor/hooks.json") != "<missing>" {
 		t.Fatal("a created hooks file must be deleted by unwire")
@@ -377,7 +385,7 @@ func TestCursorHooksKeepForeignEntries(t *testing.T) {
 	r := e.one("cursor-agent", "hook")
 	wantAction(t, r, "added")
 	got := e.read(".cursor/hooks.json")
-	if strings.Count(got, "cursor-hook.sh") != 3 || !strings.Contains(got, "adapter.py") || !strings.Contains(got, `"loop_limit": null`) {
+	if strings.Count(got, "cursor-hook.sh") != 9 || !strings.Contains(got, "adapter.py") || !strings.Contains(got, `"loop_limit": null`) {
 		t.Fatalf("hooks.json:\n%s", got)
 	}
 	e.unwire("cursor-agent")
@@ -767,7 +775,7 @@ func TestDryRunCardListsExactFilesAndEntries(t *testing.T) {
 	if claudeHook == nil || claudeHook.File != "~/.claude/settings.json" || len(claudeHook.Entries) != 6 || claudeHook.Entries[0] != "Notification: added" {
 		t.Fatalf("claude hook = %+v", claudeHook)
 	}
-	if cursorHook == nil || cursorHook.File != "~/.cursor/hooks.json" || len(cursorHook.Entries) != 3 || cursorHook.Entries[2] != "stop: added" {
+	if cursorHook == nil || cursorHook.File != "~/.cursor/hooks.json" || len(cursorHook.Entries) != 9 || cursorHook.Entries[2] != "preToolUse: added" || cursorHook.Entries[3] != "stop: added" {
 		t.Fatalf("cursor hook = %+v", cursorHook)
 	}
 	if e.read(".claude/settings.json") != "{}" {
