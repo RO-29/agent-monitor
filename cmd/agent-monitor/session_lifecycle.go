@@ -48,8 +48,8 @@ func endSession(id string) (bool, int, error) {
 	if s == nil {
 		return false, http.StatusNotFound, errors.New("session not found")
 	}
-	if s.Tool != ToolClaude && s.Tool != ToolCodex {
-		return false, http.StatusBadRequest, errors.New("only Claude Code and Codex sessions can be ended here")
+	if !lifecycleAgent(s) {
+		return false, http.StatusBadRequest, errors.New("only Claude Code, Codex and Cursor CLI sessions can be ended here")
 	}
 	defer cliLock(id)()
 	pid := agentPidOf(id)
@@ -65,7 +65,7 @@ func endSession(id string) (bool, int, error) {
 		if col, err := targetCapture(t, 0, false); err == nil {
 			scr = dropDim(col)
 		}
-		if boxDraft(scr) {
+		if s.Tool != ToolCursor && boxDraft(scr) { // the Cursor input box layout is not read yet
 			return errBoxDraft
 		}
 		if s.State == StateRunning {
@@ -111,14 +111,23 @@ func boxDraft(screen string) bool {
 	return b != "" && !strings.HasPrefix(b, `Try "`) && !strings.Contains(strings.ToLower(b), cliHint)
 }
 
-// resumeSession starts a hosted terminal that resumes an ended Claude or Codex session.
+// cursorCLIChat is a Cursor chat of the cursor-agent CLI; desktop chats (state.vscdb) cannot be resumed by it.
+func cursorCLIChat(s *Session) bool {
+	return s != nil && s.Tool == ToolCursor && !strings.HasPrefix(s.TranscriptPath, cursorDeskPrefix) && cursorChatExists(s.SessionID)
+}
+
+func lifecycleAgent(s *Session) bool {
+	return s.Tool == ToolClaude || s.Tool == ToolCodex || cursorCLIChat(s)
+}
+
+// resumeSession starts a hosted terminal that resumes an ended Claude, Codex or Cursor CLI session.
 func resumeSession(id, prompt string, attachments []string, origin ...string) (*terminalStarted, int, error) {
 	s := store.Get(id)
 	if s == nil {
 		return nil, http.StatusNotFound, errors.New("session not found")
 	}
-	if s.Tool != ToolClaude && s.Tool != ToolCodex {
-		return nil, http.StatusBadRequest, errors.New("only Claude Code and Codex sessions can be resumed here")
+	if !lifecycleAgent(s) {
+		return nil, http.StatusBadRequest, errors.New("only Claude Code, Codex and Cursor CLI sessions can be resumed here")
 	}
 	switch s.State { // a session with no host or pane has no pid; its state is the only sign it runs
 	case StateRunning, StateAwaitingInput, StateAwaitingPermission, StateIdle:

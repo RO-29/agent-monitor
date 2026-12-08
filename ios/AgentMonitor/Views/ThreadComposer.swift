@@ -66,6 +66,8 @@ struct Composer: View {
     private var draftKey: String { "chat:" + (draftID ?? sessionID ?? drivenID ?? "") }
     /// Claude Code and Codex run a line that starts with ! as a shell command in their terminal.
     private var bashCapable: Bool { sessionID != nil && ["claude", "codex"].contains(agentKey(agent)) }
+    /// A Cursor CLI chat in a terminal agent-monitor can type into: it gets the slash menu, not the ! shell line.
+    private var cursorPane: Bool { sessionID != nil && agentKey(agent) == "cursor" && pane?.sendable == true }
     private var bangTyped: Bool { text.hasPrefix("!") }
     private var bashMode: Bool { bashCapable && bangTyped }
     /// The text Clear removed, kept 5 s for Undo.
@@ -77,7 +79,7 @@ struct Composer: View {
     @State private var skillCmds: [(String, String)] = []
     /// While the box holds "/word" with no space: the agent's built-in commands and skills that match.
     private var slashHits: [(String, String)] {
-        guard bashCapable, text.hasPrefix("/"), !text.contains(" "), !text.contains("\n") else { return [] }
+        guard bashCapable || cursorPane, text.hasPrefix("/"), !text.contains(" "), !text.contains("\n") else { return [] }
         let q = text.dropFirst().lowercased()
         let all = agentSlashCommands(agentKey(agent)) + skillCmds
         var seen = Set<String>()
@@ -994,6 +996,12 @@ func agentSlashCommands(_ agent: String) -> [(String, String)] {
     case "codex":
         return [("compact", "Compact the conversation"), ("new", "Start a new chat"), ("diff", "Show the git diff"),
                 ("init", "Write an AGENTS.md"), ("exit", "Exit the session")]
+    case "cursor":
+        return [("model", "Select the model"), ("plan", "Plan mode"), ("ask", "Ask mode (read-only Q&A)"), ("summarize", "Summarize to reduce context"),
+                ("context", "Show context use"), ("clear", "Start a new chat"), ("resume", "Resume a recent chat"), ("fork", "Fork the chat"),
+                ("rewind", "Jump back to an earlier message"), ("mcp", "Manage MCP servers"), ("changes", "Review the changes"), ("jobs", "Show active tasks"),
+                ("usage", "Show plan usage"), ("auto-review", "Toggle Auto-review"), ("run-everything", "Toggle Run Everything"), ("sandbox", "Sandbox settings"),
+                ("max-mode", "Toggle Max mode"), ("fast", "Toggle Fast mode")]
     default:
         return []
     }

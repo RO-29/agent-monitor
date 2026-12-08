@@ -36,8 +36,9 @@ func lookupWatched(id string) (*orchWatched, error) {
 	}
 	sid := t.Sessions[len(t.Sessions)-1]
 	agent, native, ok := strings.Cut(sid, ":")
-	if !ok || (agent != string(ToolClaude) && agent != string(ToolCodex)) {
-		return nil, orchBadRequest("only claude and codex sessions can be continued")
+	cursorCLI := agent == string(ToolCursor) && cursorCLIChat(v.byID[sid])
+	if !ok || (agent != string(ToolClaude) && agent != string(ToolCodex) && !cursorCLI) {
+		return nil, orchBadRequest("only claude, codex and Cursor CLI sessions can be continued")
 	}
 	w := &orchWatched{Agent: agent, NativeID: native, Cwd: t.Cwd, Title: t.Title, Model: t.Model}
 	if s := v.byID[sid]; s != nil {
@@ -144,8 +145,8 @@ func (m *OrchManager) Continue(in orchContinue) (*OThread, bool, error) {
 		if w.Live {
 			return nil, false, orchConflict("live")
 		}
-		if w.Agent == string(ToolClaude) && transcriptCodeMode(w.Transcript) {
-			return nil, false, errContinueInTerminal
+		if w.Agent == string(ToolCursor) || (w.Agent == string(ToolClaude) && transcriptCodeMode(w.Transcript)) {
+			return nil, false, errContinueInTerminal // Cursor chats resume only with cursor-agent --resume in a terminal
 		}
 		model := firstOf(in.Model, transcriptModel(w.Agent, w.Transcript))
 		if model == "" && w.Agent == "codex" {
@@ -189,6 +190,15 @@ func (m *OrchManager) continueRoute(mux *http.ServeMux) {
 			w2, werr := m.watched(in.SessionID)
 			if werr != nil {
 				orchWriteErr(w, werr)
+				return
+			}
+			if w2.Agent == string(ToolCursor) {
+				started, code, rerr := resumeSession(sid(ToolCursor, w2.NativeID), in.Prompt, nil)
+				if rerr != nil {
+					writeJSONStatus(w, code, map[string]any{"error": rerr.Error()})
+					return
+				}
+				writeJSONStatus(w, http.StatusAccepted, map[string]any{"terminal": started})
 				return
 			}
 			started, terr := startTerminal(terminalStart{Agent: "claude", Cwd: w2.Cwd, Prompt: in.Prompt, Model: in.Model, PermissionMode: in.PermissionMode, Resume: w2.NativeID, CodeMode: true})

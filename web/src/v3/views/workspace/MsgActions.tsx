@@ -245,9 +245,9 @@ export function SelectBox({ id }: { id: string }) {
 }
 
 /** Composer chip that copies the terminal resume command (the same one as Resume on the trace page). */
-export function ResumeChip({ tool, sessionId, cwd, profile }: { tool: string; sessionId: string; cwd: string; profile?: string }) {
+export function ResumeChip({ tool, sessionId, cwd, profile, transcriptPath }: { tool: string; sessionId: string; cwd: string; profile?: string; transcriptPath?: string }) {
   const profiles = useClaudeProfiles();
-  const cmd = sessionId ? resumeCommand({ tool: tool as Tool, sessionId, cwd, configDir: profileDir(profiles, profile) }) : null;
+  const cmd = sessionId ? resumeCommand({ tool: tool as Tool, sessionId, cwd, configDir: profileDir(profiles, profile), transcriptPath }) : null;
   if (!cmd) return null;
   return <CopyBtn text={cmd} label="Resume ⧉" className="wchip wresume" title={`Copy: ${cmd}`} />;
 }

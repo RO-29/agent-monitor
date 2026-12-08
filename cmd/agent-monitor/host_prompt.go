@@ -58,6 +58,7 @@ var (
 		{"codex", "trust this folder?"},
 		{"codex", "do you trust the contents of this directory"},
 		{"codex", "allow codex to work in this folder"},
+		{"cursor", "workspace trust required"},
 	}
 	trustGenericHeader = regexp.MustCompile(`(?i)\btrust\b.*\b(folder|directory|project)\b|\b(folder|directory|project)\b.*\btrust`)
 	promptCursorRunes  = "❯›>▶➜→"
@@ -77,6 +78,26 @@ type promptLine struct {
 	num    int
 	col    int
 	label  string
+}
+
+// keysOrNil drops a key list in which no option names a key.
+func keysOrNil(keys []string) []string {
+	for _, k := range keys {
+		if k != "" {
+			return keys
+		}
+	}
+	return nil
+}
+
+var reBracketKey = regexp.MustCompile(`^\[([A-Za-z0-9])\]\s+(\S.*)$`)
+
+// splitBracketKey reads Cursor's "[a] Trust this workspace" row: the key that picks it and its label.
+func splitBracketKey(label string) (string, string) {
+	if m := reBracketKey.FindStringSubmatch(label); m != nil {
+		return strings.ToLower(m[1]), m[2]
+	}
+	return "", label
 }
 
 func parsePromptLine(s string) (promptLine, bool) {
@@ -220,7 +241,8 @@ func detectTrustPrompt(screen, agent string) *hostPrompt {
 	seen := map[string]bool{}
 	for i := first; i <= last; i++ {
 		pl, _ := at(i)
-		id := classifyTrustOption(pl.label)
+		key, label := splitBracketKey(pl.label)
+		id := classifyTrustOption(label)
 		if id == "" || seen[id] {
 			id = "option" + strconv.Itoa(i-first+1)
 		}
@@ -228,9 +250,11 @@ func detectTrustPrompt(screen, agent string) *hostPrompt {
 		if pl.cursor {
 			p.cursor = i - first
 		}
-		p.Options = append(p.Options, hostPromptOption{ID: id, Label: pl.label})
+		p.Options = append(p.Options, hostPromptOption{ID: id, Label: label})
 		p.digits = append(p.digits, pl.num)
+		p.keys = append(p.keys, key)
 	}
+	p.keys = keysOrNil(p.keys)
 	if !seen["trust"] {
 		return nil
 	}
@@ -475,6 +499,11 @@ func sgrBackground(params, bg string) string {
 
 var menuDenyLabel = regexp.MustCompile(`(?i)^(no\b|continue without|skip\b|don.t\b|do not\b)`)
 
+// isBoxEdge is a horizontal rule or the rounded top or bottom edge of a dialog box.
+func isBoxEdge(t string) bool {
+	return isBoxRule(t) || strings.HasPrefix(t, "╭") || strings.HasPrefix(t, "╰")
+}
+
 // detectMenuPrompt finds a menu with a cursor row and an "Enter to confirm" or "Esc to cancel" footer,
 // such as Claude's "New MCP server found" dialog. Its title is the first line above the options.
 func detectMenuPrompt(screen, agent string) *hostPrompt {
@@ -520,7 +549,7 @@ func detectMenuPrompt(screen, agent string) *hostPrompt {
 		return nil
 	}
 	top := first - 1
-	for top >= from && top >= first-hostPromptOptionsGap && !isBoxRule(strings.TrimSpace(lines[top])) {
+	for top >= from && top >= first-hostPromptOptionsGap && !isBoxEdge(strings.TrimSpace(lines[top])) {
 		top--
 	}
 	var text []string
@@ -539,17 +568,20 @@ func detectMenuPrompt(screen, agent string) *hostPrompt {
 	seen := map[string]bool{}
 	for i := first; i <= last; i++ {
 		pl, _ := parsePromptLine(lines[i])
+		key, label := splitBracketKey(pl.label)
 		id := "option" + strconv.Itoa(i-first+1)
-		if menuDenyLabel.MatchString(pl.label) && !seen["deny"] {
+		if menuDenyLabel.MatchString(label) && !seen["deny"] {
 			id = "deny"
 		}
 		seen[id] = true
 		if pl.cursor {
 			p.cursor = i - first
 		}
-		p.Options = append(p.Options, hostPromptOption{ID: id, Label: pl.label})
+		p.Options = append(p.Options, hostPromptOption{ID: id, Label: label})
 		p.digits = append(p.digits, pl.num)
+		p.keys = append(p.keys, key)
 	}
+	p.keys = keysOrNil(p.keys)
 	return p
 }
 
@@ -627,6 +659,8 @@ func canonicalAgentName(s string) string {
 		return "claude"
 	case strings.Contains(s, "codex"):
 		return "codex"
+	case strings.Contains(s, "cursor"):
+		return "cursor"
 	}
 	return ""
 }

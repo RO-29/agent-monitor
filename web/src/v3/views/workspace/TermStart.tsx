@@ -266,7 +266,7 @@ export function TermStarting({ st, onClose, compact }: { st: TermStartState; onC
   );
 }
 
-export const TERM_AGENTS = new Set(["claude", "codex"]);
+export const TERM_AGENTS = new Set(["claude", "codex", "cursor"]);
 
 /** The Where choice; the terminal option is off for ACP agents and while fan-out rows exist. */
 export function WherePick({ where, onChange, termOff, compact }: { where: OWhere; onChange: (w: OWhere) => void; termOff?: string; compact?: boolean }) {

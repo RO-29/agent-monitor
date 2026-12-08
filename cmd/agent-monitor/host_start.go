@@ -22,7 +22,7 @@ type terminalStart struct {
 	ApprovalPolicy string   `json:"approvalPolicy,omitempty"`
 	Args           []string `json:"args,omitempty"` // raw flags, loopback callers only
 	Attachments    []string `json:"attachments,omitempty"`
-	Resume         string   `json:"resume,omitempty"`  // a Claude or Codex session id to resume
+	Resume         string   `json:"resume,omitempty"`  // a Claude, Codex or Cursor session id to resume
 	Profile        string   `json:"profile,omitempty"` // a Claude config dir name from /api/claude/profiles; "" is the default login
 	CodeMode       bool     `json:"-"`                 // the resumed Claude session started in Code Mode
 	Origin         string   `json:"-"`                 // who asked agent-monitor to start it: "this Mac" or a device name
@@ -95,8 +95,25 @@ func terminalFlags(in terminalStart) ([]string, error) {
 		if strings.TrimSpace(in.Prompt) != "" { // the update menu can cover the box after the prompt is typed
 			out = append(out, "-c", "check_for_update_on_startup=false")
 		}
+	case "cursor":
+		if in.Sandbox != "" || in.ApprovalPolicy != "" {
+			return nil, errors.New("sandbox and approvalPolicy are Codex options")
+		}
+		switch in.PermissionMode {
+		case "", "manual":
+		case "plan", "ask":
+			out = append(out, "--mode", in.PermissionMode)
+		default:
+			return nil, errors.New("permissionMode must be manual, plan or ask")
+		}
+		if in.Resume != "" {
+			if !terminalResumePattern.MatchString(in.Resume) {
+				return nil, errors.New("resume must be a session id")
+			}
+			out = append(out, "--resume", in.Resume)
+		}
 	default:
-		return nil, errors.New("agent must be claude or codex")
+		return nil, errors.New("agent must be claude, codex or cursor")
 	}
 	if in.Agent == "codex" && in.Resume != "" { // codex resume [OPTIONS] <id>
 		out = append(append([]string{"resume"}, out...), in.Resume)
@@ -161,7 +178,11 @@ func startTerminal(in terminalStart) (*terminalStarted, error) {
 	if in.CodeMode && in.Agent == "claude" { // a Code Mode session resumes only with Code Mode on
 		parts = append(parts, "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1")
 	}
-	parts = append(parts, "exec", shellQuote(helperFor(exe)), "run", shellQuote(in.Agent))
+	bin := in.Agent
+	if in.Agent == "cursor" { // the Cursor CLI binary is cursor-agent; --workspace pins the folder
+		bin, flags = "cursor-agent", append([]string{"--workspace", cwd}, flags...)
+	}
+	parts = append(parts, "exec", shellQuote(helperFor(exe)), "run", shellQuote(bin))
 	for _, a := range append(flags, in.Args...) {
 		parts = append(parts, shellQuote(a))
 	}
@@ -219,7 +240,7 @@ type orchLaunched struct {
 
 // launch starts in a terminal when asked and possible; fan-out and other agents always run headless.
 func (m *OrchManager) launch(in orchCreate) (*orchLaunched, error) {
-	if in.Where != "terminal" || len(in.Children) > 0 || (in.Agent != "claude" && in.Agent != "codex") {
+	if in.Where != "terminal" || len(in.Children) > 0 || (in.Agent != "claude" && in.Agent != "codex" && in.Agent != "cursor") {
 		th, err := m.CreateThread(in)
 		if err != nil {
 			return nil, err
@@ -232,6 +253,11 @@ func (m *OrchManager) launch(in orchCreate) (*orchLaunched, error) {
 		if in.Workspace == "read-only" && (ts.PermissionMode == "" || ts.PermissionMode == "manual") {
 			ts.PermissionMode = "plan"
 		}
+	} else if in.Agent == "cursor" {
+		if in.PermissionMode == "plan" || in.PermissionMode == "ask" || in.Workspace == "read-only" {
+			ts.PermissionMode = firstOf(in.PermissionMode, "plan")
+		}
+		ts.ApprovalPolicy = ""
 	} else {
 		ts.Sandbox = in.Sandbox
 		if in.Workspace == "read-only" {

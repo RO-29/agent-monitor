@@ -44,6 +44,11 @@ func promptKey(screen string) string {
 
 // promptAnswerKeys picks the keys for "yes" or "no" from the prompt itself; nil when it cannot tell.
 func promptAnswerKeys(screen, answer string) []string {
+	if claudePermOptions(screen) == nil && codexPermOptions(screen) == nil {
+		if k := cursorDecisionKey(screen, answer); k != "" {
+			return []string{k}
+		}
+	}
 	if answer == "no" {
 		return []string{"Escape"}
 	}
@@ -54,6 +59,39 @@ func promptAnswerKeys(screen, answer string) []string {
 		return []string{o[0].Key}
 	}
 	return cursorMenuKeys(screen, "Yes")
+}
+
+var (
+	reCursorKeyRow  = regexp.MustCompile(`^\s*[▶→]?\s*\[([A-Za-z0-9])\]\s+(\S.*?)\s*$`)
+	reCursorHintRow = regexp.MustCompile(`(?i)\((?:esc or )?(?:n|y)(?: or [a-z])*\)\s*$`)
+)
+
+// cursorDecisionKey is the key Cursor's decision surface takes at once: y runs or approves, n skips (Esc does too),
+// and a "[a] Trust..." startup row takes its own letter. "" when the screen is not Cursor's.
+func cursorDecisionKey(screen, answer string) string {
+	lines := strings.Split(lastLines(screen, 24), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		ln := strings.TrimSpace(lines[i])
+		if !reCursorHintRow.MatchString(ln) {
+			continue
+		}
+		if answer == "no" {
+			return "n"
+		}
+		return "y"
+	}
+	for _, ln := range lines {
+		m := reCursorKeyRow.FindStringSubmatch(strings.Trim(ln, " │┃║"))
+		if m == nil {
+			continue
+		}
+		low := strings.ToLower(m[2])
+		deny := strings.HasPrefix(low, "quit") || strings.HasPrefix(low, "continue without") || strings.HasPrefix(low, "skip")
+		if deny == (answer == "no") {
+			return strings.ToLower(m[1])
+		}
+	}
+	return ""
 }
 
 var (

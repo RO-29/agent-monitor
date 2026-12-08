@@ -12,7 +12,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api/client";
 import type { Session } from "../../../api/types";
 import { showToast } from "../../../app/toast";
-import { fmtAgo, modelShort } from "../../../lib/format";
+import { cursorCliChat, fmtAgo, modelShort } from "../../../lib/format";
 import { PromptCard } from "../../components/ApprovalCard";
 import { sessionKey, useNeedsYou } from "../../api/needsYou";
 import { hostTitle } from "./rows";
@@ -284,11 +284,14 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   }, [row.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const continued = useMemo(() => [...orch.threads.values()].find((x) => x.nativeId && nativeSid(x) === sid), [orch.threads, sid]);
   // A Cursor desktop chat has no pane: messages go to the chat itself.
-  const cursorChat = row.agent === "cursor" && !pane.ok;
+  const cursorCli = !!session && cursorCliChat(session) && !live.running;
+  const cursorChat = row.agent === "cursor" && !pane.ok && !(cursorCli && !owned);
   const mode: "tmux" | "continue" | "cursor" | "off" = cursorChat ? "cursor" : owned ? (pane.ok && pane.target ? "tmux" : "off") : drivable && orch.status !== "missing" ? "continue" : "off";
   const offWhy = owned
     ? "Runs in a terminal agent-monitor cannot reach. Type in that terminal."
-    : !drivable
+    : cursorCli
+      ? "This Cursor chat has ended. Use Resume to open it in a terminal."
+      : !drivable
       ? `${agentName(row.agent)} sessions cannot be continued here yet.`
       : "This daemon cannot continue sessions.";
   const termOpen = useTermOpen();
@@ -345,6 +348,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     }
   };
   const bashOk = mode === "tmux" && (row.agent === "claude" || row.agent === "codex");
+  const slashOk = bashOk || (mode === "tmux" && row.agent === "cursor");
   const cmdHist = useCmdHistory(sid, bashOk);
   const send = async (again?: string) => {
     const body = again ? "!" + again : text.trim();
@@ -680,7 +684,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         promptSession={sid}
         agent={row.agent}
         skills={bashOk}
-        commands={bashOk ? agentCommands(row.agent).map(([key, label]) => ({ key, label, run: () => setText(`/${key} `) })) : undefined}
+        commands={slashOk ? agentCommands(row.agent).map(([key, label]) => ({ key, label, run: () => setText(`/${key} `) })) : undefined}
         onRunCmd={bashOk ? (cmd) => void send(cmd) : undefined}
         onEmptyUp={() => qref.current?.selectNewest() ?? false}
         disabled={mode === "off"}
@@ -697,9 +701,9 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
               {modelShort(t?.model) && !q.statusLine?.length ? ` · ${modelShort(t?.model)}` : ""}
             </span>
           </span>
-          <ResumeChip tool={session?.tool || row.agent} sessionId={session?.sessionId || sid.slice(sid.indexOf(":") + 1)} cwd={session?.cwd || row.cwd} profile={session?.profile || row.thread?.profile} />
+          <ResumeChip tool={session?.tool || row.agent} sessionId={session?.sessionId || sid.slice(sid.indexOf(":") + 1)} cwd={session?.cwd || row.cwd} profile={session?.profile || row.thread?.profile} transcriptPath={session?.transcriptPath} />
           <span className="sp" />
-          {(row.agent === "claude" || row.agent === "codex") && (
+          {(row.agent === "claude" || row.agent === "codex" || cursorCli) && (
             <SessionLifeBtn sid={sid} live={mode === "tmux"} owned={owned} prompt={text} files={att.ids} onResumed={() => (setText(clearSent(text)), att.clear())} />
           )}
           {mode === "continue" ? (
