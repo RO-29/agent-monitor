@@ -313,6 +313,23 @@ func (m *OrchManager) agentRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/orch/agents", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, m.Agents())
 	})
+	for _, field := range []string{"model", "mode"} {
+		mux.HandleFunc("POST /api/orch/threads/{id}/"+field, func(w http.ResponseWriter, r *http.Request) {
+			var in struct {
+				Value string `json:"value"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil || strings.TrimSpace(in.Value) == "" {
+				orchWriteErr(w, orchBadRequest("value is required"))
+				return
+			}
+			if err := m.setAcpSetting(r.PathValue("id"), field, strings.TrimSpace(in.Value)); err != nil {
+				orchWriteErr(w, err)
+				return
+			}
+			th, _ := m.store.Thread(r.PathValue("id"))
+			writeJSON(w, map[string]any{"ok": true, "thread": th})
+		})
+	}
 }
 
 func acpCommandFor(a acpAgent) (*exec.Cmd, error) {
@@ -323,4 +340,20 @@ func acpCommandFor(a acpAgent) (*exec.Cmd, error) {
 	cmd := exec.Command(path, a.Args...)
 	cmd.Env = binPathEnv(os.Environ(), path)
 	return cmd, nil
+}
+
+// setAcpSetting changes the model or mode of a thread that an ACP agent drives.
+func (m *OrchManager) setAcpSetting(id, field, value string) error {
+	d, err := m.driver(id)
+	if err != nil {
+		return err
+	}
+	ad, ok := d.(*acpDriver)
+	if !ok {
+		return orchBadRequest("only an ACP agent switches " + field + " while the thread lives")
+	}
+	if field == "mode" {
+		return ad.setMode(value)
+	}
+	return ad.setModel(value)
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -23,7 +24,7 @@ func listAgentModels(id, path string) []any {
 	case "pi":
 		return parsePiModels(runListCmd(path, "--list-models"), "")
 	case "cursor":
-		return cursorConfigModels(filepath.Join(home, ".cursor", "cli-config.json"))
+		return cursorModels(path, filepath.Join(home, ".cursor", "cli-config.json"))
 	}
 	return nil
 }
@@ -103,6 +104,48 @@ func parseOpencodeModels(b []byte, def string) []any {
 		if ln = strings.TrimSpace(ln); strings.Contains(ln, "/") && !strings.ContainsAny(ln, " \t") {
 			rows = append(rows, modelRow(ln, ""))
 		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	return withDefaultFirst(rows, def)
+}
+
+var (
+	reANSIModels  = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+	reCursorModel = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._:/-]*) - (.+)$`)
+	reCursorMark  = regexp.MustCompile(`\s*\((?:current|default)(?:,\s*(?:current|default))*\)\s*$`)
+)
+
+// cursorModels lists the account models from `cursor-agent models`; the config file is the offline fallback.
+func cursorModels(path, cfg string) []any {
+	if ms := parseCursorModels(runListCmd(path, "models")); len(ms) > 0 {
+		return ms
+	}
+	return cursorConfigModels(cfg)
+}
+
+// parseCursorModels reads `id - Label` lines; header, tip and blank lines carry no " - " after an id and are skipped.
+func parseCursorModels(b []byte) []any {
+	clean := strings.Map(func(r rune) rune {
+		switch r {
+		case '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff':
+			return -1
+		}
+		return r
+	}, reANSIModels.ReplaceAllString(string(b), ""))
+	var rows []map[string]any
+	def := ""
+	for _, ln := range strings.Split(clean, "\n") {
+		m := reCursorModel.FindStringSubmatch(strings.TrimSpace(ln))
+		if m == nil {
+			continue
+		}
+		label := strings.TrimSpace(m[2])
+		if t := reCursorMark.ReplaceAllString(label, ""); t != label {
+			label, def = t, m[1]
+		}
+		rows = append(rows, modelRow(m[1], label))
 	}
 	if len(rows) == 0 {
 		return nil

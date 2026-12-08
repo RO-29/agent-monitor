@@ -17,6 +17,8 @@ import (
 
 // ACP (Agent Client Protocol): JSON-RPC 2.0 over the agent's stdio, one session per driven thread.
 
+const acpCursorLogin = "cursor_login"
+
 const (
 	acpProtocolVersion = 1
 	acpReadCap         = 8 << 20
@@ -106,6 +108,8 @@ type acpDriver struct {
 	hasCost     bool
 	waits       map[string]*orchWait
 	lastActive  time.Time
+	modeIDs     []string // modes the live session offers
+	wantMode    string   // mode chosen at runtime, applied again after a restart
 }
 
 func newACPDriver(base orchBase, th *OThread) *acpDriver {
@@ -143,6 +147,12 @@ func (d *acpDriver) send(text string, imgs []orchImage) (string, error) {
 	}
 	if d.runID != "" {
 		d.mu.Unlock()
+		if d.m.queue != nil && len(imgs) == 0 {
+			if _, err := d.m.queue.Add(d.id, queueAdd{Text: text}); err != nil {
+				return "", err
+			}
+			return "queued", nil
+		}
 		return "", orchConflict("this agent cannot take a message while a turn runs: interrupt it first")
 	}
 	runID := orchID("or_")
@@ -465,11 +475,26 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 				Image bool `json:"image"`
 			} `json:"promptCapabilities"`
 		} `json:"agentCapabilities"`
+		AuthMethods []struct {
+			ID string `json:"id"`
+		} `json:"authMethods"`
 	}
 	_ = json.Unmarshal(res, &init)
 	d.m.agents.setImages(agent.ID, init.AgentCapabilities.PromptCapabilities.Image)
 	if init.ProtocolVersion != 0 && init.ProtocolVersion != acpProtocolVersion {
 		return fail(fmt.Errorf("%s speaks ACP protocol version %d; agent-monitor speaks %d", agent.Name, init.ProtocolVersion, acpProtocolVersion))
+	}
+	for _, am := range init.AuthMethods {
+		if am.ID != acpCursorLogin {
+			continue
+		}
+		if _, err := conn.call(ctx, "authenticate", map[string]any{"methodId": acpCursorLogin}); err != nil {
+			if errors.Is(err, errCodexExited) {
+				return fail(err)
+			}
+			return fail(fmt.Errorf("Cursor is not signed in: run cursor-agent login (%s)", acpErrText(err)))
+		}
+		break
 	}
 	mcp := d.m.acpMCPServers(th)
 	var sr acpSessionResult
@@ -554,12 +579,27 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 			d.note(runID, "Plan mode not set: "+planErr.Error())
 		}
 	}
+	var modeIDs []string
+	if sr.Modes != nil {
+		for _, md := range sr.Modes.AvailableModes {
+			modeIDs = append(modeIDs, md.ID)
+		}
+		d.mu.Lock()
+		want := d.wantMode
+		d.mu.Unlock()
+		if want != "" && want != "plan" && want != sr.Modes.CurrentModeID && contains(modeIDs, want) {
+			if _, err := conn.call(ctx, "session/set_mode", map[string]any{"sessionId": sid, "modeId": want}); err != nil {
+				d.note(runID, "Mode "+want+" not set: "+acpErrText(err))
+			}
+		}
+	}
 	d.mu.Lock()
 	if d.closing {
 		d.mu.Unlock()
 		return fail(errOrchClosed)
 	}
 	d.sessionID = sid
+	d.modeIDs = modeIDs
 	d.mu.Unlock()
 	d.m.setNative(d.id, sid)
 	_ = d.m.store.write(func(t *orchTx) error {
@@ -1051,6 +1091,8 @@ func (d *acpDriver) onRequest(c *codexConn, id json.RawMessage, method string, p
 	switch method {
 	case "session/request_permission":
 		go d.handlePermission(c, id, params)
+	case "cursor/create_plan":
+		go d.handleCreatePlan(c, id, params)
 	case "fs/read_text_file":
 		go d.handleRead(c, id, params)
 	case "fs/write_text_file":
@@ -1388,6 +1430,10 @@ func (d *acpDriver) handlePermission(c *codexConn, id json.RawMessage, params js
 		st = d.toolUpdate(runID, &p.ToolCall)
 		itemID = st.itemID
 	}
+	if hasOption(p.Options, acpAskSkip) {
+		d.askQuestion(th, st, itemID, p.Options, respond)
+		return
+	}
 	edits := st.kind == "edit" || st.kind == "delete" || st.kind == "move"
 	in := st.rawInput
 	if edits && threadReadOnly(th) {
@@ -1489,4 +1535,169 @@ func (d *acpDriver) checkImages() error {
 		return orchBadRequest(th.Agent + " does not accept images (promptCapabilities.image is false)")
 	}
 	return nil
+}
+
+const acpAskSkip = "__ask_question_skip__"
+
+func hasOption(opts []acpPermOption, id string) bool {
+	for _, o := range opts {
+		if o.OptionID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// askQuestion shows one Cursor AskQuestion request (one question, several options, a skip option) as a Claude-style question card.
+func (d *acpDriver) askQuestion(th *OThread, st *acpTool, itemID string, opts []acpPermOption, respond func(string)) {
+	qid := firstOf(st.itemID, "q")
+	text := st.title
+	for _, raw := range st.content {
+		var c struct {
+			Content struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(raw, &c) == nil && c.Content.Text != "" {
+			text = c.Content.Text
+			break
+		}
+	}
+	var choices []any
+	labels := map[string]string{}
+	for _, o := range opts {
+		if o.OptionID != acpAskSkip {
+			choices = append(choices, map[string]any{"label": o.Name, "description": ""})
+			labels[o.Name] = o.OptionID
+		}
+	}
+	q := map[string]any{"id": qid, "header": "", "question": text, "options": choices, "multiSelect": false}
+	a := d.newApproval(th, "AskUserQuestion", map[string]any{"questions": []any{q}})
+	dec, outcome := d.await(a, itemID, "question")
+	if outcome == "canceled" {
+		respond("")
+		return
+	}
+	if dec.Behavior == "allow" {
+		ans, ok := dec.Answers[qid]
+		if !ok {
+			ans, ok = dec.Answers[text]
+		}
+		if id := labels[ans]; ok && id != "" {
+			respond(id)
+			return
+		}
+		if dec.OptionID != "" && hasOption(opts, dec.OptionID) {
+			respond(dec.OptionID)
+			return
+		}
+	}
+	respond(acpAskSkip)
+}
+
+// handleCreatePlan answers Cursor's cursor/create_plan extension with the user's verdict on a Claude-style plan card.
+func (d *acpDriver) handleCreatePlan(c *codexConn, id json.RawMessage, params json.RawMessage) {
+	var p struct {
+		Name     string `json:"name"`
+		Overview string `json:"overview"`
+		Plan     string `json:"plan"`
+		Todos    []struct {
+			Content string `json:"content"`
+			Status  string `json:"status"`
+		} `json:"todos"`
+	}
+	verdict := func(outcome, reason string) {
+		o := map[string]any{"outcome": outcome}
+		if reason != "" {
+			o["reason"] = reason
+		}
+		_ = c.respond(id, map[string]any{"outcome": o})
+	}
+	th, err := d.m.store.Thread(d.id)
+	d.mu.Lock()
+	runID := d.runID
+	d.mu.Unlock()
+	if json.Unmarshal(params, &p) != nil || err != nil || runID == "" {
+		verdict("cancelled", "")
+		return
+	}
+	plan := p.Plan
+	if strings.TrimSpace(plan) == "" {
+		var b strings.Builder
+		b.WriteString(firstOf(p.Name, "Plan"))
+		if p.Overview != "" {
+			b.WriteString("\n\n" + p.Overview)
+		}
+		for _, t := range p.Todos {
+			b.WriteString("\n- " + t.Content)
+		}
+		plan = b.String()
+	}
+	a := d.newApproval(th, "ExitPlanMode", map[string]any{"plan": plan})
+	dec, outcome := d.await(a, "", "plan")
+	switch {
+	case outcome == "canceled":
+		verdict("cancelled", "")
+	case dec.Behavior == "allow":
+		verdict("accepted", "")
+	default:
+		verdict("rejected", firstOf(dec.Message, "User rejected plan"))
+	}
+}
+
+// setMode switches the live session to an ACP mode (agent, plan, ask); without a live session it is applied at the next start.
+func (d *acpDriver) setMode(mode string) error {
+	d.mu.Lock()
+	conn, sid, ids := d.conn, d.sessionID, d.modeIDs
+	d.mu.Unlock()
+	if len(ids) > 0 && !contains(ids, mode) {
+		return orchBadRequest("mode must be one of " + strings.Join(ids, ", "))
+	}
+	if conn != nil && conn.alive() && sid != "" {
+		ctx, cancel := d.ctx()
+		defer cancel()
+		if _, err := conn.call(ctx, "session/set_mode", map[string]any{"sessionId": sid, "modeId": mode}); err != nil {
+			return orchConflict("mode not set: " + acpErrText(err))
+		}
+	}
+	d.mu.Lock()
+	d.wantMode = mode
+	d.mu.Unlock()
+	return d.m.store.write(func(t *orchTx) error {
+		th, err := t.thread(d.id)
+		if err != nil {
+			return err
+		}
+		switch {
+		case mode == "plan":
+			th.PermissionMode = "plan"
+		case th.PermissionMode == "plan":
+			th.PermissionMode = "manual"
+		}
+		d.putThreadTx(t, th)
+		return nil
+	})
+}
+
+// setModel switches the live session to another model; without a live session the thread keeps it for the next start.
+func (d *acpDriver) setModel(model string) error {
+	d.mu.Lock()
+	conn, sid := d.conn, d.sessionID
+	d.mu.Unlock()
+	if conn != nil && conn.alive() && sid != "" {
+		ctx, cancel := d.ctx()
+		defer cancel()
+		if _, err := conn.call(ctx, "session/set_model", map[string]any{"sessionId": sid, "modelId": model}); err != nil {
+			return orchConflict("model not set: " + acpErrText(err))
+		}
+	}
+	return d.m.store.write(func(t *orchTx) error {
+		th, err := t.thread(d.id)
+		if err != nil {
+			return err
+		}
+		th.Model = model
+		d.putThreadTx(t, th)
+		return nil
+	})
 }

@@ -31,6 +31,7 @@ type fakeACP struct {
 	sid     string
 	nextID  int
 	pending []rpcMsg
+	authed  bool
 }
 
 func runFakeACP() {
@@ -115,6 +116,9 @@ func (f *fakeACP) sessions() string {
 }
 
 func (f *fakeACP) modes() map[string]any {
+	if os.Getenv("ORCH_FAKE_ACP_CURSORMODES") == "1" {
+		return map[string]any{"currentModeId": "agent", "availableModes": []any{map[string]any{"id": "agent"}, map[string]any{"id": "plan"}, map[string]any{"id": "ask"}}}
+	}
 	modes := []any{map[string]any{"id": "build"}}
 	if os.Getenv("ORCH_FAKE_ACP_NOPLAN") != "1" {
 		modes = append(modes, map[string]any{"id": "plan"})
@@ -128,9 +132,24 @@ func (f *fakeACP) handle(m rpcMsg) {
 	reply := func(res any) { f.send(map[string]any{"id": m.ID, "result": res}) }
 	switch m.Method {
 	case "initialize":
-		reply(map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": os.Getenv("ORCH_FAKE_ACP_LOAD") != "0",
-			"promptCapabilities": map[string]any{"image": os.Getenv("ORCH_FAKE_ACP_IMAGE") == "1"}}})
+		res := map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": os.Getenv("ORCH_FAKE_ACP_LOAD") != "0",
+			"promptCapabilities": map[string]any{"image": os.Getenv("ORCH_FAKE_ACP_IMAGE") == "1"}}}
+		if am := os.Getenv("ORCH_FAKE_ACP_AUTH"); am != "" {
+			res["authMethods"] = []any{map[string]any{"id": am, "name": am}}
+		}
+		reply(res)
+	case "authenticate":
+		if os.Getenv("ORCH_FAKE_ACP_AUTHFAIL") == "1" {
+			f.send(map[string]any{"id": m.ID, "error": map[string]any{"code": -32000, "message": "not logged in"}})
+			return
+		}
+		f.authed = true
+		reply(map[string]any{})
 	case "session/new":
+		if os.Getenv("ORCH_FAKE_ACP_AUTH") != "" && !f.authed {
+			f.send(map[string]any{"id": m.ID, "error": map[string]any{"code": -32000, "message": "Authentication required"}})
+			return
+		}
 		f.sid = fmt.Sprintf("fs_%d", time.Now().UnixNano())
 		f2, _ := os.OpenFile(filepath.Join(f.dir, "sessions"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 		fmt.Fprintln(f2, f.sid)
@@ -238,6 +257,31 @@ func (f *fakeACP) scenario(m rpcMsg, text string) {
 		} else {
 			f.say("agent_message_chunk", "wrote")
 		}
+		done("end_turn", nil)
+	case "ask":
+		r := f.call("session/request_permission", map[string]any{"sessionId": f.sid,
+			"toolCall": map[string]any{"toolCallId": "ask1_q0", "title": "Questions", "kind": "other", "status": "pending",
+				"content": []any{map[string]any{"type": "content", "content": map[string]any{"type": "text", "text": "Which flavour?"}}}},
+			"options": []any{
+				map[string]any{"optionId": "o_a", "name": "Vanilla", "kind": "allow_once"},
+				map[string]any{"optionId": "o_b", "name": "Mint", "kind": "allow_once"},
+				map[string]any{"optionId": "__ask_question_skip__", "name": "Skip", "kind": "reject_once"}}})
+		var res struct {
+			Outcome struct {
+				OptionID string `json:"optionId"`
+			} `json:"outcome"`
+		}
+		_ = json.Unmarshal(r.Result, &res)
+		f.say("agent_message_chunk", "picked "+res.Outcome.OptionID)
+		done("end_turn", nil)
+	case "plan":
+		r := f.call("cursor/create_plan", map[string]any{"toolCallId": "pl1", "name": "Ship it", "overview": "ov", "plan": "1. do x\n2. do y",
+			"todos": []any{map[string]any{"id": "t1", "content": "do x", "status": "pending"}}})
+		f.say("agent_message_chunk", "plan "+string(r.Result))
+		done("end_turn", nil)
+	case "slow":
+		time.Sleep(400 * time.Millisecond)
+		f.say("agent_message_chunk", "slow done")
 		done("end_turn", nil)
 	case "hang":
 		f.say("agent_message_chunk", "working")
