@@ -209,12 +209,12 @@ struct ThreadChatView: View {
                     }
                 }
             } else {
-                ToolbarItem(placement: .principal) { titleView }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { setFullscreen(true) } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                        .accessibilityLabel("Read full screen")
+                ToolbarItem(placement: .principal) {
+                    Button { showDetails = true } label: { titleView }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Opens the thread details and actions")
+                        .background { threadMenu.accessibilityHidden(true) }
                 }
-                ToolbarItem(placement: .topBarTrailing) { threadMenu }
             }
         }
         .toolbarBackground(Tok.panel, for: .navigationBar)
@@ -232,7 +232,7 @@ struct ThreadChatView: View {
         }
         .sheet(isPresented: $showDetails) {
             ThreadDetailsSheet(thread: thread, session: session, sessionID: sessionID, edited: editedFiles,
-                               linkedCount: linked.count) { openLinkedPage() }
+                               linkedCount: linked.count, actions: threadActions) { openLinkedPage() }
                 .presentationDetents([.medium, .large])
                 .amSheet()
         }
@@ -446,41 +446,36 @@ struct ThreadChatView: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
+    /// The thread's actions, listed in the details sheet that opens from the title.
+    private var threadActions: [ThreadAction] {
+        let n = linked.count
+        var a: [ThreadAction] = [
+            ThreadAction(title: "Read Full Screen", icon: "arrow.up.left.and.arrow.down.right") { setFullscreen(true) },
+            ThreadAction(title: "Find in Chat", icon: "magnifyingglass") { withAnimation(.snappy) { finding = true } },
+            ThreadAction(title: "Select Messages", icon: "checkmark.circle") { withAnimation(.snappy) { selecting = true; selected = [] } },
+            ThreadAction(title: n == 0 ? "Linked Agents" : "Linked Agents (\(n))", icon: "point.3.connected.trianglepath.dotted") { showLinked = true },
+        ]
+        if sessionID != nil, canRunBash, peer == nil {
+            a.append(ThreadAction(title: "Command History", icon: "clock.arrow.circlepath") { showHistory = true })
+            a.append(ThreadAction(title: "Terminal Screen", icon: "terminal") { showScreen = true })
+        }
+        if peer == nil, drivenID != nil || session != nil {
+            a.append(ThreadAction(title: "Rename", icon: "pencil") { renameText = title; renaming = true })
+        }
+        if let sid = sessionID, canRunBash, peer == nil {
+            if sessionLive {
+                a.append(ThreadAction(title: "End Session", icon: "stop.circle", destructive: true) { confirmEnd = true })
+            } else {
+                a.append(ThreadAction(title: "Resume in Terminal", icon: "play.circle") { Task { await resume(sid) } })
+            }
+        }
+        return a
+    }
+
     private var threadMenu: some View {
         let n = linked.count
-        return Menu {
-            Button { showLinked = true } label: {
-                Label(n == 0 ? "Linked Agents" : "Linked Agents (\(n))", systemImage: "point.3.connected.trianglepath.dotted")
-            }
-            Button { openLinkedPage() } label: {
-                Label("Open Linked Agents as Page", systemImage: "arrow.up.left.and.arrow.down.right")
-            }
-            Divider()
-            Button { withAnimation(.snappy) { selecting = true; selected = [] } } label: {
-                Label("Select Messages", systemImage: "checkmark.circle")
-            }
-            Button { setFullscreen(true) } label: { Label("Read Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") }
-            Button { withAnimation(.snappy) { finding = true } } label: { Label("Find in Chat", systemImage: "magnifyingglass") }
-            DoneBellItem(threadID: threadID)
-            if sessionID != nil, canRunBash, peer == nil {
-                Button { showHistory = true } label: { Label("Command History", systemImage: "clock.arrow.circlepath") }
-                Button { showScreen = true } label: { Label("Terminal Screen", systemImage: "terminal") }
-            }
-            if let sid = sessionID, canRunBash, peer == nil {
-                if sessionLive {
-                    Button(role: .destructive) { confirmEnd = true } label: { Label("End Session", systemImage: "stop.circle") }
-                } else {
-                    Button { Task { await resume(sid) } } label: { Label("Resume in Terminal", systemImage: "play.circle") }
-                }
-            }
-            if peer == nil, drivenID != nil || session != nil {
-                Button { renameText = title; renaming = true } label: { Label("Rename", systemImage: "pencil") }
-            }
-            Divider()
-            Button { showDetails = true } label: { Label("Thread Details", systemImage: "info.circle") }
-        } label: {
-            Image(systemName: "ellipsis.circle")
-        }
+        // The actions moved into the details sheet; this view only hosts their alert and dialog.
+        return Color.clear.frame(width: 1, height: 1)
         .alert("Rename", isPresented: $renaming) {
             TextField("Title", text: $renameText)
             Button("Cancel", role: .cancel) {}
@@ -491,8 +486,6 @@ struct ThreadChatView: View {
         } message: {
             Text("This stops the current turn and exits the agent. You can resume it later.")
         }
-        .accessibilityLabel("Thread actions")
-        .accessibilityValue(n == 0 ? "No linked agents" : "\(n) linked agents")
     }
 
     private func end(_ sid: String) async {
@@ -531,7 +524,8 @@ struct ThreadChatView: View {
 
     private var titleView: some View {
         TimelineView(.periodic(from: .now, by: 30)) { tl in titleBody(now: tl.date) }
-            .frame(maxWidth: 270)
+            .frame(maxWidth: 300)
+            .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
     }
 
@@ -540,7 +534,10 @@ struct ThreadChatView: View {
         let work = quietMin >= 2 ? "Working · quiet \(quietMin) m" : "Working"
         let status: (String, Color)? = !asks.isEmpty ? ("Needs you", Tok.need) : running ? (work, quietMin >= 2 ? Tok.need : Tok.run) : nil
         return VStack(spacing: 1) {
-            Text(title).font(.headline).foregroundStyle(Tok.fg).lineLimit(1).minimumScaleFactor(0.85)
+            HStack(spacing: 4) {
+                Text(title).font(.headline).foregroundStyle(Tok.fg).lineLimit(1).minimumScaleFactor(0.85)
+                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
+            }
             HStack(spacing: 5) {
                 if let status {
                     StatusDot(color: status.1, size: 7)

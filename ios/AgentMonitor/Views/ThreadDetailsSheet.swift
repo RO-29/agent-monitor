@@ -2,12 +2,22 @@ import SwiftUI
 
 // Side.tsx on a phone: workspace facts, git state, edited files, the resume command, linked agents and subagents.
 // One inset grouped list; each part is a disclosure row that remembers whether it is open.
+/// One action of a thread, shown as a row in the details sheet.
+struct ThreadAction: Identifiable {
+    var title: String
+    var icon: String
+    var destructive = false
+    var run: () -> Void
+    var id: String { title }
+}
+
 struct ThreadDetailsSheet: View {
     let thread: V3Thread?
     let session: Session?
     let sessionID: String?
     var edited: [WFile] = []
     var linkedCount = 0
+    var actions: [ThreadAction] = []
     var onOpenLinked: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -43,6 +53,20 @@ struct ThreadDetailsSheet: View {
                     .padding(.vertical, 4)
                 }
                 .listRowBackground(Tok.panel)
+                if !actions.isEmpty {
+                    Section {
+                        ForEach(actions) { a in
+                            // The sheet must be gone before the action opens another sheet or alert.
+                            Button(role: a.destructive ? .destructive : nil) {
+                                dismiss()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { a.run() }
+                            } label: {
+                                Label(a.title, systemImage: a.icon).foregroundStyle(a.destructive ? Tok.err : Tok.fg)
+                            }
+                        }
+                    }
+                    .listRowBackground(Tok.panel)
+                }
                 Section {
                     FoldRow("Workspace", systemImage: "folder", key: "details.workspace") { workspace }
                     if !cwd.isEmpty {
