@@ -223,7 +223,7 @@ func TestClaudeProfilesRouteHasModels(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out.Profiles) == 0 {
 		t.Fatalf("%v %s", err, rec.Body.String())
 	}
-	allowed := map[string]bool{"name": true, "dir": true, "account": true, "default": true, "hooks": true, "models": true, "modelsNote": true}
+	allowed := map[string]bool{"name": true, "dir": true, "account": true, "default": true, "hooks": true, "statusline": true, "models": true, "modelsNote": true}
 	for k := range out.Profiles[0] {
 		if !allowed[k] {
 			t.Errorf("unexpected key %q", k)
