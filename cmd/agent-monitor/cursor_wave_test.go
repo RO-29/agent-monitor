@@ -143,22 +143,17 @@ func TestCursorSubagentTranscripts(t *testing.T) {
 	}
 }
 
-// Documents the review claim: a process-only cursor-agent session and its chat stay two identities
-// until the chat is written after the process started.
+// A process-only row hides only when a chat row carries its pid; a guess by folder and time no longer hides it.
 func TestCursorProcessTwinIdentities(t *testing.T) {
 	now := time.Now().UnixMilli()
-	proc := &Session{Tool: ToolCursorAgent, SessionID: "pid-9", Cwd: "/w", StartedAt: now}
-	idle := &Session{Tool: ToolCursor, SessionID: "chat", Cwd: "/w", LastActivityAt: now - 60_000}
-	if got := dropCursorProcessTwins([]*Session{proc, idle}); len(got) != 2 {
-		t.Fatalf("idle chat older than the process: want both identities, got %d", len(got))
+	proc := &Session{Tool: ToolCursorAgent, SessionID: "pid-9", Cwd: "/w", StartedAt: now, Pid: 9}
+	chat := &Session{Tool: ToolCursor, SessionID: "chat", Cwd: "/w", LastActivityAt: now + 1}
+	if got := dropCursorProcessTwins([]*Session{proc, chat}); len(got) != 2 {
+		t.Fatalf("no pid on the chat: want both rows, got %d", len(got))
 	}
-	idle.LastActivityAt = now + 1
-	if got := dropCursorProcessTwins([]*Session{proc, idle}); len(got) != 1 || got[0].SessionID != "chat" {
-		t.Fatalf("after a chat write the process twin must hide: %+v", got)
-	}
-	other := &Session{Tool: ToolCursor, SessionID: "other", Cwd: "/w", LastActivityAt: now + 5}
-	if got := dropCursorProcessTwins([]*Session{proc, idle, other}); len(got) != 2 {
-		t.Fatalf("two chats in one folder: %d", len(got))
+	chat.Pid = 9
+	if got := dropCursorProcessTwins([]*Session{proc, chat}); len(got) != 1 || got[0].SessionID != "chat" {
+		t.Fatalf("same pid: the process row must hide: %+v", got)
 	}
 }
 

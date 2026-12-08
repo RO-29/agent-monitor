@@ -110,8 +110,8 @@ func TestCursorHooksAndProcessTwin(t *testing.T) {
 		t.Fatal("cursorChatExists")
 	}
 	ss := []*Session{
-		{Tool: ToolCursorAgent, SessionID: "pid-1", Cwd: "/w", StartedAt: 100},
-		{Tool: ToolCursor, SessionID: "chat1", Cwd: "/w", LastActivityAt: 200},
+		{Tool: ToolCursorAgent, SessionID: "pid-1", Cwd: "/w", StartedAt: 100, Pid: 1},
+		{Tool: ToolCursor, SessionID: "chat1", Cwd: "/w", LastActivityAt: 200, Pid: 1},
 		{Tool: ToolCursorAgent, SessionID: "pid-2", Cwd: "/other", StartedAt: 100},
 	}
 	if got := dropCursorProcessTwins(ss); len(got) != 2 || got[0].SessionID != "chat1" || got[1].SessionID != "pid-2" {

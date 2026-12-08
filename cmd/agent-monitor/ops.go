@@ -1237,17 +1237,17 @@ func registerOpsRoutes(mux *http.ServeMux) {
 	})
 }
 
-// dropCursorProcessTwins hides a process-only cursor-agent session when a Cursor chat in its folder was active since it started.
+// dropCursorProcessTwins hides a process-only cursor-agent session once a Cursor chat row carries the same pid (see cursorJoin).
 func dropCursorProcessTwins(ss []*Session) []*Session {
-	chatAt := map[string]int64{}
+	chatPid := map[int]bool{}
 	for _, s := range ss {
-		if s.Tool == ToolCursor && s.Cwd != "" && s.LastActivityAt > chatAt[s.Cwd] {
-			chatAt[s.Cwd] = s.LastActivityAt
+		if s.Tool == ToolCursor && s.Pid > 0 {
+			chatPid[s.Pid] = true
 		}
 	}
 	out := ss[:0:0]
 	for _, s := range ss {
-		if s.Tool == ToolCursorAgent && strings.HasPrefix(s.SessionID, "pid-") && chatAt[s.Cwd] >= s.StartedAt && chatAt[s.Cwd] > 0 {
+		if s.Tool == ToolCursorAgent && strings.HasPrefix(s.SessionID, "pid-") && chatPid[s.Pid] {
 			continue
 		}
 		out = append(out, s)

@@ -216,6 +216,7 @@ func (s *ApprovalStore) handleCursorEvent(w http.ResponseWriter, r *http.Request
 	if json.Unmarshal(b, &p) == nil {
 		if ev, ok := cursorEvents[p.HookEventName]; ok && store != nil {
 			p = cursorBase(p)
+			noteCursorHookPid(p.SessionID, r.URL.Query().Get("ppid"))
 			cursorLifecycle(store, ev, p)
 		}
 	}

@@ -9,7 +9,7 @@ AM_LOCAL_HDR=/dev/null
 case "$MONITOR_URL" in http://127.0.0.1*|http://localhost*) [ -r "${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/local-token.hdr" ] && AM_LOCAL_HDR="${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/local-token.hdr" ;; esac
 report() {
   curl -s --max-time 3 -X POST -H 'Content-Type: application/json' -H @"$AM_LOCAL_HDR" \
-    --data-binary "$PAYLOAD" "$MONITOR_URL/api/approvals/hook/cursor-event" >/dev/null 2>&1
+    --data-binary "$PAYLOAD" "$MONITOR_URL/api/approvals/hook/cursor-event?ppid=$PPID" >/dev/null 2>&1
 }
 case "$PAYLOAD" in
 *'"hook_event_name":"sessionStart"'*|*'"hook_event_name": "sessionStart"'*|\
