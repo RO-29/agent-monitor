@@ -385,7 +385,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
   const agents = reg.list;
   const nav = useNavigate();
   const recent = useRecentFolders();
-  const [cwd, setCwd] = useState("");
+  const [cwd, setCwd] = useState(takeSeedCwd);
   const [agent, setAgent] = useState<OAgent>("codex");
   const [sandbox, setSandbox] = useState<OSandbox>("read-only");
   const [model, setModel] = useState("");
@@ -855,6 +855,27 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
       </div>
     </section>
   );
+}
+
+const SEED = "am-new-cwd";
+/** Another view sets the folder and the prompt for the next new thread page. */
+export function seedNewThread(cwd: string, prompt: string) {
+  try {
+    if (cwd) sessionStorage.setItem(SEED, cwd);
+    if (prompt) localStorage.setItem("am-draft:new", prompt);
+  } catch {
+    /* storage blocked */
+  }
+}
+function takeSeedCwd(): string {
+  try {
+    const v = sessionStorage.getItem(SEED) || "";
+    // Removed a moment later, so a double render in development still reads it.
+    if (v) window.setTimeout(() => sessionStorage.removeItem(SEED), 500);
+    return v;
+  } catch {
+    return "";
+  }
 }
 
 /** The header "+" that opens a new thread from any thread; c does the same from the keyboard. */

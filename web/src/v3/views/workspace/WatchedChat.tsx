@@ -43,7 +43,7 @@ import { ChildCtx, childCtxOf, RunningKids } from "./children";
 import type { SessionChildren } from "../../api/p7";
 import { ResumeChip, SelectBar, SelectCtx, useSelection } from "./MsgActions";
 import { LinkedChip, LinkedPage, sessionLinks, type LinkedEntry } from "./linked";
-import { NewThreadBtn } from "./NewThread";
+import { NewThreadBtn, seedNewThread } from "./NewThread";
 import { useCmdHistory } from "./bash";
 import { NewLine, PendingBubbles, sinceText, useNewMark, usePendingSends } from "./sendMarks";
 import { useDocTitle } from "../../../lib/title";
@@ -321,11 +321,16 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const cur = useCursorChat(sid, mode === "cursor");
   const openInCursor = async (body: string) => {
     try {
-      await cursorApi.open(sid, body);
-      showToast("Opened in Cursor on the Mac", "The text is on the clipboard: paste it and press Enter.");
+      const r = await cursorApi.open(sid, body);
+      const paste = body ? "The text is on the Mac clipboard: paste it and press Enter." : undefined;
+      showToast(r?.plain ? "Cursor is in front on the Mac" : "Opened in Cursor on the Mac", r?.plain && body ? "Select this chat there. " + paste : paste);
     } catch (e) {
       showToast("Not opened", (e as Error).message, { kind: "alert" });
     }
+  };
+  const newThreadHere = (body: string) => {
+    seedNewThread(row.cwd || session?.cwd || "", body);
+    nav("/w/new");
   };
   const sendCursor = async (body: string) => {
     try {
@@ -333,7 +338,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       setText(clearSent(body));
       showToast(r.status === "queued" ? "Queued. Cursor gets it when this turn ends" : "Sent to Cursor");
     } catch (e) {
-      if ((e as { status?: number }).status === 409) showToast("Cursor is idle", "Your text stays in the box.", { action: "Open in Cursor", onClick: () => void openInCursor(body) });
+      if ((e as { status?: number }).status === 409) showToast("Not sent: this Cursor chat is idle", "Cursor takes a message from here only while a turn runs or waits. Your text stays in the box.", { action: "Copy and open Cursor", onClick: () => void openInCursor(body), ms: 15000 });
       else showToast("Send failed", (e as Error).message, { kind: "alert" });
     } finally {
       void cur.reload();
@@ -655,7 +660,15 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
               <button className="lk" onClick={() => void cursorApi.clear(sid).then(cur.reload, (e: Error) => showToast("Not cleared", e.message, { kind: "alert" }))}>Clear</button>
             </span>
           )}
-          {!cur.chat.bridge && <span>Install the agent-monitor extension in Cursor to answer its prompts from here: run bin/install-cursor-ext.sh</span>}
+          {cur.chat.canSend === false && !running && (
+            <span>
+              This chat is idle. Cursor takes a message from here only while a turn runs or waits.{" "}
+              <button className="lk" onClick={() => void openInCursor(text.trim())}>Copy and open Cursor</button>{" "}
+              <button className="lk" onClick={() => newThreadHere(text.trim())}>New thread in this folder</button>
+            </span>
+          )}
+          {!cur.chat.bridge && !cur.chat.extInstalled && <span>Install the agent-monitor extension in Cursor to answer its prompts from here: run bin/install-cursor-ext.sh</span>}
+          {!cur.chat.bridge && cur.chat.extInstalled && <span>The Cursor Agent Window does not load extensions, so its prompts cannot be answered from here. A classic Cursor window can.</span>}
         </div>
       )}
       <Composer

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -54,8 +55,11 @@ func cursorChatState(raw string) map[string]any {
 	cursorMsgs.Lock()
 	defer cursorMsgs.Unlock()
 	q := append([]string{}, cursorMsgs.q[raw]...)
-	return map[string]any{"sessionId": sid(ToolCursor, raw), "listening": cursorMsgs.holds[raw] != nil,
-		"listeningSince": cursorMsgs.since[raw], "queued": q, "bridge": cursorExtWindows(time.Now()) > 0, "officialBridge": cursorOfficialBridge()}
+	open, official := cursorMsgs.holds[raw] != nil, cursorOfficialBridge()
+	s := sessionFor(sid(ToolCursor, raw))
+	return map[string]any{"sessionId": sid(ToolCursor, raw), "listening": open,
+		"listeningSince": cursorMsgs.since[raw], "queued": q, "bridge": cursorExtWindows(time.Now()) > 0, "officialBridge": official,
+		"extInstalled": cursorExtInstalled(), "canSend": open || official || (s != nil && s.State == StateRunning)}
 }
 
 // cursorHoldMinutes: how long a finished turn may wait for a message; 0 turns waiting off.
@@ -166,7 +170,7 @@ func cursorSend(raw, text string) (string, int, error) {
 	s := sessionFor(sid(ToolCursor, raw))
 	running := s != nil && s.State == StateRunning
 	if !open && !running {
-		return "", http.StatusConflict, errors.New("this Cursor chat is idle. agent-monitor can send while a turn runs or while a finished turn waits for you. Open it in Cursor to type there")
+		return "", http.StatusConflict, errors.New("this Cursor chat is idle, and Cursor has no way to put a message into an idle chat. agent-monitor can send while a turn runs or while a finished turn waits for you")
 	}
 	cursorQueue(raw, text)
 	if open {
@@ -211,12 +215,37 @@ func cursorOpen(raw, text string) error {
 	if s := sessionFor(sid(ToolCursor, raw)); s != nil {
 		cwd = s.Cwd
 	}
+	if cursorExtWindows(time.Now()) == 0 {
+		return cursorOpenPlain(text)
+	}
 	if text != "" {
 		if err := cursorExtRun("clipboard", "", text, cwd, false, 5*time.Second); err != nil {
 			return err
 		}
 	}
 	return cursorExtRun("open", raw, "", cwd, false, 8*time.Second)
+}
+
+// cursorOpenPlain works without the extension: the Agent Window loads none. It copies the text and shows Cursor.
+var cursorOpenPlain = func(text string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if text != "" {
+		cp := exec.CommandContext(ctx, "/usr/bin/pbcopy")
+		cp.Stdin = strings.NewReader(text)
+		if err := cp.Run(); err != nil {
+			return errors.New("the text was not copied on the Mac: " + err.Error())
+		}
+	}
+	if err := exec.CommandContext(ctx, "/usr/bin/open", "-b", cursorDesktopBundle).Run(); err != nil {
+		return errors.New("Cursor did not open on the Mac: " + err.Error())
+	}
+	return nil
+}
+
+func cursorExtInstalled() bool {
+	m, _ := filepath.Glob(filepath.Join(homeDir(), ".cursor", "extensions", "agent-monitor.agent-monitor-cursor-*"))
+	return len(m) > 0
 }
 
 func registerCursorSendRoutes(mux *http.ServeMux) {
@@ -246,7 +275,7 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 				writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 				return
 			}
-			writeJSON(w, map[string]any{"ok": true})
+			writeJSON(w, map[string]any{"ok": true, "plain": cursorExtWindows(time.Now()) == 0})
 		case "clear":
 			cursorTake(raw)
 			publishV3("cursor", sid(ToolCursor, raw), cursorChatState(raw))

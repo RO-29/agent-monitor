@@ -415,7 +415,7 @@ struct Composer: View {
                 cursorRow("\(c.queued.count) queued", "Clear") { try await api.cursorClear($0) }
             }
             if !c.bridge {
-                Text("Install the agent-monitor extension in Cursor (bin/install-cursor-ext.sh) to answer its prompts here.")
+                Text(c.extInstalled ? "The Cursor Agent Window does not load extensions, so its prompts cannot be answered here. A classic Cursor window can." : "Install the agent-monitor extension in Cursor (bin/install-cursor-ext.sh) to answer its prompts here.")
                     .font(.caption).foregroundStyle(Tok.muted)
             }
         }

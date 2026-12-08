@@ -160,13 +160,15 @@ struct CursorChatState: Decodable {
     var queued: [String] = []
     var bridge = false
     var officialBridge = false
+    var extInstalled = false
 
-    private enum K: String, CodingKey { case listening, listeningSince, queued, bridge, officialBridge }
+    private enum K: String, CodingKey { case listening, listeningSince, queued, bridge, officialBridge, extInstalled }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
         listening = (try? c.decode(Bool.self, forKey: .listening)) ?? false
         listeningSince = (try? c.decode(Int64.self, forKey: .listeningSince)) ?? 0
         queued = (try? c.decode([String].self, forKey: .queued)) ?? []
+        extInstalled = (try? c.decode(Bool.self, forKey: .extInstalled)) ?? false
         bridge = (try? c.decode(Bool.self, forKey: .bridge)) ?? false
         officialBridge = (try? c.decode(Bool.self, forKey: .officialBridge)) ?? false
     }

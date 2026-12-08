@@ -10,6 +10,8 @@ export interface CursorChat {
   queued: string[];
   bridge: boolean;
   officialBridge: boolean;
+  extInstalled?: boolean;
+  canSend?: boolean;
 }
 const enc = encodeURIComponent;
 const base = (sid: string) => `/api/cursor/chat/${enc(sid)}`;
@@ -17,7 +19,7 @@ const base = (sid: string) => `/api/cursor/chat/${enc(sid)}`;
 export const cursorApi = {
   get: (sid: string) => req<CursorChat>("GET", base(sid)),
   send: (sid: string, text: string) => req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, { text }),
-  open: (sid: string, text: string) => req<unknown>("POST", `${base(sid)}/open`, { text }),
+  open: (sid: string, text: string) => req<{ plain?: boolean }>("POST", `${base(sid)}/open`, { text }),
   clear: (sid: string) => req<unknown>("POST", `${base(sid)}/clear`, {}),
   release: (sid: string) => req<unknown>("POST", `${base(sid)}/release`, {}),
 };
