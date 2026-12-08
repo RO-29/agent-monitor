@@ -18,6 +18,8 @@ struct ThreadDetailsSheet: View {
     var edited: [WFile] = []
     var linkedCount = 0
     var actions: [ThreadAction] = []
+    /// Pushed on the chat's navigation stack: no own stack and no Done button.
+    var pushed = false
     var onOpenLinked: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -36,7 +38,10 @@ struct ThreadDetailsSheet: View {
     private var cwd: String { session?.cwd ?? thread?.cwd ?? "" }
 
     var body: some View {
-        NavigationStack {
+        if pushed { content } else { NavigationStack { content } }
+    }
+
+    private var content: some View {
             List {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
@@ -118,13 +123,12 @@ struct ThreadDetailsSheet: View {
             .background(Tok.bg)
             .navigationTitle("Details")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { if !pushed { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } } }
             .sensoryFeedback(.success, trigger: copied)
             .task { await loadKids() }
             .task { if let sid = sessionID { place = try? await APIClient.shared.place(sid) } }
             .task(id: cwd) { await loadGit() }
             .sheet(item: $diffFor) { DiffSheet(target: $0) }
-        }
     }
 
     @ViewBuilder private var workspace: some View {

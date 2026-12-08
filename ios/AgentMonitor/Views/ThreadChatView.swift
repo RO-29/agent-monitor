@@ -230,11 +230,9 @@ struct ThreadChatView: View {
                     .amSheet()
             }
         }
-        .sheet(isPresented: $showDetails) {
+        .navigationDestination(isPresented: $showDetails) {
             ThreadDetailsSheet(thread: thread, session: session, sessionID: sessionID, edited: editedFiles,
-                               linkedCount: linked.count, actions: threadActions) { openLinkedPage() }
-                .presentationDetents([.medium, .large])
-                .amSheet()
+                               linkedCount: linked.count, actions: threadActions, pushed: true) { openLinkedPage() }
         }
         .sheet(isPresented: $showLinked) {
             LinkedAgentsSheet(thread: thread, sessionID: drivenID == nil ? sessionID : nil,
