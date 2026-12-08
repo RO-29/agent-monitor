@@ -755,7 +755,6 @@ and each dir that a hook reports. `GET /api/claude/profiles` lists them.
 | `AGENT_MONITOR_PAIR_BASE` | Base URL of pair links, for example `https://mac.tail1234.ts.net`. |
 | `AGENT_MONITOR_VAPID_SUB` | Web Push contact, a `mailto:` or `https://` URL. Default `mailto:agent-monitor@example.com`. |
 | `AGENT_MONITOR_CLAUDE_DIRS` | More Claude config dirs to read, separated by `:`. `~/.claude` and `~/.claude-*` are found without it. |
-| `AGENT_MONITOR_CURSOR_API` | Set to `1` to read the spend of the Cursor billing period from Cursor's API with the desktop app's login. Off by default: plan and account come from local files only. |
 | `AGENT_MONITOR_CLAUDE_BIN` | Path of the `claude` binary for driven sessions. |
 | `AGENT_MONITOR_CODEX_BIN` | Path of the `codex` binary for driven sessions. |
 | `AGENT_MONITOR_GH_BIN` | Path of `gh` for Create PR. |

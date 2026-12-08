@@ -344,6 +344,5 @@ func (u *usageLimits) cursorUsage(now time.Time) agentUsage {
 	default:
 		a.Note = "Cursor keeps no plan, token or credit data locally; messages count code-writing requests only."
 	}
-	u.applyCursorLogin(&a, now)
 	return a
 }

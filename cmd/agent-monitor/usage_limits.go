@@ -648,10 +648,6 @@ type usageLimits struct {
 	codex       *usageScanner
 	opencode    *opencodeUsageScanner
 	cursorDB    string
-	cursorState []string // Cursor desktop state databases, first found wins
-	cursorAuth  cursorAuthCache
-	cursorAPI   cursorAPIState
-	cursorRead  func(context.Context, []string) (json.RawMessage, error)
 	pi          *piUsageScanner
 	claudeCfg   string // ~/.claude.json: only oauthAccount plan fields are decoded
 	claudePlan  cachedPlan
@@ -710,20 +706,15 @@ func newUsageLimits(home, histPath string, now func() time.Time) *usageLimits {
 		codex:       newUsageScanner(filepath.Join(home, ".codex", "sessions"), true, now),
 		opencode:    newOpencodeUsageScanner(filepath.Join(home, ".local", "share", "opencode", "storage", "message"), now),
 		cursorDB:    filepath.Join(home, ".cursor", "ai-tracking", "ai-code-tracking.db"),
-		cursorState: []string{
-			filepath.Join(home, "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb"),
-			filepath.Join(home, ".config", "Cursor", "User", "globalStorage", "state.vscdb"),
-		},
-		cursorRead: cursorSpendRead,
-		pi:         newPiUsageScanner(filepath.Join(home, ".pi", "agent", "sessions"), now),
-		claudeCfg:  filepath.Join(home, ".claude.json"),
-		home:       home,
-		binDirs:    defaultBinDirs(home),
-		lookPath:   exec.LookPath,
-		codexRead:  codexRateRead,
-		hist:       loadUsageHistory(histPath),
-		now:        now,
-		statePath:  usageStatePath(histPath),
+		pi:          newPiUsageScanner(filepath.Join(home, ".pi", "agent", "sessions"), now),
+		claudeCfg:   filepath.Join(home, ".claude.json"),
+		home:        home,
+		binDirs:     defaultBinDirs(home),
+		lookPath:    exec.LookPath,
+		codexRead:   codexRateRead,
+		hist:        loadUsageHistory(histPath),
+		now:         now,
+		statePath:   usageStatePath(histPath),
 	}
 }
 

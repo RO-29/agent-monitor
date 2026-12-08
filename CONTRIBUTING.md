@@ -39,6 +39,10 @@ server at a port with no daemon, so no real session can show.
 
 ## Rules for changes
 
+- Never read login data that another app stores: browser or Electron cookies, tokens, `cursorAuth/*` keys in
+  Cursor's `state.vscdb`, keychain items. SentinelOne reports this as credential theft
+  (`chrome_unusual_artifacts_access`) and kills the daemon with every tmux session. Show only what the agent
+  CLI or its own logs give.
 - Do not use `pkill -f agent-monitor`. It also kills the MCP children that agents started.
 - A binary that you copy over a running one must replace it with `rm` first. `cp` keeps the inode, and
   macOS can kill the new binary.
