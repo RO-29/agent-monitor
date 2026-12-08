@@ -155,6 +155,33 @@ struct NewThreadSheet: View {
             }
             .listRowBackground(Tok.panel)
 
+            if kind == "claude", store.claudeLogins.count > 1 {
+                Section {
+                    ForEach(store.claudeLogins) { l in
+                        let tag = l.isDefault ? "" : l.name
+                        Button { loginPick = tag } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(l.isDefault ? "Default" : l.name).font(.body.weight(.medium)).foregroundStyle(Tok.fg)
+                                    if !l.account.isEmpty {
+                                        Text(l.account).font(.caption).foregroundStyle(Tok.muted).lineLimit(2)
+                                    }
+                                }
+                                Spacer(minLength: 6)
+                                if loginName == tag {
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Tok.accent)
+                                }
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(loginName == tag ? .isSelected : [])
+                    }
+                } header: { Text("Claude account") } footer: { Text("The thread runs under this login and uses its plan.") }
+                .listRowBackground(Tok.panel)
+            }
+
             Section {
                 Picker("Where", selection: $whereSel) {
                     Text("Terminal").tag(Where.terminal)
@@ -190,12 +217,6 @@ struct NewThreadSheet: View {
                             Text("Opus").tag("opus")
                             Text("Sonnet").tag("sonnet")
                         }
-                    }
-                    if kind == "claude", store.claudeLogins.count > 1 {
-                        Picker("Login", selection: loginBinding) {
-                            ForEach(store.claudeLogins) { Text($0.label).tag($0.isDefault ? "" : $0.name) }
-                        }
-                        .accessibilityHint("The Claude login this thread runs under")
                     }
                 }
                 if place == .headless {
