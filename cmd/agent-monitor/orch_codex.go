@@ -94,6 +94,8 @@ type codexHandlers struct {
 	request func(c *codexConn, id json.RawMessage, method string, params json.RawMessage)
 	exit    func(c *codexConn)
 	trace   func(line []byte)
+	// raw takes every stdout line for an agent that does not speak JSON-RPC (pi).
+	raw func(c *codexConn, line []byte)
 }
 
 func startCodexConn(cmd *exec.Cmd, h codexHandlers) (*codexConn, error) {
@@ -144,6 +146,10 @@ func startRPCConn(cmd *exec.Cmd, h codexHandlers, name string, rpc2 bool) (*code
 func (c *codexConn) dispatch(line []byte, h codexHandlers) {
 	if h.trace != nil {
 		h.trace(line)
+	}
+	if h.raw != nil {
+		h.raw(c, line)
+		return
 	}
 	var m rpcMsg
 	if err := json.Unmarshal(line, &m); err != nil {
@@ -468,6 +474,8 @@ func (m *OrchManager) driver(id string) (orchDriver, error) {
 	case "codex", "":
 		d = &codexDriver{orchBase: base, nativeID: th.NativeID, closing: th.Status == "closed",
 			turnRuns: map[string]string{}, waits: map[string]*orchWait{}}
+	case "pi":
+		d = newPiDriver(base, th)
 	default:
 		d = newACPDriver(base, th)
 	}

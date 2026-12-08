@@ -52,7 +52,7 @@ interface ParRow {
 // ACP agents get the two modes that make sense without Claude's plan and auto modes.
 export const ACP_MODES = PERM_MODES.filter((m) => m.key === "manual" || m.key === "acceptEdits");
 export const kindOf = (id: string, agents: OAgentInfo[]) => agents.find((a) => a.id === id)?.kind || (id === "claude" || id === "codex" ? id : "acp");
-export const agentSub = (a: OAgentInfo) => (!a.installed ? "Not installed on this Mac" : a.kind === "codex" || a.kind === "claude" ? "Terminal or headless" : "Headless only");
+export const agentSub = (a: OAgentInfo) => (!a.installed ? (a.hint ? `Not installed. Run: ${a.hint}` : "Not installed on this Mac") : a.kind === "codex" || a.kind === "claude" ? "Terminal or headless" : "Headless only");
 export const agentVersion = (a: OAgentInfo) => (a.installed && a.version ? `v${a.version.replace(/^v/, "")}` : "");
 
 interface FormSig {

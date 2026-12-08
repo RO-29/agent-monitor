@@ -20,6 +20,8 @@ func listAgentModels(id, path string) []any {
 	case "opencode":
 		def := jsonTopString(filepath.Join(home, ".config", "opencode", "opencode.json"), "model")
 		return parseOpencodeModels(runListCmd(path, "models"), def)
+	case "pi":
+		return parsePiModels(runListCmd(path, "--list-models"), "")
 	case "cursor":
 		return cursorConfigModels(filepath.Join(home, ".cursor", "cli-config.json"))
 	}

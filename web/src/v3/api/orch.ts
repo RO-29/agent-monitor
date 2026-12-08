@@ -17,6 +17,7 @@ export interface OAgentInfo {
   installed: boolean;
   version?: string;
   path?: string;
+  hint?: string;
   models?: (string | OModel)[];
 }
 export type OThreadStatus = "starting" | "idle" | "running" | "waiting" | "error" | "closed";

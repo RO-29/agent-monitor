@@ -32,6 +32,8 @@ type orchAgentInfo struct {
 	Version   string `json:"version,omitempty"`
 	Path      string `json:"path,omitempty"`
 	Models    []any  `json:"models,omitempty"`
+	// Hint is the install command, set only while the agent is not installed.
+	Hint string `json:"hint,omitempty"`
 	// ModelRows is Models with a readable label; Models keeps its old shape for old clients.
 	ModelRows []orchModelRow `json:"modelRows,omitempty"`
 }
@@ -48,6 +50,7 @@ var acpBuiltins = []acpAgent{
 	{ID: "opencode", Name: "OpenCode", Command: "opencode", Args: []string{"acp"}},
 	{ID: "gemini", Name: "Gemini CLI", Command: "gemini", Args: []string{"--experimental-acp"}},
 	{ID: "cursor", Name: "Cursor Agent", Command: "cursor-agent", Args: []string{"acp"}},
+	{ID: "pi", Name: "Pi", Command: "pi", Args: []string{"--mode", "rpc"}},
 }
 
 var acpIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
@@ -264,6 +267,9 @@ func (m *OrchManager) Agents() []orchAgentInfo {
 	}
 	m.agents.mu.Unlock()
 	for i := range out {
+		if out[i].ID == "pi" && !out[i].Installed {
+			out[i].Hint = piInstallHint
+		}
 		out[i].ModelRows = orchModelRows(out[i])
 	}
 	return out
