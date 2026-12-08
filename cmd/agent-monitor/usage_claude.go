@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -64,20 +66,23 @@ func parseClaudeUtilization(fetchedAtMs int64, raw json.RawMessage) *claudeCache
 // applyClaudeUtilization overlays the cached reading from ~/.claude.json on the statusLine windows.
 func (u *usageLimits) applyClaudeUtilization(a *agentUsage, now time.Time) {
 	u.claudeConfig(now)
-	u.applyClaudeCached(a, u.claudePlan.usage, "claude", "Claude Code cached usage ("+u.homeRel(u.claudeCfg)+")", now)
-	if c := u.claudePlan.usage; c != nil && c.FetchedAtMs > 0 {
+	if u.applyClaudeCached(a, u.claudePlan.usage, "claude", "Claude Code cached usage ("+u.homeRel(u.claudeCfg)+")", now) {
 		a.SourcePath = u.homeRel(u.claudeCfg)
 	}
 }
 
 // applyClaudeCached overlays one login's cached reading; hk keys its history and peaks ("claude" for the default login).
-func (u *usageLimits) applyClaudeCached(a *agentUsage, c *claudeCachedUsage, hk, source string, now time.Time) {
+// It reports whether the cache is the newest reading, so the caller names it as the source.
+func (u *usageLimits) applyClaudeCached(a *agentUsage, c *claudeCachedUsage, hk, source string, now time.Time) bool {
 	if c == nil || c.FetchedAtMs <= 0 {
-		return
+		return false
 	}
 	stMeasured := a.MeasuredAt
+	newest := c.FetchedAtMs > stMeasured || stMeasured == 0
 	a.MeasuredAt = max(a.MeasuredAt, c.FetchedAtMs)
-	a.Source = source
+	if newest {
+		a.Source = source
+	}
 	a.Stale = now.Sub(time.UnixMilli(a.MeasuredAt)) > usageStaleAfter
 	a.Note = ""
 	scoped := 0
@@ -132,6 +137,68 @@ func (u *usageLimits) applyClaudeCached(a *agentUsage, c *claudeCachedUsage, hk,
 		if c.CapReached {
 			a.Alert = "Extra usage spend limit reached."
 		}
+	}
+	return newest
+}
+
+func statuslineRoot(histPath string) string {
+	if histPath == "" {
+		return ""
+	}
+	return filepath.Dir(histPath)
+}
+
+// ownStatus reads the collector file of one config dir; nil when there is none.
+func (u *usageLimits) ownStatus(dir string) *statusReading {
+	if u.slDir == "" {
+		return nil
+	}
+	return readStatusFile(statuslineFile(u.slDir, u.home, dir), "agent-monitor status line collector")
+}
+
+// applyStatus builds the two plan windows from one status line reading (nil gives empty windows).
+func (u *usageLimits) applyStatus(a *agentUsage, rd *statusReading, hk string, now time.Time) {
+	a.Windows = nil
+	if rd != nil {
+		a.Source, a.SourcePath, a.MeasuredAt = rd.source, u.homeRel(rd.path), rd.at
+	}
+	for _, spec := range []struct {
+		name, key string
+		min       int
+	}{{"five_hour", "5h", 300}, {"seven_day", "weekly", 10080}} {
+		var rl slWindow
+		if rd != nil {
+			rl = rd.rl[spec.name]
+		}
+		resets := roundMinuteMs(int64(rl.ResetsAt * 1000))
+		pct := u.monotonic(hk+"/"+spec.key, rl.UsedPercentage, resets)
+		var at int64
+		if rd != nil {
+			at = rd.at
+		}
+		a.Windows = append(a.Windows, u.window(hk, spec.key, spec.min, pct, resets, at, now))
+	}
+}
+
+const claudeWireHint = "Confirm wiring for this login in Settings, Agents to get a live reading."
+
+// claudeLiveNote sets Stale from the newest reading and, for an old or missing one, a note with the fix.
+func (u *usageLimits) claudeLiveNote(a *agentUsage, collected bool, now time.Time) {
+	if a.MeasuredAt > 0 {
+		a.Stale = now.Sub(time.UnixMilli(a.MeasuredAt)) > usageStaleAfter
+	}
+	if a.MeasuredAt > 0 && !a.Stale {
+		return
+	}
+	lead := "No plan reading yet."
+	if a.Stale {
+		lead = fmt.Sprintf("Plan reading is %d h old.", int(now.Sub(time.UnixMilli(a.MeasuredAt)).Hours()))
+	}
+	switch {
+	case !collected:
+		a.Note = lead + " " + claudeWireHint
+	case a.Note == "":
+		a.Note = lead + " The status line of this login saves a reading while a session of it runs."
 	}
 }
 
@@ -213,6 +280,7 @@ func (u *usageLimits) claudeExtraUsage(def *agentUsage, extra []*claudeUsageProf
 		first *claudeUsageProfile
 		fns   []func(int64) map[string]*usageModel
 		names []string
+		dirs  []string
 	}
 	groups := map[string]*group{}
 	var order []string
@@ -227,6 +295,12 @@ func (u *usageLimits) claudeExtraUsage(def *agentUsage, extra []*claudeUsageProf
 		key := e.plan.acct.Key
 		if def.Account != nil && def.Account.Key == key {
 			defFns = append(defFns, e.scan.modelTotals)
+			if rd := u.ownStatus(e.p.Dir); rd != nil && rd.at > def.MeasuredAt {
+				def.SourcePath = ""
+				u.applyStatus(def, rd, "claude", now)
+				u.applyClaudeUtilization(def, now)
+				u.claudeLiveNote(def, statuslineDirHasCollector(e.p.Dir) || statuslineDirHasCollector(filepath.Join(u.home, ".claude")), now)
+			}
 			continue
 		}
 		g := groups[key]
@@ -239,6 +313,7 @@ func (u *usageLimits) claudeExtraUsage(def *agentUsage, extra []*claudeUsageProf
 		}
 		g.fns = append(g.fns, e.scan.modelTotals)
 		g.names = append(g.names, e.p.Name)
+		g.dirs = append(g.dirs, e.p.Dir)
 	}
 	if len(defFns) > 1 {
 		def.Local, def.Models = u.local(sumModelTotals(defFns...), def.Windows, now, true)
@@ -251,16 +326,17 @@ func (u *usageLimits) claudeExtraUsage(def *agentUsage, extra []*claudeUsageProf
 		a := agentUsage{Agent: "claude", Installed: def.Installed, Source: "none", SourcePath: e.p.Cfg, Plan: e.plan.plan, Account: e.plan.acct,
 			Profile:     strings.Join(g.names, ", "),
 			LocalSource: "Claude Code transcripts in " + u.homeRel(e.p.Projects()) + ", cost at public list prices"}
-		for _, spec := range []struct {
-			key string
-			min int
-		}{{"5h", 300}, {"weekly", 10080}} {
-			a.Windows = append(a.Windows, u.window(hk, spec.key, spec.min, nil, 0, 0, now))
+		var rds []*statusReading
+		collected := false
+		for _, d := range g.dirs {
+			rds = append(rds, u.ownStatus(d))
+			collected = collected || statuslineDirHasCollector(d)
 		}
-		u.applyClaudeCached(&a, e.plan.usage, hk, "Claude Code cached usage ("+u.homeRel(e.p.Cfg)+")", now)
-		if e.plan.usage == nil {
-			a.Note = "No plan reading yet. Claude Code saves it in " + u.homeRel(e.p.Cfg) + " when a session of this login runs."
+		u.applyStatus(&a, newestStatus(rds...), hk, now)
+		if u.applyClaudeCached(&a, e.plan.usage, hk, "Claude Code cached usage ("+u.homeRel(e.p.Cfg)+")", now) {
+			a.SourcePath = e.p.Cfg
 		}
+		u.claudeLiveNote(&a, collected, now)
 		a.Local, a.Models = u.local(sumModelTotals(g.fns...), a.Windows, now, true)
 		out = append(out, a)
 	}

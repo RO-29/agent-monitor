@@ -15,7 +15,7 @@ import (
 
 type wireResult struct {
 	Agent         string   `json:"agent"`
-	Kind          string   `json:"kind"` // mcp | hook | extension
+	Kind          string   `json:"kind"` // mcp | hook | extension | statusline
 	File          string   `json:"file"`
 	Action        string   `json:"action"`
 	Entries       []string `json:"entries,omitempty"`
@@ -39,6 +39,7 @@ type ledgerEntry struct {
 	Fresh   string   `json:"fresh,omitempty"`   // absent | empty: the file did not exist or held nothing
 	Orig    string   `json:"orig,omitempty"`
 	Tmpl    string   `json:"tmpl,omitempty"` // what the new file held before our entry
+	Prev    string   `json:"prev,omitempty"` // replace: the exact JSON value our entry replaced
 	At      int64    `json:"at"`
 }
 
@@ -89,7 +90,7 @@ func (l *wireLedger) mode(kind string) string {
 	return "ask"
 }
 
-var wireKinds = []string{"mcp", "hook", "extension"}
+var wireKinds = []string{"mcp", "hook", "extension", "statusline"}
 
 // wireRun starts a CLI; tests replace it so no real agent CLI ever runs.
 var wireRun = func(bin string, args ...string) error {

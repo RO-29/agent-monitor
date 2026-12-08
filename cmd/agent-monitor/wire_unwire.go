@@ -76,6 +76,25 @@ func (c *wireCtx) unwireOne(e ledgerEntry) error {
 			o = strings.Replace(o, e.Written, "", 1)
 			return []byte(o), nil
 		})
+	case "replace":
+		return c.modify(path, func(old []byte, ex bool) ([]byte, error) {
+			if !ex {
+				return nil, errors.New("file is gone")
+			}
+			root, err := parseJSONSpans(old)
+			if err != nil {
+				return nil, err
+			}
+			m := root.at(e.Path)
+			if m == nil || compactJSON(old[m.start:m.end]) != compactJSON([]byte(e.Written)) {
+				return nil, errors.New("the entry was changed; restore " + e.ID + " by hand")
+			}
+			res := splice(old, m.start, m.end, e.Prev)
+			if !json.Valid(res) {
+				return nil, errors.New("restore left invalid JSON")
+			}
+			return res, nil
+		})
 	case "splice":
 		return c.modify(path, func(old []byte, ex bool) ([]byte, error) {
 			if !ex {

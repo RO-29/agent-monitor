@@ -25,8 +25,8 @@ interface WireState {
   legacyBackups: string[];
 }
 
-const KIND: Record<string, string> = { mcp: "MCP server entries", hook: "Hook entries", extension: "Extension files" };
-const NOUN: Record<string, [string, string]> = { mcp: ["MCP entry", "MCP entries"], hook: ["hook", "hooks"], extension: ["extension file", "extension files"] };
+const KIND: Record<string, string> = { mcp: "MCP server entries", hook: "Hook entries", extension: "Extension files", statusline: "Status line collector" };
+const NOUN: Record<string, [string, string]> = { mcp: ["MCP entry", "MCP entries"], hook: ["hook", "hooks"], extension: ["extension file", "extension files"], statusline: ["status line", "status lines"] };
 const countOf = (items: WireResult[]) => items.reduce((n, it) => n + (it.entries?.length || 1), 0);
 
 function PendingCard({ p, busy, onAnswer }: { p: { kind: string; items: WireResult[] }; busy: boolean; onAnswer: (kind: string, value: string) => void }) {

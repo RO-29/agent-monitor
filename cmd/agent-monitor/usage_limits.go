@@ -643,6 +643,7 @@ func (h *usageHistory) save() {
 type usageLimits struct {
 	mu          sync.Mutex
 	claudeState string // dietclaude's copy of the statusLine rate_limits
+	slDir       string // per-login files of the status line collector; "" turns them off
 	claude      *usageScanner
 	codex       *usageScanner
 	opencode    *opencodeUsageScanner
@@ -704,6 +705,7 @@ func newUsageLimits(home, histPath string, now func() time.Time) *usageLimits {
 			return discoverClaudeProfiles(home, "", os.Getenv("AGENT_MONITOR_CLAUDE_DIRS"), nil)
 		},
 		claudeState: filepath.Join(home, ".dietclaude", "state.json"),
+		slDir:       statuslineRoot(histPath),
 		claude:      newUsageScanner(filepath.Join(home, ".claude", "projects"), false, now),
 		codex:       newUsageScanner(filepath.Join(home, ".codex", "sessions"), true, now),
 		opencode:    newOpencodeUsageScanner(filepath.Join(home, ".local", "share", "opencode", "storage", "message"), now),
@@ -825,32 +827,14 @@ func (u *usageLimits) local(totals func(from int64) map[string]*usageModel, wins
 func (u *usageLimits) claudeUsage(now time.Time) agentUsage {
 	a := agentUsage{Agent: "claude", Installed: u.installed("claude"), Source: "Claude Code statusLine (dietclaude copy)", SourcePath: u.claudeState,
 		LocalSource: "Claude Code transcripts in ~/.claude/projects, cost at public list prices", Plan: u.claudePlanName(now), Account: u.claudeAccount(now)}
-	var st struct {
-		UpdatedAt  float64 `json:"updated_at"`
-		RateLimits map[string]struct {
-			UsedPercentage *float64 `json:"used_percentage"`
-			ResetsAt       float64  `json:"resets_at"`
-		} `json:"rate_limits"`
+	defDir := filepath.Join(u.home, ".claude")
+	rd := newestStatus(readStatusFile(u.claudeState, a.Source), u.ownStatus(defDir))
+	if rd != nil && rd.path != u.claudeState {
+		a.Source, a.SourcePath = rd.source, u.homeRel(rd.path)
 	}
-	b, err := os.ReadFile(u.claudeState)
-	if err == nil {
-		err = json.Unmarshal(b, &st)
-	}
-	if err != nil {
-		a.Note = "No plan reading. Claude Code sends rate_limits only to a statusLine command, and no saved copy was found."
-	}
-	measured := int64(st.UpdatedAt * 1000)
-	a.MeasuredAt = measured
-	for _, spec := range []struct {
-		name, key string
-		min       int
-	}{{"five_hour", "5h", 300}, {"seven_day", "weekly", 10080}} {
-		rl := st.RateLimits[spec.name]
-		resets := roundMinuteMs(int64(rl.ResetsAt * 1000))
-		pct := u.monotonic("claude/"+spec.key, rl.UsedPercentage, resets)
-		a.Windows = append(a.Windows, u.window("claude", spec.key, spec.min, pct, resets, measured, now))
-	}
+	u.applyStatus(&a, rd, "claude", now)
 	u.applyClaudeUtilization(&a, now)
+	u.claudeLiveNote(&a, statuslineDirHasCollector(defDir), now)
 	a.Local, a.Models = u.local(u.claude.modelTotals, a.Windows, now, true)
 	return a
 }

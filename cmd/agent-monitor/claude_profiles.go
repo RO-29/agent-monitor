@@ -336,6 +336,8 @@ type claudeProfileRow struct {
 	Account string `json:"account,omitempty"`
 	Default bool   `json:"default,omitempty"`
 	Hooks   bool   `json:"hooks"`
+	// Statusline is true when this login's status line runs the collector, so its usage reading is live.
+	Statusline bool `json:"statusline"`
 }
 
 func claudeProfileRows() []claudeProfileRow {
@@ -343,7 +345,7 @@ func claudeProfileRows() []claudeProfileRow {
 	for i, p := range claudeProfiles() {
 		b, _ := os.ReadFile(filepath.Join(p.Dir, "settings.json"))
 		rows = append(rows, claudeProfileRow{Name: p.Name, Dir: p.Dir, Account: claudeAccountLabel(p), Default: i == 0,
-			Hooks: strings.Contains(string(b), "claude-hook.sh")})
+			Hooks: strings.Contains(string(b), "claude-hook.sh"), Statusline: strings.Contains(string(b), statuslineCmd)})
 	}
 	return rows
 }

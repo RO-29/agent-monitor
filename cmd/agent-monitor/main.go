@@ -41,6 +41,8 @@ func main() {
 			// "install" wires hooks and MCP entries for Claude and Codex; "install-hooks" is an alias.
 			installAll()
 			return
+		case statuslineCmd:
+			os.Exit(runStatuslineCollect(os.Args[2:], os.Stdin, os.Stdout, time.Now()))
 		case "pair":
 			os.Exit(runPairCmd(os.Args[2:]))
 		case "doctor":

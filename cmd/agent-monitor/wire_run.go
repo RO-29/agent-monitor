@@ -72,7 +72,8 @@ func (c *wireCtx) claudeExtraSteps() []wireStep {
 		out = append(out,
 			wireStep{"mcp", func(c *wireCtx) wireResult { return c.claudeMCPStepFor(p.Cfg, p.Dir) }},
 			hookStep(hookJSON{agent: "claude", file: filepath.Join(p.Dir, "settings.json"), events: claudeEvents, script: "claude-hook.sh",
-				elem: bucketElem(func(string) int { return 2000 }), fresh: "{\n}\n"}))
+				elem: bucketElem(func(string) int { return 2000 }), fresh: "{\n}\n"}),
+			statuslineStep(filepath.Join(p.Dir, "settings.json")))
 	}
 	return out
 }

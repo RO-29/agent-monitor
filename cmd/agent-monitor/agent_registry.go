@@ -9,7 +9,7 @@ import (
 type promptMatcher struct{ Keys map[string]string } // terminal prompt shape; filled in phase 5 to 7
 
 type wireStep struct {
-	Kind string // mcp | hook | extension
+	Kind string // mcp | hook | extension | statusline
 	Run  func(c *wireCtx) wireResult
 }
 
@@ -56,6 +56,7 @@ var agentRegistry = []agentKind{
 		{"mcp", func(c *wireCtx) wireResult { return c.claudeMCPStep() }},
 		hookStep(hookJSON{agent: "claude", file: ".claude/settings.json", events: claudeEvents, script: "claude-hook.sh",
 			elem: bucketElem(func(string) int { return 2000 }), fresh: "{\n}\n"}),
+		statuslineStep(".claude/settings.json"),
 	}},
 	{ID: "codex", Binaries: []string{"codex"}, Dirs: []string{".codex"}, Wire: []wireStep{
 		textStep(textMCP{agent: "codex", file: ".codex/config.toml", entry: tomlEntry,
