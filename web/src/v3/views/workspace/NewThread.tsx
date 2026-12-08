@@ -447,7 +447,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
   const kind = kindOf(agent, agents);
   // Fan-out rows run headless, so a lead with rows runs headless too.
   const parOn = par.length >= 2;
-  const termOff = !TERM_AGENTS.has(kind) ? `${agentLabel(agent)} runs headless only.` : parOn ? "Parallel runs are headless, each in its own worktree." : fan.length ? "Subagents run headless, so the lead does too." : "";
+  const termOff = !TERM_AGENTS.has(kind) && !TERM_AGENTS.has(agent) ? `${agentLabel(agent)} runs headless only.` : parOn ? "Parallel runs are headless, each in its own worktree." : fan.length ? "Subagents run headless, so the lead does too." : "";
   const where: OWhere = termOff ? "headless" : whereSel;
   const inTerm = where === "terminal";
   const usable = agents.find((a) => a.id === agent)?.installed !== false;
@@ -501,7 +501,8 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
       }
       if (inTerm) {
         const tb = { agent: kind as "claude" | "codex", cwd: dir.trim(), prompt: fillVars(prompt.trim(), vv), attachments: files };
-        await term.start(kind === "codex" ? { ...tb, sandbox, approvalPolicy: policy, model: model.trim() || undefined } : { ...tb, permissionMode: perm, model: claudeModel || undefined, profile: loginOf?.name });
+        if (agent === "cursor") await term.start({ ...tb, agent: "cursor", model: acpModel || undefined, permissionMode: perm === "plan" ? "plan" : undefined });
+        else await term.start(kind === "codex" ? { ...tb, sandbox, approvalPolicy: policy, model: model.trim() || undefined } : { ...tb, permissionMode: perm, model: claudeModel || undefined, profile: loginOf?.name });
         setPrompt(clearSent(prompt));
         att.clear();
         setBusy(false);

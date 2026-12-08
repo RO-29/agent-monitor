@@ -240,7 +240,7 @@ export type ORootWorkspace = "here" | "worktree";
 export type OWhere = "terminal" | "headless";
 export type OApprovalPolicy = "untrusted" | "on-request" | "never";
 export interface OTerminalBody {
-  agent: "claude" | "codex";
+  agent: "claude" | "codex" | "cursor";
   cwd: string;
   prompt?: string;
   model?: string;
