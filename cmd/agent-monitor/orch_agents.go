@@ -32,6 +32,15 @@ type orchAgentInfo struct {
 	Version   string `json:"version,omitempty"`
 	Path      string `json:"path,omitempty"`
 	Models    []any  `json:"models,omitempty"`
+	// ModelRows is Models with a readable label; Models keeps its old shape for old clients.
+	ModelRows []orchModelRow `json:"modelRows,omitempty"`
+}
+
+type orchModelRow struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Source string `json:"source,omitempty"`
+	Status string `json:"status,omitempty"`
 }
 
 // cursor-agent 2026.11.05 has a hidden `acp` subcommand (loadSession false).
@@ -226,7 +235,7 @@ func (a *orchAgents) refresh(key, id, path string, mt int64) orchAgentProbe {
 func (m *OrchManager) Agents() []orchAgentInfo {
 	reg := m.acpRegistry()
 	out := []orchAgentInfo{
-		{ID: "claude", Name: "Claude Code", Kind: "claude", Models: []any{"opus", "sonnet", "haiku"}},
+		{ID: "claude", Name: "Claude Code", Kind: "claude", Models: claudeDefaultModelIDs()},
 		{ID: "codex", Name: "Codex", Kind: "codex"},
 	}
 	cmds := []string{claudeBinary(), codexBinary()}
@@ -254,7 +263,44 @@ func (m *OrchManager) Agents() []orchAgentInfo {
 		}
 	}
 	m.agents.mu.Unlock()
+	for i := range out {
+		out[i].ModelRows = orchModelRows(out[i])
+	}
 	return out
+}
+
+// orchModelRows gives each model a label: the served name, the Claude rule, or none.
+func orchModelRows(a orchAgentInfo) []orchModelRow {
+	var rows []orchModelRow
+	byID := map[string]claudeModel{}
+	if a.ID == "claude" {
+		if ps := claudeProfiles(); len(ps) > 0 {
+			for _, m := range claudeModelsCached(ps[0]) {
+				byID[m.ID] = m
+			}
+		}
+	}
+	for _, m := range a.Models {
+		switch v := m.(type) {
+		case string:
+			r := orchModelRow{ID: v, Label: claudeModelLabel(v)}
+			if cm, ok := byID[v]; ok {
+				r.Label, r.Source, r.Status = cm.Label, cm.Source, cm.Status
+			}
+			rows = append(rows, r)
+		case map[string]any:
+			id, _ := v["id"].(string)
+			name, _ := v["name"].(string)
+			if name == "" {
+				name = id
+			}
+			if l := loadModelCatalog().Agents[a.ID].label(id); l != "" && v["name"] == nil {
+				name = l
+			}
+			rows = append(rows, orchModelRow{ID: id, Label: name})
+		}
+	}
+	return rows
 }
 
 func (m *OrchManager) agentRoutes(mux *http.ServeMux) {

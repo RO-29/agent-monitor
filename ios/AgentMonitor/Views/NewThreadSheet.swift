@@ -16,6 +16,10 @@ struct NewThreadSheet: View {
     @State private var perm = "manual"
     @State private var sandbox = "read-only"
     @State private var model = ""
+    @State private var customModel = false
+    @State private var probed: [String: String] = [:]
+    @State private var checkTask: Task<Void, Never>?
+    @State private var checkNote: String?
     @State private var worktree = false
     @AppStorage("newThread.claudeLogin") private var loginPick = ""
     @State private var busy = false
@@ -88,6 +92,7 @@ struct NewThreadSheet: View {
                 cwd = store.newThreadFolder.flatMap { Self.isTempPath($0) ? nil : $0 } ?? fallback ?? ""
             }
             if store.orchAgents == nil || store.claudeLogins.isEmpty { await store.loadOrchAgents() }
+            restoreModel()
             #if DEBUG
             if DebugRoute.screen == "new:sample-login" { prompt = "Add a share button." }
             if DebugRoute.screen == "new:sample" {
@@ -204,8 +209,7 @@ struct NewThreadSheet: View {
                         Text("Read only").tag("read-only")
                         Text("Workspace write").tag("workspace-write")
                     }
-                    TextField("Model (Codex default)", text: $model)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    modelPicker("Codex default")
                 } else {
                     Picker("Permissions", selection: $perm) {
                         ForEach(kind == "acp" ? Self.permModes.filter { $0.0 == "manual" || $0.0 == "acceptEdits" } : Self.permModes, id: \.0) {
@@ -213,11 +217,9 @@ struct NewThreadSheet: View {
                         }
                     }
                     if kind == "claude" {
-                        Picker("Model", selection: $model) {
-                            Text("Default").tag("")
-                            Text("Opus").tag("opus")
-                            Text("Sonnet").tag("sonnet")
-                        }
+                        modelPicker("Default")
+                    } else {
+                        modelPicker("\(info?.name ?? "Agent") default")
                     }
                 }
                 if place == .headless {
@@ -239,7 +241,11 @@ struct NewThreadSheet: View {
         .scrollDismissesKeyboard(.interactively)
         .contentMargins(.bottom, 16, for: .scrollContent)
         .safeAreaInset(edge: .bottom, spacing: 0) { startBar }
-        .onChange(of: agent) { _, _ in model = ""; if kind == "acp" && perm != "acceptEdits" { perm = "manual" } }
+        .onChange(of: agent) { _, _ in customModel = false; model = ""; restoreModel(); if kind == "acp" && perm != "acceptEdits" { perm = "manual" } }
+        .onChange(of: loginName) { _, _ in if kind == "claude", !model.isEmpty, !customModel, !modelOptions.contains(where: { $0.id == model }) { model = ""; restoreModel() } }
+        .onChange(of: store.claudeLogins) { _, _ in if model.isEmpty { restoreModel() } }
+        .onChange(of: store.orchAgents) { _, _ in if model.isEmpty { restoreModel() } }
+        .onChange(of: model) { _, m in rememberModel(m) }
     }
 
     private var agentGrid: some View {
@@ -401,6 +407,92 @@ struct NewThreadSheet: View {
         } catch {
             answerError = "Could not answer: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: model picker
+
+    private static let customTag = "\u{1}custom"
+
+    private var modelOptions: [ModelOption] {
+        if kind == "claude", let l = store.claudeLogins.first(where: { loginName.isEmpty ? $0.isDefault : $0.name == loginName }), !l.models.isEmpty { return l.models }
+        return info?.modelRows ?? []
+    }
+
+    private func modelStatus(_ id: String) -> String? { probed["\(loginName)|\(id)"] ?? modelOptions.first { $0.id == id }?.status }
+
+    private func modelRow(_ o: ModelOption, _ all: [ModelOption]) -> String {
+        let base = o.shown != o.id && all.filter({ $0.shown == o.shown }).count > 1 ? "\(o.shown) (\(o.id))" : o.shown
+        switch modelStatus(o.id) {
+        case "denied": return base + " (not available)"
+        case "verified": return base + " ✓"
+        default: return base
+        }
+    }
+
+    private func checkModels(_ ids: [String]) {
+        checkTask?.cancel()
+        let login = loginName
+        checkTask = Task {
+            defer { checkTask = nil }
+            for (i, id) in ids.enumerated() {
+                if Task.isCancelled { break }
+                checkNote = "Checking \(i + 1) of \(ids.count): \(id)"
+                do {
+                    let st = try await APIClient.shared.probeModel(profile: login, model: id)
+                    probed["\(login)|\(id)"] = st
+                    if st == "limited" { checkNote = "Usage limit reached. Stopped."; return }
+                } catch { checkNote = error.localizedDescription; return }
+            }
+            checkNote = nil
+        }
+    }
+
+    @ViewBuilder private func modelPicker(_ defaultLabel: String) -> some View {
+        let opts = modelOptions
+        Picker("Model", selection: Binding(
+            get: { customModel ? Self.customTag : model },
+            set: { v in
+                customModel = v == Self.customTag
+                model = customModel ? "" : v
+            })) {
+            Text(defaultLabel).tag("")
+            ForEach(opts, id: \.id) { o in Text(modelRow(o, opts)).tag(o.id) }
+            Text("Custom…").tag(Self.customTag)
+        }
+        if customModel {
+            TextField("Model id", text: $model)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+        }
+        if !customModel, let o = opts.first(where: { $0.id == model }), o.shown != o.id {
+            Text(o.id).font(.caption).foregroundStyle(.secondary)
+        }
+        if kind == "claude" {
+            HStack {
+                if checkTask == nil {
+                    Button("Check") { checkModels([model]) }.disabled(model.isEmpty)
+                    Button("Check all") { checkModels(opts.map(\.id)) }
+                } else {
+                    Button("Stop") { checkTask?.cancel() }
+                }
+                Spacer()
+                Text(checkNote ?? modelStatus(model).map { "Status: \($0)" } ?? "").font(.caption).foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+        }
+    }
+
+    private var modelKey: String { "newThread.model.\(agent).\(kind == "claude" ? loginName : "")" }
+
+    private func rememberModel(_ m: String) {
+        let t = m.trimmingCharacters(in: .whitespaces)
+        if customModel && t.isEmpty { return }
+        UserDefaults.standard.set(t, forKey: modelKey)
+    }
+
+    private func restoreModel() {
+        guard model.isEmpty, !customModel, let saved = UserDefaults.standard.string(forKey: modelKey), !saved.isEmpty else { return }
+        model = saved
+        customModel = !modelOptions.contains { $0.id == saved }
     }
 
     // MARK: draft

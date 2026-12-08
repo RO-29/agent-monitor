@@ -792,10 +792,10 @@ final class AppStore {
 
     func loadOrchAgents() async {
         if let a = try? await APIClient.shared.orchAgents(), !a.isEmpty { orchAgents = a }
-        struct Profiles: Decodable { struct P: Decodable { var name: String; var dir: String; var account: String?; var `default`: Bool? }; var profiles: [P]? }
+        struct Profiles: Decodable { struct P: Decodable { var name: String; var dir: String; var account: String?; var `default`: Bool?; var models: [ModelOption]? }; var profiles: [P]? }
         if let r = try? await APIClient.shared.get("/api/claude/profiles", as: Profiles.self) {
             let rows = r.profiles ?? []
-            claudeLogins = rows.map { ClaudeLogin(name: $0.name, dir: $0.dir, account: $0.account ?? "", isDefault: $0.default == true || $0.name.isEmpty) }
+            claudeLogins = rows.map { ClaudeLogin(name: $0.name, dir: $0.dir, account: $0.account ?? "", isDefault: $0.default == true || $0.name.isEmpty, models: $0.models ?? []) }
             claudeDirs = Dictionary(rows.filter { !$0.name.isEmpty }.map { ($0.name, $0.dir) }, uniquingKeysWith: { a, _ in a })
         }
     }
@@ -1092,11 +1092,21 @@ final class BackgroundTask {
     }
 }
 
+/// One selectable model of an agent or Claude login (id goes to --model).
+struct ModelOption: Hashable, Decodable {
+    var id: String
+    var label: String?
+    var source: String?
+    var status: String?
+    var shown: String { (label?.isEmpty == false ? label : nil) ?? id }
+}
+
 struct ClaudeLogin: Hashable, Identifiable {
     var name: String
     var dir: String
     var account: String
     var isDefault: Bool
+    var models: [ModelOption] = []
     var id: String { dir }
     var label: String { [isDefault ? "default" : name, account].filter { !$0.isEmpty }.joined(separator: " · ") }
 }

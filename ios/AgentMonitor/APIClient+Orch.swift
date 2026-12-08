@@ -12,6 +12,13 @@ extension APIClient {
         return (try JSONDecoder().decode(Wrap.self, from: data).agents ?? []).compactMap(\.value)
     }
 
+    /// POST /api/models/probe: one real CLI call with the model under the login; status is verified, denied, limited or error.
+    func probeModel(profile: String, model: String) async throws -> String {
+        struct R: Decodable { var status: String }
+        let data = try await post("/api/models/probe", body: ["agent": "claude", "profile": profile.isEmpty ? "default" : profile, "model": model], timeout: 90)
+        return try JSONDecoder().decode(R.self, from: data).status
+    }
+
     /// POST /api/orch/threads; returns the new driven thread id.
     func createThread(_ body: [String: Any]) async throws -> String {
         struct R: Decodable { struct T: Decodable { var id: String }; var thread: T }

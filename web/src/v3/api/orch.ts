@@ -197,6 +197,19 @@ export interface ClaudeProfile {
   account?: string;
   default?: boolean;
   hooks: boolean;
+  /** Models configured and recently used on this login; not an entitlement list. */
+  models?: ClaudeModel[];
+  modelsNote?: string;
+}
+/** One real call of the CLI with the model under the login; "limited" means a usage limit, not a refusal. */
+export const probeModel = (profile: string, model: string) => req<{ status: "verified" | "denied" | "limited" | "error"; note?: string }>("POST", "/api/models/probe", { agent: "claude", profile: profile || "default", model });
+export interface ClaudeModel {
+  id: string;
+  label: string;
+  source: "configured" | "account" | "used" | "catalog" | "alias";
+  status?: "verified" | "denied" | "used" | "listed" | "unknown";
+  lastUsed?: number;
+  default?: boolean;
 }
 let profilesP: Promise<ClaudeProfile[]> | null = null;
 /** The Claude logins on this machine; one fetch per page load. An older daemon gives none. */

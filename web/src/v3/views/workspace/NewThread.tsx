@@ -6,7 +6,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { ApiError } from "../../api/client";
 import { showToast } from "../../../app/toast";
 import { projectName } from "../../../lib/format";
-import { agentCls, agentLabel, createThread, modelsOf, toMs, useAgents, useOrch, type OAgent, type OAgentInfo, type OApprovalPolicy, type OChildSpec, type OPermissionMode, type ORootWorkspace, type OSandbox, type OWhere, type OWorkspace, useClaudeProfiles } from "../../api/orch";
+import { agentCls, agentLabel, createThread, modelsOf, toMs, useAgents, useOrch, type OAgent, type OAgentInfo, type OApprovalPolicy, type OChildSpec, type OPermissionMode, type ORootWorkspace, type OSandbox, type OWhere, type OWorkspace, useClaudeProfiles, probeModel, type ClaudeModel, type OModel } from "../../api/orch";
 import { useV3 } from "../../live";
 import { PERM_MODES, permModeLabel } from "./rows";
 import { tplVars as varsOf, tplWhere, p7, type OTemplate } from "../../api/p7";
@@ -94,7 +94,11 @@ export function toSpec(r: FanRow): OChildSpec {
   return r.agent === "codex" ? { ...base, sandbox: r.workspace === "read-only" ? "read-only" : "workspace-write" } : base;
 }
 
-export function ModelPick({ agent, agents, value, onChange, full }: { agent: string; agents: OAgentInfo[]; value: string; onChange: (v: string) => void; full?: boolean }) {
+export function ModelPick({ agent, agents, value, onChange, full, claudeModels, login }: { agent: string; agents: OAgentInfo[]; value: string; onChange: (v: string) => void; full?: boolean; claudeModels?: ClaudeModel[]; login?: string }) {
+  const [custom, setCustom] = useState(false);
+  const [checked, setChecked] = useState<Record<string, string>>({});
+  const [prog, setProg] = useState("");
+  const stop = useRef(false);
   const kind = kindOf(agent, agents);
   const cls = `inp${full ? " wfull" : ""}`;
   const listId = useId();
@@ -112,16 +116,58 @@ export function ModelPick({ agent, agents, value, onChange, full }: { agent: str
         </datalist>
       </>
     );
-  const models = served.length ? served : [{ id: "opus", name: "Opus" }, { id: "sonnet", name: "Sonnet" }];
+  const models: OModel[] = claudeModels?.length ? claudeModels.map((m) => ({ id: m.id, name: m.label })) : served.length ? served : [{ id: "opus", name: "Opus" }, { id: "sonnet", name: "Sonnet" }];
+  const typed = custom || (value !== "" && !models.some((m) => m.id === value));
+  const stOf = (id: string) => checked[`${login || ""}|${id}`] || claudeModels?.find((m) => m.id === id)?.status;
+  const shown = (m: OModel) => (m.name && m.name !== m.id && models.filter((x) => x.name === m.name).length > 1 ? `${m.name} (${m.id})` : m.name || m.id) + (stOf(m.id) === "denied" ? " (not available)" : stOf(m.id) === "verified" ? " ✓" : "");
+  const check = async (ids: string[]) => {
+    stop.current = false;
+    for (const [i, id] of ids.entries()) {
+      if (stop.current) break;
+      setProg(`Checking ${i + 1} of ${ids.length}: ${id}`);
+      try {
+        const r = await probeModel(login || "", id);
+        setChecked((c) => ({ ...c, [`${login || ""}|${id}`]: r.status }));
+        if (r.status === "limited") {
+          setProg("Usage limit reached. Stopped.");
+          return;
+        }
+      } catch (e) {
+        setProg(e instanceof Error ? e.message : "Check failed");
+        return;
+      }
+    }
+    setProg("");
+  };
   return (
-    <select className={cls} value={value} aria-label="Model" onChange={(e) => onChange(e.target.value)}>
-      <option value="">{agentLabel(agent)} default</option>
-      {models.map((m) => (
-        <option key={m.id} value={m.id}>
-          {m.name || m.id}
-        </option>
-      ))}
-    </select>
+    <>
+      <select
+        className={cls}
+        value={typed ? "\u0001custom" : value}
+        aria-label="Model"
+        onChange={(e) => {
+          const c = e.target.value === "\u0001custom";
+          setCustom(c);
+          onChange(c ? "" : e.target.value);
+        }}
+      >
+        <option value="">{agentLabel(agent)} default</option>
+        {models.map((m) => (
+          <option key={m.id} value={m.id}>
+            {shown(m)}
+          </option>
+        ))}
+        <option value={"\u0001custom"}>Custom…</option>
+      </select>
+      {typed && <input className={cls} value={value} placeholder="Model id" aria-label="Custom model id" onChange={(e) => onChange(e.target.value)} />}
+      {claudeModels?.length ? (
+        <span className="muted sm">
+          <button className="btn sm" disabled={!!prog || !value} onClick={() => check([value])}>Check</button>{" "}
+          {prog ? <button className="btn sm" onClick={() => (stop.current = true)}>Stop</button> : <button className="btn sm" onClick={() => check(models.map((m) => m.id))}>Check all</button>}{" "}
+          {prog || (value && stOf(value) ? `Status: ${stOf(value)}` : "")}
+        </span>
+      ) : null}
+    </>
   );
 }
 
@@ -579,7 +625,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
                     {kind === "claude" ? (
                       <label>
                         <h4 className="wh">Model</h4>
-                        <ModelPick agent="claude" agents={agents} value={claudeModel} onChange={setClaudeModel} full />
+                        <ModelPick agent="claude" agents={agents} value={claudeModel} onChange={setClaudeModel} full claudeModels={(loginOf ?? logins.find((p) => p.default))?.models} login={loginOf?.name} />
                       </label>
                     ) : (
                       <label>

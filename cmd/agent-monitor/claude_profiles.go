@@ -337,7 +337,9 @@ type claudeProfileRow struct {
 	Default bool   `json:"default,omitempty"`
 	Hooks   bool   `json:"hooks"`
 	// Statusline is true when this login's status line runs the collector, so its usage reading is live.
-	Statusline bool `json:"statusline"`
+	Statusline bool          `json:"statusline"`
+	Models     []claudeModel `json:"models"`
+	ModelsNote string        `json:"modelsNote"`
 }
 
 func claudeProfileRows() []claudeProfileRow {
@@ -345,12 +347,14 @@ func claudeProfileRows() []claudeProfileRow {
 	for i, p := range claudeProfiles() {
 		b, _ := os.ReadFile(filepath.Join(p.Dir, "settings.json"))
 		rows = append(rows, claudeProfileRow{Name: p.Name, Dir: p.Dir, Account: claudeAccountLabel(p), Default: i == 0,
-			Hooks: strings.Contains(string(b), "claude-hook.sh"), Statusline: strings.Contains(string(b), statuslineCmd)})
+			Hooks: strings.Contains(string(b), "claude-hook.sh"), Statusline: strings.Contains(string(b), statuslineCmd),
+			Models: claudeModelsCached(p), ModelsNote: claudeModelsNote})
 	}
 	return rows
 }
 
 func claudeProfileRoutes(mux *http.ServeMux) {
+	modelProbeRoutes(mux)
 	mux.HandleFunc("GET /api/claude/profiles", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"profiles": claudeProfileRows()})
 	})

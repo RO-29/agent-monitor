@@ -165,6 +165,7 @@ var accessRules = []accessRule{
 	{"GET HEAD", "/api/errors$", "", LevelView},
 	{"GET HEAD", "/api/health$", "", LevelView},
 	{"GET HEAD", "/api/usage/limits$", "", LevelView},
+	{"POST", "/api/models/probe$", "", LevelControl},        // runs one CLI call under a login
 	{"GET HEAD", "/api/claude/profiles$", "", LevelControl}, // local paths of the config dirs
 	{"GET HEAD", "/api/orch/agents$", "", LevelView},
 	{"GET HEAD", "/api/orch/stream$", "", LevelView},

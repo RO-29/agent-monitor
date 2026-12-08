@@ -649,6 +649,9 @@ func (m *OrchManager) newThread(in orchCreate, nativeID string) (*OThread, error
 	if !m.validAgent(in.Agent) {
 		return nil, m.agentError()
 	}
+	if in.Agent == "claude" && in.Model != "" && !terminalModelPattern.MatchString(in.Model) {
+		return nil, orchBadRequest("model has characters that are not allowed")
+	}
 	if strings.HasPrefix(in.Cwd, "~/") {
 		in.Cwd = filepath.Join(homeDir(), in.Cwd[2:])
 	}

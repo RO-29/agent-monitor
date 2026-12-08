@@ -794,3 +794,7 @@ Everything lives in `~/.agent-monitor/` (or `AGENT_MONITOR_HOME`): `orch.db` (dr
 ## License
 
 MIT.
+
+## Model catalog
+
+The per-login model lists come from `cmd/agent-monitor/models_catalog.json` (embedded), merged with an optional `<state dir>/models.json`. Same schema: `version`, `updated`, `sources[]` (url, date, note) and `agents.<id>` with `models[]` (`id`, `label`, `family`, `version`, `aliases`, `contextVariants`, `plans` as globs, `deprecated`, `alias`, `removed`) and ordered `rules[]` (`plan`, `orgType`, `login` globs; `allow`, `deny` id globs). A user entry overrides by agent and id, `"removed": true` drops one, and user rules run first. Results of `POST /api/models/probe` go to `<state dir>/models-learned.json` and set the status `verified` or `denied`; other statuses are `used`, `listed` and `unknown`. `plans` stays empty where no official source states it.

@@ -704,6 +704,7 @@ struct OAgentInfo: Decodable, Hashable, Identifiable {
     var kind: String            // claude | codex | acp
     var installed: Bool
     var version: String?
+    var modelRows: [ModelOption]?
     var canTerminal: Bool { kind == "claude" || kind == "codex" }
 }
 

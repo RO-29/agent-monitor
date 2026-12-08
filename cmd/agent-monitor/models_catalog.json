@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "updated": "2026-12-08",
+  "sources": [
+    {"url": "https://code.claude.com/docs/en/model-config", "date": "2026-12-08", "note": "Claude Code aliases, default per plan, [1m] variants, model ids named on the page"},
+    {"url": "https://opencode.ai/docs/models/", "date": "2026-12-08", "note": "provider/model naming with an optional #variant"}
+  ],
+  "agents": {
+    "claude": {
+      "models": [
+        {"id": "opus", "label": "Opus (latest)", "family": "opus", "alias": true},
+        {"id": "sonnet", "label": "Sonnet (latest)", "family": "sonnet", "alias": true},
+        {"id": "haiku", "label": "Haiku (latest)", "family": "haiku", "alias": true},
+        {"id": "fable", "label": "Fable (latest)", "family": "fable", "alias": true},
+        {"id": "claude-fable-5-2", "label": "Fable 5.2", "family": "fable", "version": "5.2", "aliases": ["fable"]},
+        {"id": "claude-fable-5-1", "label": "Fable 5.1", "family": "fable", "version": "5.1"},
+        {"id": "claude-fable-5", "label": "Fable 5", "family": "fable", "version": "5"},
+        {"id": "claude-opus-5-5", "label": "Opus 5.5", "family": "opus", "version": "5.5", "aliases": ["opus"], "plans": ["pro", "max", "ultra", "team", "enterprise"]},
+        {"id": "claude-opus-5", "label": "Opus 5", "family": "opus", "version": "5"},
+        {"id": "claude-opus-4-6", "label": "Opus 4.6", "family": "opus", "version": "4.6", "contextVariants": ["[1m]"]},
+        {"id": "claude-opus-4-1", "label": "Opus 4.1", "family": "opus", "version": "4.1", "deprecated": true},
+        {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "family": "sonnet", "version": "5.5", "aliases": ["sonnet"]},
+        {"id": "claude-sonnet-5", "label": "Sonnet 5", "family": "sonnet", "version": "5"},
+        {"id": "claude-sonnet-4-6", "label": "Sonnet 4.6", "family": "sonnet", "version": "4.6", "contextVariants": ["[1m]"]},
+        {"id": "claude-sonnet-4-5", "label": "Sonnet 4.5", "family": "sonnet", "version": "4.5", "deprecated": true},
+        {"id": "claude-haiku-5-5", "label": "Haiku 5.5", "family": "haiku", "version": "5.5", "aliases": ["haiku"]},
+        {"id": "claude-haiku-4-5", "label": "Haiku 4.5", "family": "haiku", "version": "4.5", "deprecated": true}
+      ],
+      "rules": []
+    },
+    "codex": {"models": [], "rules": []},
+    "cursor": {"models": [], "rules": []},
+    "opencode": {"models": [], "rules": []}
+  }
+}
