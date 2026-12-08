@@ -21,6 +21,14 @@ function openGroups(sel) {
 function show(sel, n, pre = 0) {
   return `(async () => { await new Promise((r) => setTimeout(r, ${pre})); for (let i = 0; i < 40 && document.querySelectorAll(${JSON.stringify(sel)}).length <= ${n}; i++) await new Promise((r) => setTimeout(r, 250)); document.querySelectorAll(${JSON.stringify(sel)})[${n}]?.scrollIntoView({ block: "start" }); })()`;
 }
+// Like show(), then scrolls every scrollable ancestor so the element sits at the top (phone layout).
+function showUp(sel) {
+  return `(async () => { for (let i = 0; i < 40 && !document.querySelector(${JSON.stringify(sel)}); i++) await new Promise((r) => setTimeout(r, 250)); await new Promise((r) => setTimeout(r, 1200)); const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return; el.scrollIntoView({ block: "start" }); for (let p = el.parentElement; p; p = p.parentElement) { if (p.scrollHeight > p.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(p).overflowY)) p.scrollTop += el.getBoundingClientRect().top - p.getBoundingClientRect().top - 8; } })()`;
+}
+// Opens the row whose text matches, then scrolls it to the top.
+function openUp(text) {
+  return `(async () => { for (let i = 0; i < 40 && ![...document.querySelectorAll(".uv-hd")].some((x) => x.textContent.includes(${JSON.stringify(text)})); i++) await new Promise((r) => setTimeout(r, 250)); const b = [...document.querySelectorAll(".uv-hd")].find((x) => x.textContent.includes(${JSON.stringify(text)})); if (b && b.getAttribute("aria-expanded") !== "true") b.click(); await new Promise((r) => setTimeout(r, 400)); await new Promise((r) => setTimeout(r, 1200)); const el = document.querySelector(".uv-item.open"); if (!el) return; el.scrollIntoView({ block: "start" }); for (let p = el.parentElement; p; p = p.parentElement) { if (p.scrollHeight > p.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(p).overflowY)) p.scrollTop += el.getBoundingClientRect().top - p.getBoundingClientRect().top - 8; } })()`;
+}
 const ONLY = process.env.SHOT_ONLY ? new RegExp(process.env.SHOT_ONLY) : null;
 const SHOTS = [
   { name: "workspace", path: "/w/cmt" },
@@ -31,9 +39,9 @@ const SHOTS = [
   { name: "mcp", path: "/settings/mcp" },
   { name: "mcp-403", path: "/settings/mcp?mcp=403" },
   { name: "mcp-view", path: "/settings/mcp?mcp=view", act: pick("button", "Sign in") },
-  { name: "usage-a", path: "/settings/limits", act: show(".ucard", 0) },
-  { name: "usage-b", path: "/settings/limits", act: show(".ucard", 2) },
-  { name: "usage-c", path: "/settings/limits", act: show(".ucard", 4) },
+  { name: "usage-a", path: "/settings/limits", act: showUp(".uv") },
+  { name: "usage-b", path: "/settings/limits", act: openUp("Max 5x") },
+  { name: "usage-c", path: "/settings/limits", act: openUp("Pro") },
   { name: "new-disabled", path: "/w/new", act: nt("await prompt('')") },
   { name: "new-claude", path: "/w/new", act: nt("await chip('Agent')", "await opt('Claude Code')", TASK) },
   { name: "new-claude-model", path: "/w/new", act: nt("await chip('Agent')", "await opt('Claude Code')", TASK, "await chip('Model')") },

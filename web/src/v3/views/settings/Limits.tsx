@@ -248,8 +248,7 @@ export default function Limits() {
       )}
       <h3 className="usx-h">Budgets</h3>
       <Budgets />
-      <h3 className="usx-h usx-gap">Plan usage</h3>
-      <div className="sx-col usx">
+      <div className="usx-gap usx">
         <UsagePanel />
       </div>
     </div>

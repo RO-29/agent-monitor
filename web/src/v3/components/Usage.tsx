@@ -1,8 +1,10 @@
 // Plan usage meters: a compact footer for the thread list and a full panel for Settings, Limits.
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import type { ReactNode } from "react";
 import { fmtAgo, fmtTok, fmtUsd, modelShort } from "../../lib/format";
 import { fmtResetIn, usageLevel, useUsageGroups, type AgentUsage, type UsageGroup, type ModelUsage, type UsageCredits, type UsageLocal, type UsageWindow } from "../api/usage";
+import { AgentIcon } from "./AgentIcon";
 import { FoldHead, useFold } from "./fold";
 import "../styles/usage.css";
 
@@ -28,7 +30,6 @@ function useNow(ms: number) {
 
 const pctText = (p: number) => `${Math.round(p)}%`;
 const STALE_MS = 30 * 60_000;
-const usd = (n: number, est: boolean) => (n >= 1000 ? `${est ? "≈" : ""}$${Math.round(n).toLocaleString("en-US")}` : fmtUsd(n, est));
 
 function ageText(at: number, now: number): string {
   const m = Math.max(0, Math.round((now - at) / 60_000));
@@ -156,40 +157,21 @@ export function UsageMini({ focus }: { focus?: string }) {
 
 function History({ w }: { w: UsageWindow }) {
   const pts = w.history || [];
-  if (!pts.length) return null;
-  if (pts.length < 4) return <div className="uhist muted sm">{`${pts.length} ${pts.length === 1 ? "reading" : "readings"} so far. The chart starts at 4.`}</div>;
   const W = 220;
-  const H = 34;
+  const H = 40;
   const t0 = pts[0].at;
   const span = Math.max(1, pts[pts.length - 1].at - t0);
   const xy = pts.map((p) => `${(((p.at - t0) / span) * W).toFixed(1)},${(H - 2 - (p.pct / 100) * (H - 4)).toFixed(1)}`).join(" ");
   return (
-    <div className="uhist">
+    <div className="uv-hist">
+      <div className="uv-hist-h">
+        <span>{w.label}</span>
+        <span className="muted">{`${pts.length} readings since ${fmtAgo(t0)}`}</span>
+      </div>
       <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} preserveAspectRatio="none" role="img" aria-label={`${w.label} usage history, ${pts.length} readings`}>
         <line x1="0" x2={W} y1={H - 2 - 0.9 * (H - 4)} y2={H - 2 - 0.9 * (H - 4)} className="uhist-g" />
         <polyline points={xy} fill="none" className="uhist-l" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
       </svg>
-      <div className="uhist-x muted">
-        <span>{fmtAgo(t0)}</span>
-        <span>{pts.length} readings</span>
-      </div>
-    </div>
-  );
-}
-
-function LocalRow({ l }: { l: UsageLocal }) {
-  const t = l.tokens;
-  return (
-    <div className="uloc" role="row">
-      <span role="cell">
-        {l.aligned ? `This ${l.key === "5h" ? "5-hour" : "weekly"} window` : `Last ${l.label}`}
-        <small className="muted"> since {new Date(l.from).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" })}</small>
-      </span>
-      <span role="cell" className="mono">{fmtTok(t.input + t.cacheCreate)}<small className="uloc-u"> in</small></span>
-      <span role="cell" className="mono">{fmtTok(t.cacheRead)}<small className="uloc-u"> cached</small></span>
-      <span role="cell" className="mono">{fmtTok(t.output)}<small className="uloc-u"> out</small></span>
-      <span role="cell" className="mono">{usd(l.costUsd, l.costEstimated)}</span>
-      <span role="cell" className="mono muted">{l.messages.toLocaleString()} replies</span>
     </div>
   );
 }
@@ -205,6 +187,32 @@ const famLabel = (m: string) => {
   return i < 0 ? "" : FAMILY[i][0].toUpperCase() + FAMILY[i].slice(1);
 };
 
+const cost = (n: number) => (n >= 1000 ? `$${Math.round(n).toLocaleString("en-US")}` : `$${n.toFixed(2)}`);
+const COLS = ["Input", "Output", "Cache read", "Cache write", "Cost (est.)", "Replies"];
+const UNITS = ["input", "output", "cache read", "cache write", "cost est.", "replies"];
+
+/** One row of the shared usage table: a label cell and six value cells, each with a unit for phone width. */
+function Row({ label, vals, cls = "" }: { label: ReactNode; vals: string[]; cls?: string }) {
+  return (
+    <div className={`uv-tr ${cls}`} role="row">
+      <span role="cell" className="uv-lbl">{label}</span>
+      {vals.map((v, i) => (
+        <span key={i} role="cell" data-u={UNITS[i]} className="uv-n">{v}</span>
+      ))}
+    </div>
+  );
+}
+
+function Head({ first }: { first: string }) {
+  return (
+    <div className="uv-tr uv-th" role="row">
+      {[first, ...COLS].map((c, i) => (
+        <span key={c} role="columnheader" className={i ? "uv-n" : ""}>{c}</span>
+      ))}
+    </div>
+  );
+}
+
 /** Tokens and cost per model in the 5-hour or weekly window, Opus, Fable, Sonnet, Haiku first. */
 function ModelTable({ models, agent }: { models: ModelUsage[]; agent: string }) {
   const has5 = models.some((m) => m.window === "5h" && m.model !== "<synthetic>");
@@ -212,9 +220,9 @@ function ModelTable({ models, agent }: { models: ModelUsage[]; agent: string }) 
   const rows = models.filter((m) => m.window === win && m.model !== "<synthetic>").sort((a, b) => famRank(a.model) - famRank(b.model) || b.costUsd - a.costUsd || a.model.localeCompare(b.model));
   const sum = rows.reduce((t, m) => ({ i: t.i + m.inTokens, o: t.o + m.outTokens, r: t.r + m.cacheRead, w: t.w + m.cacheWrite, c: t.c + m.costUsd, n: t.n + m.messages }), { i: 0, o: 0, r: 0, w: 0, c: 0, n: 0 });
   return (
-    <>
-      <div className="umod-hd">
-        <h4 className="uloc-h">By model</h4>
+    <section className="uv-sec">
+      <div className="uv-sec-h">
+        <h4>By model</h4>
         <div className="seg" role="radiogroup" aria-label="Window">
           {(["5h", "weekly"] as const).map((w) => (
             <button key={w} role="radio" aria-checked={win === w} className={win === w ? "on" : ""} onClick={() => setWin(w)}>
@@ -223,46 +231,54 @@ function ModelTable({ models, agent }: { models: ModelUsage[]; agent: string }) 
           ))}
         </div>
       </div>
-      <div className="umods" role="table" aria-label={`${agent} usage by model`}>
-        <div className="umod umod-th" role="row">
-          <span role="columnheader">Model</span>
-          <span role="columnheader">In</span>
-          <span role="columnheader">Out</span>
-          <span role="columnheader">Cache read</span>
-          <span role="columnheader">Cache write</span>
-          <span role="columnheader">Cost</span>
-          <span role="columnheader">Replies</span>
-        </div>
+      <div className="uv-tb" role="table" aria-label={`${agent} usage by model`}>
+        <Head first="Model" />
         {rows.map((m) => (
-          <div key={m.model} className="umod" role="row">
-            <span role="cell" className="umod-m">
-              {famLabel(m.model) && <b>{famLabel(m.model)}</b>}
-              <span className="mono muted trunc" title={m.model}>
-                {modelShort(m.model)}
-              </span>
-            </span>
-            <span role="cell" data-u="in" className="mono">{fmtTok(m.inTokens)}</span>
-            <span role="cell" data-u="out" className="mono">{fmtTok(m.outTokens)}</span>
-            <span role="cell" data-u="cache read" className="mono">{fmtTok(m.cacheRead)}</span>
-            <span role="cell" data-u="cache write" className="mono">{fmtTok(m.cacheWrite)}</span>
-            <span role="cell" data-u="cost" className="mono">{usd(m.costUsd, true)}</span>
-            <span role="cell" data-u="replies" className="mono muted">{m.messages.toLocaleString()}</span>
-          </div>
+          <Row
+            key={m.model}
+            label={
+              <>
+                {famLabel(m.model) && <b>{famLabel(m.model)}</b>}
+                <span className="mono muted trunc" title={m.model}>{modelShort(m.model)}</span>
+              </>
+            }
+            vals={[fmtTok(m.inTokens), fmtTok(m.outTokens), fmtTok(m.cacheRead), fmtTok(m.cacheWrite), cost(m.costUsd), m.messages.toLocaleString()]}
+          />
         ))}
-        {rows.length > 1 && (
-          <div className="umod umod-sum" role="row">
-            <span role="cell">All models</span>
-            <span role="cell" data-u="in" className="mono">{fmtTok(sum.i)}</span>
-            <span role="cell" data-u="out" className="mono">{fmtTok(sum.o)}</span>
-            <span role="cell" data-u="cache read" className="mono">{fmtTok(sum.r)}</span>
-            <span role="cell" data-u="cache write" className="mono">{fmtTok(sum.w)}</span>
-            <span role="cell" data-u="cost" className="mono">{usd(sum.c, true)}</span>
-            <span role="cell" data-u="replies" className="mono muted">{sum.n.toLocaleString()}</span>
-          </div>
-        )}
-        {!rows.length && <div className="muted sm umod-none">No replies in this window.</div>}
+        {rows.length > 1 && <Row cls="uv-tot" label="Total" vals={[fmtTok(sum.i), fmtTok(sum.o), fmtTok(sum.r), fmtTok(sum.w), cost(sum.c), sum.n.toLocaleString()]} />}
+        {!rows.length && <div className="muted uv-none">No replies in this window.</div>}
       </div>
-    </>
+    </section>
+  );
+}
+
+function LocalTable({ a }: { a: AgentUsage }) {
+  const where = a.localMachine || a.machine;
+  return (
+    <section className="uv-sec">
+      <div className="uv-sec-h">
+        <h4>
+          Measured locally{where ? ` on ${where}` : ""}
+          <span className="uv-info" tabIndex={0} role="img" aria-label="About local counts" data-tip="Other devices do not count here. The cost uses public list prices, so it can differ from your bill.">i</span>
+        </h4>
+      </div>
+      <p className="uv-sub">Tokens counted from this machine's transcripts, not the plan limit.</p>
+      <div className="uv-tb" role="table" aria-label={`${nameOf(a)} local usage`}>
+        <Head first="Window" />
+        {a.local.map((l) => (
+          <Row
+            key={l.key}
+            label={
+              <>
+                {l.aligned ? `This ${l.key === "5h" ? "5-hour" : "weekly"} window` : `Last ${l.label}`}
+                <span className="muted uv-since">{`since ${new Date(l.from).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" })}`}</span>
+              </>
+            }
+            vals={[fmtTok(l.tokens.input), fmtTok(l.tokens.output), fmtTok(l.tokens.cacheRead), fmtTok(l.tokens.cacheCreate), cost(l.costUsd), l.messages.toLocaleString()]}
+          />
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -275,25 +291,6 @@ function money(n: number, cur?: string): string {
   } catch {
     return `${n.toLocaleString()} ${cur}`;
   }
-}
-
-/** Credits as a bar: "<spent> of <limit> <currency> spent". */
-function CreditsBar({ c }: { c: Exclude<UsageCredits, number> & { spent: number; limit: number } }) {
-  const p = c.percent ?? (c.limit > 0 ? (c.spent / c.limit) * 100 : 0);
-  const lvl = c.capReached ? "over" : usageLevel(p);
-  const cur = c.currency || "";
-  return (
-    <div className={`umt ${lvl}`}>
-      <div className="umt-h">
-        <span>Usage credits</span>
-        <span className="mono">{pctText(p)}</span>
-      </div>
-      <div className="umt-t" role="progressbar" aria-label="Usage credits spent" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(p)}>
-        <i style={{ width: `${Math.min(100, p)}%` }} />
-      </div>
-      <div className="umt-r">{`${money(c.spent, cur)} of ${money(c.limit, cur)}${cur ? ` ${cur}` : ""} spent`}</div>
-    </div>
-  );
 }
 
 function creditsText(c: UsageCredits): string {
@@ -317,108 +314,252 @@ export function creditsLine(a?: AgentUsage): string {
   return creditsText(c);
 }
 
-function AgentCard({ a, now, who, others }: { a: AgentUsage; now: number; who?: string; others?: AgentUsage[] }) {
-  if (!isInstalled(a))
-    return (
-      <div className="ibox ucard uoff">
-        <h3>
-          {nameOf(a)}
-          <span className="pill p-mute">not installed</span>
-        </h3>
-        {a.note && <p className="sx-p muted">{a.note}</p>}
-      </div>
-    );
-  const live = a.windows.filter((w) => w.usedPercent != null || w.expired);
-  const credits = a.credits != null ? creditsText(a.credits) : "";
-  const hasDetails = !!(a.source || a.sourcePath || a.localSource || (a.note && JARGON.test(a.note)));
-  const spend = a.credits != null && isSpend(a.credits) ? a.credits : null;
+const spendOf = (a: AgentUsage) => (a.credits != null && isSpend(a.credits) ? a.credits : null);
+const spendPct = (c: { spent: number; limit: number; percent?: number }) => c.percent ?? (c.limit > 0 ? (c.spent / c.limit) * 100 : 0);
+const liveWins = (a: AgentUsage) => a.windows.filter((w) => w.usedPercent != null || w.expired);
+const ageWords = (at: number, now: number) => {
+  const m = Math.max(0, Math.round((now - at) / 60_000));
+  return m < 60 ? `${m} min` : m < 48 * 60 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`;
+};
+const isOld = (a: AgentUsage, now: number) => !!a.measuredAt && (a.stale || now - a.measuredAt > STALE_MS);
+const hasHist = (w: UsageWindow) => (w.history?.length || 0) >= 4;
+
+/** How close an account is to a limit: the highest window or credit percent, 100 for a reached cap. */
+function closeness(a: AgentUsage): number {
+  const sp = spendOf(a);
+  const ps = liveWins(a).map((w) => w.usedPercent ?? 0);
+  if (sp) ps.push(sp.capReached ? 100 : spendPct(sp));
+  return a.alert ? Math.max(100, ...ps) : Math.max(0, ...ps);
+}
+const tier = (g: UsageGroup) => (!isInstalled(g.a) ? 2 : closeness(g.a) >= 70 ? 0 : 1);
+export const sortGroups = (gs: UsageGroup[]) =>
+  [...gs].sort((x, y) => tier(x) - tier(y) || (tier(x) === 0 ? closeness(y.a) - closeness(x.a) : 0) || byOrder(x.a, y.a) || x.key.localeCompare(y.key));
+
+function SumMeter({ w, old, now }: { w: UsageWindow; old: boolean; now: number }) {
+  const p = w.usedPercent;
+  const right = p != null ? pctText(p) : w.expired && w.lastPercent != null ? `was ${pctText(w.lastPercent)}` : "no reading";
+  const sub = p != null ? fmtResetIn(w.resetsAt, now) : w.expired ? "reset" : "";
   return (
-    <div className="ibox ucard">
-      <h3>
-        {nameOf(a)}
-        {a.plan && <span className="chip t">{a.plan}</span>}
-        {credits && <span className="chip">{credits}</span>}
-        {a.stale && (
-          <span className="pill p-mute" title={`Claude Code rewrites this plan reading${a.sourcePath ? ` in ${a.sourcePath}` : ""} itself, and not on every session. Which action triggers the rewrite is unknown.`}>
-            old reading
-          </span>
-        )}
-        {a.measuredAt && <span className="muted">{`reading ${fmtAgo(a.measuredAt)}${a.machine && others && others.length > 1 ? ` on ${a.machine}` : ""}`}</span>}
-      </h3>
-      {who && <p className="uwho">{who}</p>}
-      {a.alert && <p className="sx-warn">{a.alert}</p>}
-      {a.note && !JARGON.test(a.note) && <p className="sx-p">{a.note}</p>}
-      {spend && (
-        <div className="ucard-w">
-          <div className="ucard-wi">
-            <CreditsBar c={spend} />
-          </div>
-        </div>
-      )}
-      {live.length > 0 && (
-        <div className="ucard-w">
-          {live.map((w) => (
-            <div key={w.key} className="ucard-wi">
-              <UsageMeter w={w} now={now} at={a.measuredAt} />
-              <History w={w} />
-            </div>
-          ))}
-        </div>
-      )}
-      {live.length > 0 && !live.some((w) => w.history?.length) && <p className="sx-p muted">No history yet.</p>}
-      {a.windows.length > 0 && live.length < a.windows.length && <p className="sx-p muted">{live.length ? `No reading for ${a.windows.filter((w) => !live.includes(w)).map((w) => w.label).join(", ")}.` : "No plan reading yet."}</p>}
-      {a.models && a.models.length > 0 && <ModelTable models={a.models} agent={nameOf(a)} />}
-      {a.local.length > 0 && (
-        <>
-          <h4 className="uloc-h">Measured locally{(a.localMachine || a.machine) ? ` on ${a.localMachine || a.machine}` : ""}</h4>
-          <p className="sx-p">Tokens counted from this machine's transcripts. This is not the plan limit: other devices do not count, and the cost uses public list prices.</p>
-          <div className="ulocs" role="table" aria-label={`${nameOf(a)} local usage`}>
-            <div className="uloc uloc-th" role="row">
-              <span role="columnheader">Window</span>
-              <span role="columnheader">In</span>
-              <span role="columnheader">Cached</span>
-              <span role="columnheader">Out</span>
-              <span role="columnheader">$</span>
-              <span role="columnheader">Replies</span>
-            </div>
-            {a.local.map((l) => (
-              <LocalRow key={l.key} l={l} />
-            ))}
-          </div>
-        </>
-      )}
-      {hasDetails && (
-        <details className="sx-more">
-          <summary>Details</summary>
-          {a.note && JARGON.test(a.note) && <p className="usrc muted">{a.note}</p>}
-          {a.source && (
-            <p className="usrc muted">
-              Plan percent: {a.source}
-              {a.sourcePath && <span className="mono"> ({a.sourcePath})</span>}
-            </p>
-          )}
-          {a.localSource && <p className="usrc muted">{a.localSource}</p>}
-        </details>
-      )}
-      {!a.windows.length && !a.local.length && !a.models?.length && <p className="sx-p muted">Installed. No usage recorded yet.</p>}
+    <div className={`uv-m ${usageLevel(p)} ${old ? "old" : ""}`}>
+      <div className="uv-m-h">
+        <span>{w.label}</span>
+        <span className={p != null ? "uv-n" : "muted"}>{right}</span>
+      </div>
+      <div className="uv-bar" role="progressbar" aria-label={`${w.label} usage`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={p != null ? Math.round(p) : undefined}>
+        {p != null && <i style={{ width: `${Math.min(100, p)}%` }} />}
+      </div>
+      <div className="uv-m-s">{sub}</div>
     </div>
   );
 }
 
-/** Full plan usage section for Settings, Limits: one card per subscription across all machines. */
+function CreditMeter({ c, old }: { c: { spent: number; limit: number; currency?: string; percent?: number; capReached?: boolean }; old: boolean }) {
+  const p = spendPct(c);
+  return (
+    <div className={`uv-m ${c.capReached ? "over" : usageLevel(p)} ${old ? "old" : ""}`}>
+      <div className="uv-m-h">
+        <span>Credits</span>
+        <span className="uv-n">{pctText(p)}</span>
+      </div>
+      <div className="uv-bar" role="progressbar" aria-label="Credits spent" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(p)}>
+        <i style={{ width: `${Math.min(100, p)}%` }} />
+      </div>
+      <div className="uv-m-s">{`${money(c.spent, c.currency)} of ${money(c.limit, c.currency)}${c.capReached ? ", cap reached" : ""}`}</div>
+    </div>
+  );
+}
+
+const staleTip = (a: AgentUsage) =>
+  a.agent === "claude"
+    ? `Claude Code rewrites this plan reading itself, and not on every session. Which action triggers the rewrite is unknown.${a.sourcePath ? ` File: ${a.sourcePath}` : ""}`
+    : "The agent has not written a new plan reading since then. It updates when the agent reports its usage.";
+
+function Meters({ a, now }: { a: AgentUsage; now: number }) {
+  const live = liveWins(a);
+  const sp = spendOf(a);
+  const old = isOld(a, now);
+  const plain = a.credits != null && !sp ? creditsText(a.credits).replace(/^Credits: /, "") : "";
+  if (!isInstalled(a)) return <div className="uv-state">{a.note || "Not installed."}</div>;
+  if (!live.length && !sp) {
+    const h5 = tokOf(localOf(a, "5h"));
+    const txt = h5 ? `No plan reading. ${fmtTok(h5)} tokens in the last 5 hours, counted on this machine.` : a.note && !JARGON.test(a.note) ? a.note : "No usage recorded yet.";
+    return (
+      <div className="uv-state">
+        {txt}
+        {plain && <span className="uv-plain">{`Credits ${plain}`}</span>}
+      </div>
+    );
+  }
+  return (
+    <>
+      {live.map((w) => (
+        <SumMeter key={w.key} w={w} old={old} now={now} />
+      ))}
+      {sp && <CreditMeter c={sp} old={old} />}
+      {plain && (
+        <div className="uv-m">
+          <div className="uv-m-h">
+            <span>Credits</span>
+            <span className="uv-n">{plain}</span>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function Detail({ g, many }: { g: UsageGroup; many: boolean }) {
+  const a = g.a;
+  const live = liveWins(a);
+  const charts = live.filter(hasHist);
+  const hasDetails = !!(a.source || a.sourcePath || a.localSource || (a.note && JARGON.test(a.note)));
+  const perMachine = g.all.length > 1 && g.all.every((r) => r.machine);
+  return (
+    <div className="uv-detail" id={`uv-d-${g.key}`}>
+      <p className="uv-sub">
+        {a.measuredAt ? `Plan reading ${fmtAgo(a.measuredAt)}${many && a.machine ? ` on ${a.machine}` : ""}.` : "No plan reading yet."}
+        {perMachine && ` Seen on ${g.all.map((r) => `${r.machine} (${r.measuredAt ? fmtAgo(r.measuredAt) : "no reading"})`).join(", ")}.`}
+        {live.length < a.windows.length && live.length > 0 && ` No reading for ${a.windows.filter((w) => !live.includes(w)).map((w) => w.label).join(", ")}.`}
+        {a.note && !JARGON.test(a.note) && ` ${a.note}`}
+      </p>
+      {live.length > 0 && (
+        <section className="uv-sec">
+          <div className="uv-sec-h">
+            <h4>History</h4>
+          </div>
+          {charts.length ? (
+            <div className="uv-hists">
+              {charts.map((w) => (
+                <History key={w.key} w={w} />
+              ))}
+            </div>
+          ) : (
+            <p className="uv-sub">A chart appears after 4 readings.</p>
+          )}
+        </section>
+      )}
+      {a.models && a.models.length > 0 && <ModelTable models={a.models} agent={nameOf(a)} />}
+      {a.local.length > 0 && <LocalTable a={a} />}
+      {hasDetails && (
+        <details className="uv-src">
+          <summary>Source details</summary>
+          {a.note && JARGON.test(a.note) && <p>{a.note}</p>}
+          {a.source && (
+            <p>
+              Plan percent: {a.source}
+              {a.sourcePath && <span className="mono"> ({a.sourcePath})</span>}
+            </p>
+          )}
+          {a.localSource && <p>{a.localSource}</p>}
+        </details>
+      )}
+    </div>
+  );
+}
+
+const hasMore = (a: AgentUsage) => isInstalled(a) && !!(liveWins(a).length || a.local.length || a.models?.length || a.source || a.localSource || a.note);
+
+function Item({ g, many, multi, open, onToggle, now }: { g: UsageGroup; many: boolean; multi: boolean; open: boolean; onToggle: () => void; now: number }) {
+  const a = g.a;
+  const old = isOld(a, now) && isInstalled(a);
+  const can = hasMore(a);
+  const login = multi ? a.profile || a.account?.label || "default login" : "";
+  const sub = [multi ? (a.profile ? a.account?.label : "") : [a.profile, a.account?.label].filter(Boolean).join(" · "), a.account?.org, many && g.machines.length ? `on ${g.machines.join(", ")}` : ""].filter(Boolean).join(" · ");
+  const body = (
+    <>
+      <span className="uv-id">
+        <span className="uv-id-t">
+          <AgentIcon agent={a.agent} size={16} />
+          <b>{nameOf(a)}</b>
+          {a.plan && <span className="chip t">{a.plan}</span>}
+          {!isInstalled(a) && <span className="uv-tag">Not installed</span>}
+          {old && (
+            <span className="uv-tag warn" title={staleTip(a)}>
+              {`Reading ${ageWords(a.measuredAt!, now)} old`}
+            </span>
+          )}
+        </span>
+        {(login || sub) && (
+          <span className="uv-id-s" title={[login, sub].filter(Boolean).join(" · ")}>
+            {login && <span className="uv-login">{login}</span>}
+            <span className="trunc">{sub}</span>
+          </span>
+        )}
+      </span>
+      <span className="uv-ms">
+        <Meters a={a} now={now} />
+      </span>
+      <span className={`uv-chev ${open ? "open" : ""}`} aria-hidden>
+        {can ? "›" : ""}
+      </span>
+    </>
+  );
+  return (
+    <div className={`uv-item ${open ? "open" : ""} ${isInstalled(a) ? "" : "off"}`}>
+      {can ? (
+        <button type="button" className="uv-hd" aria-expanded={open} aria-controls={`uv-d-${g.key}`} onClick={onToggle}>
+          {body}
+        </button>
+      ) : (
+        <div className="uv-hd static">{body}</div>
+      )}
+      {a.alert && (
+        <p className="uv-alert" role="alert">
+          {a.alert}
+        </p>
+      )}
+      {open && can && <Detail g={g} many={many} />}
+    </div>
+  );
+}
+
+function updatedText(at: number, now: number, failed: boolean) {
+  const s = Math.max(0, Math.floor((now - at) / 1000));
+  const t = s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h`;
+  return `${failed ? "Last updated" : "Updated"} ${t} ago`;
+}
+
+/** Plan usage for Settings, Limits: one row per subscription across all machines, opened for its detail. */
 export function UsagePanel() {
   const st = useUsageGroups(30_000);
-  const now = useNow(30_000);
+  const now = useNow(5_000);
+  const [sp, setSp] = useSearchParams();
+  const [at, setAt] = useState(0);
+  useEffect(() => {
+    if (st.data) setAt(Date.now());
+  }, [st.data]);
+  const openKey = sp.get("usage") || "";
+  const toggle = (k: string) =>
+    setSp(
+      (p) => {
+        const n = new URLSearchParams(p);
+        if (n.get("usage") === k) n.delete("usage");
+        else n.set("usage", k);
+        return n;
+      },
+      { replace: true },
+    );
   if (st.missing) return <div className="sx-warn">This daemon has no /api/usage/limits endpoint yet. Update agent-monitor to see plan usage.</div>;
   if (st.error && !st.data) return <div className="sx-warn">Plan usage failed to load: {st.error}</div>;
   if (!st.data) return <div className="ibox muted sm">Reading usage…</div>;
   const many = st.data.machines > 1;
+  const count = new Map<string, number>();
+  st.data.groups.forEach((g) => isInstalled(g.a) && count.set(g.agent, (count.get(g.agent) || 0) + 1));
   return (
-    <>
+    <div className="uv">
+      <div className="uv-top">
+        <h3 className="uv-title">Plan usage</h3>
+        <span className="uv-upd muted" aria-live="polite">{at ? updatedText(at, now, !!st.error) : ""}</span>
+        <button type="button" className="uv-rf" onClick={st.reload} disabled={st.loading} aria-label="Refresh plan usage">
+          {st.loading ? "Refreshing…" : "Refresh"}
+        </button>
+      </div>
       {st.error && <div className="sx-warn">These readings are old. The last refresh failed: {st.error}</div>}
-      {[...st.data.groups].sort((x, y) => Number(!isInstalled(x.a)) - Number(!isInstalled(y.a)) || byOrder(x.a, y.a)).map((g) => (
-        <AgentCard key={g.key} a={g.a} now={now} who={whoText(g, many)} others={g.all} />
-      ))}
-    </>
+      <div className="uv-list">
+        {sortGroups(st.data.groups).map((g) => (
+          <Item key={g.key} g={g} many={many} multi={(count.get(g.agent) || 0) > 1} open={openKey === g.key} onToggle={() => toggle(g.key)} now={now} />
+        ))}
+      </div>
+    </div>
   );
 }
