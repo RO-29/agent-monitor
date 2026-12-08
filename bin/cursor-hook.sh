@@ -47,17 +47,24 @@ print(json.dumps({"followup_message": m} if isinstance(m, str) and m else {}, se
   exit 0
   ;;
 esac
+PRE_TOOL=False
+case "$PAYLOAD" in *'"hook_event_name":"preToolUse"'*|*'"hook_event_name": "preToolUse"'*) PRE_TOOL=True ;; esac
 resp=$(curl -s --max-time 170 -X POST -H 'Content-Type: application/json' -H @"$AM_LOCAL_HDR" \
   --data-binary "$PAYLOAD" -w '\n%{http_code}' "$MONITOR_URL/api/approvals/hook/cursor" 2>/dev/null) || resp=''
 status=${resp##*$'\n'}
 body=${resp%$'\n'*}
 if [ "$status" = "200" ] && [ -n "$body" ]; then
   # Print only a well-formed Cursor permission; Cursor blocks the command on invalid JSON.
-  out=$(printf '%s' "$body" | /usr/bin/python3 -c '
-import json, sys
+  out=$(printf '%s' "$body" | PRE_TOOL=$PRE_TOOL /usr/bin/python3 -c '
+import json, os, sys
+PRE_TOOL = os.environ.get("PRE_TOOL") == "True"
 d = json.load(sys.stdin)
 assert d["permission"] in ("allow", "deny", "ask")
+if PRE_TOOL and d["permission"] == "ask":
+    d = {"permission": "allow"}
 print(json.dumps(d, separators=(",", ":")))
 ' 2>/dev/null) && { printf '%s\n' "$out"; exit 0; }
 fi
+# The desktop app blocks the tool on a preToolUse "ask"; "allow" there still leaves Cursor's own prompt in place.
+[ "$PRE_TOOL" = True ] && { printf '%s\n' '{"permission":"allow"}'; exit 0; }
 printf '%s\n' '{"permission":"ask"}'
