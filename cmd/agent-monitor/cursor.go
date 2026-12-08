@@ -22,6 +22,23 @@ type cursorChatMeta struct {
 	CreatedAt int64  `json:"createdAt"`
 
 	LastUsedModel string `json:"lastUsedModel"`
+
+	IsSubagent   bool `json:"isSubagent"`
+	SubagentInfo *struct {
+		ParentAgentID string `json:"parentAgentId"`
+	} `json:"subagentInfo"`
+}
+
+// cursorIsSubagentChat reads named fields only; the store meta row also holds a key that must not leave this function.
+func cursorIsSubagentChat(chatDir, storeDB string) bool {
+	if raw, err := os.ReadFile(filepath.Join(chatDir, "meta.json")); err == nil {
+		var m cursorChatMeta
+		if json.Unmarshal(raw, &m) == nil {
+			return m.IsSubagent || m.SubagentInfo != nil
+		}
+	}
+	m := cursorReadMeta(chatDir, storeDB)
+	return m != nil && (m.IsSubagent || m.SubagentInfo != nil)
 }
 
 var (
@@ -149,6 +166,10 @@ func cursorRecordChat(s *Store, wsDir, chatID, cwd string, cutoff int64) {
 		}
 	}
 	cursorLastMtime.Store(chatID, mtime)
+	if cursorIsSubagentChat(chatDir, storeDB) {
+		s.Remove(ToolCursor, chatID) // a subagent chat is not a thread; an earlier run may have listed it
+		return
+	}
 
 	meta := cursorReadMeta(chatDir, storeDB)
 	title := ""

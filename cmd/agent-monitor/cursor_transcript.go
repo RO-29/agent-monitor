@@ -15,6 +15,8 @@ import (
 type cursorTLine struct {
 	Type    string `json:"type"`
 	Role    string `json:"role"`
+	Status  string `json:"status"`
+	Error   string `json:"error"`
 	Message *struct {
 		Content []struct {
 			Type  string          `json:"type"`
@@ -85,13 +87,28 @@ func cursorTranscriptBuild(threadID string, sc *bufio.Scanner, fileAt int64) ([]
 			run.Status, run.EndedAt = "completed", max(at, run.StartedAt)
 		}
 	}
+	endTurn := func(l cursorTLine) {
+		switch l.Status {
+		case "error":
+			if run != nil && run.Status == "running" {
+				run.Status, run.EndedAt = "failed", max(ts, run.StartedAt)
+				add(&OItem{Kind: "error", Status: "failed", Text: firstOf(l.Error, "The turn failed"), EndedAt: ts})
+			}
+		case "aborted":
+			if run != nil && run.Status == "running" {
+				run.Status, run.EndedAt = "interrupted", max(ts, run.StartedAt)
+			}
+		default:
+			end(ts)
+		}
+	}
 	for sc.Scan() {
 		var l cursorTLine
 		if json.Unmarshal(sc.Bytes(), &l) != nil {
 			continue
 		}
 		if l.Type == "turn_ended" {
-			end(ts)
+			endTurn(l)
 			continue
 		}
 		if l.Message == nil {
@@ -141,7 +158,7 @@ func cursorTranscriptBuild(threadID string, sc *bufio.Scanner, fileAt int64) ([]
 		}
 	}
 	// The newest turn ends at the file's last write once Cursor marked it ended.
-	if run != nil && run.Status == "completed" && run.EndedAt == run.StartedAt && fileAt > run.EndedAt {
+	if run != nil && run.Status != "running" && run.EndedAt == run.StartedAt && fileAt > run.EndedAt {
 		run.EndedAt = fileAt
 	}
 	return items, runs

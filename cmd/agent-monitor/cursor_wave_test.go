@@ -161,3 +161,25 @@ func TestCursorProcessTwinIdentities(t *testing.T) {
 		t.Fatalf("two chats in one folder: %d", len(got))
 	}
 }
+
+func TestCursorScanSkipsSubagentChats(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "0123456789abcdef0123456789abcdef")
+	makeCursorChat(t, filepath.Join(ws, "main-chat"), `{"agentId":"main-chat","latestRootBlobId":"ROOT","name":"Main","createdAt":1700000000000}`, cursorFixtureMsgs)
+	makeCursorChat(t, filepath.Join(ws, "sub-store"), `{"agentId":"sub-store","latestRootBlobId":"ROOT","name":"Sub","createdAt":1700000000000,"blobEncryptionKey":"SECRET","subagentInfo":{"parentAgentId":"main-chat","typeName":"explore"}}`, cursorFixtureMsgs)
+	makeCursorChat(t, filepath.Join(ws, "sub-json"), `{"agentId":"sub-json","latestRootBlobId":"ROOT","name":"Sub2","createdAt":1700000000000}`, cursorFixtureMsgs)
+	if err := os.WriteFile(filepath.Join(ws, "sub-json", "meta.json"), []byte(`{"isSubagent":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := NewStore()
+	st.Upsert(UpsertInput{Tool: ToolCursor, SessionID: "sub-store", Cwd: "/w", HasCwd: true})
+	cursorScan(st, root)
+	if st.Get("cursor:main-chat") == nil {
+		t.Fatal("normal chat not listed")
+	}
+	for _, id := range []string{"cursor:sub-store", "cursor:sub-json"} {
+		if st.Get(id) != nil {
+			t.Fatalf("%s listed", id)
+		}
+	}
+}
