@@ -26,6 +26,7 @@ import { SearchView } from "./SearchView";
 import { EdgeBtns } from "./barToggles";
 import { barForKey, drawer, toggleBar, useLayout, wide } from "../../layout";
 import "../../styles/workspace.css";
+import "../../styles/sidebar.css";
 import "../../styles/p7.css";
 import { useNeedsYou, drivenNeedIds } from "../../api/needsYou";
 import { BesideChat, useSplitFits } from "./Beside";

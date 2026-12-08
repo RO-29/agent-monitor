@@ -249,7 +249,7 @@ export default function V3Shell() {
               Settings
             </Link>
             <span className="sp" />
-            <span className="lv" title={`${liveCount} live sessions · daemon ${live.connected ? "connected" : "offline"}`}>
+            <span className={`lv ${live.connected ? "" : "off"}`} title={`${liveCount} live sessions · daemon ${live.connected ? "connected" : "offline"}`}>
               <span className={`dot ${live.connected ? "d-ok" : "d-err"}`} />
               {live.connected ? "live" : "offline"}
             </span>

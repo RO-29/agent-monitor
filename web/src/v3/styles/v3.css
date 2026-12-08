@@ -419,16 +419,18 @@
 
 /* ---------- v4 Desk ---------- */
 .v3 .shell.desk{grid-template-columns:76px minmax(0,1fr)}
-.v3 .drail{border-right:1px solid var(--line);background:var(--panel-2);display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0 12px;min-height:0;position:relative;z-index:6}
+.v3 .drail{border-right:1px solid var(--line);background:var(--panel-2);display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 0;min-height:0;position:relative;z-index:6}
 .v3 .drail .logo{display:none}
-.v3 .drail .rb{width:64px;height:34px;border-radius:7px;display:grid;place-items:center;color:var(--fg-2);font:600 11.5px var(--f-ui);position:relative;border:0;background:none;cursor:pointer;text-decoration:none;padding:0}
-.v3 .drail .rb:hover{color:var(--fg);background:var(--panel-3);text-decoration:none}
-.v3 .drail .rb.on{background:var(--panel);color:var(--fg);box-shadow:var(--shadow)}
-.v3 .drail .rb em{position:absolute;top:-2px;right:-2px;background:var(--need);color:var(--on-ok);font:700 10px var(--f-ui);font-style:normal;border-radius:999px;padding:0 5px;line-height:16px;min-width:16px;text-align:center}
+.v3 .drail .rb{width:60px;min-height:52px;padding:6px 0;border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--muted);font:500 11px var(--f-ui);position:relative;border:0;background:none;cursor:pointer;text-decoration:none}
+.v3 .drail .rb:hover{color:var(--fg);background:color-mix(in srgb,var(--fg) 6%,transparent);text-decoration:none}
+.v3 .drail .rb:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.v3 .drail .rb.on{background:color-mix(in srgb,var(--fg) 10%,transparent);color:var(--fg);font-weight:600}
+.v3 .drail .rb em{position:absolute;top:3px;left:calc(50% + 3px);background:var(--need);color:var(--on-ok);font:700 10px var(--f-ui);font-style:normal;border-radius:999px;padding:0 5px;line-height:16px;min-width:16px;text-align:center;box-shadow:0 0 0 2px var(--panel-2);font-variant-numeric:tabular-nums}
 :root[data-theme="light"] .v3 .drail .rb em{color:#fff}
 .v3 .drail .sp{flex:1}
 .v3 .drail .rb.sm{height:28px;font-weight:500;font-size:11px}
-.v3 .drail .lv{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);margin-top:4px}
+.v3 .drail .lv{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);margin-top:4px;padding:4px 8px;border-radius:999px}
+.v3 .drail .lv.off{color:var(--err);background:var(--err-soft)}
 .v3 .drail .lv .dot{width:6px;height:6px;box-shadow:none}
 .v3 .dmenu{position:absolute;z-index:45;min-width:200px;background:var(--panel);border:1px solid var(--line-2);border-radius:8px;box-shadow:var(--shadow);padding:6px;display:flex;flex-direction:column;gap:1px}
 .v3 .dmenu .mh{font:600 10.5px var(--f-ui);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);padding:8px 10px 4px}
@@ -581,7 +583,7 @@
 }
 
 /* rail and tab bar: a dot, not a count, when threads wait on you */
-.v3 .drail .rb .nd{position:absolute;top:6px;right:8px;width:7px;height:7px;border-radius:50%;background:var(--need)}
+.v3 .drail .rb .nd{position:absolute;top:6px;left:calc(50% + 6px);width:9px;height:9px;border-radius:50%;background:var(--need);box-shadow:0 0 0 2px var(--panel-2)}
 .v3 .tabbar .nd{position:absolute;top:7px;left:calc(50% + 8px);width:7px;height:7px;border-radius:50%;background:var(--need)}
 .v3 .md .mdhost{color:var(--muted);font-size:.9em}
 .v3 .termshown{font-size:12px;color:var(--muted);margin:4px 0 6px;display:flex;align-items:center;gap:6px}
@@ -592,7 +594,6 @@
 .v3 .sugbox .sugrow{gap:6px;font-size:13px}
 .v3 .agroup{display:flex;flex-direction:column;gap:6px;margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
 .v3 .agroup ul{margin:0;padding-left:18px;max-height:180px;overflow:auto;font-size:12px}
-.v3 .drail .rb{height:auto;min-height:48px;padding:6px 0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:10.5px}
 .v3 .drail .rb .navico{width:19px;height:19px}
 .v3 .tabbar .ti .navico{width:21px;height:21px;display:block}
 .v3 .card-dock{position:fixed;right:16px;bottom:16px;z-index:60;width:min(440px,calc(100vw - 32px));max-height:70vh;overflow:auto;display:grid;gap:10px;pointer-events:none}

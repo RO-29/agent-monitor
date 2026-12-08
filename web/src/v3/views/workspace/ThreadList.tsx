@@ -121,7 +121,26 @@ const ageOf = (r: WRow) => {
   const at = r.at || r.watched?.sinceAt || r.created || 0;
   return at && Date.now() - at < 5000 ? "now" : at ? fmtAgo(at, "") : "";
 };
-const dotCls = (r: WRow) => (r.group === "need" ? "need" : r.group === "working" ? "run" : r.status === "Error" ? "err" : "");
+const dotCls = (r: WRow) => (r.group === "need" ? "need" : r.group === "working" ? "run" : r.status === "Error" ? "err" : r.group === "ready" ? "ready" : "done");
+const TOKEN_SHORT: Record<string, string> = { "Subagent needs you": "Subagent", "Subagents running": "Subagents" };
+const DOT_LABEL: Record<string, string> = { need: "Needs you", run: "Working", err: "Error", ready: "Ready to review", done: "Done" };
+
+/** One quiet full-width row that reveals more: same look and wording rule for every "show more" in the list. */
+function MoreRow({ label, hint, onClick, to, disabled, expanded, nested }: { label: string; hint?: string; onClick?: () => void; to?: string; disabled?: boolean; expanded?: boolean; nested?: boolean }) {
+  const inner = (
+    <>
+      <span>{label}</span>
+      {hint && <span className="sb-more-h">{hint}</span>}
+    </>
+  );
+  const cls = `sb-more ${nested ? "nested" : ""}`;
+  if (to) return <Link className={cls} to={to}>{inner}</Link>;
+  return (
+    <button type="button" className={cls} onClick={onClick} disabled={disabled} aria-expanded={expanded}>
+      {inner}
+    </button>
+  );
+}
 
 const PLACE: Record<string, string> = { "claude-desktop": "Desktop", cli: "Terminal", "sdk-cli": "SDK", "sdk-ts": "SDK", "sdk-py": "SDK" };
 
@@ -141,17 +160,6 @@ export function TermIcon() {
       <path d="M4.5 6.2 6.8 8 4.5 9.8M8.2 10h3.3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
-}
-
-function useNarrow(): boolean {
-  const [n, setN] = useState(() => window.matchMedia("(max-width:760px)").matches);
-  useEffect(() => {
-    const m = window.matchMedia("(max-width:760px)");
-    const f = () => setN(m.matches);
-    m.addEventListener("change", f);
-    return () => m.removeEventListener("change", f);
-  }, []);
-  return n;
 }
 
 const CostCtx = createContext<Map<string, number>>(new Map());
@@ -178,7 +186,7 @@ function RowBtn({ r, sel, child, inProj, onMenu }: { r: WRow; sel: boolean; chil
   const dc = dotCls(r);
   const menuBtn = !r.peer ? (
     <button
-      className="wdots"
+      className="sb-dots"
       aria-label={`Actions for ${r.title}`}
       aria-haspopup="menu"
       onClick={(e) => {
@@ -203,28 +211,28 @@ function RowBtn({ r, sel, child, inProj, onMenu }: { r: WRow; sel: boolean; chil
   const keep = sp.get("beside");
   const to = keep && keep !== rid ? `/w/${enc(rid)}?beside=${enc(keep)}` : `/w/${enc(rid)}`;
   const noTr = !!r.watched?.thread?.noTranscript;
+  const tok = note ? { text: TOKEN_SHORT[note.text] || note.text, full: note.text, cls: note.cls === "err" ? "err" : /needs you/i.test(note.text) ? "need" : "mute" } : cost != null && cost >= 0.1 ? { text: fmtUsd(cost), full: "Spent in this thread", cls: "cost" } : null;
+  const place = placeText(r);
   return (
-    <div className={`wth-w ${child ? "wsubrow" : ""} ${noTr ? "wnotr" : ""} ${!r.peer ? "has-menu" : ""} ${inProj && r.group === "settled" && !sel ? "wrecede" : ""}`}>
-      <Link to={to} className={`wth ${child ? "wsubrow" : ""}`} role="option" aria-selected={sel} data-id={r.id} onContextMenu={ctx} onClick={(e) => e.altKey && openBeside(rid) && e.preventDefault()} title={`${r.title} · ${status}${sel ? "" : " (⌥-click opens it beside)"}`}>
-        <span className={`wsd ${dc} ${dc === "run" ? "wpulse" : ""}`} aria-hidden />
-        <span className="ti">{r.title}</span>
-        <span className="t">{ageOf(r)}</span>
-        {!child && (
-          <span className="r2">
-            <AgentIcon agent={r.agent} size={14} />
-                        {placeText(r) && placeText(r) !== "Terminal" && <span className={`wplace p-${(r.watched?.session?.entrypoint || (r.driven ? "thread" : "")).replace(/[^a-z-]/g, "")}`}>{placeText(r)}</span>}
-            {profileOf(r) && <span className="wplace wprof" title={`Claude login: ${[profileOf(r), accountOf(r)].filter(Boolean).join(" · ")}`}>{profileOf(r)}</span>}
-            {r.pinned && <PinIcon />}
-            {r.machine && <span className="wmach-r peer" title={`Runs on ${r.machine}`}>{r.machine}</span>}
-            {!inProj && <ProjectIcon name={r.repo} cwd={r.peer ? undefined : r.cwd} size={13} />}
-            {!inProj && <span className="trunc">{r.repo || "no project"}</span>}
-            {r.branch && !note && <span className="trunc br">{r.branch}</span>}
-            {note && <span className={`nt ${note.cls}`}>{note.text}</span>}
-            {noTr && <span className="wnotr-m" title="The transcript file of this session is gone">no transcript</span>}
-            {cost != null && cost >= 0.1 && <span className="wrcost" title="Spent in this thread">{fmtUsd(cost)}</span>}
-          </span>
-        )}
-        {child && <span className="r2"><AgentIcon agent={r.agent} size={13} />{note && <span className={`nt ${note.cls}`}>{note.text}</span>}</span>}
+    <div className={`wth-w sb-w ${child ? "wsubrow" : ""} ${noTr ? "wnotr" : ""} ${!r.peer ? "has-menu" : ""} ${inProj && r.group === "settled" && !sel ? "wrecede" : ""}`}>
+      <Link to={to} className={`sb-row ${child ? "child" : ""} ${r.group === "need" ? "need" : ""}`} role="option" aria-selected={sel} data-id={r.id} onContextMenu={ctx} onClick={(e) => e.altKey && openBeside(rid) && e.preventDefault()} title={`${r.title} · ${status}${sel ? "" : " (⌥-click opens it beside)"}`}>
+        <span className={`sb-dot ${dc} ${dc === "run" ? "wpulse" : ""}`} role="img" title={DOT_LABEL[dc]} aria-label={DOT_LABEL[dc]} />
+        <span className="sb-ti">
+          {child && <AgentIcon agent={r.agent} size={13} />}
+          <span className="sb-ti-t">{r.title}</span>
+        </span>
+        <span className="sb-t">{ageOf(r)}</span>
+        {!child && <span className={`sb-meta ${noTr || profileOf(r) || r.machine ? "crowded" : ""}`}>
+          <AgentIcon agent={r.agent} size={14} />
+          {place && place !== "Terminal" && <span className={`wplace p-${(r.watched?.session?.entrypoint || (r.driven ? "thread" : "")).replace(/[^a-z-]/g, "")}`}>{place}</span>}
+          {profileOf(r) && <span className="wplace wprof" title={`Claude login: ${[profileOf(r), accountOf(r)].filter(Boolean).join(" · ")}`}>{profileOf(r)}</span>}
+          {r.pinned && <PinIcon />}
+          {r.machine && <span className="wmach-r peer" title={`Runs on ${r.machine}`}>{r.machine}</span>}
+          {!inProj && <span className="sb-proj">{r.repo || "no project"}</span>}
+          {r.branch && <span className="sb-br">{r.branch}</span>}
+          {noTr && <span className="wnotr-m" title="The transcript file of this session is gone">no transcript</span>}
+        </span>}
+        {tok && <span className={`sb-tok ${tok.cls}`} title={tok.full}>{tok.text}</span>}
       </Link>
       {menuBtn}
     </div>
@@ -242,14 +250,12 @@ function Subtree({ r, tree, sel, depth, open, setOpen, onMenu, inProj }: { r: WR
     <>
       <RowBtn r={r} sel={r.id === sel || (!!r.openId && r.openId === sel)} child={depth > 0} inProj={inProj} onMenu={onMenu} />
       {kids.length > 0 && (
-        <div className="wkids" role="group" aria-label={`Subagents of ${r.title}`}>
+        <div className="sb-kids" role="group" aria-label={`Subagents of ${r.title}`}>
           {shown.map((k) => (
             <Subtree key={k.id} r={k} tree={tree} sel={sel} depth={depth + 1} open={open} setOpen={setOpen} onMenu={onMenu} />
           ))}
           {kids.length > 3 && (
-            <button className="wmore" onClick={() => setOpen(r.id)} aria-expanded={expanded}>
-              {expanded ? "Show fewer" : `+${hidden} ${hidden === 1 ? "subagent" : "subagents"}`}
-            </button>
+            <MoreRow nested expanded={expanded} onClick={() => setOpen(r.id)} label={expanded ? "Show less" : `Show ${hidden} more ${hidden === 1 ? "subagent" : "subagents"}`} />
           )}
         </div>
       )}
@@ -332,7 +338,8 @@ function RowMenu({ r, x, y, onClose }: { r: WRow; x: number; y: number; onClose:
 }
 
 const SETTLED_SHOWN = 8;
-const SETTLED_PAGE = 100;
+const SETTLED_PAGE = 15;
+const OLDER_PAGE = 200;
 
 /** Rows whose own text or any descendant matches q; typed agent: and repo: chips filter too. */
 function filterTree(tree: WTree, q: string): WTree {
@@ -379,6 +386,15 @@ function byMachine(tree: WTree, m: string, self: string): WTree {
   return { top: new Map([...tree.top].map(([g, list]) => [g, list.filter(keep)])), kids: tree.kids };
 }
 
+/** Sample view only (?mock=1&sbdemo=1): clones done rows so every "show more" row appears. */
+function demoTree(tree: WTree): WTree {
+  const top = new Map(tree.top);
+  const done = top.get("settled") || [];
+  const extra = done.length ? Array.from({ length: 24 }, (_, i) => ({ ...done[i % done.length], id: `${done[i % done.length].id}~d${i}`, title: `${done[i % done.length].title} (${i + 1})` })) : [];
+  top.set("settled", [...done, ...extra]);
+  return { top, kids: tree.kids };
+}
+
 const TRANSCRIPT_SHOWN = 20;
 const RANK: Record<string, number> = { need: 0, working: 1, ready: 2, settled: 3 };
 const PROJ_DONE_SHOWN = 3;
@@ -414,24 +430,23 @@ function ProjGroup({ p, sel, q, tree, open, setOpen, onMenu }: { p: Proj; sel?: 
   const cut = !q && !more && done.length > PROJ_DONE_SHOWN + 1;
   const list = cut ? [...live, ...done.filter((r, i) => i < PROJ_DONE_SHOWN || r.id === sel)] : p.rows;
   const label = (
-    <span className="wproj-h">
+    <span className="sb-proj-h">
       <ProjectIcon name={p.name} cwd={p.peer ? undefined : p.cwd} size={15} />
       <span className="trunc">{p.name}</span>
-      {p.dot && <span className={`wsd ${p.dot} ${p.dot === "run" ? "wpulse" : ""}`} aria-label={p.dot === "need" ? "needs you" : p.dot === "err" ? "error" : "working"} />}
+      {p.dot && <span className={`sb-dot ${p.dot} ${p.dot === "run" ? "wpulse" : ""}`} role="img" title={DOT_LABEL[p.dot]} aria-label={DOT_LABEL[p.dot]} />}
     </span>
   );
   return (
-    <Group gkey="wproj" foldKey={`proj:${p.name}`} label={label} count={p.rows.length} filtering={!!q} keep={p.rows.filter((r) => !!sel && (r.id === sel || r.openId === sel))}>
+    <Group gkey="proj" foldKey={`proj:${p.name}`} label={label} count={p.rows.length} filtering={!!q} keep={p.rows.filter((r) => !!sel && (r.id === sel || r.openId === sel))}>
       {(rowsIn) => (
         <>
           {(rowsIn || list).map((r) => (
             <Subtree key={r.id} r={r} tree={tree} sel={sel} depth={0} open={open} setOpen={setOpen} onMenu={onMenu} inProj />
           ))}
           {cut && !rowsIn && (
-            <button className="wmore" onClick={() => setMore(true)}>
-              Show {done.length - PROJ_DONE_SHOWN} more done
-            </button>
+            <MoreRow onClick={() => setMore(true)} label={`Show ${done.length - PROJ_DONE_SHOWN} more`} />
           )}
+          {more && !q && !rowsIn && done.length > PROJ_DONE_SHOWN + 1 && <MoreRow onClick={() => setMore(false)} label="Show less" />}
         </>
       )}
     </Group>
@@ -439,16 +454,16 @@ function ProjGroup({ p, sel, q, tree, open, setOpen, onMenu }: { p: Proj; sel?: 
 }
 
 /** A thread group whose header folds it; closed keeps the open thread in view. A filter opens every group. */
-function Group({ gkey, foldKey, label, count, filtering, keep, defClosed, children }: { gkey: string; foldKey?: string; label: React.ReactNode; count: number; filtering: boolean; keep: WRow[]; defClosed?: boolean; children: (only: WRow[] | null) => React.ReactNode }) {
+function Group({ gkey, foldKey, label, count, filtering, keep, defClosed, forceOpen, children }: { gkey: string; foldKey?: string; label: React.ReactNode; count: number; filtering: boolean; keep: WRow[]; defClosed?: boolean; forceOpen?: boolean; children: (only: WRow[] | null) => React.ReactNode }) {
   const [stored, toggle] = useFold(`threads:${foldKey || gkey}`, defClosed);
-  const closed = stored && !filtering;
+  const closed = stored && !filtering && !forceOpen;
   return (
-    <div className={`wgrp-w ${closed ? "fold-c" : ""}`}>
-      <div className={`wgrp ${gkey}`}>
-        <FoldHead closed={closed} onToggle={toggle}>
-          {label}
+    <div className={`wgrp-w sb-gw ${closed ? "fold-c" : ""}`}>
+      <div className={`sb-grp ${gkey}`}>
+        <FoldHead closed={closed} onToggle={toggle} className="sb-gh">
+          <span className="sb-gl">{label}</span>
+          <span className="sb-gn">{count}</span>
         </FoldHead>
-        {closed && <span className="wgrp-n">{count}</span>}
       </div>
       {children(closed ? keep : null)}
     </div>
@@ -459,8 +474,8 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
   const [menu, setMenu] = useState<{ r: WRow; x: number; y: number; anchor?: HTMLElement } | null>(null);
   const [open, setOpenSet] = useState<Set<string>>(new Set());
   const [q, setQ] = useState("");
-  const narrow = useNarrow();
-  const [settledShown, setSettledShown] = useState(SETTLED_SHOWN);
+  const demo = import.meta.env.DEV && new URLSearchParams(window.location.search).get("sbdemo") === "1";
+  const [settledShown, setSettledShown] = useState(demo ? 3 : SETTLED_SHOWN);
   const fleet = useFleet();
   const [onlyM, setOnlyM] = useState(() => {
     try {
@@ -512,11 +527,13 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
   const mtree = useMemo(() => byMachine(tree, mFilter, selfName), [tree, mFilter, selfName]);
   const lean = useMemo(() => (showEmpty ? { tree: mtree, n: 0 } : dropEmpty(mtree, sel)), [mtree, showEmpty, sel]);
   const emptyN = useMemo(() => (showEmpty ? dropEmpty(mtree, sel).n : lean.n), [mtree, showEmpty, sel, lean.n]);
-  const shown = useMemo(() => filterTree(lean.tree, q), [lean.tree, q]);
+  const base = useMemo(() => (demo ? demoTree(lean.tree) : lean.tree), [demo, lean.tree]);
+  const shown = useMemo(() => filterTree(base, q), [base, q]);
   const projs = useMemo(() => (groupBy === "project" ? byProject(shown) : []), [groupBy, shown]);
   const active = (shown.top.get("need")?.length || 0) + (shown.top.get("working")?.length || 0) > 0;
   const nav = useNavigate();
   const v = useV3();
+  const olderN = demo ? 400 : v.threadsOlder;
   const orch = useOrch();
   const orchStatus = orch.status;
   const ts = useTranscriptSearch(q);
@@ -558,50 +575,62 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
   const total = GROUPS.reduce((n, g) => n + (shown.top.get(g.key) || []).length, 0);
   return (
     <CostCtx.Provider value={orch.costs}>
-    <aside className="wlist-col" aria-label="Threads">
-      <div className="wlist-top">
-        <div className="wbrand">
-          <span>Threads</span>
-          {liveLabel && <small>{liveLabel}</small>}
+    <aside className="wlist-col sb-col" aria-label="Threads">
+      <div className="sb-top">
+        <div className="sb-brand">
+          <span className="sb-title">Threads</span>
+          {liveLabel && <small className="sb-live">{liveLabel}</small>}
           <ListHideBtn />
-          <Link to="/w/new" className="wnew" title="New thread" aria-label="New thread">
+          <Link to="/w/new" className="sb-new" title="New thread" aria-label="New thread">
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
               <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
             </svg>
           </Link>
         </div>
-        <input
-          className="wfind"
-          type="search"
-          value={q}
-          placeholder={narrow ? "Filter" : "Filter threads and transcripts"}
-          aria-label="Filter this list"
-          onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              setQ("");
-              e.currentTarget.blur();
-            } else if (e.key === "Enter" && q.trim()) {
-              e.preventDefault();
-              const first = GROUPS.map((g) => (shown.top.get(g.key) || [])[0]).find(Boolean);
-              if (first && withoutChips(q)) nav(`/w/${encodeURIComponent(first.id)}`);
-              else if (groups[0] && ts.q === q.trim() && !ts.loading) nav(hrefOf(groups[0]));
-              else if (first) nav(`/w/${encodeURIComponent(first.id)}`);
-            }
-          }}
-        />
+        <div className="sb-find">
+          <svg className="sb-find-i" viewBox="0 0 16 16" width="14" height="14" aria-hidden>
+            <path d="M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.4 10.4 13.5 13.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+          <input
+            className="sb-find-in"
+            type="search"
+            value={q}
+            placeholder="Filter threads and transcripts"
+            aria-label="Filter this list"
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setQ("");
+                e.currentTarget.blur();
+              } else if (e.key === "Enter" && q.trim()) {
+                e.preventDefault();
+                const first = GROUPS.map((g) => (shown.top.get(g.key) || [])[0]).find(Boolean);
+                if (first && withoutChips(q)) nav(`/w/${encodeURIComponent(first.id)}`);
+                else if (groups[0] && ts.q === q.trim() && !ts.loading) nav(hrefOf(groups[0]));
+                else if (first) nav(`/w/${encodeURIComponent(first.id)}`);
+              }
+            }}
+          />
+          {q && (
+            <button type="button" className="sb-find-x" aria-label="Clear the filter" title="Clear the filter (Esc)" onClick={() => setQ("")}>
+              <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden>
+                <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+          )}
+        </div>
         {fleet.machines.length > 1 && (
-          <div className="wmachs" role="radiogroup" aria-label="Machine">
+          <div className="sb-seg" role="radiogroup" aria-label="Machine">
             {[{ name: "", label: "All machines" }, ...fleet.machines.map((m) => ({ name: m.name, label: m.self ? "This Mac" : m.name, off: m.status !== "online" }))].map((m) => (
-              <button key={m.name || "all"} role="radio" aria-checked={mFilter === m.name} className={`wmach-f ${mFilter === m.name ? "on" : ""} ${"off" in m && m.off ? "off" : ""}`} onClick={() => pickM(m.name)} title={"off" in m && m.off ? `${m.name} does not answer` : m.name || undefined}>
+              <button key={m.name || "all"} role="radio" aria-checked={mFilter === m.name} className={`${mFilter === m.name ? "on" : ""} ${"off" in m && m.off ? "off" : ""}`} onClick={() => pickM(m.name)} title={"off" in m && m.off ? `${m.name} does not answer` : m.name || undefined}>
                 {m.label}
               </button>
             ))}
           </div>
         )}
-        <div className="wmachs wgroupby" role="radiogroup" aria-label="Group threads by">
+        <div className="sb-seg" role="radiogroup" aria-label="Group threads by">
           {(["state", "project"] as const).map((g) => (
-            <button key={g} role="radio" aria-checked={groupBy === g} className={`wmach-f ${groupBy === g ? "on" : ""}`} onClick={() => pickGroupBy(g)}>
+            <button key={g} role="radio" aria-checked={groupBy === g} className={groupBy === g ? "on" : ""} onClick={() => pickGroupBy(g)}>
               {g === "state" ? "By state" : "By project"}
             </button>
           ))}
@@ -609,65 +638,52 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
       </div>
       {notice}
       <BgAll rows={rows} />
-      <div className="wlist" role="listbox" aria-label="Threads">
-        {total === 0 && !q && <div className="wnone">{orchStatus === "loading" ? "Loading threads…" : "No threads yet. Start one with the + button."}</div>}
-        {total === 0 && q && <div className="wnone">No thread title matches.</div>}
+      <div className="wlist sb-list" role="listbox" aria-label="Threads">
+        {total === 0 && !q && <div className="sb-none">{orchStatus === "loading" ? "Loading threads…" : "No threads yet. Start one with the + button."}</div>}
+        {total === 0 && q && <div className="sb-none">No thread title matches.</div>}
         {groupBy === "project" && projs.map((p) => <ProjGroup key={p.name} p={p} sel={sel} q={q} tree={shown} open={open} setOpen={toggle} onMenu={(r, x, y, anchor) => setMenu({ r, x, y, anchor })} />)}
         {groupBy === "state" && GROUPS.map((g) => {
           const all = shown.top.get(g.key) || [];
           if (!all.length) return null;
           const cut = g.key === "settled" && !q && all.length > settledShown + 2;
+          const hiddenN = cut ? all.length - all.filter((r, i) => i < settledShown || r.id === sel).length : 0;
+          const step = Math.min(SETTLED_PAGE, hiddenN);
           const list = cut ? all.filter((r, i) => i < settledShown || r.id === sel) : all;
           return (
-            <Group key={g.key} gkey={g.key} label={g.label} count={all.length} filtering={!!q} defClosed={g.key === "settled" && active} keep={list.filter((r) => !!sel && (r.id === sel || r.openId === sel))}>
+            <Group key={g.key} gkey={g.key} label={g.label} count={all.length} filtering={!!q} forceOpen={demo} defClosed={g.key === "settled" && active} keep={list.filter((r) => !!sel && (r.id === sel || r.openId === sel))}>
               {(rowsIn) => (
                 <>
                   {(rowsIn || list).map((r) => (
                     <Subtree key={r.id} r={r} tree={shown} sel={sel} depth={0} open={open} setOpen={toggle} onMenu={(r, x, y, anchor) => setMenu({ r, x, y, anchor })} />
                   ))}
-                  {cut && !rowsIn && (
-                    <button className="wmore" onClick={() => setSettledShown((n) => n + SETTLED_PAGE)}>
-                      Show {Math.min(SETTLED_PAGE, all.length - list.length)} more of {all.length - list.length}
-                    </button>
-                  )}
+                  {cut && !rowsIn && <MoreRow onClick={() => setSettledShown((n) => n + SETTLED_PAGE)} label={`Show ${step} more`} hint={hiddenN > step ? `(${hiddenN - step} hidden)` : undefined} />}
+                  {g.key === "settled" && !q && !rowsIn && !cut && settledShown > SETTLED_SHOWN && all.length > SETTLED_SHOWN + 2 && <MoreRow onClick={() => setSettledShown(SETTLED_SHOWN)} label="Show less" />}
                 </>
               )}
             </Group>
           );
         })}
         {emptyN > 0 && !q && (
-          <button className="wmore" onClick={flipEmpty}>
-            {showEmpty ? `Hide ${emptyN} empty sessions` : `Show ${emptyN} empty sessions`}
-          </button>
+          <MoreRow onClick={flipEmpty} label={showEmpty ? `Hide ${emptyN} empty sessions` : `Show ${emptyN} empty sessions`} />
         )}
-        {v.threadsOlder > 0 && !q && (
-          <button className="wmore" onClick={() => void loadOlderThreads()} disabled={v.olderLoading}>
-            {v.olderLoading ? "Loading older threads…" : `Show older threads (${v.threadsOlder})`}
-          </button>
-        )}
-        {v.threadsOlder > 0 && q.trim() && (
-          <div className="wnone">
-            Older threads are not loaded. <Link to={`/w/search?q=${encodeURIComponent(q.trim())}`}>Search covers them.</Link>
-          </div>
-        )}
+        {olderN > 0 && !q && <MoreRow onClick={() => void loadOlderThreads()} disabled={v.olderLoading} label={v.olderLoading ? "Loading…" : `Load ${Math.min(OLDER_PAGE, olderN)} older threads`} />}
+        {olderN > 0 && q.trim() && <MoreRow to={`/w/search?q=${encodeURIComponent(q.trim())}`} label="Older threads are not loaded." hint="Search all threads" />}
         {q.trim().length >= 2 && (
           <div className="wgrp-w wtrans" aria-busy={ts.loading}>
-            <div className="wgrp">
-              <span>In transcripts</span>
-              {ts.res && <span className="wgrp-n">{groups.length}{ts.res.total > ts.res.hits.length ? "+" : ""}</span>}
+            <div className="sb-grp">
+              <span className="sb-gh"><span className="sb-gl">In transcripts</span></span>
+              {ts.res && <span className="sb-gn">{groups.length}{ts.res.total > ts.res.hits.length ? "+" : ""}</span>}
             </div>
             {ts.res && <ChipRow chips={ts.res.query.chips} />}
-            {ts.loading && !ts.res && <div className="wnone">Searching transcripts…</div>}
-            {ts.missing && <div className="wnone">Transcript search is not available on this daemon.</div>}
-            {ts.err && !ts.missing && <div className="wnone err">Search failed: {ts.err}</div>}
-            {ts.res && !groups.length && <div className="wnone">No transcript matches.</div>}
+            {ts.loading && !ts.res && <div className="sb-none">Searching transcripts…</div>}
+            {ts.missing && <div className="sb-none">Transcript search is not available on this daemon.</div>}
+            {ts.err && !ts.missing && <div className="sb-none err">Search failed: {ts.err}</div>}
+            {ts.res && !groups.length && <div className="sb-none">No transcript matches.</div>}
             {groups.slice(0, TRANSCRIPT_SHOWN).map((g) => (
               <SessionHitRow key={g.session} g={g} title={titleOf(g)} href={hrefOf(g)} compact />
             ))}
             {ts.res && (
-              <Link className="wmore" to={`/w/search?q=${encodeURIComponent(q.trim())}`}>
-                {groups.length > TRANSCRIPT_SHOWN ? `All ${groups.length} sessions in Search` : "Open in Search"}
-              </Link>
+              <MoreRow to={`/w/search?q=${encodeURIComponent(q.trim())}`} label={groups.length > TRANSCRIPT_SHOWN ? `All ${groups.length} sessions in Search` : "Open in Search"} />
             )}
           </div>
         )}
