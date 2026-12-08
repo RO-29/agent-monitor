@@ -1073,3 +1073,4 @@
   .v3 .ws .wmach-f,.v3 .ws .wmore,.v3 .ws .wdots{min-height:36px}
 }
 @media (hover:none){.v3 .ws .wdots{opacity:.55}}
+@media (max-width:640px){.v3 .ws .wchat > .wstatus{width:calc(100% - 20px);padding:0 12px}}

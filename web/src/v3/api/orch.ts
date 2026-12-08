@@ -201,6 +201,7 @@ export interface ClaudeProfile {
 let profilesP: Promise<ClaudeProfile[]> | null = null;
 /** The Claude logins on this machine; one fetch per page load. An older daemon gives none. */
 export function claudeProfiles(): Promise<ClaudeProfile[]> {
+  if (mockWanted() && import.meta.env.DEV) profilesP ??= import("./shotsMock").then((m) => m.PROFILES);
   profilesP ??= req<{ profiles: ClaudeProfile[] }>("GET", "/api/claude/profiles").then(
     (r) => r.profiles || [],
     () => [],

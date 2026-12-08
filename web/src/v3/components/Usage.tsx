@@ -241,23 +241,23 @@ function ModelTable({ models, agent }: { models: ModelUsage[]; agent: string }) 
                 {modelShort(m.model)}
               </span>
             </span>
-            <span role="cell" className="mono">{fmtTok(m.inTokens)}</span>
-            <span role="cell" className="mono">{fmtTok(m.outTokens)}</span>
-            <span role="cell" className="mono">{fmtTok(m.cacheRead)}</span>
-            <span role="cell" className="mono">{fmtTok(m.cacheWrite)}</span>
-            <span role="cell" className="mono">{usd(m.costUsd, true)}</span>
-            <span role="cell" className="mono muted">{m.messages.toLocaleString()}</span>
+            <span role="cell" data-u="in" className="mono">{fmtTok(m.inTokens)}</span>
+            <span role="cell" data-u="out" className="mono">{fmtTok(m.outTokens)}</span>
+            <span role="cell" data-u="cache read" className="mono">{fmtTok(m.cacheRead)}</span>
+            <span role="cell" data-u="cache write" className="mono">{fmtTok(m.cacheWrite)}</span>
+            <span role="cell" data-u="cost" className="mono">{usd(m.costUsd, true)}</span>
+            <span role="cell" data-u="replies" className="mono muted">{m.messages.toLocaleString()}</span>
           </div>
         ))}
         {rows.length > 1 && (
           <div className="umod umod-sum" role="row">
             <span role="cell">All models</span>
-            <span role="cell" className="mono">{fmtTok(sum.i)}</span>
-            <span role="cell" className="mono">{fmtTok(sum.o)}</span>
-            <span role="cell" className="mono">{fmtTok(sum.r)}</span>
-            <span role="cell" className="mono">{fmtTok(sum.w)}</span>
-            <span role="cell" className="mono">{usd(sum.c, true)}</span>
-            <span role="cell" className="mono muted">{sum.n.toLocaleString()}</span>
+            <span role="cell" data-u="in" className="mono">{fmtTok(sum.i)}</span>
+            <span role="cell" data-u="out" className="mono">{fmtTok(sum.o)}</span>
+            <span role="cell" data-u="cache read" className="mono">{fmtTok(sum.r)}</span>
+            <span role="cell" data-u="cache write" className="mono">{fmtTok(sum.w)}</span>
+            <span role="cell" data-u="cost" className="mono">{usd(sum.c, true)}</span>
+            <span role="cell" data-u="replies" className="mono muted">{sum.n.toLocaleString()}</span>
           </div>
         )}
         {!rows.length && <div className="muted sm umod-none">No replies in this window.</div>}

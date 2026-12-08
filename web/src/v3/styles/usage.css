@@ -70,6 +70,7 @@
   .v3 .umod > span:first-child{grid-column:1/-1}
   .v3 .umod > span:not(:first-child){text-align:left}
   .v3 .umod-th{display:none}
+  .v3 .umod > span[data-u]::after{content:" " attr(data-u);color:var(--muted);font-size:11px}
 }
 /* Whose subscription a card shows, and on which machines. */
 .v3 .umini-who{display:block;font-size:11px;color:var(--muted);margin:-2px 0 3px}

@@ -113,4 +113,4 @@
 .sx .mcp-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--line)}
 .sx .mcp-row .mcp-name{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
 .sx .mcp-row small{display:block;color:var(--fg-2)}
-@media (max-width:640px){.sx .mcp-tap{min-height:44px;padding:0 16px}.sx .mcp-tap.mcp-wide{flex:1 1 100%}}
+@media (max-width:640px){.sx .mcp-tap{min-height:44px;padding:0 16px}.sx .mcp-tap.mcp-wide{flex:1 1 100%;justify-content:center;text-align:center}.sx .mcp-tap.mcp-wide.ghost{border-color:var(--line-2)}}

@@ -2,6 +2,7 @@
 import { addMockApprovals, addMockThreads, applyDecision } from "../live";
 import type { Approval, V3Thread } from "./types";
 import { ApiError } from "./client";
+import { installShotsFetch, shotThreads } from "./shotsMock";
 import { setDecideHook } from "./client";
 import { applyEvent, mockHooks as mockHooksLive, seedStore, setBlocked, setMockGitApi, type GitApi, type OAgentInfo, type OCheckpoint, type ODiffFile, type OGit, type OGitFile, type ODetail, type OItem, type ORequest, type ORun, type OThread, type OHostInfo, type OTerminalBody, type OTerminalStart } from "./orch";
 
@@ -9,7 +10,8 @@ const H = "/Users/dev";
 
 export const MOCK_AGENTS: OAgentInfo[] = [
   { id: "claude", name: "Claude Code", kind: "claude", installed: true, version: "2.1.30", path: "/opt/homebrew/bin/claude" },
-  { id: "codex", name: "Codex", kind: "codex", installed: true, version: "0.98.0", path: "/opt/homebrew/bin/codex" },
+  { id: "codex", name: "Codex", kind: "codex", installed: true, version: "0.98.0", path: "/opt/homebrew/bin/codex", models: [{ id: "gpt-5.5", name: "GPT-5.5" }, { id: "gpt-5.5-mini", name: "GPT-5.5 mini" }] },
+  { id: "cursor", name: "Cursor Agent", kind: "acp", installed: true, version: "2026.12.1", path: "/opt/homebrew/bin/cursor-agent", models: [{ id: "auto", name: "Auto" }, "sonnet-4.5", "gpt-5.5"] },
   { id: "opencode", name: "OpenCode", kind: "acp", installed: true, version: "1.1.44", path: "/opt/homebrew/bin/opencode", models: [{ id: "anthropic/claude-sonnet-4-5", name: "Claude Sonnet 4.5" }, { id: "openai/gpt-5.5", name: "GPT-5.5" }, "opencode/grok-code"] },
   { id: "gemini", name: "Gemini CLI", kind: "acp", installed: false },
 ];
@@ -31,6 +33,7 @@ export async function mockHost(hostId: string): Promise<OHostInfo | null> {
 }
 
 export function installMock() {
+  installShotsFetch();
   const now = Date.now();
   const m = (min: number) => now - min * 60_000;
   let seq = 100;
@@ -379,7 +382,7 @@ export function installMock() {
     lastOutcome: "The redirect test waits for the cookie now. I run the suite three times to confirm it no longer flakes.",
     repo: "web-app",
   } as unknown as V3Thread;
-  addMockThreads([ended, inPane]);
+  addMockThreads([ended, inPane, ...shotThreads(ended)]);
 
   void import("./p7Mock").then((p) => p.seedP7());
 

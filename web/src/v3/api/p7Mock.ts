@@ -2,6 +2,7 @@
 import { ApiError } from "./client";
 import { applyEvent, createThread, orchSeq, orchThread, rememberThread, startTerminal, type OItem, type ORun, type OThread } from "./orch";
 import { tplWhere, type OFileHit, type OMergeBody, type OMergeResult, type ORunResult, type OSchedule, type OSkill, type OTemplate, type WatchedItems, type WatchedPane } from "./p7";
+import { shotWatched } from "./shotsMock";
 import { fuzzy } from "../views/workspace/Composer";
 
 const wait = <T,>(v: T, ms = 160) => new Promise<T>((r) => setTimeout(() => r(v), ms));
@@ -165,6 +166,9 @@ export const p7Mock = {
     return { thread };
   },
   watchedItems: async (id: string, q?: { after?: number; before?: number }): Promise<WatchedItems> => {
+    const so = shotWatched(id, q);
+    if (so === "fail") return fail(503, "upstream unavailable");
+    if (so) return wait(so as unknown as WatchedItems);
     const all = watchedTranscript(id);
     const PAGE = 6;
     const turns = all.runs.length;
