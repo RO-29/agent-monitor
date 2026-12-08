@@ -9,10 +9,12 @@ const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 function pick(sel, text) {
   return `(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.textContent.includes(${JSON.stringify(text)})); if (e) e.click(); })()`;
 }
-// Scrolls the n-th element of a selector to the top of its scroll container.
-function pickMore(text) {
-  return `(async () => { const c = (sel, t) => { const e = [...document.querySelectorAll(sel)].find((x) => x.textContent.includes(t)); if (e) e.click(); }; c("button, summary", "More options"); await new Promise((r) => setTimeout(r, 400)); c(".wagents button", ${JSON.stringify(text)}); await new Promise((r) => setTimeout(r, 300)); document.querySelector('input[aria-label="Model"], select[aria-label="Model"]')?.scrollIntoView({ block: "center" }); })()`;
+// New thread page: runs the steps in the page. chip("Model") opens a run-settings menu, opt("Codex") picks a menu row.
+function nt(...steps) {
+  const h = `const w = (ms) => new Promise((r) => setTimeout(r, ms)); const q = (s, t) => [...document.querySelectorAll(s)].find((x) => !t || x.textContent.includes(t)); const click = async (s, t) => { q(s, t)?.click(); await w(300); }; const chip = (l) => click('button.nt-chip[aria-label="' + l + '"]'); const opt = (t) => click(".nt-opt", t); const type = async (s, v, i = 0) => { const e = document.querySelectorAll(s)[i]; Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), "value").set.call(e, v); e.dispatchEvent(new Event("input", { bubbles: true })); await w(250); }; const prompt = (v) => type(".nt-comp textarea", v);`;
+  return `(async () => { ${h} ${steps.join("; ")}; })()`;
 }
+const TASK = "prompt('Fix the flaky login redirect test and add a regression test.')";
 function openGroups(sel) {
   return `(async () => { const w = (ms) => new Promise((r) => setTimeout(r, ms)); await w(800); if (!document.querySelector(${JSON.stringify(sel)})) for (const h of [...document.querySelectorAll("button, [role=button], .wgrp, .wgrp *")].filter((x) => /^Done\\s*\\d+$/.test(x.textContent.trim()))) { h.click(); await w(400); break; } for (let i = 0; i < 20 && !document.querySelector(${JSON.stringify(sel)}); i++) await w(250); const el = document.querySelector(${JSON.stringify(sel)}); if (el) el.scrollIntoView({ block: "center" }); else for (const l of document.querySelectorAll("[role=listbox], .wlist-body, .wlist")) l.scrollTop = l.scrollHeight; })()`;
 }
@@ -32,10 +34,18 @@ const SHOTS = [
   { name: "usage-a", path: "/settings/limits", act: show(".ucard", 0) },
   { name: "usage-b", path: "/settings/limits", act: show(".ucard", 2) },
   { name: "usage-c", path: "/settings/limits", act: show(".ucard", 4) },
-  { name: "new-claude", path: "/w/new", act: pickMore("Claude Code") },
-  { name: "new-codex", path: "/w/new", act: pickMore("Codex") },
-  { name: "new-cursor", path: "/w/new", act: pickMore("Cursor Agent") },
-  { name: "new-opencode", path: "/w/new", act: pickMore("OpenCode") },
+  { name: "new-disabled", path: "/w/new", act: nt("await prompt('')") },
+  { name: "new-claude", path: "/w/new", act: nt("await chip('Agent')", "await opt('Claude Code')", TASK) },
+  { name: "new-claude-model", path: "/w/new", act: nt("await chip('Agent')", "await opt('Claude Code')", TASK, "await chip('Model')") },
+  { name: "new-claude-login", path: "/w/new", act: nt("await chip('Agent')", "await opt('Claude Code')", TASK, "await chip('Login')") },
+  { name: "new-claude-mode", path: "/w/new", act: nt("await chip('Agent')", "await opt('Claude Code')", TASK, "await chip('Mode')") },
+  { name: "new-codex", path: "/w/new", act: nt(TASK) },
+  { name: "new-codex-where", path: "/w/new", act: nt(TASK, "await chip('Where it runs')", "await opt('Headless')") },
+  { name: "new-cursor", path: "/w/new", act: nt("await chip('Agent')", "await opt('Cursor Agent')", TASK) },
+  { name: "new-opencode", path: "/w/new", act: nt("await chip('Agent')", "await opt('OpenCode')", TASK, "await chip('Model')") },
+  { name: "new-folder", path: "/w/new", act: nt("await chip('Folder')") },
+  { name: "new-agents", path: "/w/new", act: nt("await chip('Agent')") },
+  { name: "new-advanced", path: "/w/new", act: nt(TASK, "await click('button.nt-adv-h')", "await click('button', 'Add subagent')", "await type('.nt-adv input[aria-label=Title]', 'Tests for the token flow')", "await type('.nt-adv textarea[aria-label=Prompt]', 'Write unit tests for the device token refresh.')", "q('.nt-adv')?.scrollIntoView({ block: 'center' })") },
   { name: "threads", path: "/w" },
   { name: "threads-all", path: "/w?sbdemo=1" },
   { name: "threads-end", path: "/w?sbdemo=1", act: `(async()=>{await new Promise(r=>setTimeout(r,500));document.querySelector(".offline-bar")?.remove();const l=document.querySelector(".sb-list");if(l)l.scrollTop=l.scrollHeight})()` },

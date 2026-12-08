@@ -1,6 +1,7 @@
 // Dev-only sample data for screenshots (?mock=1): usage cards, MCP servers, Claude logins, watched threads in odd states.
 import type { V3Thread } from "./types";
 import type { AgentUsage } from "./usage";
+import type { ClaudeModel } from "./orch";
 
 const now = Date.now();
 const min = (n: number) => now - n * 60_000;
@@ -32,7 +33,11 @@ const MCP = [
   { agent: "cursor", at: min(1), error: "cursor-agent mcp list exited with code 1: not logged in", servers: [] },
   { agent: "opencode", at: min(2), servers: [SRV("docs", "ok", { host: "docs.example.test" }), SRV("sandbox", "unknown", { transport: "stdio" })] },
 ];
-export const PROFILES = [{ name: "default", dir: "/Users/dev/.claude", account: "d***@example.test", default: true, hooks: true }, { name: "work", dir: "/Users/dev/.claude-work", account: "w***@example.test", hooks: false }];
+const M = (id: string, label: string, source: string, status?: string) => ({ id, label, source, status }) as ClaudeModel;
+export const PROFILES = [
+  { name: "default", dir: "/Users/dev/.claude", account: "d***@example.test", default: true, hooks: true, models: [M("opus", "Opus", "alias", "verified"), M("sonnet", "Sonnet 4.5", "configured"), M("claude-opus-4-1", "Opus 4.1", "used", "used"), M("haiku", "Haiku", "catalog", "denied")] },
+  { name: "work", dir: "/Users/dev/.claude-work", account: "w***@example.test", hooks: false, models: [M("sonnet", "Sonnet 4.5", "configured", "verified"), M("opus", "Opus", "alias", "denied")] },
+];
 
 function shotsFetch(url: string, method: string): Response | null {
   const p = url.split("?")[0];

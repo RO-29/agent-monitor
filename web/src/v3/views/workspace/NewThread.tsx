@@ -10,10 +10,11 @@ import { agentCls, agentLabel, createThread, modelsOf, toMs, useAgents, useOrch,
 import { useV3 } from "../../live";
 import { PERM_MODES, permModeLabel } from "./rows";
 import { tplVars as varsOf, tplWhere, p7, type OTemplate } from "../../api/p7";
-import { TERM_AGENTS, TermStarting, useTermStart, WherePick } from "./TermStart";
+import { TERM_AGENTS, TermStarting, useTermStart } from "./TermStart";
 import { Composer, useAttachments } from "./Composer";
 import { IconBtn } from "../../components/ui";
 import { startCompare } from "./Compare";
+import "../../styles/newthread.css";
 
 /** Folders of recent watched and driven threads, newest first. */
 export function useRecentFolders(n = 12): string[] {
@@ -48,20 +49,11 @@ interface ParRow {
   agent: OAgent;
   model: string;
 }
-const OTHER = "__other_folder__";
 // ACP agents get the two modes that make sense without Claude's plan and auto modes.
 export const ACP_MODES = PERM_MODES.filter((m) => m.key === "manual" || m.key === "acceptEdits");
 export const kindOf = (id: string, agents: OAgentInfo[]) => agents.find((a) => a.id === id)?.kind || (id === "claude" || id === "codex" ? id : "acp");
-export const agentSub = (a: OAgentInfo, inTerm = false) =>
-  !a.installed
-    ? "not installed"
-    : a.kind === "codex" || a.kind === "claude"
-      ? inTerm
-        ? "CLI in tmux"
-        : a.kind === "codex"
-          ? "app-server · headless"
-          : "stream-json · headless"
-      : `ACP${a.version ? ` · ${a.version}` : ""}`;
+export const agentSub = (a: OAgentInfo) => (!a.installed ? "Not installed on this Mac" : a.kind === "codex" || a.kind === "claude" ? "Terminal or headless" : "Headless only");
+export const agentVersion = (a: OAgentInfo) => (a.installed && a.version ? `v${a.version.replace(/^v/, "")}` : "");
 
 interface FormSig {
   agent: string;
@@ -94,32 +86,11 @@ export function toSpec(r: FanRow): OChildSpec {
   return r.agent === "codex" ? { ...base, sandbox: r.workspace === "read-only" ? "read-only" : "workspace-write" } : base;
 }
 
-export function ModelPick({ agent, agents, value, onChange, full, claudeModels, login }: { agent: string; agents: OAgentInfo[]; value: string; onChange: (v: string) => void; full?: boolean; claudeModels?: ClaudeModel[]; login?: string }) {
-  const [custom, setCustom] = useState(false);
+/** Check results per login and model, with the running progress line; halt ends the loop after the current probe. */
+export function useModelChecks(login?: string) {
   const [checked, setChecked] = useState<Record<string, string>>({});
   const [prog, setProg] = useState("");
   const stop = useRef(false);
-  const kind = kindOf(agent, agents);
-  const cls = `inp${full ? " wfull" : ""}`;
-  const listId = useId();
-  const served = modelsOf(agents.find((a) => a.id === agent));
-  if (kind !== "claude")
-    return (
-      <>
-        <input className={cls} value={value} list={listId} placeholder={`${agentLabel(agent)} default`} aria-label="Model" onChange={(e) => onChange(e.target.value)} />
-        <datalist id={listId}>
-          {served.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.name || m.id}
-            </option>
-          ))}
-        </datalist>
-      </>
-    );
-  const models: OModel[] = claudeModels?.length ? claudeModels.map((m) => ({ id: m.id, name: m.label })) : served.length ? served : [{ id: "opus", name: "Opus" }, { id: "sonnet", name: "Sonnet" }];
-  const typed = custom || (value !== "" && !models.some((m) => m.id === value));
-  const stOf = (id: string) => checked[`${login || ""}|${id}`] || claudeModels?.find((m) => m.id === id)?.status;
-  const shown = (m: OModel) => (m.name && m.name !== m.id && models.filter((x) => x.name === m.name).length > 1 ? `${m.name} (${m.id})` : m.name || m.id) + (stOf(m.id) === "denied" ? " (not available)" : stOf(m.id) === "verified" ? " ✓" : "");
   const check = async (ids: string[]) => {
     stop.current = false;
     for (const [i, id] of ids.entries()) {
@@ -139,10 +110,44 @@ export function ModelPick({ agent, agents, value, onChange, full, claudeModels, 
     }
     setProg("");
   };
+  return { checked, prog, check, halt: () => void (stop.current = true) };
+}
+type ModelChecks = ReturnType<typeof useModelChecks>;
+
+/** The Claude model list of one login: its own models, else the served list, else Opus and Sonnet. */
+export function claudeModelList(served: OModel[], claudeModels?: ClaudeModel[]): OModel[] {
+  return claudeModels?.length ? claudeModels.map((m) => ({ id: m.id, name: m.label })) : served.length ? served : [{ id: "opus", name: "Opus" }, { id: "sonnet", name: "Sonnet" }];
+}
+
+export function ModelPick({ agent, agents, value, onChange, full, claudeModels, login }: { agent: string; agents: OAgentInfo[]; value: string; onChange: (v: string) => void; full?: boolean; claudeModels?: ClaudeModel[]; login?: string }) {
+  const [custom, setCustom] = useState(false);
+  const mc = useModelChecks(login);
+  const { checked, prog } = mc;
+  const kind = kindOf(agent, agents);
+  const cls = `inp${full ? " wfull" : ""}`;
+  const listId = useId();
+  const served = modelsOf(agents.find((a) => a.id === agent));
+  if (kind !== "claude")
+    return (
+      <>
+        <input className={cls} value={value} list={listId} placeholder={`${agentLabel(agent)} default`} aria-label="Model" onChange={(e) => onChange(e.target.value)} />
+        <datalist id={listId}>
+          {served.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.name || m.id}
+            </option>
+          ))}
+        </datalist>
+      </>
+    );
+  const models = claudeModelList(served, claudeModels);
+  const typed = custom || (value !== "" && !models.some((m) => m.id === value));
+  const stOf = (id: string) => checked[`${login || ""}|${id}`] || claudeModels?.find((m) => m.id === id)?.status;
+  const shown = (m: OModel) => (m.name && m.name !== m.id && models.filter((x) => x.name === m.name).length > 1 ? `${m.name} (${m.id})` : m.name || m.id) + (stOf(m.id) === "denied" ? " (not available)" : stOf(m.id) === "verified" ? " ✓" : "");
   return (
     <>
       <select
-        className={cls}
+        className={`${cls} nt-sel`}
         value={typed ? "\u0001custom" : value}
         aria-label="Model"
         onChange={(e) => {
@@ -162,25 +167,12 @@ export function ModelPick({ agent, agents, value, onChange, full, claudeModels, 
       {typed && <input className={cls} value={value} placeholder="Model id" aria-label="Custom model id" onChange={(e) => onChange(e.target.value)} />}
       {claudeModels?.length ? (
         <span className="muted sm">
-          <button className="btn sm" disabled={!!prog || !value} onClick={() => check([value])}>Check</button>{" "}
-          {prog ? <button className="btn sm" onClick={() => (stop.current = true)}>Stop</button> : <button className="btn sm" onClick={() => check(models.map((m) => m.id))}>Check all</button>}{" "}
+          <button className="btn sm" disabled={!!prog || !value} onClick={() => mc.check([value])}>Check</button>{" "}
+          {prog ? <button className="btn sm" onClick={mc.halt}>Stop</button> : <button className="btn sm" onClick={() => mc.check(models.map((m) => m.id))}>Check all</button>}{" "}
           {prog || (value && stOf(value) ? `Status: ${stOf(value)}` : "")}
         </span>
       ) : null}
     </>
-  );
-}
-
-/** A footer chip that is a native select: the chip shows the value, the hidden select takes the click. */
-function ChipSelect({ label, value, shown, onChange, title, disabled, className = "", children }: { label: string; value: string; shown: React.ReactNode; onChange: (v: string) => void; title?: string; disabled?: boolean; className?: string; children: React.ReactNode }) {
-  return (
-    <label className={`wchip wcsel ${disabled ? "off" : ""} ${className}`} title={title || label}>
-      {shown}
-      <span aria-hidden className="wchev">▾</span>
-      <select value={value} aria-label={label} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-        {children}
-      </select>
-    </label>
   );
 }
 
@@ -195,7 +187,7 @@ export function FanRowEdit({ r, i, agents, onChange, onRemove }: { r: FanRow; i:
       </div>
       <textarea className="inp wfan-p" rows={2} value={r.prompt} placeholder="What this subagent does" aria-label="Prompt" onChange={(e) => set({ prompt: e.target.value })} />
       <div className="wfan-opts">
-        <select className="inp" value={r.agent} aria-label="Agent" onChange={(e) => set({ agent: e.target.value as OAgent, model: "" })}>
+        <select className="inp nt-sel" value={r.agent} aria-label="Agent" onChange={(e) => set({ agent: e.target.value as OAgent, model: "" })}>
           {agents.map((a) => (
             <option key={a.id} value={a.id} disabled={!a.installed}>
               {a.name}
@@ -203,7 +195,7 @@ export function FanRowEdit({ r, i, agents, onChange, onRemove }: { r: FanRow; i:
             </option>
           ))}
         </select>
-        <select className="inp" value={r.workspace} aria-label="Workspace" onChange={(e) => set({ workspace: e.target.value as OWorkspace })}>
+        <select className="inp nt-sel" value={r.workspace} aria-label="Workspace" onChange={(e) => set({ workspace: e.target.value as OWorkspace })}>
           <option value="shared">Shared folder</option>
           <option value="worktree">Own worktree</option>
           <option value="read-only">Read only</option>
@@ -211,6 +203,179 @@ export function FanRowEdit({ r, i, agents, onChange, onRemove }: { r: FanRow; i:
         <ModelPick agent={r.agent} agents={agents} value={r.model} onChange={(model) => set({ model })} />
       </div>
     </div>
+  );
+}
+
+const FolderIcon = () => (
+  <svg className="nt-fi" viewBox="0 0 16 16" width="14" height="14" aria-hidden>
+    <path d="M1.5 4.5a1 1 0 0 1 1-1h3.2l1.4 1.6h6.4a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+  </svg>
+);
+const Chevron = () => (
+  <svg className="nt-chev" viewBox="0 0 10 10" width="10" height="10" aria-hidden>
+    <path d="m2 3.5 3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const Tick = () => (
+  <svg className="nt-tick" viewBox="0 0 12 12" width="12" height="12" aria-hidden>
+    <path d="m2.5 6.4 2.3 2.3 4.7-5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+/** A settings chip that opens one menu: a popover on desktop, a bottom sheet on a phone. */
+function Pop({ id, open, setOpen, label, chip, title, disabled, end, children }: { id: string; open: string | null; setOpen: (v: string | null) => void; label: string; chip: React.ReactNode; title?: string; disabled?: boolean; end?: boolean; children: (close: () => void) => React.ReactNode }) {
+  const on = open === id;
+  const box = useRef<HTMLDivElement>(null);
+  const close = () => setOpen(null);
+  useEffect(() => {
+    if (!on) return;
+    const k = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      setOpen(null);
+    };
+    document.addEventListener("keydown", k, true);
+    const el = box.current;
+    const coarse = window.matchMedia("(pointer:coarse)").matches;
+    const f = el?.querySelector<HTMLElement>(coarse ? '[aria-checked="true"]' : '[data-af], [aria-checked="true"]') || el?.querySelector<HTMLElement>(".nt-opt:not(:disabled)");
+    f?.focus({ preventScroll: true });
+    return () => document.removeEventListener("keydown", k, true);
+  }, [on, setOpen]);
+  const arrows = (e: React.KeyboardEvent) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const opts = [...(box.current?.querySelectorAll<HTMLElement>(".nt-opt:not(:disabled)") || [])];
+    const i = opts.indexOf(document.activeElement as HTMLElement);
+    if (i < 0 && e.key === "ArrowUp") return;
+    e.preventDefault();
+    opts[(i + (e.key === "ArrowDown" ? 1 : opts.length - 1)) % opts.length]?.focus();
+  };
+  return (
+    <span className="nt-pop">
+      <button type="button" className={`nt-chip ${on ? "on" : ""}`} aria-haspopup="dialog" aria-expanded={on} aria-label={label} title={title || label} disabled={disabled} onClick={() => setOpen(on ? null : id)}>
+        {chip}
+        <Chevron />
+      </button>
+      {on && (
+        <>
+          <div className="nt-scrim" onClick={close} />
+          <div ref={box} className={`nt-menu ${end ? "end" : ""}`} role="dialog" aria-label={label} onKeyDown={arrows}>
+            <div className="nt-menu-h">
+              <span>{label}</span>
+              <button type="button" className="nt-menu-x" onClick={close} aria-label={`Close ${label}`}>
+                Done
+              </button>
+            </div>
+            <div className="nt-menu-b">{children(close)}</div>
+          </div>
+        </>
+      )}
+    </span>
+  );
+}
+
+/** One choice in a menu: title, one quiet line, an optional note on the right, a tick when chosen. */
+function Opt({ on, onPick, title, sub, note, disabled, tip, lead, af }: { on: boolean; onPick: () => void; title: React.ReactNode; sub?: React.ReactNode; note?: React.ReactNode; disabled?: boolean; tip?: string; lead?: React.ReactNode; af?: boolean }) {
+  return (
+    <button type="button" role="radio" aria-checked={on} className={`nt-opt ${on ? "on" : ""}`} disabled={disabled} title={tip} data-af={af ? "" : undefined} onClick={onPick}>
+      {lead}
+      <span className="nt-opt-t">
+        <span className="nt-opt-n">{title}</span>
+        {sub && <span className="nt-opt-s">{sub}</span>}
+      </span>
+      {note && <span className="nt-opt-note">{note}</span>}
+      {on && <Tick />}
+    </button>
+  );
+}
+
+const home = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
+
+function ModelBody({ agent, agents, value, onChange, claudeModels, login, mc, close }: { agent: string; agents: OAgentInfo[]; value: string; onChange: (v: string) => void; claudeModels?: ClaudeModel[]; login?: string; mc: ModelChecks; close: () => void }) {
+  const [custom, setCustom] = useState(false);
+  const kind = kindOf(agent, agents);
+  const served = modelsOf(agents.find((a) => a.id === agent));
+  const pick = (v: string) => {
+    onChange(v);
+    close();
+  };
+  if (kind !== "claude")
+    return (
+      <>
+        <Opt on={value === ""} onPick={() => pick("")} title={`${agentLabel(agent)} default`} sub="Let the agent choose" />
+        {served.map((m) => (
+          <Opt key={m.id} on={value === m.id} onPick={() => pick(m.id)} title={m.name || m.id} sub={m.name && m.name !== m.id ? m.id : undefined} />
+        ))}
+        <label className="nt-fld">
+          <span>{served.length ? "Another model" : "Model id"}</span>
+          <input className="nt-inp" data-af value={served.some((m) => m.id === value) ? "" : value} placeholder={`${agentLabel(agent)} default`} aria-label="Model" onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => e.key === "Enter" && close()} />
+        </label>
+      </>
+    );
+  const models = claudeModelList(served, claudeModels);
+  const typed = custom || (value !== "" && !models.some((m) => m.id === value));
+  const stOf = (id: string) => mc.checked[`${login || ""}|${id}`] || claudeModels?.find((m) => m.id === id)?.status;
+  const st = value ? stOf(value) : undefined;
+  return (
+    <>
+      <Opt on={value === "" && !typed} onPick={() => (setCustom(false), pick(""))} title={`${agentLabel(agent)} default`} sub="Let the agent choose" />
+      {models.map((m) => {
+        const s = stOf(m.id);
+        return (
+          <Opt
+            key={m.id}
+            on={value === m.id}
+            onPick={() => (setCustom(false), pick(m.id))}
+            title={m.name || m.id}
+            sub={m.name && m.name !== m.id ? m.id : undefined}
+            note={s === "verified" ? <span className="nt-mk ok">Verified</span> : s === "denied" ? <span className="nt-mk err">Not available</span> : undefined}
+          />
+        );
+      })}
+      <Opt on={typed} onPick={() => setCustom(true)} title="Custom…" sub="Type a model id" />
+      {typed && (
+        <label className="nt-fld">
+          <span>Model id</span>
+          <input className="nt-inp" data-af value={value} placeholder="Model id" aria-label="Custom model id" onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => e.key === "Enter" && close()} />
+        </label>
+      )}
+      {claudeModels?.length ? (
+        <div className="nt-menu-f">
+          <button type="button" className="btn sm nt-fbtn" disabled={!!mc.prog || !value} onClick={() => mc.check([value])}>
+            Check
+          </button>
+          {mc.prog ? (
+            <button type="button" className="btn sm nt-fbtn" onClick={mc.halt}>
+              Stop
+            </button>
+          ) : (
+            <button type="button" className="btn sm nt-fbtn" onClick={() => mc.check(models.map((m) => m.id))}>
+              Check all
+            </button>
+          )}
+          <span className="nt-sub">{mc.prog || (value && st ? `Status: ${st}` : "")}</span>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+const SANDBOXES: { key: OSandbox; label: string; hint: string }[] = [
+  { key: "read-only", label: "Read only", hint: "The agent reads files and cannot change them." },
+  { key: "workspace-write", label: "Can edit the workspace", hint: "The agent edits files in the folder." },
+];
+const POLICIES: { key: OApprovalPolicy; label: string; hint: string }[] = [
+  { key: "untrusted", label: "Ask before most commands", hint: "Only known safe commands run without a question." },
+  { key: "on-request", label: "Ask when the agent needs to", hint: "The agent decides when to ask you." },
+  { key: "never", label: "Never ask", hint: "Every command runs without a question." },
+];
+
+function Group({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <section className="nt-grp">
+      <h3>{title}</h3>
+      {hint && <p>{hint}</p>}
+      {children}
+    </section>
   );
 }
 
@@ -241,6 +406,8 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
   const term = useTermStart();
   const [fail, setFail] = useState<{ kind: "fanout" | "spend"; msg: string } | null>(null);
   const [opts, setOpts] = useState(false);
+  const [menu, setMenu] = useState<string | null>(null);
+  const mc = useModelChecks(loginOf?.name);
   const [par, setPar] = useState<ParRow[]>([]);
   const cwdRef = useRef<HTMLInputElement>(null);
   const [tpls, setTpls] = useState<OTemplate[] | null>(null);
@@ -357,6 +524,158 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
     }
   };
 
+  const agentRow = agents.find((a) => a.id === agent);
+  const agentName = agentRow?.name || agentLabel(agent);
+  const permNow: OPermissionMode = kind === "acp" && perm !== "acceptEdits" ? "manual" : perm;
+  const modes = kind === "acp" ? ACP_MODES : PERM_MODES;
+  const modelVal = kind === "codex" ? model : kind === "claude" ? claudeModel : acpModel;
+  const setModelVal = kind === "codex" ? setModel : kind === "claude" ? setClaudeModel : setAcpModel;
+  const claudeList = kind === "claude" ? (loginOf ?? logins.find((p) => p.default))?.models : undefined;
+  const modelName = (() => {
+    if (!modelVal) return "Default";
+    if (kind !== "claude") return modelsOf(agentRow).find((m) => m.id === modelVal)?.name || modelVal;
+    return claudeModelList(modelsOf(agentRow), claudeList).find((m) => m.id === modelVal)?.name || modelVal;
+  })();
+  const modeName = kind === "codex" ? (sandbox === "read-only" ? "Read only" : "Can edit") : permModeLabel(permNow);
+  const advCount = (tpl ? 1 : 0) + (parOn ? 1 : 0) + (fan.length ? 1 : 0);
+  const advSum = [tpl ? `template ${tpl.name}` : "", parOn ? `${par.length} parallel runs` : "", fan.length ? `${fan.length} ${fan.length === 1 ? "subagent" : "subagents"}` : ""].filter(Boolean).join(", ");
+  const why = busy
+    ? ""
+    : missing
+      ? "The orchestrator API is not available."
+      : !usable
+        ? `${agentName} is not installed.`
+        : !dir.trim()
+          ? "Choose a folder to start."
+          : !prompt.trim()
+            ? "Write a prompt to start."
+            : fanHalf
+              ? "Each subagent with a title also needs a prompt."
+              : varsMissing
+                ? "Fill in the template values to start."
+                : att.uploading
+                  ? "Wait for the files to upload."
+                  : "";
+  const startLabel = busy ? "Starting…" : parOn ? `Run ${par.length} in parallel` : fanFilled.length ? `Start with ${fanFilled.length} ${fanFilled.length === 1 ? "subagent" : "subagents"}` : inTerm ? "Start in terminal" : "Start headless";
+  const hintOf = (k: OPermissionMode) => modes.find((m) => m.key === k)?.hint.replace("Claude", agentLabel(agent)) || "";
+
+  const settings = (
+    <div className="nt-set" role="group" aria-label="Run settings">
+      <Pop
+        id="folder"
+        open={menu}
+        setOpen={setMenu}
+        label="Folder"
+        title={dir ? `Folder: ${dir}` : "Choose a folder"}
+        chip={
+          <>
+            <FolderIcon />
+            <span className={`nt-val ${dir ? "" : "none"}`}>{projectName(dir) || "Choose a folder"}</span>
+          </>
+        }
+      >
+        {(close) => (
+          <>
+            <label className="nt-fld top">
+              <span>Working folder</span>
+              <input ref={cwdRef} className="nt-inp" data-af value={cwd} placeholder="/path/to/repo" aria-label="Working folder" onChange={(e) => setCwd(e.target.value)} onFocus={(e) => e.currentTarget.select()} onKeyDown={(e) => e.key === "Enter" && close()} />
+            </label>
+            {recent.length > 0 && <div className="nt-cap">Recent folders</div>}
+            {recent.map((c) => (
+              <Opt key={c} on={dir === c} onPick={() => (setCwd(c), close())} title={projectName(c)} sub={<span className="nt-path">{home(c)}</span>} tip={c} />
+            ))}
+          </>
+        )}
+      </Pop>
+      <Pop
+        id="agent"
+        open={menu}
+        setOpen={setMenu}
+        label="Agent"
+        chip={
+          <>
+            <span className={`wag ${agentCls(agent)}`} />
+            <span className="nt-val">{agentName}</span>
+          </>
+        }
+      >
+        {(close) => (
+          <>
+            {agents.map((a) => (
+              <Opt
+                key={a.id}
+                on={agent === a.id}
+                disabled={!a.installed}
+                tip={a.installed ? a.path || a.name : `${a.name} is not installed on this Mac`}
+                lead={<span className={`wag ${agentCls(a.id)}`} />}
+                title={a.name}
+                sub={agentSub(a)}
+                note={agentVersion(a)}
+                onPick={() => {
+                  setAgent(a.id);
+                  setAcpModel("");
+                  close();
+                }}
+              />
+            ))}
+            {reg.error && <p className="nt-note">The agent list did not load ({reg.error}). Showing Codex and Claude Code.</p>}
+          </>
+        )}
+      </Pop>
+      {kind === "claude" && logins.length > 1 && (
+        <Pop id="login" open={menu} setOpen={setMenu} label="Login" title="The Claude login this thread runs under" chip={<><span className="nt-k">Login</span><span className="nt-val">{loginOf?.name || "default"}</span></>}>
+          {(close) =>
+            logins.map((p) => (
+              <Opt key={p.dir} on={(loginOf?.name || "") === (p.default ? "" : p.name)} onPick={() => (setLogin(p.default ? "" : p.name), close())} title={p.default ? "default" : p.name} sub={p.account} />
+            ))
+          }
+        </Pop>
+      )}
+      <Pop id="model" open={menu} setOpen={setMenu} label="Model" chip={<><span className="nt-k">Model</span><span className="nt-val">{modelName}</span></>}>
+        {(close) => <ModelBody agent={agent} agents={agents} value={modelVal} onChange={setModelVal} claudeModels={claudeList} login={loginOf?.name} mc={mc} close={close} />}
+      </Pop>
+      <Pop id="mode" open={menu} setOpen={setMenu} label="Mode" end chip={<><span className="nt-k">Mode</span><span className="nt-val">{modeName}</span></>}>
+        {(close) =>
+          kind === "codex" ? (
+            <>
+              <Group title="Sandbox">
+                {SANDBOXES.map((o) => (
+                  <Opt key={o.key} on={sandbox === o.key} onPick={() => setSandbox(o.key)} title={o.label} sub={o.hint} />
+                ))}
+              </Group>
+              {inTerm && (
+                <Group title="Approvals">
+                  {POLICIES.map((o) => (
+                    <Opt key={o.key} on={policy === o.key} onPick={() => setPolicy(o.key)} title={o.label} sub={o.hint} />
+                  ))}
+                </Group>
+              )}
+              <button type="button" className="btn sm nt-done" onClick={close}>
+                Done
+              </button>
+            </>
+          ) : (
+            modes.map((m) => <Opt key={m.key} on={permNow === m.key} onPick={() => (setPerm(m.key), close())} title={m.label} sub={hintOf(m.key)} />)
+          )
+        }
+      </Pop>
+      <Pop id="where" open={menu} setOpen={setMenu} label="Where it runs" end title={termOff || "Where it runs"} chip={<span className="nt-val">{inTerm ? "Terminal" : wspace === "worktree" ? "Headless, new worktree" : "Headless"}</span>}>
+        {(close) => (
+          <>
+            <Opt on={where === "terminal"} disabled={!!termOff} onPick={() => (setWhere("terminal"), close())} title="In a terminal" sub={termOff || "Opens a tmux session on this Mac. Attach any time, or answer here."} />
+            <Opt on={where === "headless"} onPick={() => setWhere("headless")} title="Headless" sub="agent-monitor runs the agent in the background. No terminal." />
+            {!inTerm && (
+              <Group title="Workspace">
+                <Opt on={wspace === "here"} onPick={() => (setWspace("here"), close())} title="This checkout" sub="Works in the folder as it is, on its current branch." />
+                <Opt on={wspace === "worktree"} onPick={() => (setWspace("worktree"), close())} title="New worktree" sub="A separate git worktree on a new am/ branch. Needs a git repo." />
+              </Group>
+            )}
+          </>
+        )}
+      </Pop>
+    </div>
+  );
+
   return (
     <section className="wchat wnewpage" aria-label="New thread">
       {onBack && (
@@ -375,324 +694,27 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
             <TermStarting st={term.st} onClose={term.reset} />
           </div>
         ) : (
-          <div className="wnt">
-            <h2>What should the agent do?</h2>
-            <p className="sub">
-              {inTerm ? "The agent runs in a tmux session on this Mac." : "The thread runs on this Mac."}
-              <span className="wnt-follow"> You can follow it from the phone.</span>
-            </p>
-            {tpls && tpls.length > 0 && (
-              <div className="wtplrow">
-                <span className="wcap">{tpl ? "From template" : "Start from template"}</span>
-                {tpl ? (
-                  <>
-                    <b>{tpl.name}</b>
-                    <button
-                      className="wlink"
-                      onClick={() => {
-                        if (prompt === tpl.prompt) setPrompt("");
-                        setFan([]);
-                        setTpl(null);
-                      }}
-                    >
-                      Clear
-                    </button>
-                  </>
-                ) : (
-                  tpls.slice(0, 4).map((x) => (
-                    <button key={x.id} className="wlink" title={x.description || x.prompt} onClick={() => useTpl(x)}>
-                      {x.name}
-                    </button>
-                  ))
-                )}
-                <Link className="wlink muted" to="/settings/automations">
-                  {tpl ? "Edit templates" : "All templates"}
-                </Link>
-              </div>
-            )}
-            {tpl && !tplSame && <p className="sub">You changed the template's settings. Start runs a normal thread with the values below.</p>}
-            {tplVars.length > 0 && (
-              <div className="wtplvars">
-                {tplVars.map((k) => (
-                  <label key={k}>
-                    <span className="mono">{`{{${k}}}`}</span>
-                    <input className="inp" value={vars[k] || ""} placeholder={`Value for ${k}`} onChange={(e) => setVars({ ...vars, [k]: e.target.value })} />
-                  </label>
-                ))}
-              </div>
-            )}
+          <div className="nt">
+            <header className="nt-head">
+              <h1>New thread</h1>
+              <p>Describe the task, choose a folder and an agent, then start.</p>
+            </header>
             {missing && (
-              <div className="wmissing">
+              <div className="wmissing nt-missing">
                 <b>Orchestrator API not available on this daemon</b>
                 <span>This build does not serve /api/orch yet, so it cannot start threads.</span>
               </div>
             )}
-            <Composer value={prompt} onChange={setPrompt} onSubmit={() => void start()} rows={4} autoFocus placeholder="Describe the task. Attach or drop files." attach={att} cwd={dir.trim() || undefined} files>
-              <ChipSelect
-                label="Folder"
-                title={dir ? `Folder: ${dir}` : "Pick a folder"}
-                value={dir}
-                shown={
-                  <>
-                    <svg className="wchip-ic" viewBox="0 0 16 16" width="13" height="13" aria-hidden>
-                      <path d="M1.5 4.5a1 1 0 0 1 1-1h3.2l1.4 1.6h6.4a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
-                    </svg>
-                    <span className="trunc">{projectName(dir) || "pick a folder"}</span>
-                  </>
-                }
-                onChange={(v) => {
-                  if (v !== OTHER) return setCwd(v);
-                  setOpts(true);
-                  window.setTimeout(() => cwdRef.current?.focus(), 0);
-                }}
-              >
-                {!dir && <option value="">Pick a folder</option>}
-                {[...new Set([...(dir ? [dir] : []), ...recent])].map((c) => (
-                  <option key={c} value={c}>
-                    {projectName(c)} ({c})
-                  </option>
-                ))}
-                <option value={OTHER}>Other folder…</option>
-              </ChipSelect>
-              <ChipSelect
-                label="Agent"
-                title="Agent"
-                value={agent}
-                shown={
-                  <>
-                    <span className="wchip-k">Agent:</span>
-                    <span className={`wag ${agentCls(agent)}`} />
-                    <span className="trunc">{agents.find((a) => a.id === agent)?.name || agentLabel(agent)}</span>
-                  </>
-                }
-                onChange={(v) => {
-                  setAgent(v as OAgent);
-                  setAcpModel("");
-                }}
-              >
-                {agents.map((a) => (
-                  <option key={a.id} value={a.id} disabled={!a.installed}>
-                    {a.name}
-                    {a.installed ? "" : " (not installed)"}
-                  </option>
-                ))}
-              </ChipSelect>
-              {kind === "codex" ? (
-                <ChipSelect label="Mode" title="Sandbox" value={sandbox} shown={<><span className="wchip-k">Mode:</span>{sandbox === "read-only" ? "Read only" : "Can edit"}</>} onChange={(v) => setSandbox(v as OSandbox)}>
-                  <option value="read-only">Read only</option>
-                  <option value="workspace-write">Can edit the workspace</option>
-                </ChipSelect>
-              ) : (
-                <ChipSelect label="Mode" title="Permission mode" value={kind === "acp" && perm !== "acceptEdits" ? "manual" : perm} shown={<><span className="wchip-k">Mode:</span>{permModeLabel(kind === "acp" && perm !== "acceptEdits" ? "manual" : perm)}</>} onChange={(v) => setPerm(v as OPermissionMode)}>
-                  {(kind === "acp" ? ACP_MODES : PERM_MODES).map((m) => (
-                    <option key={m.key} value={m.key}>
-                      {m.label}
-                    </option>
-                  ))}
-                </ChipSelect>
-              )}
-              {kind === "claude" && logins.length > 1 && (
-                <ChipSelect label="Login" title="Claude login (config dir) this thread runs under" value={loginOf?.name || ""} shown={<><span className="wchip-k">Login:</span>{loginOf?.name || "default"}</>} onChange={setLogin}>
-                  {logins.map((p) => (
-                    <option key={p.dir} value={p.default ? "" : p.name}>
-                      {[p.default ? "default" : p.name, p.account].filter(Boolean).join(" · ")}
-                    </option>
-                  ))}
-                </ChipSelect>
-              )}
-              <ChipSelect label="Where it runs" title={termOff || "Where it runs"} value={where} shown={inTerm ? "In tmux" : "Headless"} disabled={!!termOff} onChange={(v) => setWhere(v as OWhere)}>
-                <option value="terminal">In a terminal (tmux)</option>
-                <option value="headless">Headless</option>
-              </ChipSelect>
-              {!inTerm && (
-                <ChipSelect label="Workspace" className="hidephone" value={wspace} shown={wspace === "worktree" ? "New worktree" : "This checkout"} onChange={(v) => setWspace(v as ORootWorkspace)}>
-                  <option value="here">This checkout</option>
-                  <option value="worktree">New worktree</option>
-                </ChipSelect>
-              )}
-              <span className="sp" />
-              <span className="wgo-hint hidephone">⌘↵ starts</span>
-              <button className="btn pri wgo" disabled={!can} onClick={start} title={att.uploading ? "Wait for the files to upload" : "Start (⌘↵)"}>
-                {busy ? "Starting…" : parOn ? `Run ${par.length} in parallel` : fanFilled.length ? `Start with ${fanFilled.length} ${fanFilled.length === 1 ? "subagent" : "subagents"}` : "Start"}
-              </button>
+            <Composer className="nt-comp" top={settings} value={prompt} onChange={setPrompt} onSubmit={() => void start()} rows={5} autoFocus placeholder="Describe the task. Attach or drop files." attach={att} cwd={dir.trim() || undefined} files>
+              <span className="nt-end">
+                <span className={`nt-why ${can ? "ok" : ""}`} role="status">
+                  {can ? <><span className="kbd">⌘↵</span> to start</> : why}
+                </span>
+                <button className="btn pri nt-go" disabled={!can} onClick={start} title={can ? "Start (⌘↵)" : why || undefined}>
+                  {startLabel}
+                </button>
+              </span>
             </Composer>
-
-            <details className="wntopts" open={opts} onToggle={(e) => setOpts((e.currentTarget as HTMLDetailsElement).open)}>
-              <summary>
-                More options
-                {!opts && <span className="wntopts-sum">{`${agents.find((a) => a.id === agent)?.name || agentLabel(agent)}, ${inTerm ? "in tmux" : "headless"}${wspace === "worktree" && !inTerm ? ", new worktree" : ""}${parOn ? `, ${par.length} runs` : ""}${fanFilled.length ? `, ${fanFilled.length} subagents` : ""}`}</span>}
-              </summary>
-              <div className="wntopts-b">
-                <h4 className="wh">Folder</h4>
-                <input ref={cwdRef} className="inp wfull" list="w-cwds" value={cwd} placeholder="/path/to/repo" onChange={(e) => setCwd(e.target.value)} aria-label="Working folder" />
-                <datalist id="w-cwds">
-                  {recent.map((c) => (
-                    <option key={c} value={c} />
-                  ))}
-                </datalist>
-                {recent.length > 0 && (
-                  <div className="wrecent">
-                    {recent.slice(0, 6).map((c) => (
-                      <button key={c} className={`chip t ${dir === c ? "on" : ""}`} onClick={() => setCwd(c)} title={c}>
-                        {projectName(c)}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {!inTerm && (
-                  <>
-                    <h4 className="wh">Workspace</h4>
-                    <div className="wpick two" role="radiogroup" aria-label="Workspace">
-                      <button className="wopt" role="radio" aria-checked={wspace === "here"} aria-pressed={wspace === "here"} onClick={() => setWspace("here")}>
-                        <b>This checkout</b>
-                        <span>Works in the folder as it is, on its current branch</span>
-                      </button>
-                      <button className="wopt" role="radio" aria-checked={wspace === "worktree"} aria-pressed={wspace === "worktree"} onClick={() => setWspace("worktree")}>
-                        <b>New worktree</b>
-                        <span>A separate git worktree on a new am/ branch. Needs a git repo.</span>
-                      </button>
-                    </div>
-                  </>
-                )}
-
-                <h4 className="wh">Agent</h4>
-                <div className="wpick wagents" role="radiogroup" aria-label="Agent">
-                  {agents.map((a) => (
-                    <button
-                      key={a.id}
-                      className={`wopt ${a.installed ? "" : "off"}`}
-                      role="radio"
-                      aria-checked={agent === a.id}
-                      aria-pressed={agent === a.id}
-                      disabled={!a.installed}
-                      title={a.installed ? a.path || a.name : `${a.name} is not installed on this Mac`}
-                      onClick={() => {
-                        setAgent(a.id);
-                        setAcpModel("");
-                      }}
-                    >
-                      <b>
-                        <span className={`wag ${agentCls(a.id)}`} />
-                        <span className="trunc">{a.name}</span>
-                      </b>
-                      <span>{agentSub(a, inTerm)}</span>
-                    </button>
-                  ))}
-                </div>
-                {reg.error && <span className="muted sm">The agent list did not load ({reg.error}). Showing Codex and Claude Code.</span>}
-
-                <h4 className="wh">Where</h4>
-                <WherePick where={where} onChange={setWhere} termOff={termOff} />
-
-                {kind === "codex" ? (
-                  <div className="wfields">
-                    <label>
-                      <h4 className="wh">Sandbox</h4>
-                      <select className="inp wfull" value={sandbox} onChange={(e) => setSandbox(e.target.value as OSandbox)}>
-                        <option value="read-only">Read only</option>
-                        <option value="workspace-write">Workspace write</option>
-                      </select>
-                    </label>
-                    {inTerm && (
-                      <label>
-                        <h4 className="wh">Approval policy</h4>
-                        <select className="inp wfull" value={policy} onChange={(e) => setPolicy(e.target.value as OApprovalPolicy)}>
-                          <option value="untrusted">Untrusted: ask before most commands</option>
-                          <option value="on-request">On request: Codex asks when it needs to</option>
-                          <option value="never">Never ask</option>
-                        </select>
-                      </label>
-                    )}
-                    <label>
-                      <h4 className="wh">Model (optional)</h4>
-                      <ModelPick agent="codex" agents={agents} value={model} onChange={setModel} full />
-                    </label>
-                  </div>
-                ) : (
-                  <div className="wfields">
-                    <label>
-                      <h4 className="wh">Permission mode</h4>
-                      <select className="inp wfull" value={kind === "acp" && perm !== "acceptEdits" ? "manual" : perm} onChange={(e) => setPerm(e.target.value as OPermissionMode)}>
-                        {(kind === "acp" ? ACP_MODES : PERM_MODES).map((m) => (
-                          <option key={m.key} value={m.key}>
-                            {m.label}
-                          </option>
-                        ))}
-                      </select>
-                      <span className="wfhint">{(kind === "acp" ? ACP_MODES : PERM_MODES).find((m) => m.key === perm)?.hint.replace("Claude", agentLabel(agent)) || ACP_MODES[0].hint}</span>
-                    </label>
-                    {kind === "claude" ? (
-                      <label>
-                        <h4 className="wh">Model</h4>
-                        <ModelPick agent="claude" agents={agents} value={claudeModel} onChange={setClaudeModel} full claudeModels={(loginOf ?? logins.find((p) => p.default))?.models} login={loginOf?.name} />
-                      </label>
-                    ) : (
-                      <label>
-                        <h4 className="wh">Model</h4>
-                        <ModelPick agent={agent} agents={agents} value={acpModel} onChange={setAcpModel} full />
-                      </label>
-                    )}
-                  </div>
-                )}
-
-                <h4 className="wh">Run in parallel (optional)</h4>
-                <div className="wfan-add">
-                  <select className="inp" aria-label="Number of parallel runs" value={par.length >= 2 ? par.length : 0} onChange={(e) => setPar((p) => Array.from({ length: +e.target.value }, (_, i) => p[i] || { agent: i % 2 ? "codex" : "claude", model: "" }))}>
-                    <option value={0}>Off</option>
-                    {[2, 3, 4].map((n) => (
-                      <option key={n} value={n}>
-                        {n} runs
-                      </option>
-                    ))}
-                  </select>
-                  <span className="muted sm">{parOn ? `Same task, ${par.length} agents, each in its own worktree. Compare them and pick one. Up to ${MAX_PAR}.` : "Run the same task with several agents, then compare the results."}</span>
-                </div>
-                {parOn && (
-                  <div className="wfan">
-                    {par.map((r, i) => (
-                      <div className="wfan-r" key={i} role="group" aria-label={`Run ${i + 1}`}>
-                        <div className="wfan-opts">
-                          <span className="ix">{i + 1}</span>
-                          <select className="inp" value={r.agent} aria-label="Agent" onChange={(e) => setPar((p) => p.map((x, j) => (j === i ? { agent: e.target.value as OAgent, model: "" } : x)))}>
-                            {agents.map((a) => (
-                              <option key={a.id} value={a.id} disabled={!a.installed}>
-                                {a.name}
-                                {a.installed ? "" : " (not installed)"}
-                              </option>
-                            ))}
-                          </select>
-                          <ModelPick agent={r.agent} agents={agents} value={r.model} onChange={(model) => setPar((p) => p.map((x, j) => (j === i ? { ...x, model } : x)))} />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <h4 className="wh">Fan-out (optional)</h4>
-                {fan.length > 0 && (
-                  <div className="wfan">
-                    {fan.map((r, i) => (
-                      <FanRowEdit key={r.key} r={r} i={i} agents={agents} onChange={(n) => setFan((f) => f.map((x) => (x.key === r.key ? n : x)))} onRemove={() => setFan((f) => f.filter((x) => x.key !== r.key))} />
-                    ))}
-                  </div>
-                )}
-                <div className="wfan-add">
-                  <button className="btn sm" disabled={fan.length >= MAX_FAN} onClick={() => setFan((f) => (f.length >= MAX_FAN ? f : [...f, newFan(f.length % 2 ? "codex" : "claude")]))}>
-                    ＋ Add subagent
-                  </button>
-                  <span className="muted sm">
-                    {fan.length >= MAX_FAN
-                      ? `At most ${MAX_FAN} subagents.`
-                      : fanHalf
-                        ? "Each subagent with a title also needs a prompt."
-                        : fan.length
-                          ? "They start with the lead agent, which hears from them when they finish. All of them run headless."
-                          : "The lead agent can also start subagents by itself with delegate_task."}
-                  </span>
-                </div>
-              </div>
-            </details>
             {term.st?.phase === "error" && <TermStarting st={term.st} onClose={term.reset} />}
             {fail && (
               <div className="wnewerr" role="alert">
@@ -709,6 +731,125 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
                 </span>
               </div>
             )}
+
+            <div className={`nt-adv ${opts ? "open" : ""}`}>
+              <button type="button" className="nt-adv-h" aria-expanded={opts} aria-controls="nt-adv-b" onClick={() => setOpts(!opts)}>
+                <Chevron />
+                <span>Advanced</span>
+                {advCount > 0 && <span className="nt-badge" aria-label={`${advCount} set`}>{advCount}</span>}
+                {!opts && advSum && <span className="nt-adv-sum">{advSum}</span>}
+              </button>
+              {opts && (
+                <div className="nt-adv-b" id="nt-adv-b">
+                  {tpls && tpls.length > 0 && (
+                    <section className="nt-row">
+                      <div className="nt-row-t">
+                        <h3>Template</h3>
+                        <p>Fill the prompt and settings from a saved template.</p>
+                      </div>
+                      <div className="nt-row-c nt-tpls">
+                        {tpl ? (
+                          <>
+                            <b>{tpl.name}</b>
+                            <button
+                              className="wlink"
+                              onClick={() => {
+                                if (prompt === tpl.prompt) setPrompt("");
+                                setFan([]);
+                                setTpl(null);
+                              }}
+                            >
+                              Clear
+                            </button>
+                          </>
+                        ) : (
+                          tpls.slice(0, 4).map((x) => (
+                            <button key={x.id} type="button" className="nt-tplb" title={x.description || x.prompt} onClick={() => useTpl(x)}>
+                              {x.name}
+                            </button>
+                          ))
+                        )}
+                        <Link className="wlink muted" to="/settings/automations">
+                          {tpl ? "Edit templates" : "All templates"}
+                        </Link>
+                      </div>
+                      {tpl && !tplSame && <p className="nt-row-w">You changed the template's settings. Start runs a normal thread with the values in this form.</p>}
+                      {tplVars.length > 0 && (
+                        <div className="nt-vars">
+                          {tplVars.map((k) => (
+                            <label key={k}>
+                              <span className="mono">{`{{${k}}}`}</span>
+                              <input className="nt-inp" value={vars[k] || ""} placeholder={`Value for ${k}`} onChange={(e) => setVars({ ...vars, [k]: e.target.value })} />
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  <section className="nt-row">
+                    <div className="nt-row-t">
+                      <h3>Run in parallel</h3>
+                      <p>{parOn ? `The same task runs with ${par.length} agents, each in its own worktree. Compare them and pick one.` : "Run the same task with 2 to 4 agents, then compare the results."}</p>
+                    </div>
+                    <div className="nt-row-c">
+                      <div className="nt-seg" role="radiogroup" aria-label="Number of parallel runs">
+                        {[0, 2, 3, 4].map((n) => (
+                          <button key={n} type="button" role="radio" aria-checked={(parOn ? par.length : 0) === n} className={(parOn ? par.length : 0) === n ? "on" : ""} onClick={() => setPar((p) => Array.from({ length: n }, (_, i) => p[i] || { agent: i % 2 ? "codex" : "claude", model: "" }))}>
+                            {n === 0 ? "Off" : `${n} runs`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {parOn && (
+                      <div className="nt-sub-rows">
+                        {par.map((r, i) => (
+                          <div className="nt-sub-r" key={i} role="group" aria-label={`Run ${i + 1}`}>
+                            <span className="ix">{i + 1}</span>
+                            <select className="inp nt-sel" value={r.agent} aria-label="Agent" onChange={(e) => setPar((p) => p.map((x, j) => (j === i ? { agent: e.target.value as OAgent, model: "" } : x)))}>
+                              {agents.map((a) => (
+                                <option key={a.id} value={a.id} disabled={!a.installed}>
+                                  {a.name}
+                                  {a.installed ? "" : " (not installed)"}
+                                </option>
+                              ))}
+                            </select>
+                            <ModelPick agent={r.agent} agents={agents} value={r.model} onChange={(model) => setPar((p) => p.map((x, j) => (j === i ? { ...x, model } : x)))} />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  <section className="nt-row">
+                    <div className="nt-row-t">
+                      <h3>Subagents</h3>
+                      <p>
+                        {fan.length >= MAX_FAN
+                          ? `At most ${MAX_FAN} subagents.`
+                          : fanHalf
+                            ? "Each subagent with a title also needs a prompt."
+                            : fan.length
+                              ? "They start with the lead agent, which hears from them when they finish. All of them run headless."
+                              : "Start helper agents with the lead agent. The lead can also start its own with delegate_task."}
+                      </p>
+                    </div>
+                    {fan.length > 0 && (
+                      <div className="wfan nt-fan">
+                        {fan.map((r, i) => (
+                          <FanRowEdit key={r.key} r={r} i={i} agents={agents} onChange={(n) => setFan((f) => f.map((x) => (x.key === r.key ? n : x)))} onRemove={() => setFan((f) => f.filter((x) => x.key !== r.key))} />
+                        ))}
+                      </div>
+                    )}
+                    <div className="nt-row-c">
+                      <button type="button" className="btn nt-addb" disabled={fan.length >= MAX_FAN} onClick={() => setFan((f) => (f.length >= MAX_FAN ? f : [...f, newFan(f.length % 2 ? "codex" : "claude")]))}>
+                        ＋ Add subagent
+                      </button>
+                    </div>
+                  </section>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
