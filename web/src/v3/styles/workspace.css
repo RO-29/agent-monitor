@@ -1,4 +1,4 @@
-.v3 .ws{--wcol:1040px}
+.v3 .ws{--wcol:clamp(1040px,80%,1720px)}
 /* Workspace (/w): orchestrator layout from agent-monitor-redesign/orchestrator-sketch.html tab 1, Desk tokens only. */
 .v3 .ws{flex:1;min-height:0;display:grid;grid-template-columns:280px minmax(0,1fr) 300px;background:var(--panel)}
 .v3 .ws.no-side{grid-template-columns:280px minmax(0,1fr)}
