@@ -21,12 +21,13 @@ struct McpServersView: View {
     @State private var groups: [Group]?
     @State private var error: String?
     @State private var note: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private static let agents = ["claude": "Claude Code", "codex": "Codex", "cursor": "Cursor Agent", "opencode": "opencode"]
 
     var body: some View {
         List {
-            Section { LoginCardsSection() }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            Section { LoginCardsSection().environment(\.defaultMinListRowHeight, 0) }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             if let error { Section { Text(error).foregroundStyle(Tok.err) } }
             if let note { Section { Text(note).font(.footnote) } }
             if groups?.isEmpty == true { Section { Text("No agent CLI with MCP support is installed on this Mac.") } }
@@ -34,16 +35,16 @@ struct McpServersView: View {
                 Section {
                     if let e = g.error { Text(e).foregroundStyle(Tok.err) }
                     ForEach(g.servers, id: \.self) { s in
-                        HStack {
+                        (typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout())) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(s.name).font(.body)
-                                Text(s.host ?? s.transport ?? "").font(.caption).foregroundStyle(.secondary)
+                                Text(s.name).font(.body).lineLimit(3)
+                                Text(s.host ?? s.transport ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                                 Text(label(s.state)).font(.caption.weight(.semibold)).foregroundStyle(s.state == "ok" ? Tok.ok : s.state == "failed" ? Tok.err : Tok.need)
                             }
-                            Spacer()
+                            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                             if s.transport != "stdio" {
                                 Button(s.state == "needs-auth" ? "Sign in" : "Sign in again") { Task { await signIn(g, s) } }
-                                    .buttonStyle(.bordered).frame(minHeight: 44)
+                                    .buttonStyle(.bordered).frame(minHeight: 44).fixedSize()
                             }
                         }
                     }
@@ -71,6 +72,19 @@ struct McpServersView: View {
     }
 
     private func load(refresh: Bool) async {
+        #if DEBUG
+        if DebugRoute.sample {
+            let at = Int64(Date().timeIntervalSince1970 * 1000)
+            groups = [Group(agent: "claude", profile: nil, servers: [
+                Server(name: "docs", transport: "http", host: "docs.example.com", state: "ok"),
+                Server(name: "issue-tracker-with-a-very-long-server-name-for-the-wrap-test", transport: "http", host: "mcp.internal-gateway.region-one.cluster.example.org/v1/streamable/endpoint", state: "needs-auth"),
+                Server(name: "files", transport: "stdio", host: nil, state: "failed"),
+                Server(name: "search", transport: "sse", host: "search.example.net", state: "unknown")], at: at),
+                Group(agent: "codex", profile: nil, servers: [Server(name: "docs", transport: "http", host: "docs.example.com", state: "ok")], at: at, refreshing: true),
+                Group(agent: "claude", profile: "work", servers: [], at: at, error: "The claude CLI did not answer in 20 seconds.")]
+            return
+        }
+        #endif
         do {
             groups = try await APIClient.shared.get("/api/mcp/servers" + (refresh ? "?refresh=1" : ""), as: Reply.self).groups
             error = nil

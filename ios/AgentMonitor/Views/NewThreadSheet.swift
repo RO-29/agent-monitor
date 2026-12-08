@@ -89,6 +89,7 @@ struct NewThreadSheet: View {
             }
             if store.orchAgents == nil || store.claudeLogins.isEmpty { await store.loadOrchAgents() }
             #if DEBUG
+            if DebugRoute.screen == "new:sample-login" { prompt = "Add a share button." }
             if DebugRoute.screen == "new:sample" {
                 prompt = "Add a share button to the thread screen. Use the screenshot and the notes for the layout."
                 tray.addSamples()

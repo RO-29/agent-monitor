@@ -105,7 +105,12 @@ struct RunningWorkBar: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboard = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
-        .onAppear { seenBg = Dictionary(bgRuns.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }
+        .onAppear {
+            seenBg = Dictionary(bgRuns.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            #if DEBUG
+            if DebugRoute.screen?.contains("worksheet") == true { showList = true }
+            #endif
+        }
         .onChange(of: bgRuns) { _, now in
             let ids = Set(now.map(\.id))
             let at = Int64(Date().timeIntervalSince1970 * 1000)
@@ -155,7 +160,7 @@ struct RunningWorkBar: View {
             }
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 16)
             .accessibilityLabel(summary(live) + (longest.isEmpty ? "" : ", the longest for \(longest)"))
             .accessibilityHint("Shows each one in a list")
         }

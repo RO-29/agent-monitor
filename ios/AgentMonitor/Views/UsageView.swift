@@ -46,7 +46,7 @@ struct UsageStrip: View {
         .task(id: store.resumeTick) {
             while !Task.isCancelled {
                 #if DEBUG
-                if DebugRoute.sample { usage = Self.samples(); loaded = true; return }
+                if DebugRoute.sample { usage = Self.samples(); machines = 2; loaded = true; return }
                 #endif
                 await load()
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
@@ -81,17 +81,26 @@ struct UsageStrip: View {
         func m(_ model: String, _ w: String, _ i: Int64, _ o: Int64, _ c: Double, _ n: Int) -> ModelUsage {
             ModelUsage(model: model, window: w, inTokens: i, outTokens: o, cacheRead: i * 12, cacheWrite: i / 3, costUsd: c, messages: n)
         }
+        func acct(_ k: String, _ label: String, _ org: String) -> UsageAccount { UsageAccount(key: k, label: label, org: org) }
+        func win(_ k: String, _ l: String, _ p: Double, _ h: Int64) -> UsageWindow { UsageWindow(key: k, label: l, usedPercent: p, resetsAt: now + h * 3_600_000 / 1) }
+        var c1 = AgentUsage(agent: "claude", plan: "max_20x", installed: true,
+                            windows: [win("5h", "5 hours", 42, 2), win("weekly", "Week", 76, 50)],
+                            models: [m("claude-opus-4-5", "5h", 1_200_000, 84_000, 9.42, 61), m("claude-sonnet-4-5", "5h", 90_000, 8_000, 0.41, 9),
+                                     m("claude-opus-4-5", "weekly", 18_400_000, 1_100_000, 141.2, 820)],
+                            credits: .object(["spent": .number(12), "limit": .number(50), "currency": .string("USD")]))
+        c1.account = acct("a1", "a***@example.com", "Studio One"); c1.machine = "main Mac"; c1.measuredAt = now - 120_000
+        var c1b = c1; c1b.machine = "build Mac"; c1b.measuredAt = now - 900_000
+        var c2 = AgentUsage(agent: "claude", plan: "team", installed: true,
+                            windows: [win("5h", "5 hours", 63, 1), win("weekly", "Week", 88, 30), win("weekly_opus", "Week (Opus)", 100, 30)],
+                            models: [m("claude-opus-4-5", "weekly", 6_400_000, 400_000, 52.3, 310)],
+                            credits: .object(["spent": .number(95), "limit": .number(100), "currency": .string("USD"), "capReached": .bool(false)]))
+        c2.account = acct("a2", "t***@example.org", "Team Two"); c2.profile = "work"; c2.machine = "main Mac"; c2.stale = true; c2.measuredAt = now - 7 * h
+        var cx = AgentUsage(agent: "codex", plan: "pro", installed: true,
+                            windows: [win("5h", "5 hours", 12, 4), win("weekly", "Week", 31, 90)],
+                            models: [m("gpt-5-codex", "weekly", 4_100_000, 210_000, 0, 96)], credits: .object(["balance": .number(42)]))
+        cx.account = acct("a3", "c***@example.com", "Studio One"); cx.machine = "main Mac"
         return [
-            AgentUsage(agent: "claude", plan: "max", installed: true,
-                       windows: [UsageWindow(key: "5h", label: "5 hours", usedPercent: 42, resetsAt: now + 2 * h),
-                                 UsageWindow(key: "weekly", label: "Week", usedPercent: 76, resetsAt: now + 50 * h)],
-                       models: [m("claude-opus-4-5", "5h", 1_200_000, 84_000, 9.42, 61), m("claude-fable-5", "5h", 310_000, 22_000, 1.1, 12),
-                                m("claude-sonnet-4-5", "5h", 90_000, 8_000, 0.41, 9), m("claude-haiku-4-5", "5h", 40_000, 3_100, 0.05, 20),
-                                m("claude-opus-4-5", "weekly", 18_400_000, 1_100_000, 141.2, 820), m("claude-sonnet-4-5", "weekly", 2_300_000, 160_000, 9.9, 140)]),
-            AgentUsage(agent: "codex", plan: "pro", installed: true,
-                       windows: [UsageWindow(key: "5h", label: "5 hours", usedPercent: 12, resetsAt: now + 4 * h),
-                                 UsageWindow(key: "weekly", label: "Week", usedPercent: 31, resetsAt: now + 90 * h)],
-                       models: [m("gpt-5-codex", "weekly", 4_100_000, 210_000, 0, 96)], credits: .object(["balance": .number(42)])),
+            c1, c1b, c2, cx,
             AgentUsage(agent: "opencode", installed: true, models: [m("anthropic/claude-sonnet-4-5", "weekly", 520_000, 41_000, 2.3, 30)]),
             AgentUsage(agent: "cursor", note: "Cursor keeps usage on its servers.", installed: true),
             AgentUsage(agent: "pi", installed: false),
@@ -105,12 +114,18 @@ private struct AgentUsageRow: View {
     var who: String? = nil
     var login: String? = nil
     @AppStorage private var open: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var ax: Bool { typeSize.isAccessibilitySize }
 
     init(a: AgentUsage, who: String? = nil, login: String? = nil, key: String? = nil) {
         self.a = a
         self.who = who
         self.login = login
-        _open = AppStorage(wrappedValue: false, "usage.open." + (key.map { $0.contains("acct:") ? $0 : agentKey(a.agent) } ?? agentKey(a.agent)))
+        let k = "usage.open." + (key.map { $0.contains("acct:") ? $0 : agentKey(a.agent) } ?? agentKey(a.agent))
+        #if DEBUG
+        if let s = DebugRoute.screen, s.hasPrefix("usage") { UserDefaults.standard.set(s.contains("open"), forKey: k) }
+        #endif
+        _open = AppStorage(wrappedValue: false, k)
     }
 
     private func planLabel(_ p: String) -> String {
@@ -120,7 +135,7 @@ private struct AgentUsageRow: View {
 
     private var notInstalled: Bool { a.installed == false }
     /// The percent summary goes under the name when the title row has a login chip or three windows.
-    private var below: Bool { a.hasReading && (login != nil || a.windows.filter { $0.usedPercent != nil }.count > 2) }
+    private var below: Bool { a.hasReading && (ax || login != nil || a.windows.filter { $0.usedPercent != nil }.count > 2) }
     /// Under the name: organisation or account, plan, and the credits spend when the card has one.
     private var subline: String {
         var parts: [String] = []
@@ -137,13 +152,14 @@ private struct AgentUsageRow: View {
                 HStack(spacing: 8) {
                     AgentGlyph(agent: a.agent, size: 15)
                     Text(agentName(a.agent)).font(.subheadline.weight(.semibold)).foregroundStyle(notInstalled ? Tok.muted : Tok.fg)
+                        .lineLimit(ax ? 2 : 1)
                     if let login {
-                        Text(login).font(.caption2.weight(.medium)).foregroundStyle(Tok.fg2).lineLimit(1)
+                        Text(login).font(.caption2.weight(.medium)).foregroundStyle(Tok.fg2).lineLimit(1).fixedSize()
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .overlay(RoundedRectangle(cornerRadius: 5).stroke(Tok.line, lineWidth: 1))
                     }
                     Spacer(minLength: 6)
-                    if !below { summary.lineLimit(1).fixedSize() }
+                    if !below { summary.lineLimit(1).minimumScaleFactor(0.7) }
                     if a.stale == true, !below { Text("old").font(.caption2).foregroundStyle(Tok.need) }
                     if !notInstalled, hasData || a.note != nil {
                         Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
@@ -156,19 +172,28 @@ private struct AgentUsageRow: View {
             .buttonStyle(.plain)
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             if below {
-                HStack(spacing: 8) {
-                    summary.lineLimit(1)
-                    if a.stale == true { Text("old reading").font(.caption2).foregroundStyle(Tok.need) }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        summary.lineLimit(1)
+                        if a.stale == true { Text("old reading").font(.caption2).foregroundStyle(Tok.need) }
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        summary
+                        if a.stale == true { Text("old reading").font(.caption2).foregroundStyle(Tok.need) }
+                    }
                 }
-                .padding(.leading, 23).padding(.top, -8)
+                .padding(.leading, 23).padding(.top, -8).padding(.bottom, subline.isEmpty && !open ? 8 : 0)
             }
             if !subline.isEmpty {
-                Text(subline).font(.caption).foregroundStyle(Tok.muted).lineLimit(2).padding(.leading, 23).padding(.top, -8)
+                Text(subline).font(.caption).foregroundStyle(Tok.muted).lineLimit(ax ? 5 : 2).padding(.leading, 23).padding(.top, -8).padding(.bottom, open ? 0 : 8)
             }
             if open {
                 VStack(alignment: .leading, spacing: 12) {
                     if a.hasReading {
-                        HStack(spacing: 16) { ForEach(a.windows, id: \.key) { meter($0) } }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .top, spacing: 16) { ForEach(a.windows, id: \.key) { meter($0) } }
+                            VStack(spacing: 12) { ForEach(a.windows, id: \.key) { meter($0) } }
+                        }
                     }
                     ForEach(["5h", "weekly"], id: \.self) { w in
                         let ms = (a.models ?? []).filter { $0.window == w }.sorted { ($0.costUsd ?? 0, $0.inTokens ?? 0) > ($1.costUsd ?? 0, $1.inTokens ?? 0) }
@@ -206,7 +231,7 @@ private struct AgentUsageRow: View {
         if notInstalled {
             Text("Not installed").font(.caption).foregroundStyle(Tok.muted)
         } else if a.hasReading {
-            HStack(spacing: 8) {
+            (ax ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))) {
                 ForEach(a.windows.filter { $0.usedPercent != nil }, id: \.key) { w in
                     let p = w.usedPercent ?? 0
                     Text("\(shortName(w)) \(Int(p))%")
@@ -287,8 +312,8 @@ private struct AgentUsageRow: View {
         let tint = p >= 90 ? Tok.err : p >= 70 ? Tok.need : Tok.ok
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(windowTitle(w)).foregroundStyle(Tok.fg2)
-                Spacer()
+                Text(windowTitle(w)).foregroundStyle(Tok.fg2).lineLimit(1).minimumScaleFactor(0.75)
+                Spacer(minLength: 4)
                 Text(w.usedPercent.map { "\(Int($0))%" } ?? "-").monospacedDigit().foregroundStyle(Tok.fg)
             }
             .font(.footnote)
@@ -304,6 +329,16 @@ private struct AgentUsageRow: View {
     private func models(_ w: String, _ ms: [ModelUsage]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(windowName(w)).font(.caption.weight(.semibold)).foregroundStyle(Tok.muted)
+            if ax {
+                ForEach(ms, id: \.model) { m in
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(modelName(m.model)).font(.footnote.weight(.medium)).foregroundStyle(Tok.fg)
+                        Text("\(compactCount(m.inTokens ?? 0)) in · \(compactCount(m.outTokens ?? 0)) out" + ((m.costUsd ?? 0) > 0 ? String(format: " · $%.2f", m.costUsd ?? 0) : ""))
+                            .font(.caption.monospacedDigit()).foregroundStyle(Tok.fg2)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            } else {
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 3) {
                 ForEach(ms, id: \.model) { m in
                     GridRow {
@@ -316,6 +351,7 @@ private struct AgentUsageRow: View {
                     .foregroundStyle(Tok.fg2)
                     .accessibilityElement(children: .combine)
                 }
+            }
             }
         }
     }

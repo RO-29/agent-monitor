@@ -145,11 +145,15 @@ enum DebugRoute {
         case "tasks": store.showTasks = true
         case "new":
             store.tab = .threads
+            if arg.hasPrefix("sample") {
+                store.claudeLogins = [ClaudeLogin(name: "", dir: "/Users/me/.claude", account: "a***@example.com", isDefault: true),
+                                      ClaudeLogin(name: "work", dir: "/Users/me/.claude-work", account: "t***@example.org", isDefault: false)]
+            }
             store.showNewThread = true
         case "settings":
             store.tab = .settings
-            let r: [String: SettingsRoute] = ["server": .server, "agents": .agents, "talks": .talks, "panes": .panes, "alerts": .alerts]
-            if let route = r[arg] { store.settingsPath = [route] }
+            let r: [String: SettingsRoute] = ["server": .server, "agents": .agents, "talks": .talks, "panes": .panes, "alerts": .alerts, "mcp": .mcp]
+            if let route = r[arg.components(separatedBy: "-")[0]] { store.settingsPath = [route] }
         case "linkedpage":
             store.tab = .threads
             let id = arg.hasPrefix("sample") || arg.isEmpty ? "claude:sample" : arg
@@ -175,7 +179,7 @@ enum DebugRoute {
         id: "claude:sample", title: "Add attachments to the composer", cwd: "/Users/me/agent-monitor-v3", ref: "feat/ios",
         tools: ["claude"], sessions: ["claude:sample"], state: .running,
         startedAt: Int64(Date().timeIntervalSince1970 * 1000) - 3_600_000, lastAt: Int64(Date().timeIntervalSince1970 * 1000) - 20_000,
-        turns: 12, model: "claude-opus-4", childCount: 3, liveActivity: "Editing ThreadComposer.swift", repo: "agent-monitor-v3")
+        turns: 12, model: "claude-opus-4", childCount: 3, liveActivity: "Editing ThreadComposer.swift", repo: "agent-monitor-v3", profile: "work")
 
     static func sampleItems() -> [String: WItem] {
         let now = Int64(Date().timeIntervalSince1970 * 1000) - 300_000
@@ -211,8 +215,27 @@ enum DebugRoute {
                                             OGitFile(path: "ios/AgentMonitor/Views/Old.swift", status: "deleted", add: 0, del: 40)])
     }
 
+    static func sampleBg() -> [BgRun] {
+        guard screen?.contains("kids") == true else { return [] }
+        let t0 = Int64(Date().timeIntervalSince1970 * 1000) - 600_000
+        return [BgRun(id: "bg1", label: "npm run dev -- --host 0.0.0.0 --port 5173", tool: "Bash", startedAt: t0),
+                BgRun(id: "bg2", label: "tail -f /var/log/build/very-long-service-name-output.log", tool: "Bash", startedAt: t0 + 90_000)]
+    }
+
     static func sampleKids() -> [SessionChild] {
         let t0 = Int64(Date().timeIntervalSince1970 * 1000) - 300_000
+        if let s = screen, s.contains("kids") {
+            let n = s.contains("kids5") ? 5 : 1
+            let names = ["Write the document picker", "Review the attachment chips with the long description that wraps", "Plan the upload retry", "Find the web upload code", "Check the keyboard handling"]
+            var kids: [SessionChild] = []
+            for i in 0..<n {
+                let codex = i == 1
+                kids.append(SessionChild(key: "k\(i)", kind: codex ? "agent" : "subagent", agent: codex ? "codex" : "claude",
+                                         sessionId: codex ? "codex:sample-review" : nil, description: names[i], status: "running",
+                                         startedAt: t0 + Int64(i) * 20_000, agentId: "a\(i)", hasTranscript: !codex))
+            }
+            return kids
+        }
         let json = """
         [{"key":"k1","kind":"subagent","agent":"claude","agentId":"a1","subagentType":"Explore","description":"Find the web upload code","status":"completed","startedAt":\(t0),"endedAt":\(t0 + 42000),"hasTranscript":true},
          {"key":"k2","kind":"subagent","agent":"claude","agentId":"a2","subagentType":"general-purpose","description":"Write the document picker","status":"running","startedAt":\(t0 + 120000),"background":true,"hasTranscript":true},

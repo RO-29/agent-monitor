@@ -109,6 +109,7 @@ struct Composer: View {
                                 .font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
                         }
                     }
+                    .padding(.horizontal, 14)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -377,7 +378,13 @@ struct Composer: View {
                 let s = DebugRoute.screen ?? ""
                 text = s.contains("bash") ? "!git status --short" : "Use the screenshot for the spacing."
                 if s.contains("voice") { dictation.sample(s.contains("clean") ? .review : .listening); text = dictation.joined }
-                if !s.contains("bash") && !s.contains("voice") { tray.addSamples() }
+                if s.contains("status") {
+                    queue = try? JSONDecoder().decode(CLIQueueView.self, from: Data(#"{"supported":true,"reachable":true,"canRemove":false,"statusLine":["claude-opus-4-5 | ctx 42% | main* ~/agent-monitor-v3 | plan mode on"," 5h 42% resets 2h | wk 76% resets 50h"]}"#.utf8))
+                    credits = "Credits 12.40 of 50.00 USD (25%)"
+                    statusOpen = s.contains("open")
+                    text = ""
+                } else if s.contains("slash") { text = "/" }
+                if !s.contains("bash") && !s.contains("voice") && !s.contains("status") && !s.contains("slash") { tray.addSamples() }
                 return
             }
             #endif

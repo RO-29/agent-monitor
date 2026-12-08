@@ -269,6 +269,13 @@ struct ThreadChatView: View {
         #endif
     }
 
+    private var runningBg: [BgRun] {
+        #if DEBUG
+        if DebugRoute.sample { return DebugRoute.sampleBg() }
+        #endif
+        return session?.bgRunning ?? []
+    }
+
     private var userIDs: [String] { sorted.filter { $0.kind == "user" }.map(\.id) }
     private var canRunBash: Bool { drivenID == nil && ["claude", "codex"].contains(agentKey(agent)) }
 
@@ -731,7 +738,7 @@ struct ThreadChatView: View {
                     VStack(spacing: 6) {
                     RunningWorkBar(api: api, sessionID: drivenID == nil ? sessionID : nil, kids: drivenID == nil ? kids : [],
                                    drivenKids: drivenID == nil ? [] : drivenKids,
-                                   bgRuns: drivenID == nil ? session?.bgRunning ?? [] : []) { store.workspacePath.append(store.resolveThreadID($0)) }
+                                   bgRuns: drivenID == nil ? runningBg : []) { store.workspacePath.append(store.resolveThreadID($0)) }
                     Composer(target: target, agent: agent,
                              busyCLI: running || session?.state == .awaitingPermission,
                              model: session?.model ?? thread?.model, profile: thread?.profile, cwd: session?.cwd ?? thread?.cwd ?? driven?.cwd ?? "",
