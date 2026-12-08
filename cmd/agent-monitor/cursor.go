@@ -20,6 +20,8 @@ type cursorChatMeta struct {
 	Name      string `json:"name"`
 	Mode      string `json:"mode"`
 	CreatedAt int64  `json:"createdAt"`
+
+	LastUsedModel string `json:"lastUsedModel"`
 }
 
 var (
@@ -151,10 +153,11 @@ func cursorRecordChat(s *Store, wsDir, chatID, cwd string, cutoff int64) {
 	meta := cursorReadMeta(chatDir, storeDB)
 	title := ""
 	createdAt := int64(0)
-	mode := ""
+	mode, model := "", ""
 	if meta != nil {
 		title = meta.Name
 		mode = meta.Mode
+		model = meta.LastUsedModel
 		createdAt = meta.CreatedAt
 	}
 	if title == "" || title == "New Agent" {
@@ -184,6 +187,9 @@ func cursorRecordChat(s *Store, wsDir, chatID, cwd string, cutoff int64) {
 	}
 	if mode != "" {
 		in.Mode, in.HasMode = mode, true
+	}
+	if model != "" {
+		in.Model, in.HasModel = model, true
 	}
 	if createdAt > 0 {
 		in.StartedAtOverride = createdAt

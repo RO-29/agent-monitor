@@ -38,7 +38,9 @@ func buildSessionDetail(sess *Session) *SessionDetail {
 	case ToolPi:
 		_, _ = scanPiJSONL(sess.TranscriptPath, det, 0)
 	case ToolCursor:
-		_, _ = scanCursorChat(sess.TranscriptPath, det, 0)
+		if items, _, err := cursorRefItems(watchedRef{ID: sess.ID, Path: sess.TranscriptPath}); err == nil {
+			det.Messages = cursorDetailMessages(items)
+		}
 	}
 	return det
 }

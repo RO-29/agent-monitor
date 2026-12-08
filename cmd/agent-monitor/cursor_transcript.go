@@ -135,18 +135,6 @@ func cursorTranscriptBuild(threadID string, sc *bufio.Scanner, fileAt int64) ([]
 				case "tool_use":
 					it := cursorToolItem(cursorPart{ToolName: p.Name, Args: p.Input})
 					it.Status = "completed" // the transcript keeps no results; a later line means the call returned
-					if p.Name == "StrReplace" || p.Name == "Delete" {
-						it.Kind = "fileChange"
-					}
-					if it.Kind == "fileChange" {
-						if path := cursorEditPath(p.Input); path != "" {
-							kind := "update"
-							if p.Name == "Delete" {
-								kind = "delete"
-							}
-							it.Files = []OFile{{Path: path, Kind: kind}}
-						}
-					}
 					add(it)
 				}
 			}

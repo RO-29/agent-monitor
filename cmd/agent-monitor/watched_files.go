@@ -60,9 +60,9 @@ func serveWatchedFiles(w http.ResponseWriter, id string) {
 	switch {
 	case ref.Tool == ToolClaude || ref.Tool == ToolCodex:
 		paths, err = watchedSessionFiles(ref)
-	case ref.Tool == ToolCursor && isCursorTranscript(ref.Path):
+	case ref.Tool == ToolCursor:
 		var items []*OItem
-		items, _, err = cursorTranscriptItems(ref.ID, ref.Path)
+		items, _, err = cursorRefItems(ref)
 		paths = editedPaths(items)
 	case ref.Tool == ToolOpencode:
 		var items []*OItem

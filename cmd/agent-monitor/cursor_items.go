@@ -86,6 +86,17 @@ func cursorItemsFor(threadID, chatDir string) ([]*OItem, []*ORun, error) {
 	return items, runs, nil
 }
 
+// cursorRefItems reads a Cursor thread from its transcript path: a desktop chat, an agent transcript or a store.db chat dir.
+func cursorRefItems(ref watchedRef) ([]*OItem, []*ORun, error) {
+	if id, ok := strings.CutPrefix(ref.Path, cursorDeskPrefix); ok {
+		return cursorDesktopItems(ref.ID, id)
+	}
+	if isCursorTranscript(ref.Path) {
+		return cursorTranscriptItems(ref.ID, ref.Path)
+	}
+	return cursorItemsFor(ref.ID, ref.Path)
+}
+
 // cursorWorkspace finds the "Workspace Path:" line Cursor puts in its first context message.
 func cursorWorkspace(order []string, blobs map[string][]byte) string {
 	for _, id := range order[:min(len(order), 4)] {
@@ -264,11 +275,36 @@ func cursorToolItem(p cursorPart) *OItem {
 	if detail != "" {
 		text += " " + detail
 	}
-	kind := "other"
-	if strings.Contains(strings.ToLower(p.ToolName), "edit") || strings.Contains(strings.ToLower(p.ToolName), "write") {
-		kind = "fileChange"
+	kind := cursorToolKind(p.ToolName)
+	it := &OItem{Kind: kind, Status: "started", Text: text}
+	if kind == "fileChange" {
+		if path := cursorEditPath(p.Args); path != "" {
+			fk := "update"
+			if cursorIsDelete(p.ToolName) {
+				fk = "delete"
+			}
+			it.Files = []OFile{{Path: path, Kind: fk}}
+		}
 	}
-	return &OItem{Kind: kind, Status: "started", Text: text}
+	return it
+}
+
+// cursorToolKind is the one classifier for CLI chats, desktop chats and agent transcripts.
+func cursorToolKind(name string) string {
+	l := strings.ToLower(name)
+	switch l {
+	case "strreplace", "str_replace", "applypatch", "apply_patch":
+		return "fileChange"
+	}
+	if cursorIsDelete(name) || strings.Contains(l, "edit") || strings.Contains(l, "write") {
+		return "fileChange"
+	}
+	return "other"
+}
+
+func cursorIsDelete(name string) bool {
+	l := strings.ToLower(name)
+	return l == "delete" || l == "deletefile" || l == "delete_file"
 }
 
 func cursorResultText(r json.RawMessage) string {
@@ -310,4 +346,22 @@ func cursorChatCursor(items []*OItem) int64 {
 	}
 	b := h.Sum(nil)
 	return int64(binary.BigEndian.Uint64(b[:8]) >> 1)
+}
+
+// cursorDetailMessages turns parsed Cursor items into the user and assistant messages of the session detail view.
+func cursorDetailMessages(items []*OItem) []DetailMsg {
+	out := []DetailMsg{}
+	for _, it := range items {
+		switch it.Kind {
+		case "user":
+			out = append(out, DetailMsg{Ts: it.StartedAt, Role: "user", Text: clipString(it.Text, 6000)})
+		case "agent":
+			out = append(out, DetailMsg{Ts: it.StartedAt, Role: "assistant", Text: clipString(it.Text, 6000)})
+		case "command", "fileChange", "other":
+			if n := len(out); n > 0 && out[n-1].Role == "assistant" {
+				out[n-1].ToolCount++
+			}
+		}
+	}
+	return out
 }
