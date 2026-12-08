@@ -19,9 +19,14 @@ am_launch_agent() {
   if [[ $want_tmux != 1 || -n $TMUX ]]; then
     "$am" run $agent "$@"; return
   fi
-  sess="$agent-${PWD:t}-${RANDOM}"
+  # tmux gives a new session the server env, so pass the per-profile config dir on.
+  local -a envs; local v pre=$agent
+  for v in CLAUDE_CONFIG_DIR CODEX_HOME; do [[ -n ${(P)v} ]] && envs+=(-e "$v=${(P)v}"); done
+  [[ $agent == claude && -n $CLAUDE_CONFIG_DIR && $CLAUDE_CONFIG_DIR != $HOME/.claude ]] && pre=${${CLAUDE_CONFIG_DIR:t}#.}
+  sess="$pre-${PWD:t}-${RANDOM}"
+  sess=${sess//[.:]/-}
   cmd="export TMUX_PANE=\$(/bin/sh \$HOME/bin/tmux-pane-id.sh \$\$); exec $(printf '%q ' "$am" run $agent "$@")"
-  tmux new-session -d -s "$sess" "$cmd" && tmux attach-session -t "$sess"
+  tmux new-session -d "${envs[@]}" -s "$sess" "$cmd" && tmux attach-session -t "$sess"
 }
 
 claude() {

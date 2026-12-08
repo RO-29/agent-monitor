@@ -113,12 +113,12 @@ export default function Wiring() {
         {err && <p className="err-t">{err}</p>}
         {st && !st.active && <p className="sx-p">Wiring is paused: {st.why}.</p>}
         {pendingN > 0 && <div className="sx-banner" role="status">{pendingN} {pendingN === 1 ? "change needs" : "changes need"} your OK</div>}
-        {st?.pending.map((p) => (
+        {(st?.pending || []).map((p) => (
           <PendingCard key={p.kind} p={p} busy={busy === p.kind} onAnswer={answer} />
         ))}
         <div className="ibox">
           <h3>Wiring status</h3>
-          {st && st.results.length === 0 && <p className="sx-p">No run yet.</p>}
+          {st && (st.results || []).length === 0 && <p className="sx-p">No run yet.</p>}
           <table className="tbl">
             <thead>
               <tr>
@@ -129,7 +129,7 @@ export default function Wiring() {
               </tr>
             </thead>
             <tbody>
-              {st?.results.map((r) => (
+              {(st?.results || []).map((r) => (
                 <tr key={r.agent + r.kind + r.file}>
                   <td>{r.agent}</td>
                   <td>{r.kind}</td>
@@ -146,7 +146,7 @@ export default function Wiring() {
             </tbody>
           </table>
         </div>
-        {st && st.legacyBackups.length > 0 && (
+        {st && (st.legacyBackups || []).length > 0 && (
           <div className="ibox">
             <h3>Old backup files</h3>
             <p className="sx-p">Older installers left these. agent-monitor does not delete them.</p>

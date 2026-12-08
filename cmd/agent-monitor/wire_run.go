@@ -195,13 +195,14 @@ func registerWiringRoutes(mux *http.ServeMux) {
 		wireState.Lock()
 		st := map[string]any{"results": wireState.Results, "pending": wireState.Pending, "ranAt": wireState.RanAt,
 			"active": wireState.Active, "why": wireState.Why, "installDir": installDir()}
-		wireState.Unlock()
-		if st["results"] == nil {
+		// A nil slice inside an interface is not nil, so test the slices themselves.
+		if wireState.Results == nil {
 			st["results"] = []wireResult{}
 		}
-		if st["pending"] == nil {
+		if wireState.Pending == nil {
 			st["pending"] = []wirePending{}
 		}
+		wireState.Unlock()
 		l := loadLedger()
 		modes := map[string]string{}
 		for _, k := range wireKinds {
