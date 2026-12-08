@@ -215,3 +215,64 @@ func TestOrchACPCreatePlan(t *testing.T) {
 		})
 	}
 }
+
+func TestOrchACPAskQuestionExtension(t *testing.T) {
+	cases := []struct {
+		name string
+		dec  approvalDecision
+		want []string
+	}{
+		{"answer", approvalDecision{Behavior: "allow", Answers: map[string]string{"q1": "Mint", "Toppings?": "Nuts, Fudge, hot"}},
+			[]string{`"outcome":"answered"`, `{"questionId":"q1","selectedOptionIds":["o_b"]}`, `{"questionId":"q2","selectedOptionIds":["t_a","t_b"]}`}},
+		{"deny", approvalDecision{Behavior: "deny"}, []string{`"outcome":"skipped"`, `User skipped questions`}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newOrchEnv(t)
+			e.acpSetup(e.m)
+			d := e.acpPermRun("ask2", "", func(a *Approval) {
+				if a.Kind != "question" || len(a.Questions) != 2 || a.Questions[0]["multiSelect"] != false || a.Questions[1]["multiSelect"] != true {
+					t.Fatalf("approval %+v", a)
+				}
+				e.decide(a.ID, c.dec)
+			})
+			got := agentText(d)
+			for _, w := range c.want {
+				if !strings.Contains(got, w) {
+					t.Fatalf("got %q lacks %s", got, w)
+				}
+			}
+			if len(d.Requests) != 1 {
+				t.Fatalf("requests %+v", d.Requests)
+			}
+		})
+	}
+}
+
+func TestOrchACPTurnErrorText(t *testing.T) {
+	cases := []struct {
+		prompt, status string
+		errItem        bool
+	}{{"errtext", "failed", true}, {"errprose", "completed", false}, {"errmid", "completed", false}}
+	for _, c := range cases {
+		t.Run(c.prompt, func(t *testing.T) {
+			e := newOrchEnv(t)
+			e.acpSetup(e.m)
+			th := e.createACP(c.prompt, "")
+			e.waitRunEnd()
+			d := e.detail(th.ID)
+			if len(d.Runs) == 0 || d.Runs[len(d.Runs)-1].Status != c.status {
+				t.Fatalf("runs %+v want %s", d.Runs, c.status)
+			}
+			has := false
+			for _, it := range d.Items {
+				if it.Kind == "error" && strings.HasPrefix(it.Text, "Error: [unauthenticated]") {
+					has = true
+				}
+			}
+			if has != c.errItem {
+				t.Fatalf("error item %v want %v: %+v", has, c.errItem, d.Items)
+			}
+		})
+	}
+}

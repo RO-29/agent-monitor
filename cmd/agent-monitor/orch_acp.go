@@ -103,6 +103,9 @@ type acpDriver struct {
 	chunkN      int
 	planItem    string
 	sawOutput   bool
+	msgChunks   int    // agent_message_chunk updates this turn
+	msgText     string // text of the first one
+	sawNonText  bool   // a tool call or plan came in this turn
 	costBase    float64
 	costLast    float64
 	hasCost     bool
@@ -157,6 +160,7 @@ func (d *acpDriver) send(text string, imgs []orchImage) (string, error) {
 	}
 	runID := orchID("or_")
 	d.runID, d.chunkID, d.chunkKind, d.planItem, d.sawOutput = runID, "", "", "", false
+	d.msgChunks, d.msgText, d.sawNonText = 0, "", false
 	d.tools = map[string]*acpTool{}
 	d.costBase = d.costLast
 	d.mu.Unlock()
@@ -237,7 +241,11 @@ func (d *acpDriver) runTurn(runID, text string, imgs []orchImage) {
 	}
 	d.mu.Lock()
 	quiet := !d.sawOutput && len(d.tools) == 0
+	turnErr := acpTurnError(d.msgChunks, d.msgText, d.sawNonText || len(d.tools) > 0)
 	d.mu.Unlock()
+	if status == "completed" && turnErr != "" {
+		status, note = "failed", turnErr
+	}
 	if status == "completed" && note == "" && quiet {
 		note = "The agent ended the turn without any output. Check that it is logged in and that its model works."
 	}
@@ -285,6 +293,23 @@ func acpErrText(err error) string {
 		return fmt.Sprintf("%s (%d)", re.Message, re.Code)
 	}
 	return err.Error()
+}
+
+// acpTurnError returns the failure text when the turn's only output is one agent message in cursor-agent's error shape.
+// The agent reports a failed turn as text, then ends with end_turn.
+func acpTurnError(chunks int, text string, other bool) string {
+	t := strings.TrimSpace(text)
+	if chunks != 1 || other || t == "" {
+		return ""
+	}
+	switch t {
+	case "Please sign in to continue", "Upgrade your plan to continue", "Add a payment method to continue", "Check your settings to continue":
+		return t
+	}
+	if strings.HasPrefix(t, "Error: ") {
+		return t
+	}
+	return ""
 }
 
 // endRun closes the run once: open text items complete, tool items left open fail.
@@ -791,14 +816,28 @@ func (d *acpDriver) onNotify(c *codexConn, method string, params json.RawMessage
 		if c.Type != "" && c.Type != "text" {
 			text = "[" + c.Type + "]"
 		}
+		if kind == "agent" {
+			d.mu.Lock()
+			if d.msgChunks == 0 {
+				d.msgText = text
+			}
+			d.msgChunks++
+			d.mu.Unlock()
+		}
 		d.chunk(runID, kind, text)
 	case "tool_call", "tool_call_update":
+		d.mu.Lock()
+		d.sawNonText = true
+		d.mu.Unlock()
 		var tc acpToolCall
 		if json.Unmarshal(p.Update, &tc) != nil || tc.ToolCallID == "" {
 			return
 		}
 		d.toolUpdate(runID, &tc)
 	case "plan":
+		d.mu.Lock()
+		d.sawNonText = true
+		d.mu.Unlock()
 		var b strings.Builder
 		for _, e := range u.Entries {
 			mark := " "
@@ -1093,6 +1132,8 @@ func (d *acpDriver) onRequest(c *codexConn, id json.RawMessage, method string, p
 		go d.handlePermission(c, id, params)
 	case "cursor/create_plan":
 		go d.handleCreatePlan(c, id, params)
+	case "cursor/ask_question":
+		go d.handleAskQuestion(c, id, params)
 	case "fs/read_text_file":
 		go d.handleRead(c, id, params)
 	case "fs/write_text_file":
@@ -1593,6 +1634,99 @@ func (d *acpDriver) askQuestion(th *OThread, st *acpTool, itemID string, opts []
 		}
 	}
 	respond(acpAskSkip)
+}
+
+// acpPickIDs maps an answer string (labels joined by ", ") to option ids; text that matches no label is dropped.
+func acpPickIDs(ans string, labels map[string]string) []string {
+	var ids []string
+	rest := ans
+	for rest != "" {
+		best := ""
+		for l := range labels {
+			if (rest == l || strings.HasPrefix(rest, l+", ")) && len(l) > len(best) {
+				best = l
+			}
+		}
+		if best != "" {
+			ids = append(ids, labels[best])
+			rest = strings.TrimPrefix(strings.TrimPrefix(rest, best), ", ")
+			continue
+		}
+		_, after, ok := strings.Cut(rest, ", ")
+		if !ok {
+			break
+		}
+		rest = after
+	}
+	return ids
+}
+
+// handleAskQuestion answers Cursor's cursor/ask_question extension with one card that holds all the questions.
+func (d *acpDriver) handleAskQuestion(c *codexConn, id json.RawMessage, params json.RawMessage) {
+	var p struct {
+		Questions []struct {
+			ID      string `json:"id"`
+			Prompt  string `json:"prompt"`
+			Options []struct {
+				ID    string `json:"id"`
+				Label string `json:"label"`
+			} `json:"options"`
+			AllowMultiple bool `json:"allowMultiple"`
+		} `json:"questions"`
+	}
+	reply := func(o map[string]any) { _ = c.respond(id, map[string]any{"outcome": o}) }
+	th, err := d.m.store.Thread(d.id)
+	d.mu.Lock()
+	runID := d.runID
+	d.mu.Unlock()
+	if json.Unmarshal(params, &p) != nil || err != nil || runID == "" || len(p.Questions) == 0 {
+		reply(map[string]any{"outcome": "cancelled"})
+		return
+	}
+	var qs []any
+	for _, q := range p.Questions {
+		var choices []any
+		for _, o := range q.Options {
+			choices = append(choices, map[string]any{"label": o.Label, "description": ""})
+		}
+		qs = append(qs, map[string]any{"id": q.ID, "header": "", "question": q.Prompt, "options": choices, "multiSelect": q.AllowMultiple})
+	}
+	a := d.newApproval(th, "AskUserQuestion", map[string]any{"questions": qs})
+	dec, outcome := d.await(a, "", "question")
+	if outcome == "canceled" {
+		reply(map[string]any{"outcome": "cancelled"})
+		return
+	}
+	if dec.Behavior != "allow" {
+		reply(map[string]any{"outcome": "skipped", "reason": firstOf(dec.Message, "User skipped questions")})
+		return
+	}
+	answers := []any{}
+	for _, q := range p.Questions {
+		ans, ok := dec.Answers[q.ID]
+		if !ok {
+			ans, ok = dec.Answers[q.Prompt]
+		}
+		if !ok {
+			continue
+		}
+		labels := map[string]string{}
+		for _, o := range q.Options {
+			labels[o.Label] = o.ID
+		}
+		ids := acpPickIDs(ans, labels)
+		if !q.AllowMultiple && len(ids) > 1 {
+			ids = ids[:1]
+		}
+		if len(ids) > 0 {
+			answers = append(answers, map[string]any{"questionId": q.ID, "selectedOptionIds": ids})
+		}
+	}
+	if len(answers) == 0 {
+		reply(map[string]any{"outcome": "skipped", "reason": "User skipped questions"})
+		return
+	}
+	reply(map[string]any{"outcome": "answered", "answers": answers})
 }
 
 // handleCreatePlan answers Cursor's cursor/create_plan extension with the user's verdict on a Claude-style plan card.

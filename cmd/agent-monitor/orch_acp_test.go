@@ -274,6 +274,22 @@ func (f *fakeACP) scenario(m rpcMsg, text string) {
 		_ = json.Unmarshal(r.Result, &res)
 		f.say("agent_message_chunk", "picked "+res.Outcome.OptionID)
 		done("end_turn", nil)
+	case "ask2":
+		r := f.call("cursor/ask_question", map[string]any{"toolCallId": "ask2", "questions": []any{
+			map[string]any{"id": "q1", "prompt": "Which flavour?", "options": []any{map[string]any{"id": "o_a", "label": "Vanilla"}, map[string]any{"id": "o_b", "label": "Mint"}}},
+			map[string]any{"id": "q2", "prompt": "Toppings?", "allowMultiple": true, "options": []any{map[string]any{"id": "t_a", "label": "Nuts"}, map[string]any{"id": "t_b", "label": "Fudge, hot"}, map[string]any{"id": "t_c", "label": "Cherry"}}}}})
+		f.say("agent_message_chunk", "got "+string(r.Result))
+		done("end_turn", nil)
+	case "errtext":
+		f.say("agent_message_chunk", "\n\nError: [unauthenticated] Backend rejected authentication.")
+		done("end_turn", nil)
+	case "errprose":
+		f.say("agent_message_chunk", "Error: this is only a sentence")
+		f.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "e1", "title": "ls", "kind": "execute", "status": "completed"})
+		done("end_turn", nil)
+	case "errmid":
+		f.say("agent_message_chunk", "The log said Error: x")
+		done("end_turn", nil)
 	case "plan":
 		r := f.call("cursor/create_plan", map[string]any{"toolCallId": "pl1", "name": "Ship it", "overview": "ov", "plan": "1. do x\n2. do y",
 			"todos": []any{map[string]any{"id": "t1", "content": "do x", "status": "pending"}}})
