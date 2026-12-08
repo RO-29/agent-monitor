@@ -153,9 +153,15 @@ func newestChatSince(chatsRoot, cwd string, startedMs int64) string {
 		if err != nil || !e.IsDir() || !terminalResumePattern.MatchString(e.Name()) {
 			continue
 		}
-		if at := info.ModTime().UnixMilli(); at >= startedMs && at > bestAt {
-			best, bestAt = e.Name(), at
+		at := info.ModTime().UnixMilli()
+		if at < startedMs || at <= bestAt {
+			continue
 		}
+		// A subagent chat is newer than its parent and is not a thread.
+		if dir := filepath.Join(chatsRoot, hex.EncodeToString(sum[:]), e.Name()); cursorIsSubagentChat(dir, filepath.Join(dir, "store.db")) {
+			continue
+		}
+		best, bestAt = e.Name(), at
 	}
 	return best
 }
