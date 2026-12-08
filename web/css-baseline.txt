@@ -12,7 +12,6 @@ dup: .tv-card x2
 dup: .tv-meta x2
 dup: .tv-root x2
 dup: .v3 x2
-dup: .v3 .drail .rb x2
 dup: .v3 .ell x2
 dup: .v3 .gaxis x2
 dup: .v3 .grow x2
@@ -37,8 +36,6 @@ dup: .v3 .ws .wbang-c .wcpy x2
 dup: .v3 .ws .wbar x2
 dup: .v3 .ws .wbox x2
 dup: .v3 .ws .wbox h4 x2
-dup: .v3 .ws .wbrand x2
-dup: .v3 .ws .wbrand small x2
 dup: .v3 .ws .wchat x2
 dup: .v3 .ws .wchat > .wstatus x2
 dup: .v3 .ws .wchip x2
@@ -50,28 +47,17 @@ dup: .v3 .ws .wcp-c x2
 dup: .v3 .ws .wcrumb x2
 dup: .v3 .ws .wcrumb .rp x2
 dup: .v3 .ws .wcrumb b x3
-dup: .v3 .ws .wdots x2
-dup: .v3 .ws .wdots:focus-visible x2
 dup: .v3 .ws .wfan-opts x2
 dup: .v3 .ws .wfan-p x2
 dup: .v3 .ws .wfeed x2
 dup: .v3 .ws .wfeed > * x2
 dup: .v3 .ws .wfiles x2
-dup: .v3 .ws .wgrp x2
-dup: .v3 .ws .wgrp.need x2
 dup: .v3 .ws .wic.ok x2
 dup: .v3 .ws .witem x2
-dup: .v3 .ws .wkids x2
 dup: .v3 .ws .wkv x2
 dup: .v3 .ws .wkv .k x2
 dup: .v3 .ws .wlay-lshow x2
-dup: .v3 .ws .wlist x2
-dup: .v3 .ws .wlist-top x2
 dup: .v3 .ws .wmissing x2
-dup: .v3 .ws .wmore x2
-dup: .v3 .ws .wmore:hover x2
-dup: .v3 .ws .wnew x2
-dup: .v3 .ws .wnew:hover x2
 dup: .v3 .ws .wnone x2
 dup: .v3 .ws .wopen-m x2
 dup: .v3 .ws .wopen-m button x2
@@ -85,13 +71,8 @@ dup: .v3 .ws .wsr-hits .k x2
 dup: .v3 .ws .wsteps x2
 dup: .v3 .ws .wth x2
 dup: .v3 .ws .wth .ti x2
-dup: .v3 .ws .wth-w.has-menu > .wth .r1 x2
-dup: .v3 .ws .wth-w:hover .wdots x2
-dup: .v3 .ws .wth.wsubrow x2
-dup: .v3 .ws .wth.wsubrow .ti x2
 dup: .v3 .ws .wth:hover x2
 dup: .v3 .ws .wth[aria-selected=""] x2
-dup: .v3 .ws .wth[aria-selected=""] + .wdots x2
 dup: .v3 .ws .wtodo x2
 dup: .v3 .ws .wtrail-mini x2
 dup: .v3 .ws .wu x2
@@ -109,8 +90,6 @@ dup: @media (max-width:1100px) | .v3 .ws x2
 dup: @media (max-width:1100px) | .v3 .ws.no-side x2
 dup: @media (max-width:760px) | .v3 .ws x2
 dup: @media (max-width:760px) | .v3 .ws .wbar x2
-dup: @media (max-width:760px) | .v3 .ws .wbrand x2
-dup: @media (max-width:760px) | .v3 .ws .wdots x2
 dup: @media (max-width:760px) | .v3 .ws .wfan-opts x2
 dup: @media (max-width:760px) | .v3 .ws .wfeed x2
 dup: @media (max-width:760px) | .v3 .ws.no-side x2
@@ -124,7 +103,7 @@ leak: .backbtn x3
 leak: .bd x3
 leak: .body x3
 leak: .brand-mark x2
-leak: .btn x31
+leak: .btn x29
 leak: .chip x5
 leak: .col x2
 leak: .composer x4
@@ -172,10 +151,9 @@ leak: .tc x2
 leak: .toast x4
 leak: .tr-dim x2
 leak: .trail x2
-leak: .trunc x10
+leak: .trunc x9
 leak: .tside x2
 leak: .tv-btn x3
-leak: .uloc-h x2
 leak: .umt-r x3
 leak: .umt-t x3
 leak: .v3 x3
