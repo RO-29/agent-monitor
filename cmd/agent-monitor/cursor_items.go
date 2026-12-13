@@ -351,7 +351,7 @@ func cursorToolItem(p cursorPart) *OItem {
 		return &OItem{Kind: "other", Status: "started", Command: "Glob", Text: firstOf(detail, p.ToolName)}
 	case "web_search", "web_fetch", "fetch_url":
 		return &OItem{Kind: "web", Status: "started", Command: p.ToolName, Text: firstOf(detail, p.ToolName)}
-	case "task", "subagent":
+	case "task", "task_v2", "subagent":
 		return &OItem{Kind: "other", Status: "started", Command: "Task", Text: firstOf(detail, p.ToolName)}
 	}
 	text := p.ToolName

@@ -75,6 +75,7 @@ export function useNewMark(key: string, items: OItem[] | undefined, atBottom: bo
     setSeenAtOpen(read());
   }
   const last = useMemo(() => (items || []).reduce((m, i) => Math.max(m, toMs(i.startedAt)), 0), [items]);
+  const hasItems = last > 0;
   if (!openLast.current && last) openLast.current = last;
   useEffect(() => {
     if (!atBottom || !last) return;
@@ -84,6 +85,12 @@ export function useNewMark(key: string, items: OItem[] | undefined, atBottom: bo
       /* storage blocked: the line still shows for this visit */
     }
   }, [atBottom, last, sk]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Clear the visit marker after dwelling at bottom so "New ↑" does not stay pinned on tall blocks.
+  useEffect(() => {
+    if (!atBottom || !hasItems || !seenAtOpen) return;
+    const t = window.setTimeout(() => setSeenAtOpen(0), 4000);
+    return () => window.clearTimeout(t);
+  }, [atBottom, hasItems, seenAtOpen, sk]);
   return useMemo(() => {
     if (!seenAtOpen || !items) return "";
     const first = [...items].sort((a, b) => toMs(a.startedAt) - toMs(b.startedAt)).find((i) => i.kind !== "user" && toMs(i.startedAt) > seenAtOpen && toMs(i.startedAt) <= openLast.current);

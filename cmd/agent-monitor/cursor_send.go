@@ -146,8 +146,15 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw := p.ConversationID
-	// CLI runs in a reachable terminal; aborted turns must not deliver queued follow-ups.
-	if cursorFromCLI(p.CursorVersion) || p.Status == "aborted" {
+	// CLI runs in a reachable terminal; aborted turns drop queued follow-ups instead of delivering them.
+	if cursorFromCLI(p.CursorVersion) {
+		writeJSON(w, map[string]any{})
+		return
+	}
+	if p.Status == "aborted" {
+		if cursorTake(raw) != "" {
+			publishV3("cursor", sid(ToolCursor, raw), cursorChatState(raw))
+		}
 		writeJSON(w, map[string]any{})
 		return
 	}

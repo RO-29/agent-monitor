@@ -147,22 +147,21 @@ func TestCursorDesktopModes4HookGate(t *testing.T) {
 	}
 }
 
-func TestCursorStopAbortedPreservesQueue(t *testing.T) {
+func TestCursorStopAbortedClearsQueue(t *testing.T) {
 	away := true
 	old := cursorAway
 	cursorAway = func(string) bool { return away }
 	defer func() { cursorAway = old }()
 
 	cursorTake("c_abort")
-	cursorQueue("c_abort", "keep me")
+	cursorQueue("c_abort", "drop me")
 	if got := stopCall(t, `{"conversation_id":"c_abort","status":"aborted"}`); len(got) != 0 {
 		t.Fatalf("aborted turn must return empty, got %v", got)
 	}
 	q, _ := cursorChatState("c_abort")["queued"].([]string)
-	if len(q) != 1 || q[0] != "keep me" {
-		t.Fatalf("aborted turn dropped queued message: %v", q)
+	if len(q) != 0 {
+		t.Fatalf("aborted turn left stale queued message: %v", q)
 	}
-	cursorTake("c_abort")
 }
 
 func TestCursorDeskAXBridgeRoundTrip(t *testing.T) {

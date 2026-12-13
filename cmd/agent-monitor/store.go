@@ -411,7 +411,10 @@ func (s *Store) Upsert(in UpsertInput) *Session {
 		next.MessageCount = in.MessageCountSet
 	}
 	if in.HasTranscript {
-		next.TranscriptPath = in.TranscriptPath
+		// Keep cursordb: for Cursor desktop chats when a hook reports the lossy .jsonl transcript.
+		if !(in.Tool == ToolCursor && prev != nil && strings.HasPrefix(prev.TranscriptPath, cursorDeskPrefix) && isCursorTranscript(in.TranscriptPath)) {
+			next.TranscriptPath = in.TranscriptPath
+		}
 	}
 	if prev != nil && prev.TranscriptPath == next.TranscriptPath {
 		next.Profile, next.Account = prev.Profile, prev.Account

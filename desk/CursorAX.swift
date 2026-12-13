@@ -33,6 +33,7 @@ private struct InspectWindow: Encodable {
     let composerSettable: Bool
     let sendButton: String?
     let sendEnabled: Bool
+    let approvalButtons: [String]
     let webChildren: Int
 }
 
@@ -92,7 +93,8 @@ final class CursorAXBridge {
     }
 
     private func cursorApp() -> NSRunningApplication? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: kCursorBundleID).first
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: kCursorBundleID)
+        return apps.first(where: { !$0.isTerminated && $0.activationPolicy == .regular }) ?? apps.first
     }
 
     // Ask Chromium/Electron to build its AX tree once per Cursor PID so later ops do not hit an empty WebArea.
@@ -210,13 +212,13 @@ final class CursorAXBridge {
                     done(true, nil, nil)
                 }
             case "accept":
-                if let err = self.performApproval(appEl: appEl, composerID: composerID, title: title, accept: true) {
+                if let err = self.performApproval(app: app, appEl: appEl, composerID: composerID, title: title, accept: true) {
                     done(false, err, nil)
                 } else {
                     done(true, nil, nil)
                 }
             case "reject":
-                if let err = self.performApproval(appEl: appEl, composerID: composerID, title: title, accept: false) {
+                if let err = self.performApproval(app: app, appEl: appEl, composerID: composerID, title: title, accept: false) {
                     done(false, err, nil)
                 } else {
                     done(true, nil, nil)
@@ -254,6 +256,7 @@ final class CursorAXBridge {
                 composerSettable: comp.map { axSettable($0, kAXValueAttribute) } ?? false,
                 sendButton: sendLabel,
                 sendEnabled: send.map { axBool($0, kAXEnabledAttribute) } ?? false,
+                approvalButtons: findApprovalButtonLabels(in: w),
                 webChildren: webAreaChildCount(w)
             ))
         }
@@ -261,7 +264,7 @@ final class CursorAXBridge {
     }
 
     private func performSend(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String, text: String) -> String? {
-        let (win, err) = resolveChatWindow(appEl: appEl, composerID: composerID, title: title)
+        let (win, err) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title)
         guard let win else {
             return err ?? "could not verify active Cursor chat"
         }
@@ -329,8 +332,8 @@ final class CursorAXBridge {
         return true
     }
 
-    private func performApproval(appEl: AXUIElement, composerID: String, title: String, accept: Bool) -> String? {
-        let (win, err) = resolveChatWindow(appEl: appEl, composerID: composerID, title: title)
+    private func performApproval(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String, accept: Bool) -> String? {
+        let (win, err) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title)
         guard let win else {
             return err ?? "could not verify active Cursor chat"
         }
@@ -344,8 +347,18 @@ final class CursorAXBridge {
 
     // MARK: Chat targeting (fail-closed)
 
-    private func resolveChatWindow(appEl: AXUIElement, composerID: String, title: String) -> (AXUIElement?, String?) {
-        let wins = ensureWebTreesLoaded(appEl: appEl)
+    private func resolveChatWindow(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String) -> (AXUIElement?, String?) {
+        var wins = ensureWebTreesLoaded(appEl: appEl)
+        if wins.isEmpty {
+            // Hidden or off-Space Electron apps expose no AXWindows until unhidden and activated.
+            app.unhide()
+            app.activate(options: [.activateIgnoringOtherApps])
+            for _ in 0..<4 {
+                Thread.sleep(forTimeInterval: 0.20)
+                wins = ensureWebTreesLoaded(appEl: appEl)
+                if !wins.isEmpty { break }
+            }
+        }
         guard !wins.isEmpty else {
             return (nil, "could not find an open Cursor window")
         }
@@ -590,27 +603,72 @@ final class CursorAXBridge {
         return best
     }
 
-    private func findApprovalButton(in win: AXUIElement, accept: Bool) -> AXUIElement? {
-        let allowExact: Set<String> = ["run", "run command", "approve", "allow", "accept", "confirm", "continue", "yes"]
-        let rejectExact: Set<String> = ["reject", "skip", "deny", "cancel", "decline", "refuse", "no"]
-        let denyWords = ["all", "auto", "always", "allowlist", "search", "settings", "terminal", "file", "tab", "annotation"]
-        let want = accept ? allowExact : rejectExact
+    private static let allowApprovalExact: Set<String> = ["run", "run command", "approve", "allow", "accept", "confirm", "continue", "yes"]
+    private static let rejectApprovalExact: Set<String> = ["reject", "skip", "deny", "cancel", "decline", "refuse", "no"]
+    private static let approvalDenyWords = ["all", "auto", "always", "allowlist", "search", "settings", "terminal", "file", "tab", "annotation"]
 
+    private func findApprovalButton(in win: AXUIElement, accept: Bool) -> AXUIElement? {
+        let want = accept ? Self.allowApprovalExact : Self.rejectApprovalExact
         var match: AXUIElement?
         axWalk(win, maxNodes: kWalkLimit) { el, role, title, desc in
             guard role == "AXButton", axBool(el, kAXEnabledAttribute) else { return true }
-            let t = normalize(title)
-            let d = normalize(desc)
-            for cand in [t, d] where !cand.isEmpty {
-                if denyWords.contains(where: { cand.contains($0) }) { continue }
-                if want.contains(cand) {
-                    match = el
-                    return false
-                }
+            if matchingApprovalLabel(title: title, desc: desc, want: want) != nil {
+                match = el
+                return false
             }
             return true
         }
         return match
+    }
+
+    private func findApprovalButtonLabels(in win: AXUIElement) -> [String] {
+        let want = Self.allowApprovalExact.union(Self.rejectApprovalExact)
+        var out: [String] = []
+        var seen: Set<String> = []
+        axWalk(win, maxNodes: kWalkLimit) { el, role, title, desc in
+            guard role == "AXButton", axBool(el, kAXEnabledAttribute) else { return true }
+            if let label = matchingApprovalLabel(title: title, desc: desc, want: want), seen.insert(label).inserted {
+                out.append(label)
+            }
+            return true
+        }
+        return out
+    }
+
+    private func matchingApprovalLabel(title: String, desc: String, want: Set<String>) -> String? {
+        for raw in [title, desc] {
+            let full = normalize(raw)
+            if full.isEmpty { continue }
+            if Self.approvalDenyWords.contains(where: { full.contains($0) }) { continue }
+            let cleaned = normalizeApprovalLabel(full)
+            if !cleaned.isEmpty && want.contains(cleaned) {
+                return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return nil
+    }
+
+    // Strip trailing shortcut hints (e.g. "Run ↵", "Run ⌘↵", "Run Return") before exact button matching.
+    private func normalizeApprovalLabel(_ s: String) -> String {
+        var out = normalize(s)
+        let syms = CharacterSet(charactersIn: "↵⏎↩⌘⌥⇧⌃ \t()")
+        while !out.isEmpty {
+            let prev = out
+            out = out.trimmingCharacters(in: syms)
+            for word in ["enter", "return"] {
+                if out == word {
+                    out = ""
+                } else if out.hasSuffix(word) {
+                    let cut = out.index(out.endIndex, offsetBy: -word.count)
+                    let before = out[out.index(before: cut)]
+                    if before.unicodeScalars.allSatisfy({ syms.contains($0) }) {
+                        out = String(out[..<cut])
+                    }
+                }
+            }
+            if out == prev { break }
+        }
+        return out
     }
 
     // MARK: AX and input primitives

@@ -66,18 +66,40 @@ func cursorWorkspaceFolder(id string) string {
 	return f
 }
 
-// startCursorDesktopWatcher checks the database every 15 s and files changed chats as cursor sessions.
+func cursorDesktopFileStamp() string {
+	dir := filepath.Join(cursorDesktopDir(), "globalStorage")
+	st := ""
+	for _, f := range []string{"state.vscdb", "state.vscdb-wal"} {
+		if fi, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			st += fmt.Sprintf("%s=%d/%d;", f, fi.Size(), fi.ModTime().UnixNano())
+		}
+	}
+	if st == "" {
+		return ""
+	}
+	return dir + ";" + st
+}
+
+func cursorDesktopHasChat(composerID string) bool {
+	if composerID == "" {
+		return false
+	}
+	db, err := openCursorDesktop()
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	var one int
+	return db.QueryRow(`SELECT 1 FROM cursorDiskKV WHERE key=? LIMIT 1`, "composerData:"+composerID).Scan(&one) == nil
+}
+
+// startCursorDesktopWatcher checks the database every 2 s and files changed chats as cursor sessions.
 func startCursorDesktopWatcher(s *Store) {
 	go func() {
 		var stamp string
 		since := int64(0)
-		for ; ; time.Sleep(15 * time.Second) {
-			st := ""
-			for _, f := range []string{"state.vscdb", "state.vscdb-wal"} {
-				if fi, err := os.Stat(filepath.Join(cursorDesktopDir(), "globalStorage", f)); err == nil {
-					st += fmt.Sprintf("%d/%d;", fi.Size(), fi.ModTime().UnixNano())
-				}
-			}
+		for ; ; time.Sleep(2 * time.Second) {
+			st := cursorDesktopFileStamp()
 			if st == "" || st == stamp {
 				continue
 			}
@@ -99,8 +121,13 @@ func scanCursorDesktop(s *Store, since int64) (int64, error) {
 		return 0, nil
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT composerId, COALESCE(workspaceId,''), COALESCE(createdAt,0), COALESCE(lastUpdatedAt,0), COALESCE(value,''), COALESCE(isSubagent,0), COALESCE(subagentTypeName,'')
-		FROM composerHeaders WHERE COALESCE(isArchived,0)=0 AND lastUpdatedAt > ?`, since)
+	rows, err := db.Query(`SELECT composerId, COALESCE(workspaceId,''), COALESCE(createdAt,0),
+		MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0)),
+		COALESCE(value,''), COALESCE(isSubagent,0), COALESCE(subagentTypeName,'')
+		FROM composerHeaders
+		WHERE COALESCE(isArchived,0)=0
+		  AND (MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0)) > ?
+		       OR (lastUpdatedAt IS NULL AND COALESCE(createdAt,0) > ?))`, since, since)
 	if err != nil {
 		return 0, err
 	}
@@ -112,6 +139,9 @@ func scanCursorDesktop(s *Store, since int64) (int64, error) {
 		var created, updated, isSub int64
 		if rows.Scan(&id, &ws, &created, &updated, &val, &isSub, &subType) != nil {
 			continue
+		}
+		if updated == 0 {
+			updated = created
 		}
 		name, parent := cursorSubagentParent(val)
 		if isSub != 0 && (parent == "" || now-updated > 3*24*3600_000) {
@@ -151,22 +181,130 @@ func scanCursorDesktop(s *Store, since int64) (int64, error) {
 	return newest, rows.Err()
 }
 
+type cursorDeskCached struct {
+	fileStamp string
+	chatStamp string
+	items     []*OItem
+	runs      []*ORun
+}
+
 var cursorDeskCache = struct {
 	mu sync.Mutex
-	m  map[string]cursorParsed
-}{m: map[string]cursorParsed{}}
+	m  map[string]cursorDeskCached
+}{m: map[string]cursorDeskCached{}}
 
-// cursorDesktopItems reads one desktop chat; the parse is cached until the chat's lastUpdatedAt changes.
+type cursorDeskStampEntry struct {
+	fileStamp string
+	chatStamp string
+}
+
+var cursorDeskStampCache = struct {
+	mu sync.Mutex
+	m  map[string]cursorDeskStampEntry
+}{m: map[string]cursorDeskStampEntry{}}
+
+func cursorDesktopChatMeta(db *sql.DB, composerID string) ([]byte, string, error) {
+	var raw []byte
+	err := db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key=?`, "composerData:"+composerID).Scan(&raw)
+	var meta struct {
+		UpdatedAt    int64  `json:"lastUpdatedAt"`
+		CheckpointAt int64  `json:"conversationCheckpointLastUpdatedAt"`
+		Status       string `json:"status"`
+		HeaderLog    struct {
+			Count      int    `json:"count"`
+			Generation string `json:"generation"`
+		} `json:"headerLog"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &meta)
+	}
+	hp := "composerConvHeaders:" + composerID + ":"
+	he := "composerConvHeaders:" + composerID + ";"
+	var hCount, hBytes int64
+	_ = db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(length(value)), 0) FROM cursorDiskKV WHERE key >= ? AND key < ?`, hp, he).Scan(&hCount, &hBytes)
+
+	bp := "bubbleId:" + composerID + ":"
+	be := "bubbleId:" + composerID + ";"
+	var bCount, bBytes int64
+	_ = db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(length(value)), 0) FROM cursorDiskKV WHERE key >= ? AND key < ?`, bp, be).Scan(&bCount, &bBytes)
+
+	stamp := fmt.Sprintf("%d/%d/%d/%s/%d/%s|%d/%d|%d/%d",
+		len(raw), meta.UpdatedAt, meta.CheckpointAt, meta.Status, meta.HeaderLog.Count, meta.HeaderLog.Generation,
+		hCount, hBytes, bCount, bBytes)
+	return raw, stamp, err
+}
+
+func cursorDesktopChatStamp(db *sql.DB, composerID string) string {
+	_, stamp, _ := cursorDesktopChatMeta(db, composerID)
+	return stamp
+}
+
+// cursorDesktopItemsStamp returns a change stamp for one chat without opening SQLite while DB/WAL are unchanged.
+func cursorDesktopItemsStamp(composerID string) string {
+	fileStamp := cursorDesktopFileStamp()
+	if fileStamp == "" {
+		return ""
+	}
+	key := cursorDesktopDir() + "\x00" + composerID
+	cursorDeskStampCache.mu.Lock()
+	if e, ok := cursorDeskStampCache.m[key]; ok && e.fileStamp == fileStamp {
+		cursorDeskStampCache.mu.Unlock()
+		return e.chatStamp
+	}
+	cursorDeskStampCache.mu.Unlock()
+
+	db, err := openCursorDesktop()
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	chatStamp := cursorDesktopChatStamp(db, composerID)
+
+	cursorDeskStampCache.mu.Lock()
+	if len(cursorDeskStampCache.m) > 64 {
+		for k := range cursorDeskStampCache.m {
+			delete(cursorDeskStampCache.m, k)
+			if len(cursorDeskStampCache.m) <= 32 {
+				break
+			}
+		}
+	}
+	cursorDeskStampCache.m[key] = cursorDeskStampEntry{fileStamp: fileStamp, chatStamp: chatStamp}
+	cursorDeskStampCache.mu.Unlock()
+	return chatStamp
+}
+
+// cursorDesktopItems reads one desktop chat; cached by DB/WAL fileStamp and per-chat chatStamp.
 func cursorDesktopItems(threadID, composerID string) ([]*OItem, []*ORun, error) {
+	fileStamp := cursorDesktopFileStamp()
+	cacheKey := cursorDesktopDir() + "\x00" + threadID + "\x00" + composerID
+	if fileStamp != "" {
+		cursorDeskCache.mu.Lock()
+		if c, ok := cursorDeskCache.m[cacheKey]; ok && c.fileStamp == fileStamp {
+			cursorDeskCache.mu.Unlock()
+			return c.items, c.runs, nil
+		}
+		cursorDeskCache.mu.Unlock()
+	}
+
 	db, err := openCursorDesktop()
 	if err != nil {
 		return nil, nil, err
 	}
 	defer db.Close()
-	var raw []byte
-	if err := db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key=?`, "composerData:"+composerID).Scan(&raw); err != nil {
+	raw, chatStamp, err := cursorDesktopChatMeta(db, composerID)
+	if err != nil {
 		return nil, nil, fmt.Errorf("cursor chat %s: %w", composerID, err)
 	}
+	cursorDeskCache.mu.Lock()
+	if c, ok := cursorDeskCache.m[cacheKey]; ok && c.chatStamp == chatStamp {
+		c.fileStamp = fileStamp
+		cursorDeskCache.m[cacheKey] = c
+		cursorDeskCache.mu.Unlock()
+		return c.items, c.runs, nil
+	}
+	cursorDeskCache.mu.Unlock()
+
 	var cd struct {
 		Headers   []cursorBubbleHead `json:"fullConversationHeadersOnly"`
 		State     string             `json:"conversationState"`
@@ -177,13 +315,6 @@ func cursorDesktopItems(threadID, composerID string) ([]*OItem, []*ORun, error) 
 	if err := json.Unmarshal(raw, &cd); err != nil {
 		return nil, nil, err
 	}
-	stamp := fmt.Sprintf("%d/%s", cd.UpdatedAt, cd.Status)
-	cursorDeskCache.mu.Lock()
-	if c, ok := cursorDeskCache.m[composerID]; ok && c.stamp == stamp {
-		cursorDeskCache.mu.Unlock()
-		return c.items, c.runs, nil
-	}
-	cursorDeskCache.mu.Unlock()
 
 	heads := cd.Headers
 	if len(heads) == 0 {
@@ -215,7 +346,7 @@ func cursorDesktopItems(threadID, composerID string) ([]*OItem, []*ORun, error) 
 			}
 		}
 	}
-	cursorDeskCache.m[composerID] = cursorParsed{stamp: stamp, items: items, runs: runs}
+	cursorDeskCache.m[cacheKey] = cursorDeskCached{fileStamp: fileStamp, chatStamp: chatStamp, items: items, runs: runs}
 	cursorDeskCache.mu.Unlock()
 	return items, runs, nil
 }
@@ -229,7 +360,7 @@ type cursorBubbleHead struct {
 // cursorConvHeaders reads the paged composerConvHeaders:<chat>:<page> records of the newest layout.
 func cursorConvHeaders(db *sql.DB, composerID string) []cursorBubbleHead {
 	p := "composerConvHeaders:" + composerID + ":"
-	rows, err := db.Query(`SELECT value FROM cursorDiskKV WHERE key >= ? AND key < ? ORDER BY key`, p, p+"~")
+	rows, err := db.Query(`SELECT value FROM cursorDiskKV WHERE key >= ? AND key < ? ORDER BY key`, p, "composerConvHeaders:"+composerID+";")
 	if err != nil {
 		return nil
 	}

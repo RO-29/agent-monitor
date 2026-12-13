@@ -3,8 +3,11 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -124,5 +127,236 @@ func TestCursorGlassLayoutBUniqueIDsAndToolParsing(t *testing.T) {
 	}
 	if items[6].Kind != "mcp" || items[6].Command != "mcp__code-review-graph__list_flows_tool" {
 		t.Fatalf("mcp tool mapped poorly: %+v", items[6])
+	}
+}
+
+func makeTempCursorDesktopDB(t *testing.T) (string, *sql.DB) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, "Library", "Application Support", "Cursor", "User", "globalStorage")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "state.vscdb")
+	db, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for _, q := range []string{
+		`PRAGMA journal_mode=WAL`,
+		`CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)`,
+		`CREATE TABLE composerHeaders (composerId TEXT PRIMARY KEY, workspaceId TEXT, createdAt INTEGER, lastUpdatedAt INTEGER, isArchived INTEGER, isSubagent INTEGER, recency INTEGER, checkpointAt INTEGER, value TEXT, subagentTypeName TEXT)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dbPath, db
+}
+
+func TestStoreUpsertPreservesCursorDBOverJSONL(t *testing.T) {
+	st := NewStore()
+	cid := "desk-chat-1"
+	jsonlPath := "/Users/test/.cursor/projects/proj/agent-transcripts/" + cid + "/" + cid + ".jsonl"
+
+	st.Upsert(UpsertInput{
+		Tool: ToolCursor, SessionID: cid, State: StateRunning, HasState: true,
+		TranscriptPath: cursorDeskPrefix + cid, HasTranscript: true,
+	})
+	st.Upsert(UpsertInput{
+		Tool: ToolCursor, SessionID: cid, State: StateRunning, HasState: true,
+		TranscriptPath: jsonlPath, HasTranscript: true,
+	})
+	if got := st.Get(sid(ToolCursor, cid)).TranscriptPath; got != cursorDeskPrefix+cid {
+		t.Fatalf("TranscriptPath overwritten to %q, want %q", got, cursorDeskPrefix+cid)
+	}
+
+	// Cursor lifecycle hook uses cursordb: when composerData:<id> exists, but keeps .jsonl for CLI or missing rows.
+	_, db := makeTempCursorDesktopDB(t)
+	if _, err := db.Exec(`INSERT INTO cursorDiskKV(key, value) VALUES(?, ?)`, "composerData:new-glass", `{"createdAt":1700000000000}`); err != nil {
+		t.Fatal(err)
+	}
+	newJSONL := "/Users/test/.cursor/projects/proj/agent-transcripts/new-glass/new-glass.jsonl"
+	cursorLifecycle(st, "SessionStart", hookPayload{SessionID: "new-glass", Cwd: "/w", TranscriptPath: newJSONL, CursorVersion: "3.32.10"})
+	if got := st.Get("cursor:new-glass").TranscriptPath; got != cursorDeskPrefix+"new-glass" {
+		t.Fatalf("new glass chat TranscriptPath = %q, want %q", got, cursorDeskPrefix+"new-glass")
+	}
+
+	cliJSONL := "/Users/test/.cursor/projects/proj/agent-transcripts/cli-1/cli-1.jsonl"
+	cursorLifecycle(st, "SessionStart", hookPayload{SessionID: "cli-1", Cwd: "/w", TranscriptPath: cliJSONL, CursorVersion: "2026.12.01-abcdef1"})
+	if got := st.Get("cursor:cli-1").TranscriptPath; got != cliJSONL {
+		t.Fatalf("CLI chat TranscriptPath = %q, want %q", got, cliJSONL)
+	}
+
+	subJSONL := "/Users/test/.cursor/projects/proj/agent-transcripts/sub-1/sub-1.jsonl"
+	cursorLifecycle(st, "SessionStart", hookPayload{SessionID: "sub-1", Cwd: "/w", TranscriptPath: subJSONL, CursorVersion: "3.32.10"})
+	if got := st.Get("cursor:sub-1").TranscriptPath; got != subJSONL {
+		t.Fatalf("subagent without composerData TranscriptPath = %q, want %q", got, subJSONL)
+	}
+}
+
+func TestCursorDesktopLiveBubblesInvalidateCacheAndStamp(t *testing.T) {
+	_, db := makeTempCursorDesktopDB(t)
+	cid := "live-glass-1"
+	turn := "11111111-2222-3333-4444-555555555555"
+
+	comp := `{"createdAt":1700000000000,"lastUpdatedAt":1700000001000,"status":"generating"}`
+	if _, err := db.Exec(`INSERT INTO cursorDiskKV(key, value) VALUES(?, ?)`, "composerData:"+cid, comp); err != nil {
+		t.Fatal(err)
+	}
+	putKV := func(k string, v any) {
+		b, _ := json.Marshal(v)
+		if _, err := db.Exec(`INSERT OR REPLACE INTO cursorDiskKV(key, value) VALUES(?, ?)`, k, string(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	heads1 := []cursorBubbleHead{
+		{BubbleID: turn + "/u:0", Type: 1, CreatedAt: "2026-12-13T10:00:00Z"},
+	}
+	putKV("composerConvHeaders:"+cid+":000000", heads1)
+	putKV("bubbleId:"+cid+":"+turn+"/u:0", map[string]any{"type": 1, "text": "hello"})
+
+	stamp1 := cursorDesktopItemsStamp(cid)
+	items1, runs1, err := cursorDesktopItems("cursor:"+cid, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items1) != 1 || len(runs1) != 1 || stamp1 == "" {
+		t.Fatalf("initial parse: %d items, %d runs, stamp=%q", len(items1), len(runs1), stamp1)
+	}
+
+	// Write a new assistant bubble without changing composerData.lastUpdatedAt or status.
+	heads2 := append(heads1, cursorBubbleHead{BubbleID: turn + "/a:1", Type: 2, CreatedAt: "2026-12-13T10:00:02Z"})
+	putKV("composerConvHeaders:"+cid+":000000", heads2)
+	putKV("bubbleId:"+cid+":"+turn+"/a:1", map[string]any{"type": 2, "text": "working on it"})
+
+	stamp2 := cursorDesktopItemsStamp(cid)
+	if stamp2 == stamp1 {
+		t.Fatalf("stamp did not change after live bubble write: %q", stamp2)
+	}
+	items2, _, err := cursorDesktopItems("cursor:"+cid, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items2) != 2 || items2[1].Text != "working on it" {
+		t.Fatalf("expected 2 items after live write, got %d (%+v)", len(items2), items2)
+	}
+
+	// Mutate the bubble text in place without changing header count or composerData.
+	putKV("bubbleId:"+cid+":"+turn+"/a:1", map[string]any{"type": 2, "text": "working on it, finished!"})
+	stamp3 := cursorDesktopItemsStamp(cid)
+	if stamp3 == stamp2 {
+		t.Fatalf("stamp did not change after in-place bubble update: %q", stamp3)
+	}
+	items3, _, err := cursorDesktopItems("cursor:"+cid, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items3) != 2 || !strings.Contains(items3[1].Text, "finished") {
+		t.Fatalf("expected updated text, got %+v", items3)
+	}
+
+	// Verify serveWatchedItems sets Reset=false when cursor matches and Reset=true when cursor moves.
+	prevStore := store
+	store = NewStore()
+	t.Cleanup(func() { store = prevStore })
+	store.Upsert(UpsertInput{
+		Tool: ToolCursor, SessionID: cid, State: StateRunning, HasState: true,
+		TranscriptPath: cursorDeskPrefix + cid, HasTranscript: true,
+	})
+
+	callItems := func(after int64) WatchedItems {
+		target := "/api/session/cursor:" + cid + "/items"
+		if after >= 0 {
+			target += "?after=" + strconv.FormatInt(after, 10)
+		}
+		rec := httptest.NewRecorder()
+		serveWatchedItems(rec, httptest.NewRequest("GET", target, nil), "cursor:"+cid)
+		if rec.Code != 200 {
+			t.Fatalf("serveWatchedItems(%d): status %d %s", after, rec.Code, rec.Body.String())
+		}
+		var out WatchedItems
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	first := callItems(-1)
+	if first.Reset || len(first.Items) != 2 {
+		t.Fatalf("initial serveWatchedItems: reset=%v items=%d", first.Reset, len(first.Items))
+	}
+	same := callItems(first.Cursor)
+	if same.Reset || len(same.Items) != 0 || len(same.Runs) != 0 {
+		t.Fatalf("unchanged poll must return empty delta with reset=false: %+v", same)
+	}
+	changed := callItems(first.Cursor + 1)
+	if !changed.Reset || len(changed.Items) != 2 || len(changed.Runs) != 1 {
+		t.Fatalf("changed Cursor poll must set reset=true with full snapshot: %+v", changed)
+	}
+
+	// threadParts must surface cursordb: items stamp for 1-second WS pushes.
+	parts := threadParts("cursor:" + cid)
+	if parts["items"] != stamp3 {
+		t.Fatalf("threadParts items = %q, want %q", parts["items"], stamp3)
+	}
+
+	// threadParts must also detect store.db-wal writes inside a Cursor CLI chat dir.
+	cliDir := filepath.Join(t.TempDir(), "cli-chat")
+	if err := os.MkdirAll(cliDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cliDir, "store.db"), []byte("db"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store.Upsert(UpsertInput{
+		Tool: ToolCursor, SessionID: "cli-dir-1", State: StateRunning, HasState: true,
+		TranscriptPath: cliDir, HasTranscript: true,
+	})
+	cliSig1 := threadParts("cursor:cli-dir-1")["items"]
+	if err := os.WriteFile(filepath.Join(cliDir, "store.db-wal"), []byte("wal-1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cliSig2 := threadParts("cursor:cli-dir-1")["items"]
+	if cliSig1 == "" || cliSig2 == cliSig1 {
+		t.Fatalf("threadParts missed store.db-wal write: %q -> %q", cliSig1, cliSig2)
+	}
+}
+
+func TestScanCursorDesktopUsesCheckpointRecencyAndNullUpdated(t *testing.T) {
+	_, db := makeTempCursorDesktopDB(t)
+	now := time.Now().UnixMilli()
+	since := now - 5_000
+	if _, err := db.Exec(`INSERT INTO composerHeaders(composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, recency, checkpointAt, value) VALUES
+		('frozen-upd', '', ?, ?, 0, 0, ?, ?, '{"name":"Frozen"}'),
+		('null-upd', '', ?, NULL, 0, 0, NULL, NULL, '{"name":"BrandNew"}')`,
+		now-20_000, now-10_000, now-10_000, now-1_000,
+		now-500,
+	); err != nil {
+		t.Fatal(err)
+	}
+	st := NewStore()
+	newest, err := scanCursorDesktop(st, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newest < now-1_000 {
+		t.Fatalf("newest = %d, want >= %d", newest, now-1_000)
+	}
+	if st.Get("cursor:frozen-upd") == nil {
+		t.Fatal("chat with newer checkpointAt was skipped")
+	}
+	if s := st.Get("cursor:null-upd"); s == nil || s.LastActivityAt != now-500 {
+		t.Fatalf("chat with NULL lastUpdatedAt not scanned properly: %+v", s)
+	}
+}
+
+func TestCursorToolItemTaskV2(t *testing.T) {
+	it := cursorToolItem(cursorPart{ToolName: "task_v2", Args: json.RawMessage(`{"query":"inspect"}`)})
+	if it.Command != "Task" {
+		t.Fatalf("task_v2 Command = %q, want Task", it.Command)
 	}
 }

@@ -228,14 +228,18 @@ func cursorLifecycle(st *Store, ev string, p hookPayload) {
 		return
 	}
 	adoptCursorPane(p.SessionID)
+	tp := p.TranscriptPath
+	if ev != "Stop" && !cursorFromCLI(p.CursorVersion) && cursorDesktopHasChat(p.SessionID) {
+		tp = cursorDeskPrefix + p.SessionID
+	}
 	switch ev {
 	case "Stop":
 		st.SetState(ToolCursor, p.SessionID, StateIdle, "")
 	case "PreToolUse":
-		handleHook(st, ToolCursor, ClaudeHookPayload{SessionID: p.SessionID, Cwd: p.Cwd, TranscriptPath: p.TranscriptPath,
+		handleHook(st, ToolCursor, ClaudeHookPayload{SessionID: p.SessionID, Cwd: p.Cwd, TranscriptPath: tp,
 			HookEventName: ev, ToolName: firstOf(p.SubagentType, "Task")})
 	default:
-		handleHook(st, ToolCursor, ClaudeHookPayload{SessionID: p.SessionID, Cwd: p.Cwd, TranscriptPath: p.TranscriptPath,
+		handleHook(st, ToolCursor, ClaudeHookPayload{SessionID: p.SessionID, Cwd: p.Cwd, TranscriptPath: tp,
 			HookEventName: ev, Reason: p.Reason})
 	}
 	if approvalStore != nil {

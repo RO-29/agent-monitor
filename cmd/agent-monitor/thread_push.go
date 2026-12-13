@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -44,8 +45,20 @@ func jsonSig(v any) string {
 func threadParts(id string) map[string]string {
 	out := map[string]string{}
 	if p := transcriptOfSession(id); p != "" {
-		if st, err := os.Stat(p); err == nil {
-			out["items"] = fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
+		if composerID, ok := strings.CutPrefix(p, cursorDeskPrefix); ok {
+			if st := cursorDesktopItemsStamp(composerID); st != "" {
+				out["items"] = st
+			}
+		} else if st, err := os.Stat(p); err == nil {
+			sig := fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
+			if st.IsDir() {
+				for _, f := range []string{"store.db", "store.db-wal"} {
+					if fi, err := os.Stat(filepath.Join(p, f)); err == nil {
+						sig += fmt.Sprintf(";%s=%d:%d", f, fi.Size(), fi.ModTime().UnixNano())
+					}
+				}
+			}
+			out["items"] = sig
 		}
 	}
 	if cv, _, err := cliQueueView(id, false); err == nil && cv != nil {

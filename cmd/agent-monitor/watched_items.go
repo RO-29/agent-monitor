@@ -156,6 +156,8 @@ func serveWatchedItems(w http.ResponseWriter, r *http.Request, id string) {
 		res := &WatchedItems{ID: ref.ID, Agent: ToolCursor, Items: items, Runs: runs, Cursor: cursorChatCursor(items)}
 		if after >= 0 && after == res.Cursor {
 			res.Items, res.Runs = []*OItem{}, []*ORun{}
+		} else if after >= 0 {
+			res.Reset = true
 		}
 		if res.Items == nil {
 			res.Items = []*OItem{}

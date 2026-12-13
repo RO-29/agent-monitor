@@ -54,8 +54,12 @@ func TestCursorStopHook(t *testing.T) {
 	if _, code, err := cursorSend("c3", "hi"); err == nil || code != 409 {
 		t.Fatalf("idle chat must refuse, got %v %v", code, err)
 	}
+	cursorQueue("c4", "stale follow-up")
 	if got := stopCall(t, `{"conversation_id":"c4","status":"aborted"}`); len(got) != 0 {
 		t.Fatalf("aborted turn must end, got %v", got)
+	}
+	if q := cursorChatState("c4")["queued"].([]string); len(q) != 0 {
+		t.Fatalf("aborted turn left queued messages: %v", q)
 	}
 }
 
