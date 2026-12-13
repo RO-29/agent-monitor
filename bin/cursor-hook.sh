@@ -65,6 +65,21 @@ if PRE_TOOL and d["permission"] == "ask":
 print(json.dumps(d, separators=(",", ":")))
 ' 2>/dev/null) && { printf '%s\n' "$out"; exit 0; }
 fi
+# Fail closed when Hook-Gate mode (Cursor Run Everything) is active and the daemon is unreachable.
+HOOK_GATE=0
+if [ -f "${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/cursor-hook-gate" ] || [ "${AGENT_MONITOR_CURSOR_FAIL_CLOSED:-0}" = "1" ]; then
+  HOOK_GATE=1
+fi
+if [ "$HOOK_GATE" = "1" ]; then
+  case "$PAYLOAD" in
+  *'"hook_event_name":"beforeShellExecution"'*|*'"hook_event_name": "beforeShellExecution"'*)
+    printf '%s\n' '{"permission":"ask"}'
+    exit 0
+    ;;
+  esac
+  printf '%s\n' '{"permission":"deny","decision":"deny","user_message":"agent-monitor is offline (Hook-Gate mode). Start agent-monitor or turn off Run Everything in Cursor.","agent_message":"agent-monitor is offline (Hook-Gate mode)."}'
+  exit 0
+fi
 # The desktop app blocks the tool on a preToolUse "ask"; "allow" there still leaves Cursor's own prompt in place.
 [ "$PRE_TOOL" = True ] && { printf '%s\n' '{"permission":"allow"}'; exit 0; }
 printf '%s\n' '{"permission":"ask"}'

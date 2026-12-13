@@ -37,11 +37,12 @@ export interface NeedsYouState {
 let st: NeedsYouState = { items: [], count: 0, status: "loading", error: "", version: 0 };
 const subs = new Set<() => void>();
 let users = 0;
+let fastUsers = 0;
 let paused = 0;
+let armedEvery = 0;
 let stopTimer: (() => void) | undefined;
 let inflight = false;
 let again = false;
-let every = 3000;
 let offLive: (() => void) | undefined;
 // Keys answered on this page: a read that started before the answer must not bring the card back.
 const dropped = new Map<string, number>();
@@ -82,16 +83,19 @@ export async function refreshNeedsYou(): Promise<void> {
 
 // The daemon sends "needs-you" when the list changes; the timer is a fallback and runs fast only while the socket is down.
 function arm() {
+  const want = users > 0 && paused === 0 ? (fastUsers > 0 ? 2000 : 3000) : 0;
+  if (want === armedEvery) return;
   stopTimer?.();
   offLive?.();
   stopTimer = offLive = undefined;
-  if (users > 0 && paused === 0) {
+  armedEvery = want;
+  if (want > 0) {
     void refreshNeedsYou();
     let n = 0;
     const t = window.setInterval(() => {
       n++;
       if (!document.hidden && (!liveConnected() || n % 10 === 0)) void refreshNeedsYou();
-    }, every);
+    }, want);
     const onVis = () => !document.hidden && void refreshNeedsYou();
     document.addEventListener("visibilitychange", onVis);
     stopTimer = () => {
@@ -109,11 +113,11 @@ export function useNeedsYou(opts: { fast?: boolean; paused?: boolean } = {}): Ne
   const { fast = false, paused: off = false } = opts;
   useEffect(() => {
     users++;
-    if (fast) every = 2000;
+    if (fast) fastUsers++;
     arm();
     return () => {
       users--;
-      if (fast) every = 3000;
+      if (fast) fastUsers--;
       arm();
     };
   }, [fast]);

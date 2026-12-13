@@ -59,10 +59,16 @@ const (
 	activityLen = 12
 )
 
+type thCall struct {
+	done chan struct{}
+	res  map[string]any
+}
+
 var thCache = struct {
 	sync.Mutex
-	m map[[2]bool]thCached
-}{m: map[[2]bool]thCached{}}
+	m      map[[2]bool]thCached
+	flight map[[2]bool]*thCall
+}{m: map[[2]bool]thCached{}, flight: map[[2]bool]*thCall{}}
 
 type thCached struct {
 	at  time.Time
@@ -75,15 +81,26 @@ func cachedThreadsResponse(all, driven bool) map[string]any {
 	k := [2]bool{all, driven}
 	seq := store.Seq()
 	thCache.Lock()
-	c, ok := thCache.m[k]
-	thCache.Unlock()
-	if ok && (time.Since(c.at) < time.Second || (c.seq == seq && time.Since(c.at) < 5*time.Second)) {
+	if c, ok := thCache.m[k]; ok && (time.Since(c.at) < time.Second || (c.seq == seq && time.Since(c.at) < 5*time.Second)) {
+		thCache.Unlock()
 		return c.res
 	}
+	if in := thCache.flight[k]; in != nil {
+		thCache.Unlock()
+		<-in.done
+		return in.res
+	}
+	call := &thCall{done: make(chan struct{})}
+	thCache.flight[k] = call
+	thCache.Unlock()
+
 	res := threadsResponse(all, driven)
+	call.res = res
 	thCache.Lock()
 	thCache.m[k] = thCached{at: time.Now(), seq: seq, res: res}
+	delete(thCache.flight, k)
 	thCache.Unlock()
+	close(call.done)
 	return res
 }
 
@@ -208,7 +225,12 @@ func memo(key string, f func(string) string) string {
 	v = f(key)
 	memoCache.Lock()
 	if len(memoCache.m) > 20_000 {
-		memoCache.m = map[string]string{}
+		for k := range memoCache.m {
+			delete(memoCache.m, k)
+			if len(memoCache.m) <= 10_000 {
+				break
+			}
+		}
 	}
 	memoCache.m[key] = v
 	memoCache.Unlock()

@@ -335,13 +335,27 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     seedNewThread(row.cwd || session?.cwd || "", body);
     nav("/w/new");
   };
+  const continueInCursorAcp = async (body: string) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const r = await cursorApi.continueAcp(sid, body);
+      setText(clearSent(body));
+      nav(`/w/${encodeURIComponent(r.thread.id)}`);
+    } catch (e) {
+      showToast("Could not continue in Cursor ACP", (e as Error).message, { kind: "alert" });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const cursorIdleBlocked = mode === "cursor" && cur.chat?.canSend === false && !running;
   const sendCursor = async (body: string) => {
     try {
       const r = await cursorApi.send(sid, body);
       setText(clearSent(body));
       showToast(r.status === "queued" ? "Queued. Cursor gets it when this turn ends" : "Sent to Cursor");
     } catch (e) {
-      if ((e as { status?: number }).status === 409) showToast("Not sent: this Cursor chat is idle", "Cursor takes a message from here only while a turn runs or waits. Your text stays in the box.", { action: "Copy and open Cursor", onClick: () => void openInCursor(body), ms: 15000 });
+      if ((e as { status?: number }).status === 409) showToast("Not sent: this Cursor chat is idle", "Open agent-monitor.app with Accessibility enabled to send to idle Cursor chats, or use Continue in Cursor ACP.", { action: cur.chat?.canContinueAcp ? "Continue in Cursor ACP" : "Copy and open Cursor", onClick: () => void (cur.chat?.canContinueAcp ? continueInCursorAcp(body) : openInCursor(body)), ms: 15000 });
       else showToast("Send failed", (e as Error).message, { kind: "alert" });
     } finally {
       void cur.reload();
@@ -355,6 +369,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     const ids = again ? [] : att.ids;
     if (busy || mode === "off" || att.uploading || (mode === "tmux" && !body && !ids.length)) return;
     if (mode === "cursor") {
+      if (cursorIdleBlocked) return;
       if (!body) return;
       setBusy(true);
       await sendCursor(body);
@@ -664,15 +679,33 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
               <button className="lk" onClick={() => void cursorApi.clear(sid).then(cur.reload, (e: Error) => showToast("Not cleared", e.message, { kind: "alert" }))}>Clear</button>
             </span>
           )}
-          {cur.chat.canSend === false && !running && (
+          {cur.chat.deliveryMode === "desk-ax" && !cur.chat.listening && !running && (
+            <span>Send ready via agent-monitor.app Accessibility</span>
+          )}
+          {cur.chat.deliveryMode === "official-bridge" && !cur.chat.listening && !running && (
+            <span>Direct send via Cursor desktop bridge</span>
+          )}
+          {cursorIdleBlocked && (
             <span>
-              This chat is idle. Cursor takes a message from here only while a turn runs or waits.{" "}
+              {cur.chat.cursorRunning === false
+                ? "Cursor desktop is not running."
+                : cur.chat.deskConnected && cur.chat.deskAxTrusted === false
+                  ? "This chat is idle. Enable Accessibility for agent-monitor.app to send directly."
+                  : "This chat is idle. Open agent-monitor.app with Accessibility enabled to send directly."}{" "}
+              {cur.chat.canContinueAcp && (
+                <>
+                  <button className="lk" onClick={() => void continueInCursorAcp(text.trim())}>Continue in Cursor ACP</button>{" "}
+                </>
+              )}
               <button className="lk" onClick={() => void openInCursor(text.trim())}>Copy and open Cursor</button>{" "}
               <button className="lk" onClick={() => newThreadHere(text.trim())}>New thread in this folder</button>
             </span>
           )}
-          {!cur.chat.bridge && !cur.chat.extInstalled && <span>Install the agent-monitor extension in Cursor to answer its prompts from here: run bin/install-cursor-ext.sh</span>}
-          {!cur.chat.bridge && cur.chat.extInstalled && <span>The Cursor Agent Window does not load extensions, so its prompts cannot be answered from here. A classic Cursor window can.</span>}
+          {cur.chat.approvalMode === "hook-gate" && <span>Approvals: Hook-Gate active (Cursor Run Everything)</span>}
+          {cur.chat.approvalMode === "desk-ax" && <span>Approvals: agent-monitor.app Accessibility</span>}
+          {(!cur.chat.approvalMode || cur.chat.approvalMode === "manual") && !cur.chat.bridge && (
+            <span>Approvals: enable Run Everything in Cursor for Hook-Gate, or open agent-monitor.app with Accessibility enabled.</span>
+          )}
         </div>
       )}
       <Composer
@@ -710,6 +743,10 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             <button className="btn sm pri" onClick={() => void send()} disabled={busy || att.uploading} title="agent-monitor resumes this session in its folder">
               {busy ? "Continuing…" : "Continue here"}
             </button>
+          ) : cursorIdleBlocked && cur.chat?.canContinueAcp ? (
+            <button className="btn sm pri" onClick={() => void continueInCursorAcp(text.trim())} disabled={busy} title="Continue this idle Cursor chat in a headless Cursor ACP thread with recent context">
+              {busy ? "Starting…" : "Continue in Cursor ACP"}
+            </button>
           ) : (
             <>
             {mode === "tmux" && busyNow && (
@@ -717,7 +754,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                 Esc
               </button>
             )}
-            <button className="wsend" onClick={() => void send()} disabled={busy || mode === "off" || att.uploading || (!text.trim() && (mode === "cursor" || !att.ids.length))} aria-label={cliQueues ? "Queue" : "Send"} title={touch ? (cliQueues ? `Add to the ${cliName} queue` : "Send") : cliQueues ? `Add to the ${cliName} queue (⌘↵)` : "Send (⌘↵)"}>
+            <button className="wsend" onClick={() => void send()} disabled={busy || mode === "off" || cursorIdleBlocked || att.uploading || (!text.trim() && (mode === "cursor" || !att.ids.length))} aria-label={cliQueues ? "Queue" : "Send"} title={cursorIdleBlocked ? "Chat is idle; open agent-monitor.app with Accessibility enabled" : touch ? (cliQueues ? `Add to the ${cliName} queue` : "Send") : cliQueues ? `Add to the ${cliName} queue (⌘↵)` : "Send (⌘↵)"}>
               ↑
             </button>
             </>

@@ -182,7 +182,13 @@ func ensureClaudeTail(s *Store, transcriptPath, sessionID, cwd string) {
 			return
 		case "last-prompt", "file-history-snapshot", "attachment", "cost-state", "repl-mode", "session-owner", "atis-latch",
 			"api-request", "api-request-shape", "api-request-blob", "mode", "environment", "model", "date", "instructions":
-			// Bookkeeping, some written as Claude exits after SessionEnd: never a turn, no counters.
+			// Bookkeeping written during or after exit must never refresh LastActivityAt or wake clients.
+			if prev := s.Get(sid(ToolClaude, sessionID)); prev != nil {
+				if prev.State == StateCompleted || prev.State == StateAbandoned {
+					return
+				}
+				in.LastActivityAtOverride = prev.LastActivityAt
+			}
 			in.EventKind, in.EventText = kind, ""
 			s.Upsert(in)
 			return
@@ -379,7 +385,9 @@ func startClaudeAdapter(s *Store) {
 	}
 }
 
-// scanClaudeProject seeds and tails the transcripts of one project dir; onlyNew skips sessions already tailed.
+const claudeTailAge = 24 * time.Hour
+
+// scanClaudeProject seeds transcripts of one project dir and tails recent ones; hooks attach resumed older ones.
 func scanClaudeProject(s *Store, projectPath, enc string, cutoff int64, onlyNew bool) {
 	files, err := os.ReadDir(projectPath)
 	if err != nil {
@@ -403,9 +411,12 @@ func scanClaudeProject(s *Store, projectPath, enc string, cutoff int64, onlyNew 
 		if cwd == "" {
 			cwd = decodeClaudeProjectDir(enc)
 		}
-		state := ClassifyAge(time.Since(st.ModTime()).Milliseconds())
+		age := time.Since(st.ModTime())
+		state := ClassifyAge(age.Milliseconds())
 		seedClaudeFromTranscript(s, fp, sessionID, cwd, state, st.ModTime().UnixMilli())
-		ensureClaudeTail(s, fp, sessionID, cwd)
+		if age <= claudeTailAge {
+			ensureClaudeTail(s, fp, sessionID, cwd)
+		}
 	}
 }
 

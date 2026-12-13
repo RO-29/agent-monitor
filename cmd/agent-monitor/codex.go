@@ -15,11 +15,17 @@ import (
 // rollout files we've already parsed in codexTailing so the periodic re-scan
 // only opens new files. Scanning all 74-ish rollouts at startup costs ~few
 // hundred ms for typical sizes; subsequent ticks are nearly free.
-const codexScanAge = 365 * 24 * time.Hour
+const (
+	codexScanAge  = 365 * 24 * time.Hour
+	codexTailAge  = 24 * time.Hour
+	codexIdleDrop = 2 * time.Hour
+)
 
 var (
 	codexMu          sync.Mutex
 	codexTailing     = map[string]func(){}                          // file path -> closer
+	codexSeeded      = map[string]int64{}                           // file path -> last seeded mtime (ns)
+	codexTailMod     = map[string]time.Time{}                       // file path -> last seen mtime
 	codexSessionMeta = map[string]struct{ SessionID, Cwd string }{} // file path -> meta
 	codexApprovalRe  = regexp.MustCompile(`(?i)approval|approve|permission`)
 )
@@ -30,10 +36,8 @@ func startCodexAdapter(s *Store) {
 		return
 	}
 	scan := func() {
-		cutoff := time.Now().Add(-codexScanAge)
-		// Walk every dated subdir under sessions/. Codex organises rollouts
-		// as YYYY/MM/DD/rollout-*.jsonl. codexStartTail dedupes by path so
-		// re-walking the tree is cheap once everything is registered.
+		now := time.Now()
+		cutoff := now.Add(-codexScanAge)
 		_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 			if err != nil || info == nil || info.IsDir() {
 				return nil
@@ -42,12 +46,14 @@ func startCodexAdapter(s *Store) {
 			if !strings.HasPrefix(name, "rollout-") || !strings.HasSuffix(name, ".jsonl") {
 				return nil
 			}
-			if info.ModTime().Before(cutoff) {
+			mod := info.ModTime()
+			if mod.Before(cutoff) {
 				return nil
 			}
-			codexStartTail(s, path)
+			codexSyncFile(s, path, mod, now)
 			return nil
 		})
+		codexPruneIdle(now)
 		codexApplyTitles(s)
 	}
 	scan()
@@ -60,22 +66,55 @@ func startCodexAdapter(s *Store) {
 	}()
 }
 
-func codexStartTail(s *Store, fp string) {
+// codexSyncFile seeds historical rollouts once and tails only active or newly-updated ones.
+func codexSyncFile(s *Store, fp string, mod, now time.Time) {
+	modNs := mod.UnixNano()
 	codexMu.Lock()
-	if _, ok := codexTailing[fp]; ok {
+	if _, live := codexTailing[fp]; live {
+		codexTailMod[fp] = mod
 		codexMu.Unlock()
 		return
 	}
-	// Mark before the IO so concurrent ticks can't double-tail.
-	codexTailing[fp] = nil
+	prevNs, seen := codexSeeded[fp]
+	if seen && prevNs == modNs {
+		codexMu.Unlock()
+		return
+	}
+	codexSeeded[fp] = modNs
+	wantTail := now.Sub(mod) <= codexTailAge || seen
+	if wantTail {
+		codexTailing[fp] = nil
+		codexTailMod[fp] = mod
+	}
 	codexMu.Unlock()
 
 	codexReadSessionMeta(s, fp)
+	if !wantTail {
+		return
+	}
 	closer := TailFile(fp, func(line string) { codexHandleLine(s, fp, line) })
-
 	codexMu.Lock()
 	codexTailing[fp] = closer
 	codexMu.Unlock()
+}
+
+func codexPruneIdle(now time.Time) {
+	codexMu.Lock()
+	var stop []func()
+	for fp, closer := range codexTailing {
+		if closer == nil {
+			continue
+		}
+		if mod, ok := codexTailMod[fp]; ok && now.Sub(mod) > codexIdleDrop {
+			stop = append(stop, closer)
+			delete(codexTailing, fp)
+			delete(codexTailMod, fp)
+		}
+	}
+	codexMu.Unlock()
+	for _, fn := range stop {
+		fn()
+	}
 }
 
 func codexReadSessionMeta(s *Store, fp string) {

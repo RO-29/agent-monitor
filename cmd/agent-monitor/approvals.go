@@ -553,12 +553,15 @@ func (s *ApprovalStore) finishChoice(id, state, by, msg, choice string, d *appro
 	if d != nil && d.device != nil {
 		p.a.DeviceID, p.a.DeviceName, p.a.Proof = d.device.ID, d.device.Name, d.proof
 	}
-	if d != nil {
-		p.reply <- *d
-	}
 	snap := copyApproval(p.a)
 	s.pushRecentLocked(snap)
 	s.mu.Unlock()
+	if d != nil {
+		select {
+		case p.reply <- *d:
+		default:
+		}
+	}
 	s.writeAudit(snap)
 	publishV3("approval", "approval", snap)
 	if notifier != nil {
@@ -678,11 +681,17 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 	holdAll := s.settings.ApprovalsMode == approvalsModeHold && s.settings.ModeSet
 	s.mu.Unlock()
 	// Cursor runs this hook for every command: what its own lists already decide passes through unchanged.
-	// The CLI and the desktop app keep separate lists; the desktop ignores an "allow" for a call it would ask about.
+	// In Desktop fullAutoRun (Hook-Gate mode), agent-monitor holds the decision instead of auto-allowing.
+	cursorDeskFullAuto := hook == hookCursor && !cursorFromCLI(p.CursorVersion) && cursorDesktopFullAuto()
 	if hook == hookCursor && !holdAll {
 		pol := ""
 		if cursorFromCLI(p.CursorVersion) {
 			pol = cursorPolicy(a.ToolName, a.Input)
+		} else if cursorDeskFullAuto {
+			if p.HookEventName == "beforeShellExecution" && s.settingsSkipWhenFocused() && cursorDesktopInFront() {
+				passHook(w, hook)
+				return
+			}
 		} else if pol = cursorDesktopPolicy(a.ToolName, a.Input); pol == "" && s.settingsSkipWhenFocused() && cursorDesktopInFront() {
 			passHook(w, hook)
 			return
@@ -732,8 +741,9 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 		hold = settings.QuestionHoldSeconds
 	}
 	a.HoldUntil = a.CreatedAt + int64(hold)*1000
-	// A Cursor CLI hook answers "ask" and the CLI shows its prompt; a desktop chat has no terminal prompt to hand back to.
-	a.Passable = (hook != hookCursor || cursorFromCLI(p.CursorVersion)) && s.reachable != nil && s.reachable(a.SessionID)
+	// Shell calls in Hook-Gate mode can return "ask" to force Cursor's native prompt on demand.
+	a.Passable = ((hook != hookCursor || cursorFromCLI(p.CursorVersion)) && s.reachable != nil && s.reachable(a.SessionID)) ||
+		(cursorDeskFullAuto && p.HookEventName == "beforeShellExecution")
 	if hook == hookCursor {
 		a.Notes = cursorNotes(p, a, cursorFromCLI(p.CursorVersion))
 	}
@@ -1083,7 +1093,7 @@ func (s *ApprovalStore) routes(mux *http.ServeMux) {
 				writeJSON(w, map[string]any{"rules": rules})
 			case http.MethodPost:
 				var rule Rule
-				if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
+				if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&rule); err != nil {
 					bad(http.StatusBadRequest, "bad json")
 					return
 				}
@@ -1144,7 +1154,7 @@ func (s *ApprovalStore) routes(mux *http.ServeMux) {
 					BioTrustMin              *int    `json:"bioTrustMin"`
 					CursorHoldMin            *int    `json:"cursorHoldMin"`
 				}
-				if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
 					bad(http.StatusBadRequest, "bad json")
 					return
 				}
@@ -1222,7 +1232,7 @@ func (s *ApprovalStore) routes(mux *http.ServeMux) {
 			writeJSON(w, proofCheck(a))
 		case len(parts) == 2 && parts[1] == "decide" && r.Method == http.MethodPost:
 			var d approvalDecision
-			if err := json.NewDecoder(r.Body).Decode(&d); err != nil {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&d); err != nil {
 				bad(http.StatusBadRequest, "bad json")
 				return
 			}

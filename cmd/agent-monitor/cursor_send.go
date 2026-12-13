@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,8 +18,7 @@ import (
 	"time"
 )
 
-// Messages to Cursor desktop chats. Cursor's stop hook returns them as followup_message when a turn ends;
-// while nobody uses the Mac, or a device shows the chat, the stop hook waits so a message can still arrive.
+// Messages to Cursor desktop chats: 1) official desktopBridge, 2) stop-hook hold/queue, 3) desk AX bridge, 4) ACP handoff.
 
 const cursorMsgMax = 32 << 10
 
@@ -50,16 +51,71 @@ func cursorTake(raw string) string {
 	return strings.Join(m, "\n\n")
 }
 
-// cursorChatState is what the thread page shows: whether a stop hook waits and what is queued.
+func cursorACPInstalled() bool {
+	if orchMgr == nil {
+		return false
+	}
+	a, ok := orchMgr.acpAgent("cursor")
+	return ok && resolveBinary(a.Command) != ""
+}
+
+// cursorChatState reports delivery and approval modes for a Cursor desktop chat.
 func cursorChatState(raw string) map[string]any {
 	cursorMsgs.Lock()
-	defer cursorMsgs.Unlock()
 	q := append([]string{}, cursorMsgs.q[raw]...)
-	open, official := cursorMsgs.holds[raw] != nil, cursorOfficialBridge()
+	open := cursorMsgs.holds[raw] != nil
+	since := cursorMsgs.since[raw]
+	cursorMsgs.Unlock()
+
+	now := time.Now()
+	official := cursorOfficialBridge()
+	ext := cursorExtWindows(now) > 0
+	deskConn, deskTrusted, cursorRunning := deskAXStatus(now)
+	deskReady := deskConn && deskTrusted && cursorRunning
+	fullAuto := cursorDesktopFullAuto()
 	s := sessionFor(sid(ToolCursor, raw))
-	return map[string]any{"sessionId": sid(ToolCursor, raw), "listening": open,
-		"listeningSince": cursorMsgs.since[raw], "queued": q, "bridge": cursorExtWindows(time.Now()) > 0, "officialBridge": official,
-		"extInstalled": cursorExtInstalled(), "canSend": open || official || (s != nil && s.State == StateRunning)}
+	running := s != nil && s.State == StateRunning
+
+	deliveryMode := "idle"
+	switch {
+	case official:
+		deliveryMode = "official-bridge"
+	case open:
+		deliveryMode = "hook-hold"
+	case running:
+		deliveryMode = "running-queue"
+	case deskReady:
+		deliveryMode = "desk-ax"
+	}
+
+	approvalMode := "manual"
+	switch {
+	case fullAuto:
+		approvalMode = "hook-gate"
+	case ext:
+		approvalMode = "classic-ext"
+	case deskReady:
+		approvalMode = "desk-ax"
+	}
+
+	return map[string]any{
+		"sessionId":      sid(ToolCursor, raw),
+		"listening":      open,
+		"listeningSince": since,
+		"queued":         q,
+		"bridge":         ext,
+		"officialBridge": official,
+		"extInstalled":   cursorExtInstalled(),
+		"deskAx":         deskReady,
+		"deskConnected":  deskConn,
+		"deskAxTrusted":  deskTrusted,
+		"cursorRunning":  cursorRunning,
+		"fullAuto":       fullAuto,
+		"deliveryMode":   deliveryMode,
+		"approvalMode":   approvalMode,
+		"canContinueAcp": cursorACPInstalled(),
+		"canSend":        open || official || running || deskReady,
+	}
 }
 
 // cursorHoldMinutes: how long a finished turn may wait for a message; 0 turns waiting off.
@@ -76,7 +132,7 @@ func cursorHoldMinutes() int {
 }
 
 var cursorAway = func(raw string) bool {
-	return threadOnScreen(sid(ToolCursor, raw), time.Now()) || macIdle() >= 2*time.Minute
+	return threadOnScreen(sid(ToolCursor, raw), time.Now()) || macIdle() >= 30*time.Second || !cursorDesktopInFront()
 }
 
 func handleCursorStop(w http.ResponseWriter, r *http.Request) {
@@ -90,14 +146,18 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw := p.ConversationID
+	// CLI runs in a reachable terminal; aborted turns must not deliver queued follow-ups.
+	if cursorFromCLI(p.CursorVersion) || p.Status == "aborted" {
+		writeJSON(w, map[string]any{})
+		return
+	}
 	if m := cursorTake(raw); m != "" {
 		writeJSON(w, map[string]any{"followup_message": m})
 		publishV3("cursor", sid(ToolCursor, raw), cursorChatState(raw))
 		return
 	}
 	limit := time.Duration(cursorHoldMinutes()) * time.Minute
-	// The CLI runs in a terminal agent-monitor types into; an aborted or failed turn should end.
-	if limit == 0 || cursorFromCLI(p.CursorVersion) || p.Status == "aborted" || !cursorAway(raw) {
+	if limit == 0 || !cursorAway(raw) {
 		writeJSON(w, map[string]any{})
 		return
 	}
@@ -135,7 +195,7 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-tick.C:
-			// Someone works at the Mac again: end the turn within about 10 s so Cursor shows it as done.
+			// Someone works in Cursor on the Mac again: end the hold within about 10 s.
 			if cursorAway(raw) {
 				present = 0
 			} else if present++; present >= 3 {
@@ -151,7 +211,7 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// cursorSend delivers a message to a Cursor desktop chat; it returns "sent" or "queued".
+// cursorSend delivers a message to a Cursor desktop chat across all available tiers.
 func cursorSend(raw, text string) (string, int, error) {
 	if strings.TrimSpace(text) == "" {
 		return "", http.StatusBadRequest, errors.New("text required")
@@ -159,24 +219,34 @@ func cursorSend(raw, text string) (string, int, error) {
 	if len(text) > cursorMsgMax {
 		return "", http.StatusRequestEntityTooLarge, errors.New("the message is too long for Cursor (32 KB at most)")
 	}
+	// Tier 1: Cursor's own desktopBridge when enabled.
 	if cursorOfficialBridge() {
 		if st, err := cursorBridgeSend(raw, text); err == nil {
 			return st, http.StatusOK, nil
 		}
 	}
+	// Tier 2: live stop-hook hold or running turn queue.
 	cursorMsgs.Lock()
 	open := cursorMsgs.holds[raw] != nil
 	cursorMsgs.Unlock()
 	s := sessionFor(sid(ToolCursor, raw))
 	running := s != nil && s.State == StateRunning
-	if !open && !running {
-		return "", http.StatusConflict, errors.New("this Cursor chat is idle, and Cursor has no way to put a message into an idle chat. agent-monitor can send while a turn runs or while a finished turn waits for you")
+	if open || running {
+		cursorQueue(raw, text)
+		if open {
+			return "sent", http.StatusOK, nil
+		}
+		return "queued", http.StatusOK, nil
 	}
-	cursorQueue(raw, text)
-	if open {
+	// Tier 3A: signed AgentMonitor.app Accessibility bridge for idle Glass chats.
+	if deskAXReady(time.Now()) {
+		title := sessionTitle(sid(ToolCursor, raw))
+		if err := deskAXRun("send", raw, title, text, 15*time.Second); err != nil {
+			return "", http.StatusBadGateway, err
+		}
 		return "sent", http.StatusOK, nil
 	}
-	return "queued", http.StatusOK, nil
+	return "", http.StatusConflict, errors.New("this Cursor chat is idle. Open AgentMonitor.app with Accessibility enabled to send to idle Cursor chats, or use Continue in Cursor ACP")
 }
 
 // cursorBridgeSend uses Cursor's own `cursor desktop send`, which reads its bridge token itself.
@@ -209,21 +279,112 @@ func cursorBridgeSend(raw, text string) (string, error) {
 	return "", errors.New("cursor desktop send: " + firstOf(res.Status, "no answer"))
 }
 
+// cursorContinueACP hands an idle Cursor desktop chat off to a headless driven Cursor ACP thread.
+func cursorContinueACP(raw, followUp string) (*OThread, int, error) {
+	if orchMgr == nil || !cursorACPInstalled() {
+		return nil, http.StatusServiceUnavailable, errors.New("Cursor ACP (cursor-agent) is not installed on this Mac")
+	}
+	storeID := sid(ToolCursor, raw)
+	s := sessionFor(storeID)
+	cwd := ""
+	title := ""
+	if s != nil {
+		cwd = s.Cwd
+		title = s.Title
+	}
+	if cwd == "" {
+		cwd = homeDir()
+	}
+	items, _, _ := cursorDesktopItems(storeID, raw)
+	prompt := buildCursorHandoffPrompt(title, items, followUp)
+	th, err := orchMgr.CreateThread(orchCreate{
+		Agent:          "cursor",
+		Cwd:            cwd,
+		Prompt:         prompt,
+		PermissionMode: "manual",
+	})
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+	return th, http.StatusOK, nil
+}
+
+// buildCursorHandoffPrompt builds a bounded context summary of recent turns for Cursor ACP continuation.
+func buildCursorHandoffPrompt(title string, items []*OItem, followUp string) string {
+	const maxContextChars = 12000
+	var turns []string
+	for _, it := range items {
+		txt := strings.TrimSpace(it.Text)
+		if txt == "" {
+			continue
+		}
+		role := ""
+		switch it.Kind {
+		case "user":
+			role = "User"
+		case "agent":
+			role = "Assistant"
+		default:
+			continue
+		}
+		if len(txt) > 2000 {
+			txt = txt[:2000] + "\n...[truncated]"
+		}
+		turns = append(turns, fmt.Sprintf("%s:\n%s", role, txt))
+	}
+	if len(turns) > 8 {
+		turns = turns[len(turns)-8:]
+	}
+	var b strings.Builder
+	b.WriteString("Continuing an earlier Cursor Desktop conversation")
+	if title != "" {
+		fmt.Fprintf(&b, " (%s)", title)
+	}
+	b.WriteString(".\n\n")
+	if len(turns) > 0 {
+		b.WriteString("Recent conversation context:\n")
+		used := 0
+		for _, t := range turns {
+			if used+len(t) > maxContextChars {
+				break
+			}
+			b.WriteString(t)
+			b.WriteString("\n\n")
+			used += len(t)
+		}
+	}
+	followUp = strings.TrimSpace(followUp)
+	if followUp == "" {
+		b.WriteString("New request:\nReview the context above and tell me the current status and next step.")
+	} else {
+		b.WriteString("New request:\n")
+		b.WriteString(followUp)
+	}
+	return b.String()
+}
+
 // cursorOpen shows the chat in Cursor and copies the text, for an idle chat the user finishes at the Mac.
 func cursorOpen(raw, text string) error {
 	cwd := ""
+	title := ""
 	if s := sessionFor(sid(ToolCursor, raw)); s != nil {
 		cwd = s.Cwd
+		title = s.Title
 	}
-	if cursorExtWindows(time.Now()) == 0 {
-		return cursorOpenPlain(text)
+	if cursorExtWindows(time.Now()) > 0 {
+		if text != "" {
+			if err := cursorExtRun("clipboard", "", text, cwd, false, 5*time.Second); err != nil {
+				return err
+			}
+		}
+		return cursorExtRun("open", raw, "", cwd, false, 8*time.Second)
 	}
-	if text != "" {
-		if err := cursorExtRun("clipboard", "", text, cwd, false, 5*time.Second); err != nil {
-			return err
+	if text == "" && deskAXReady(time.Now()) {
+		if err := deskAXRun("open", raw, title, "", 8*time.Second); err == nil {
+			return nil
 		}
 	}
-	return cursorExtRun("open", raw, "", cwd, false, 8*time.Second)
+	return cursorOpenPlain(text)
 }
 
 // cursorOpenPlain works without the extension: the Agent Window loads none. It copies the text and shows Cursor.
@@ -255,14 +416,15 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("POST /api/cursor/chat/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
 		raw := strings.TrimPrefix(r.PathValue("id"), "cursor:")
+		action := r.PathValue("action")
 		var in struct {
 			Text string `json:"text"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, cursorMsgMax+4096)).Decode(&in); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, cursorMsgMax+4096)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
 			return
 		}
-		switch r.PathValue("action") {
+		switch action {
 		case "send":
 			st, code, err := cursorSend(raw, in.Text)
 			if err != nil {
@@ -270,6 +432,13 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 				return
 			}
 			writeJSON(w, map[string]any{"status": st})
+		case "continue-acp":
+			th, code, err := cursorContinueACP(raw, in.Text)
+			if err != nil {
+				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, map[string]any{"thread": th})
 		case "open":
 			if err := cursorOpen(raw, in.Text); err != nil {
 				writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})

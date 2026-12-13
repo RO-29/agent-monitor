@@ -1,7 +1,10 @@
 // Cursor desktop chats: /api/cursor/chat/{sessionId}. Live through v3 events of kind "cursor" (key = sessionId).
 import { useCallback, useEffect, useState } from "react";
-import { req } from "./orch";
+import { req, type OThread } from "./orch";
 import { onLiveEvent } from "../../lib/ws";
+
+export type CursorDeliveryMode = "official-bridge" | "hook-hold" | "running-queue" | "desk-ax" | "idle";
+export type CursorApprovalMode = "hook-gate" | "classic-ext" | "desk-ax" | "manual";
 
 export interface CursorChat {
   sessionId: string;
@@ -11,6 +14,14 @@ export interface CursorChat {
   bridge: boolean;
   officialBridge: boolean;
   extInstalled?: boolean;
+  deskAx?: boolean;
+  deskConnected?: boolean;
+  deskAxTrusted?: boolean;
+  cursorRunning?: boolean;
+  fullAuto?: boolean;
+  deliveryMode?: CursorDeliveryMode;
+  approvalMode?: CursorApprovalMode;
+  canContinueAcp?: boolean;
   canSend?: boolean;
 }
 const enc = encodeURIComponent;
@@ -19,6 +30,7 @@ const base = (sid: string) => `/api/cursor/chat/${enc(sid)}`;
 export const cursorApi = {
   get: (sid: string) => req<CursorChat>("GET", base(sid)),
   send: (sid: string, text: string) => req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, { text }),
+  continueAcp: (sid: string, text: string) => req<{ thread: OThread }>("POST", `${base(sid)}/continue-acp`, { text }),
   open: (sid: string, text: string) => req<{ plain?: boolean }>("POST", `${base(sid)}/open`, { text }),
   clear: (sid: string) => req<unknown>("POST", `${base(sid)}/clear`, {}),
   release: (sid: string) => req<unknown>("POST", `${base(sid)}/release`, {}),

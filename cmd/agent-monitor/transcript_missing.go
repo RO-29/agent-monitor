@@ -27,18 +27,32 @@ type missingEntry struct {
 // transcriptFileGone reports a file transcript that no longer exists; the answer is cached for missingTTL.
 func transcriptFileGone(path string) bool {
 	now := time.Now()
+	ttl := missingTTL + time.Duration(len(path)%20)*time.Second
 	missingCache.mu.Lock()
-	defer missingCache.mu.Unlock()
-	if e, ok := missingCache.m[path]; ok && now.Sub(e.at) < missingTTL {
+	if e, ok := missingCache.m[path]; ok && now.Sub(e.at) < ttl {
+		missingCache.mu.Unlock()
 		return e.gone
 	}
+	missingCache.mu.Unlock()
+
 	_, err := os.Stat(path)
+	gone := os.IsNotExist(err)
+
+	missingCache.mu.Lock()
 	if len(missingCache.m) >= missingMaxMap {
-		missingCache.m = map[string]missingEntry{}
+		cut := now.Add(-missingTTL / 2)
+		for k, v := range missingCache.m {
+			if v.at.Before(cut) || len(missingCache.m) > missingMaxMap/2 {
+				delete(missingCache.m, k)
+			}
+			if len(missingCache.m) <= missingMaxMap/2 {
+				break
+			}
+		}
 	}
-	e := missingEntry{gone: os.IsNotExist(err), at: now}
-	missingCache.m[path] = e
-	return e.gone
+	missingCache.m[path] = missingEntry{gone: gone, at: now}
+	missingCache.mu.Unlock()
+	return gone
 }
 
 func hasFileTranscript(s *Session) bool {

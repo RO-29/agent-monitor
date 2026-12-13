@@ -82,6 +82,7 @@ func startCursorDesktopWatcher(s *Store) {
 				continue
 			}
 			stamp = st
+			_ = readCursorDesktopRules()
 			if n, err := scanCursorDesktop(s, since); err != nil {
 				log.Printf("cursor desktop: %v", err)
 			} else if n > 0 {
@@ -120,8 +121,15 @@ func scanCursorDesktop(s *Store, since int64) (int64, error) {
 		if state == StateRunning && now-updated > 60_000 {
 			state = StateIdle
 		}
+		hasState := true
+		// Keep a hook-reported idle or completed state until the DB timestamp advances past it.
+		if prev := s.Get(sid(ToolCursor, id)); prev != nil && state == StateRunning &&
+			(prev.State == StateIdle || prev.State == StateCompleted || prev.State == StateAwaitingPermission) &&
+			updated <= prev.LastActivityAt {
+			hasState = false
+		}
 		in := UpsertInput{
-			Tool: ToolCursor, SessionID: id, State: state, HasState: true,
+			Tool: ToolCursor, SessionID: id, State: state, HasState: hasState,
 			EventKind: "cursor-desktop", TranscriptPath: cursorDeskPrefix + id, HasTranscript: true,
 			StartedAtOverride: created, LastActivityAtOverride: updated,
 		}
@@ -200,7 +208,12 @@ func cursorDesktopItems(threadID, composerID string) ([]*OItem, []*ORun, error) 
 	}
 	cursorDeskCache.mu.Lock()
 	if len(cursorDeskCache.m) > 16 {
-		cursorDeskCache.m = map[string]cursorParsed{}
+		for k := range cursorDeskCache.m {
+			delete(cursorDeskCache.m, k)
+			if len(cursorDeskCache.m) <= 8 {
+				break
+			}
+		}
 	}
 	cursorDeskCache.m[composerID] = cursorParsed{stamp: stamp, items: items, runs: runs}
 	cursorDeskCache.mu.Unlock()

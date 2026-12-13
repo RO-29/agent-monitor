@@ -24,10 +24,123 @@ let ws: WebSocket | null = null;
 let retryTimer: number | undefined;
 let retryMs = 1500;
 
+// Coalesce bursts of session upsert/remove frames into one Map clone per microtask.
+const pendingSessions = new Map<string, Session | null>();
+let flushScheduled = false;
+
 function emit() {
   state.version++;
   snapshot = { ...state, sessions: state.sessions, perms: state.perms, talks: state.talks };
   listeners.forEach((l) => l());
+}
+
+function sessionEqual(a: Session, b: Session): boolean {
+  if (
+    a.id !== b.id ||
+    a.tool !== b.tool ||
+    a.sessionId !== b.sessionId ||
+    a.cwd !== b.cwd ||
+    a.state !== b.state ||
+    a.phase !== b.phase ||
+    a.pid !== b.pid ||
+    a.startedAt !== b.startedAt ||
+    a.lastActivityAt !== b.lastActivityAt ||
+    a.lastMessage !== b.lastMessage ||
+    a.permissionMessage !== b.permissionMessage ||
+    a.title !== b.title ||
+    a.firstMessage !== b.firstMessage ||
+    a.model !== b.model ||
+    a.branch !== b.branch ||
+    a.mode !== b.mode ||
+    a.entrypoint !== b.entrypoint ||
+    a.origin !== b.origin ||
+    a.messageCount !== b.messageCount ||
+    a.subagentCount !== b.subagentCount ||
+    a.filesTouched !== b.filesTouched ||
+    a.bgTasksCount !== b.bgTasksCount ||
+    a.transcriptPath !== b.transcriptPath ||
+    a.profile !== b.profile ||
+    a.account !== b.account ||
+    a.cliQueued !== b.cliQueued ||
+    a.transcriptMissing !== b.transcriptMissing
+  ) {
+    return false;
+  }
+  const ta = a.tokens;
+  const tb = b.tokens;
+  if (
+    ta.input !== tb.input ||
+    ta.output !== tb.output ||
+    ta.cacheRead !== tb.cacheRead ||
+    ta.cacheCreate !== tb.cacheCreate ||
+    ta.webSearch !== tb.webSearch ||
+    ta.webFetch !== tb.webFetch
+  ) {
+    return false;
+  }
+  const pa = a.places;
+  const pb = b.places;
+  if ((pa?.length || 0) !== (pb?.length || 0)) return false;
+  if (pa && pb) for (let i = 0; i < pa.length; i++) if (pa[i] !== pb[i]) return false;
+  const ba = a.bgRunning;
+  const bb = b.bgRunning;
+  if ((ba?.length || 0) !== (bb?.length || 0)) return false;
+  if (ba && bb) {
+    for (let i = 0; i < ba.length; i++) {
+      if (ba[i].id !== bb[i].id || ba[i].label !== bb[i].label || ba[i].tool !== bb[i].tool || ba[i].startedAt !== bb[i].startedAt || ba[i].task !== bb[i].task) {
+        return false;
+      }
+    }
+  }
+  const ra = a.recentEvents;
+  const rb = b.recentEvents;
+  if ((ra?.length || 0) !== (rb?.length || 0)) return false;
+  if (ra && rb) {
+    for (let i = 0; i < ra.length; i++) {
+      if (ra[i].ts !== rb[i].ts || ra[i].kind !== rb[i].kind || ra[i].text !== rb[i].text) return false;
+    }
+  }
+  const ua = a.toolUsage;
+  const ub = b.toolUsage;
+  if (!!ua !== !!ub) return false;
+  if (ua && ub) {
+    const ka = Object.keys(ua);
+    const kb = Object.keys(ub);
+    if (ka.length !== kb.length) return false;
+    for (const k of ka) if (ua[k] !== ub[k]) return false;
+  }
+  return true;
+}
+
+function flushSessions() {
+  flushScheduled = false;
+  if (pendingSessions.size === 0) return;
+  let next: Map<string, Session> | null = null;
+  for (const [id, sess] of pendingSessions) {
+    if (sess === null) {
+      if ((next ?? state.sessions).has(id)) {
+        if (!next) next = new Map(state.sessions);
+        next.delete(id);
+      }
+    } else {
+      const old = (next ?? state.sessions).get(id);
+      if (!old || !sessionEqual(old, sess)) {
+        if (!next) next = new Map(state.sessions);
+        next.set(id, sess);
+      }
+    }
+  }
+  pendingSessions.clear();
+  if (next) {
+    state.sessions = next;
+    emit();
+  }
+}
+
+function scheduleFlush() {
+  if (flushScheduled) return;
+  flushScheduled = true;
+  queueMicrotask(flushSessions);
 }
 
 // Only a change to sessions, prompts or talks re-renders live views; other kinds go to event listeners alone.
@@ -39,39 +152,36 @@ function handle(e: WsEvent) {
   else if (k === "needs-you" && (e as { threads?: boolean }).threads) threadPush = true;
   switch (e.kind) {
     case "snapshot":
+      pendingSessions.clear();
       state.sessions = new Map(e.sessions.map((s) => [s.id, s]));
       break;
-    case "upsert": {
-      const old = state.sessions.get(e.session.id);
-      if (old && JSON.stringify(old) === JSON.stringify(e.session)) {
-        changed = false;
-        break;
-      }
-      state.sessions = new Map(state.sessions);
-      state.sessions.set(e.session.id, e.session);
+    case "upsert":
+      pendingSessions.set(e.session.id, e.session);
+      scheduleFlush();
+      changed = false;
       break;
-    }
     case "remove":
-      if (!state.sessions.has(e.id)) {
-        changed = false;
-        break;
-      }
-      state.sessions = new Map(state.sessions);
-      state.sessions.delete(e.id);
+      pendingSessions.set(e.id, null);
+      scheduleFlush();
+      changed = false;
       break;
     case "perm-add":
+      flushSessions();
       state.perms = new Map(state.perms);
       state.perms.set(e.request.id, e.request);
       break;
     case "perm-remove":
+      flushSessions();
       state.perms = new Map(state.perms);
       state.perms.delete(e.id);
       break;
     case "talk-request":
+      flushSessions();
       state.talks = new Map(state.talks);
       state.talks.set(e.talk.id, e.talk);
       break;
     case "talk-resolved":
+      flushSessions();
       state.talks = new Map(state.talks);
       state.talks.delete(e.talk.id);
       break;
@@ -94,6 +204,7 @@ export function connectLive() {
   ws = new WebSocket(`${proto}//${location.host}/ws`);
   ws.onopen = () => {
     // The daemon replays every open MCP prompt and talk on connect; drop what a missed remove left behind.
+    pendingSessions.clear();
     state.perms = new Map();
     state.talks = new Map();
     state.connected = true;

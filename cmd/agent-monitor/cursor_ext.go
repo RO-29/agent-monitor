@@ -196,7 +196,16 @@ func registerCursorExtRoutes(mux *http.ServeMux) {
 		writeJSON(w, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("GET /api/cursor/status", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"windows": cursorExtWindows(time.Now()), "officialBridge": cursorOfficialBridge()})
+		conn, ax, running := deskAXStatus(time.Now())
+		writeJSON(w, map[string]any{
+			"windows":        cursorExtWindows(time.Now()),
+			"officialBridge": cursorOfficialBridge(),
+			"fullAuto":       cursorDesktopFullAuto(),
+			"deskAx":         conn && ax && running,
+			"deskConnected":  conn,
+			"deskAxTrusted":  ax,
+			"cursorRunning":  running,
+		})
 	})
 }
 
@@ -265,10 +274,11 @@ func cursorIsWaiting(raw string) bool {
 	return false
 }
 
-// needsYouCursor lists Cursor prompts that agent-monitor holds no request for; the extension answers them.
+// needsYouCursor lists Cursor prompts that agent-monitor holds no request for; classic ext or desk AX answers them.
 func needsYouCursor(held map[string]bool) []NeedsYouItem {
 	var out []NeedsYouItem
-	live := cursorExtWindows(time.Now()) > 0
+	now := time.Now()
+	live := cursorExtWindows(now) > 0 || deskAXReady(now)
 	for _, c := range cursorWaiting(false) {
 		id := sid(ToolCursor, c.ID)
 		if held[id] || held[c.ID] {
@@ -278,14 +288,14 @@ func needsYouCursor(held map[string]bool) []NeedsYouItem {
 			Title: firstOf(c.Name, sessionTitle(id)), At: c.Updated, Message: "Cursor waits for your approval in this chat.",
 			PromptKey: "cursor-wait:" + c.ID + ":" + strconv.FormatInt(c.Updated, 10), Answerable: live}
 		if !live {
-			it.Why = errCursorExtOff.Error()
+			it.Why = "Enable Auto-Run (Run Everything) in Cursor for hook approvals, or open AgentMonitor.app with Accessibility enabled."
 		}
 		out = append(out, it)
 	}
 	return out
 }
 
-// cursorAnswerWait answers a Cursor prompt card: yes accepts and no rejects every pending action in that chat.
+// cursorAnswerWait answers a Cursor prompt card: yes accepts and no rejects pending actions via ext or desk AX.
 func cursorAnswerWait(id, answer, key string) (int, error) {
 	raw := strings.TrimPrefix(id, "cursor:")
 	if !strings.HasPrefix(key, "cursor-wait:"+raw+":") {
@@ -298,24 +308,44 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 	if !cursorIsWaiting(raw) {
 		return http.StatusConflict, errors.New("Cursor has no open prompt in this chat now")
 	}
-	if err := cursorExtRun(op, raw, "", "", true, 8*time.Second); err != nil {
-		return http.StatusBadGateway, err
+	now := time.Now()
+	if cursorExtWindows(now) > 0 {
+		if err := cursorExtRun(op, raw, "", "", true, 8*time.Second); err != nil {
+			return http.StatusBadGateway, err
+		}
+	} else if deskAXReady(now) {
+		if err := deskAXRun(op, raw, sessionTitle(sid(ToolCursor, raw)), "", 10*time.Second); err != nil {
+			return http.StatusBadGateway, err
+		}
+	} else {
+		return http.StatusBadGateway, errCursorExtOff
 	}
 	cursorWaiting(true)
 	return http.StatusOK, nil
 }
 
-// cursorAfterDecision: a hook "allow" does not answer Cursor desktop's own prompt, so the extension accepts it.
+// cursorAfterDecision: when Cursor still opens a native prompt after hook "allow", ext or desk AX accepts it.
 func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
-	if hook != hookCursor || d.Behavior != "allow" || a == nil || cursorExtWindows(time.Now()) == 0 {
+	if hook != hookCursor || d.Behavior != "allow" || a == nil || cursorDesktopFullAuto() {
+		return
+	}
+	now := time.Now()
+	useExt := cursorExtWindows(now) > 0
+	useAX := !useExt && deskAXReady(now)
+	if !useExt && !useAX {
 		return
 	}
 	raw := strings.TrimPrefix(a.SessionID, "cursor:")
+	title := sessionTitle(a.SessionID)
 	go func() {
 		for range 8 {
 			time.Sleep(time.Second)
 			if cursorIsWaiting(raw) {
-				_ = cursorExtRun("accept", raw, "", a.Cwd, true, 8*time.Second)
+				if useExt {
+					_ = cursorExtRun("accept", raw, "", a.Cwd, true, 8*time.Second)
+				} else {
+					_ = deskAXRun("accept", raw, title, "", 10*time.Second)
+				}
 				return
 			}
 		}

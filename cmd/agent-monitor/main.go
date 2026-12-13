@@ -270,7 +270,7 @@ func runServer() {
 			ToolUseID string         `json:"toolUseId"`
 			Cwd       string         `json:"cwd"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -323,7 +323,7 @@ func runServer() {
 			return
 		}
 		var body PermissionResponse
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&body); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -380,7 +380,7 @@ func runServer() {
 			Enter bool   `json:"enter"`
 			Pane  string `json:"pane"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -416,7 +416,7 @@ func runServer() {
 			Keys []string `json:"keys"`
 			Pane string   `json:"pane"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -553,7 +553,7 @@ func runServer() {
 			Pid        int    `json:"pid"`
 			Source     string `json:"source"` // "hook" | "wrapper" | "manual"
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -598,7 +598,7 @@ func runServer() {
 			Cwd        string `json:"cwd"`
 			Pid        int    `json:"pid"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -672,7 +672,7 @@ func runServer() {
 		var body struct {
 			Alias string `json:"alias"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -696,7 +696,7 @@ func runServer() {
 			// ReplyOnly skips the Allow/Deny banner; the talk is a rendezvous for /reply.
 			ReplyOnly bool `json:"replyOnly"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -764,7 +764,7 @@ func runServer() {
 				Behavior string `json:"behavior"`
 				Reason   string `json:"reason"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
@@ -826,7 +826,7 @@ func runServer() {
 			var body struct {
 				Message string `json:"message"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
@@ -1122,7 +1122,7 @@ func hookHandler(tool Tool) http.HandlerFunc {
 			return
 		}
 		var p ClaudeHookPayload
-		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&p); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
@@ -1203,7 +1203,11 @@ func cursorChatExists(id string) bool {
 	if cursorChatIDs(10 * time.Second)[id] {
 		return true
 	}
-	return cursorChatIDs(time.Second)[id] // a chat Cursor made a moment ago
+	// Avoid re-walking ~/.cursor/chats every second for known Claude sessions.
+	if claudeOwnsID(id) {
+		return false
+	}
+	return cursorChatIDs(3 * time.Second)[id]
 }
 
 // The thread list asks once per session on every request; one listing every 10 s answers them all.

@@ -123,7 +123,11 @@ func applyOtherPaneScreen(s *Store, sess *Session, content string) {
 	case open && sess.State != StateAwaitingPermission:
 		s.SetState(sess.Tool, sess.SessionID, StateAwaitingPermission, promptSummaryAs(lastLines(content, 12), firstOf(otherAgentNames[sess.Tool], "The agent")))
 	case !open && sess.State == StateAwaitingPermission:
-		s.SetState(sess.Tool, sess.SessionID, StateRunning, "")
+		next := StateRunning
+		if sessionEnded(sess.ID) {
+			next = StateCompleted
+		}
+		s.SetState(sess.Tool, sess.SessionID, next, "")
 	}
 }
 
@@ -193,6 +197,11 @@ func captureWatchTargets(wts []promptWatchTarget) map[string]string {
 	// A pane that failed lately stays out of the one-call capture, so one dead pane does not fail every tick.
 	var batch, alone []string
 	now := time.Now()
+	for p, t := range badPanes {
+		if now.Sub(t) > 5*time.Minute {
+			delete(badPanes, p)
+		}
+	}
 	for _, p := range panes {
 		if t, bad := badPanes[p]; bad && now.Sub(t) < 30*time.Second {
 			alone = append(alone, p)

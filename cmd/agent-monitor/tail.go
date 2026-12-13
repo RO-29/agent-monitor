@@ -1,11 +1,15 @@
 package main
 
 import (
+	"errors"
+	"io"
 	"os"
 	"strings"
 	"sync"
 	"time"
 )
+
+const tailMaxChunk = 4 << 20
 
 // TailFile invokes onLine for every newline-terminated chunk appended to path
 // after the call returns. Survives truncation by detecting size shrink.
@@ -97,9 +101,19 @@ func (t *tailEntry) poll(now time.Time) {
 		f.Close()
 		return
 	}
-	buf := make([]byte, st.Size()-t.pos)
-	read, _ := f.Read(buf)
+	delta := st.Size() - t.pos
+	if delta > tailMaxChunk {
+		delta = tailMaxChunk
+	}
+	buf := make([]byte, delta)
+	read, err := f.Read(buf)
 	f.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return
+	}
+	if read == 0 {
+		return
+	}
 	t.pos += int64(read)
 	text := t.leftover + string(buf[:read])
 	lines := strings.Split(text, "\n")

@@ -560,6 +560,9 @@ func contains(xs []string, x string) bool {
 
 func panesBySession() map[string]string {
 	panes := map[string]string{}
+	if paneRegistry == nil {
+		return panes
+	}
 	for _, reg := range paneRegistry.List() {
 		panes[reg.AgentID] = reg.PaneID
 	}

@@ -50,9 +50,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     static let sessionKey = "LastSession"
     static let maxRestore = 8
     var windows: [WebWindow] = []
-    var timer: Timer?
     var quitting = false
     let notifier = Notifier()
+    let cursorAX = CursorAXBridge()
     // Mirrors the page's localStorage settings; the web default with nothing stored is dark.
     var appearance = "dark"
     var approveKeys = true
@@ -82,15 +82,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         config.userContentController.add(self, name: "layout")
         restoreSession()
         approvals.start()
+        cursorAX.start()
         NSApp.activate(ignoringOtherApps: true)
-        // The notify stream refreshes the badge on each item; the slow timer covers a dropped stream.
-        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.badge() }
-        timer?.tolerance = 10
-        badge()
         notifier.open = { [weak self] in self?.open($0) }
         notifier.currentPath = { [weak self] in self?.front?.path }
         notifier.changed = { [weak self] in
-            self?.badgeSoon()
             self?.approvals.refreshSoon()
         }
         notifier.start()
@@ -104,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func applicationWillTerminate(_ n: Notification) {
         saveSession()
         quitting = true
-        timer?.invalidate()
+        cursorAX.stop()
         notifier.stop()
     }
 
@@ -173,29 +169,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     // MARK: badge
 
-    private var badgeQueued = false
-
-    // badgeSoon folds a burst of stream items into one refresh.
-    func badgeSoon() {
-        guard !badgeQueued else { return }
-        badgeQueued = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            self?.badgeQueued = false
-            self?.badge()
-        }
-    }
-
-    // Dock badge: GET /api/needs-you count plus unread alerts.
-    func badge() {
-        guard let u = URL(string: kBase + "/api/needs-you") else { return }
-        var r = URLRequest(url: u, timeoutInterval: 5)
-        authorized(&r)
-        URLSession.shared.dataTask(with: r) { d, _, _ in
-            guard let a = d.flatMap({ try? JSONDecoder().decode(NeedsYouList.self, from: $0) }) else { return }
-            DispatchQueue.main.async { AppDelegate.setBadge(a.count ?? a.items.count) }
-        }.resume()
-    }
-
     /// The Dock badge is the needs-you count, as the iPhone's Approvals badge; unread alerts have their own page.
     static func setBadge(_ n: Int) {
         NSApp.dockTile.badgeLabel = n > 0 ? String(n) : nil
@@ -230,6 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func toggleApprovals() { approvals.toggle(fromHotkey: false) }
     @objc func toggleApprovalsAuto() { approvals.autoShow.toggle() }
     @objc func toggleTouchID() { TouchIDGate.enabled.toggle() }
+    @objc func openCursorAccessibility() { CursorAXBridge.promptAccessibility() }
     @objc func toggleApproveKeys() {
         approveKeys.toggle()
         let on = approveKeys ? "true" : "false"
@@ -317,6 +291,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(toggleTouchID):
             item.state = TouchIDGate.enabled ? .on : .off
             return true
+        case #selector(openCursorAccessibility):
+            item.state = CursorAXBridge.isTrusted ? .on : .off
+            return true
         case #selector(toggleApprovalsAuto):
             item.state = approvals.autoShow ? .on : .off
             return true
@@ -365,6 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             mine("Show Notifications", #selector(toggleNotifications), ""),
             mine("Show Approvals Automatically", #selector(toggleApprovalsAuto), ""),
             mine("Touch ID for Approvals", #selector(toggleTouchID), ""),
+            mine("Cursor Bridge Accessibility…", #selector(openCursorAccessibility), ""),
             .separator(),
             std("Hide agent-monitor", "hide:", "h"),
             std("Hide Others", "hideOtherApplications:", "h", [.command, .option]),

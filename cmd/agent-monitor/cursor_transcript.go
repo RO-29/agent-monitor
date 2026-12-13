@@ -57,7 +57,12 @@ func cursorTranscriptItems(threadID, path string) ([]*OItem, []*ORun, error) {
 	items, runs := cursorTranscriptBuild(threadID, bufio.NewScanner(f), st.ModTime().UnixMilli())
 	cursorTCache.mu.Lock()
 	if len(cursorTCache.m) > 32 {
-		cursorTCache.m = map[string]cursorParsed{}
+		for k := range cursorTCache.m {
+			delete(cursorTCache.m, k)
+			if len(cursorTCache.m) <= 16 {
+				break
+			}
+		}
 	}
 	cursorTCache.m[path] = cursorParsed{stamp: stamp, items: items, runs: runs}
 	cursorTCache.mu.Unlock()

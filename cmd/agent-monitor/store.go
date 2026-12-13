@@ -271,10 +271,14 @@ func (s *Store) Upsert(in UpsertInput) *Session {
 		if clipped && !shared {
 			txt = strings.Clone(txt)
 		}
-		events = append(events, RecentEvent{Ts: now, Kind: in.EventKind, Text: txt})
-		if len(events) > maxRecent {
-			events = events[len(events)-maxRecent:]
+		// Copy before append so published sessions never share a mutated backing array.
+		start := 0
+		if len(events) >= maxRecent {
+			start = len(events) - maxRecent + 1
 		}
+		nextEvents := make([]RecentEvent, len(events)-start, len(events)-start+1)
+		copy(nextEvents, events[start:])
+		events = append(nextEvents, RecentEvent{Ts: now, Kind: in.EventKind, Text: txt})
 	}
 
 	next := &Session{ID: id, Tool: in.Tool, SessionID: in.SessionID, RecentEvents: events}
@@ -450,11 +454,14 @@ func (s *Store) Touch(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if path, ok := strings.CutPrefix(id, "path:"); ok {
+		var best *Session
 		for _, v := range s.sessions {
-			if v.TranscriptPath == path {
-				s.broadcastLocked(ServerEvent{Kind: "upsert", Session: v})
-				return
+			if v.TranscriptPath == path && (best == nil || v.LastActivityAt > best.LastActivityAt) {
+				best = v
 			}
+		}
+		if best != nil {
+			s.broadcastLocked(ServerEvent{Kind: "upsert", Session: best})
 		}
 		return
 	}
@@ -513,8 +520,8 @@ func (s *Store) StartDecayLoop() {
 
 func (s *Store) tick() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := time.Now().UnixMilli()
+	var events []ServerEvent
 	for k, v := range s.sessions {
 		dt := time.Duration(now-v.LastActivityAt) * time.Millisecond
 		var next State
@@ -524,19 +531,33 @@ func (s *Store) tick() {
 		case v.State == StateIdle && dt > completedAfter:
 			next = StateCompleted
 		case (v.State == StateAwaitingPermission || v.State == StateAwaitingInput) && dt > completedAfter:
-			// Safety net: an awaiting session with no activity for an hour is
-			// stale (answered elsewhere, agent gone). Don't let it linger in the
-			// Approvals tab forever. Paned prompts still on screen get re-flagged
-			// by the pane watcher, so only truly-abandoned asks fall through here.
 			next = StateCompleted
 		default:
 			continue
 		}
-		// Copy on write: v may already be in a listener's queue or under the WebSocket writer.
+		// Copy on write and collect events before unlocking so map iteration stays under s.mu.
 		cp := *v
 		cp.State = next
 		s.sessions[k] = &cp
-		s.broadcastLocked(ServerEvent{Kind: "upsert", Session: &cp})
+		s.seq++
+		events = append(events, ServerEvent{Kind: "upsert", Session: &cp, Seq: s.seq})
+	}
+	if len(events) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	ls := make([]Listener, 0, len(s.listeners))
+	for _, l := range s.listeners {
+		ls = append(ls, l)
+	}
+	s.mu.Unlock()
+	for _, e := range events {
+		for _, l := range ls {
+			func() {
+				defer func() { _ = recover() }()
+				l(e)
+			}()
+		}
 	}
 }
 
@@ -575,11 +596,14 @@ func (s *Store) SetOrigin(tool Tool, sessionID, origin string) {
 	if origin == "" || sessionID == "" {
 		return
 	}
+	id := sid(tool, sessionID)
 	for try := 0; try < 10; try++ { // the host can link before the session's first record reaches the store
 		s.mu.Lock()
-		sess := s.sessions[sid(tool, sessionID)]
+		sess := s.sessions[id]
 		if sess != nil {
-			sess.Origin = origin
+			cp := *sess
+			cp.Origin = origin
+			s.sessions[id] = &cp
 		}
 		s.mu.Unlock()
 		if sess != nil {

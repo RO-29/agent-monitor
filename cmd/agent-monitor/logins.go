@@ -538,24 +538,25 @@ func watchRun(run *loginRun, timeout time.Duration) {
 
 func finishRun(run *loginRun, state string, code int, screen string) {
 	_ = tmuxCmd("kill-session", "-t", run.session).Run()
-	logins.mu.Lock()
+	st := logins
+	st.mu.Lock()
 	run.state, run.exit, run.output = state, code, lastNonEmpty(screen, 60)
-	if f := logins.flows[run.pane]; f != nil {
-		delete(logins.flows, run.pane)
+	if f := st.flows[run.pane]; f != nil {
+		delete(st.flows, run.pane)
 		if notifier != nil {
 			notifier.Resolve("login:" + f.ID)
 		}
 	}
+	st.mu.Unlock()
 	close(run.done)
-	logins.mu.Unlock()
 	if notifier != nil {
 		notifier.Resolve("run:" + run.ID)
 	}
 	publishV3("login", "", nil)
 	time.AfterFunc(10*time.Minute, func() {
-		logins.mu.Lock()
-		delete(logins.runs, run.ID)
-		logins.mu.Unlock()
+		st.mu.Lock()
+		delete(st.runs, run.ID)
+		st.mu.Unlock()
 	})
 }
 

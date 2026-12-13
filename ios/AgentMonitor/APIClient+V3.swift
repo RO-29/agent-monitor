@@ -161,8 +161,21 @@ struct CursorChatState: Decodable {
     var bridge = false
     var officialBridge = false
     var extInstalled = false
+    var deskAx = false
+    var deskConnected = false
+    var deskAxTrusted = false
+    var cursorRunning = false
+    var fullAuto = false
+    var deliveryMode = "idle"
+    var approvalMode = "manual"
+    var canContinueAcp = false
+    var canSend = false
 
-    private enum K: String, CodingKey { case listening, listeningSince, queued, bridge, officialBridge, extInstalled }
+    private enum K: String, CodingKey {
+        case listening, listeningSince, queued, bridge, officialBridge, extInstalled
+        case deskAx, deskConnected, deskAxTrusted, cursorRunning, fullAuto
+        case deliveryMode, approvalMode, canContinueAcp, canSend
+    }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
         listening = (try? c.decode(Bool.self, forKey: .listening)) ?? false
@@ -171,6 +184,15 @@ struct CursorChatState: Decodable {
         extInstalled = (try? c.decode(Bool.self, forKey: .extInstalled)) ?? false
         bridge = (try? c.decode(Bool.self, forKey: .bridge)) ?? false
         officialBridge = (try? c.decode(Bool.self, forKey: .officialBridge)) ?? false
+        deskAx = (try? c.decode(Bool.self, forKey: .deskAx)) ?? false
+        deskConnected = (try? c.decode(Bool.self, forKey: .deskConnected)) ?? false
+        deskAxTrusted = (try? c.decode(Bool.self, forKey: .deskAxTrusted)) ?? false
+        cursorRunning = (try? c.decode(Bool.self, forKey: .cursorRunning)) ?? false
+        fullAuto = (try? c.decode(Bool.self, forKey: .fullAuto)) ?? false
+        deliveryMode = (try? c.decode(String.self, forKey: .deliveryMode)) ?? (listening ? "hook-hold" : "idle")
+        approvalMode = (try? c.decode(String.self, forKey: .approvalMode)) ?? (bridge ? "classic-ext" : "manual")
+        canContinueAcp = (try? c.decode(Bool.self, forKey: .canContinueAcp)) ?? false
+        canSend = (try? c.decode(Bool.self, forKey: .canSend)) ?? (listening || officialBridge || deskAx)
     }
 }
 
@@ -184,6 +206,13 @@ extension APIClient {
         struct R: Decodable { var status: String? }
         let data = try await post("/api/cursor/chat/\(enc(sessionID))/send", body: ["text": text])
         return (try? JSONDecoder().decode(R.self, from: data))?.status == "queued"
+    }
+
+    func cursorContinueACP(_ sessionID: String, text: String) async throws -> String {
+        struct T: Decodable { var id: String }
+        struct R: Decodable { var thread: T }
+        let data = try await post("/api/cursor/chat/\(enc(sessionID))/continue-acp", body: ["text": text])
+        return try JSONDecoder().decode(R.self, from: data).thread.id
     }
 
     func cursorOpen(_ sessionID: String, text: String) async throws {

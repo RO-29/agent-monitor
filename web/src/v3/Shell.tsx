@@ -108,7 +108,11 @@ export default function V3Shell() {
   const review = useReviewCount();
   const rows = useMemo(() => buildRows(st, live, ny), [st.version, live.version, ny.version]); // eslint-disable-line react-hooks/exhaustive-deps
   const c = useMemo(() => counts(rows), [rows]);
-  const liveCount = [...live.sessions.values()].filter((s) => s.state === "running" || s.state.startsWith("awaiting")).length;
+  const liveCount = useMemo(() => {
+    let n = 0;
+    for (const s of live.sessions.values()) if (s.state === "running" || s.state.startsWith("awaiting")) n++;
+    return n;
+  }, [live.sessions]);
 
   const goSession = useCallback(
     (path: string) => {

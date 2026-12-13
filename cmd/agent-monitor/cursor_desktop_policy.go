@@ -3,10 +3,13 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
 // The CLI reports versions like 2026.11.17-f532c45; the desktop app like 3.30.14.
@@ -16,42 +19,102 @@ func cursorFromCLI(version string) bool { return cursorCLIVersion.MatchString(ve
 
 const cursorDesktopBundle = "com.todesktop.230313mzl4w4u92"
 
+type cursorDesktopModeEntry struct {
+	ID          string `json:"id"`
+	AutoRun     bool   `json:"autoRun"`
+	FullAutoRun bool   `json:"fullAutoRun"`
+}
+
 type cursorDesktopRules struct {
-	UseYoloMode             bool     `json:"useYoloMode"`
-	YoloEnableRunEverything bool     `json:"yoloEnableRunEverything"`
-	YoloCommandAllowlist    []string `json:"yoloCommandAllowlist"`
-	YoloCommandDenylist     []string `json:"yoloCommandDenylist"`
-	YoloMcpToolsDisabled    bool     `json:"yoloMcpToolsDisabled"`
-	MCPAllowedTools         []string `json:"mcpAllowedTools"`
+	UseYoloMode             bool                     `json:"useYoloMode"`
+	YoloEnableRunEverything bool                     `json:"yoloEnableRunEverything"`
+	YoloCommandAllowlist    []string                 `json:"yoloCommandAllowlist"`
+	YoloCommandDenylist     []string                 `json:"yoloCommandDenylist"`
+	YoloMcpToolsDisabled    bool                     `json:"yoloMcpToolsDisabled"`
+	MCPAllowedTools         []string                 `json:"mcpAllowedTools"`
+	Modes4                  []cursorDesktopModeEntry `json:"modes4"`
 }
 
 var cursorDesktopRulesFn = readCursorDesktopRules
 
-// readCursorDesktopRules reads the desktop app's run settings from its own state database; nil when unknown.
-func readCursorDesktopRules() *cursorDesktopRules {
-	path := filepath.Join(homeDir(), "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb")
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(2000)")
-	if err != nil {
-		return nil
-	}
-	defer db.Close()
-	var raw string
-	if db.QueryRow(`SELECT value FROM ItemTable WHERE key = 'src.vs.platform.reactivestorage.browser.reactiveStorageServiceImpl.persistentStorage.applicationUser'`).Scan(&raw) != nil {
-		return nil
-	}
-	var v struct {
-		ComposerState cursorDesktopRules `json:"composerState"`
-	}
-	if json.Unmarshal([]byte(raw), &v) != nil {
-		return nil
-	}
-	return &v.ComposerState
+var cursorDesktopRulesCache struct {
+	sync.Mutex
+	at    time.Time
+	home  string
+	rules *cursorDesktopRules
 }
 
-// cursorDesktopPolicy is "allow" when the desktop app would run the call by itself, else "" (it asks the user).
+// readCursorDesktopRules reads Cursor's non-auth run settings from state.vscdb; cached 5 s per HOME.
+func readCursorDesktopRules() *cursorDesktopRules {
+	home := homeDir()
+	cursorDesktopRulesCache.Lock()
+	if cursorDesktopRulesCache.home == home && time.Since(cursorDesktopRulesCache.at) < 5*time.Second {
+		r := cursorDesktopRulesCache.rules
+		cursorDesktopRulesCache.Unlock()
+		return r
+	}
+	cursorDesktopRulesCache.Unlock()
+
+	path := filepath.Join(home, "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb")
+	var parsed *cursorDesktopRules
+	if db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(2000)"); err == nil {
+		var raw string
+		if db.QueryRow(`SELECT value FROM ItemTable WHERE key = 'src.vs.platform.reactivestorage.browser.reactiveStorageServiceImpl.persistentStorage.applicationUser'`).Scan(&raw) == nil {
+			var v struct {
+				ComposerState cursorDesktopRules `json:"composerState"`
+			}
+			if json.Unmarshal([]byte(raw), &v) == nil {
+				parsed = &v.ComposerState
+			}
+		}
+		db.Close()
+	}
+
+	cursorDesktopRulesCache.Lock()
+	cursorDesktopRulesCache.at, cursorDesktopRulesCache.home, cursorDesktopRulesCache.rules = time.Now(), home, parsed
+	cursorDesktopRulesCache.Unlock()
+	syncCursorHookGateMarker(cursorDesktopRulesFullAuto(parsed))
+	return parsed
+}
+
+func cursorDesktopRulesFullAuto(r *cursorDesktopRules) bool {
+	if r == nil {
+		return false
+	}
+	for _, m := range r.Modes4 {
+		if m.ID == "agent" {
+			return m.FullAutoRun
+		}
+	}
+	return r.UseYoloMode && r.YoloEnableRunEverything
+}
+
+// cursorDesktopFullAuto is true when Cursor Desktop Agent mode runs with Run Everything (Hook-Gate mode).
+func cursorDesktopFullAuto() bool {
+	return cursorDesktopRulesFullAuto(cursorDesktopRulesFn())
+}
+
+// syncCursorHookGateMarker keeps ~/.agent-monitor/cursor-hook-gate in sync so cursor-hook.sh fails closed when offline.
+func syncCursorHookGateMarker(fullAuto bool) {
+	p := filepath.Join(stateDir(), "cursor-hook-gate")
+	if fullAuto {
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		_ = os.WriteFile(p, []byte("1\n"), 0o600)
+	} else {
+		_ = os.Remove(p)
+	}
+}
+
+// cursorDesktopPolicy is "allow" when legacy Cursor auto-run rules allow the call by itself, else "".
 func cursorDesktopPolicy(toolName string, input map[string]any) string {
 	r := cursorDesktopRulesFn()
-	if r == nil || !r.UseYoloMode {
+	if r == nil {
+		return ""
+	}
+	if cursorDesktopRulesFullAuto(r) {
+		return "allow"
+	}
+	if !r.UseYoloMode {
 		return ""
 	}
 	if server, tool, ok := strings.Cut(strings.TrimPrefix(toolName, "mcp__"), "__"); ok && strings.HasPrefix(toolName, "mcp__") {

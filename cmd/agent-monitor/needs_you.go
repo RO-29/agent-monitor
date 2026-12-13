@@ -175,7 +175,12 @@ func cachedTermQuestion(s *Session) *TermQuestion {
 	}
 	tqCache.mu.Lock()
 	if len(tqCache.m) > 256 {
-		tqCache.m = map[string]tqCached{}
+		for k := range tqCache.m {
+			delete(tqCache.m, k)
+			if len(tqCache.m) <= 128 {
+				break
+			}
+		}
 	}
 	c = tqCached{stamp: stamp, absent: q == nil || !q.Pending}
 	if !c.absent {
@@ -190,6 +195,7 @@ func cachedTermQuestion(s *Session) *TermQuestion {
 func registerNeedsYouRoutes(mux *http.ServeMux) {
 	registerPromptAnswerRoute(mux)
 	registerCursorExtRoutes(mux)
+	registerCursorDeskAXRoutes(mux)
 	registerCursorSendRoutes(mux)
 	registerPromptDriftRoute(mux)
 	registerSessionLifecycleRoutes(mux)

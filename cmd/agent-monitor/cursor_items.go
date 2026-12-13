@@ -79,7 +79,12 @@ func cursorItemsFor(threadID, chatDir string) ([]*OItem, []*ORun, error) {
 
 	cursorItemCache.mu.Lock()
 	if len(cursorItemCache.m) > 32 {
-		cursorItemCache.m = map[string]cursorParsed{}
+		for k := range cursorItemCache.m {
+			delete(cursorItemCache.m, k)
+			if len(cursorItemCache.m) <= 16 {
+				break
+			}
+		}
 	}
 	cursorItemCache.m[chatDir] = cursorParsed{stamp: stamp, items: items, runs: runs, cwd: cursorWorkspace(order, blobs)}
 	cursorItemCache.mu.Unlock()

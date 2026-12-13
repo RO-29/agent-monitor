@@ -61,8 +61,9 @@ struct Composer: View {
         (sessionID ?? "").hasPrefix("cursor:") && cursorChat != nil && pane?.sendable != true && pane?.registered != true
     }
     private var reachable: Bool { drivenID != nil ? !closed : cursorDesktop ? true : (pane?.sendable ?? true) }
+    private var cursorSendBlocked: Bool { cursorDesktop && cursorChat?.canSend == false && !busyCLI }
     private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !tray.ids.isEmpty }
-    private var canSend: Bool { reachable && !sending && !tray.uploading && hasContent }
+    private var canSend: Bool { reachable && !cursorSendBlocked && !sending && !tray.uploading && hasContent }
     private var draftKey: String { "chat:" + (draftID ?? sessionID ?? drivenID ?? "") }
     /// Claude Code and Codex run a line that starts with ! as a shell command in their terminal.
     private var bashCapable: Bool { sessionID != nil && ["claude", "codex"].contains(agentKey(agent)) }
@@ -146,11 +147,20 @@ struct Composer: View {
                     .font(.footnote).foregroundStyle(Tok.muted).padding(.horizontal, 6)
             }
             if cursorDesktop, let c = cursorChat { cursorBar(c) }
-            if cursorIdle, cursorDesktop {
-                Button { Task { await openInCursor() } } label: {
-                    Label("Open in Cursor on the Mac", systemImage: "macwindow")
+            if cursorDesktop, (cursorIdle || cursorChat?.canSend == false) {
+                HStack(spacing: 8) {
+                    if cursorChat?.canContinueAcp == true {
+                        Button { Task { await continueInCursorACP() } } label: {
+                            Label("Continue in Cursor ACP", systemImage: "arrow.triangle.branch")
+                        }
+                        .buttonStyle(.am(.pri)).disabled(acting)
+                    }
+                    Button { Task { await openInCursor() } } label: {
+                        Label("Open in Cursor", systemImage: "macwindow")
+                    }
+                    .buttonStyle(.am(.ghost)).disabled(acting)
                 }
-                .buttonStyle(.am(.ghost)).disabled(acting).padding(.horizontal, 6)
+                .padding(.horizontal, 6)
             }
             if let error {
                 Text(error).font(.footnote).foregroundStyle(Tok.err).lineLimit(4).padding(.horizontal, 6)
@@ -405,7 +415,7 @@ struct Composer: View {
     private func loadCursor(_ sid: String) async {
         guard let c = try? await api.cursorChat(sid) else { return }
         cursorChat = c
-        if c.listening { cursorIdle = false }
+        if c.canSend { cursorIdle = false }
     }
 
     private func cursorBar(_ c: CursorChatState) -> some View {
@@ -416,8 +426,23 @@ struct Composer: View {
             if !c.queued.isEmpty {
                 cursorRow("\(c.queued.count) queued", "Clear") { try await api.cursorClear($0) }
             }
-            if !c.bridge {
-                Text(c.extInstalled ? "The Cursor Agent Window does not load extensions, so its prompts cannot be answered here. A classic Cursor window can." : "Install the agent-monitor extension in Cursor (bin/install-cursor-ext.sh) to answer its prompts here.")
+            if c.deliveryMode == "desk-ax", !c.listening {
+                Text("Send ready via agent-monitor.app Accessibility")
+                    .font(.caption).foregroundStyle(Tok.muted)
+            } else if !c.canSend {
+                Text(c.deskConnected && !c.deskAxTrusted
+                     ? "This chat is idle. Enable Accessibility for agent-monitor.app to send directly."
+                     : "This chat is idle. Open agent-monitor.app with Accessibility enabled, or continue in Cursor ACP.")
+                    .font(.caption).foregroundStyle(Tok.muted)
+            }
+            if c.approvalMode == "hook-gate" {
+                Text("Approvals: Hook-Gate active (Cursor Run Everything)")
+                    .font(.caption).foregroundStyle(Tok.muted)
+            } else if c.approvalMode == "desk-ax" {
+                Text("Approvals: agent-monitor.app Accessibility")
+                    .font(.caption).foregroundStyle(Tok.muted)
+            } else if !c.bridge {
+                Text("Approvals: enable Run Everything in Cursor for Hook-Gate, or open agent-monitor.app with Accessibility enabled.")
                     .font(.caption).foregroundStyle(Tok.muted)
             }
         }
@@ -438,6 +463,24 @@ struct Composer: View {
                 }
             }
             .buttonStyle(.am(.ghost)).disabled(acting)
+        }
+    }
+
+    private func continueInCursorACP() async {
+        guard let sid = sessionID else { return }
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        acting = true
+        defer { acting = false }
+        do {
+            let tid = try await api.cursorContinueACP(sid, text: body)
+            if text.trimmingCharacters(in: .whitespacesAndNewlines) == body {
+                text = ""
+                DraftStore.shared.clear(draftKey)
+            }
+            error = nil
+            store.openThread(tid)
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 
