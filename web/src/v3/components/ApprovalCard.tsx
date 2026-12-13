@@ -5,34 +5,125 @@ import { showToast } from "../../app/toast";
 import { projectName, shortCwd } from "../../lib/format";
 import { dropPerm } from "../../lib/ws";
 import { ApiError, v3 } from "../api/client";
+import { cursorApi } from "../api/cursor";
 import { dropNeedsYou, refreshNeedsYou, useNeedsYou, type NeedsYouItem } from "../api/needsYou";
 import type { Approval, DecideBody } from "../api/types";
 import { agentName, applyDecision, loadApprovals, useV3 } from "../live";
 import { confirmKey } from "../keys";
+import { AgentIcon } from "./AgentIcon";
 import { sentToTerminal } from "./TermShown";
 
 export type Line = { k: "a" | "r" | "h" | "c"; t: string };
 const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : Array.isArray(v) ? v.join(" ") : JSON.stringify(v, null, 2));
 
-/** Diff lines for Edit, MultiEdit, Write and apply_patch inputs; null when the tool is not a file change. */
+const LCS_MAX_CELLS = 250_000;
+
+/** Compact LCS line diff with context lines around each changed hunk. */
+function lcsDiff(oldText: string, newText: string, context = 3): Line[] {
+  if (oldText === newText) return [{ k: "h", t: "  (no text changes)" }];
+  const a = oldText === "" ? [] : oldText.split("\n");
+  const b = newText === "" ? [] : newText.split("\n");
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+  let suf = 0;
+  while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+
+  const aMid = a.slice(pre, a.length - suf);
+  const bMid = b.slice(pre, b.length - suf);
+  const ops: Line[] = [];
+  for (let i = 0; i < pre; i++) ops.push({ k: "c", t: "  " + a[i] });
+
+  if (aMid.length === 0) {
+    for (const t of bMid) ops.push({ k: "a", t: "+ " + t });
+  } else if (bMid.length === 0) {
+    for (const t of aMid) ops.push({ k: "r", t: "- " + t });
+  } else if (aMid.length * bMid.length <= LCS_MAX_CELLS) {
+    const m = aMid.length;
+    const n = bMid.length;
+    const w = n + 1;
+    const dp = new Uint32Array((m + 1) * w);
+    for (let i = m - 1; i >= 0; i--) {
+      const row = i * w;
+      const next = (i + 1) * w;
+      for (let j = n - 1; j >= 0; j--) {
+        dp[row + j] = aMid[i] === bMid[j] ? dp[next + j + 1] + 1 : Math.max(dp[next + j], dp[row + j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (aMid[i] === bMid[j]) {
+        ops.push({ k: "c", t: "  " + aMid[i] });
+        i++;
+        j++;
+      } else if (dp[(i + 1) * w + j] >= dp[i * w + j + 1]) {
+        ops.push({ k: "r", t: "- " + aMid[i] });
+        i++;
+      } else {
+        ops.push({ k: "a", t: "+ " + bMid[j] });
+        j++;
+      }
+    }
+    while (i < m) ops.push({ k: "r", t: "- " + aMid[i++] });
+    while (j < n) ops.push({ k: "a", t: "+ " + bMid[j++] });
+  } else {
+    for (const t of aMid) ops.push({ k: "r", t: "- " + t });
+    for (const t of bMid) ops.push({ k: "a", t: "+ " + t });
+  }
+
+  for (let i = a.length - suf; i < a.length; i++) ops.push({ k: "c", t: "  " + a[i] });
+
+  // Keep only changed lines and `context` lines around them.
+  const keep = new Uint8Array(ops.length);
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i].k === "a" || ops[i].k === "r") {
+      const lo = Math.max(0, i - context);
+      const hi = Math.min(ops.length - 1, i + context);
+      for (let k = lo; k <= hi; k++) keep[k] = 1;
+    }
+  }
+  const out: Line[] = [];
+  let skip = 0;
+  for (let i = 0; i < ops.length; i++) {
+    if (keep[i]) {
+      if (skip > 0) {
+        out.push({ k: "h", t: `… ${skip} unchanged ${skip === 1 ? "line" : "lines"}` });
+        skip = 0;
+      }
+      out.push(ops[i]);
+    } else {
+      skip++;
+    }
+  }
+  if (skip > 0) out.push({ k: "h", t: `… ${skip} unchanged ${skip === 1 ? "line" : "lines"}` });
+  return out;
+}
+
+/** Diff lines for Edit, MultiEdit, Write, NotebookEdit and apply_patch inputs; null when not a file change. */
 export function diffLines(tool: string, input: Record<string, unknown>, max = 200): Line[] | null {
   const cap = (ls: Line[]) => (ls.length > max ? [...ls.slice(0, max), { k: "h" as const, t: `… ${ls.length - max} more lines` }] : ls);
-  const fp = str(input.file_path || input.path);
+  const fp = str(input.file_path || input.notebook_path || input.path);
   if ((tool === "Edit" || tool === "StrReplace") && (input.old_string !== undefined || input.new_string !== undefined)) {
-    return cap([{ k: "h", t: `@@ ${shortCwd(fp)}` }, ...str(input.old_string).split("\n").map((t) => ({ k: "r" as const, t: "- " + t })), ...str(input.new_string).split("\n").map((t) => ({ k: "a" as const, t: "+ " + t }))]);
+    return cap([{ k: "h", t: `@@ ${shortCwd(fp)}` }, ...lcsDiff(str(input.old_string), str(input.new_string), 3)]);
   }
   if (tool === "MultiEdit" && Array.isArray(input.edits)) {
     const out: Line[] = [{ k: "h", t: `@@ ${shortCwd(fp)}` }];
-    for (const e of input.edits as Record<string, unknown>[]) {
-      out.push(...str(e.old_string).split("\n").map((t) => ({ k: "r" as const, t: "- " + t })));
-      out.push(...str(e.new_string).split("\n").map((t) => ({ k: "a" as const, t: "+ " + t })));
-    }
+    (input.edits as Record<string, unknown>[]).forEach((e, idx) => {
+      if (idx > 0) out.push({ k: "h", t: `@@ edit ${idx + 1}` });
+      out.push(...lcsDiff(str(e.old_string), str(e.new_string), 3));
+    });
     return cap(out);
+  }
+  if (tool === "NotebookEdit" && input.new_source !== undefined) {
+    if (input.old_string !== undefined) {
+      return cap([{ k: "h", t: `@@ ${shortCwd(fp)}` }, ...lcsDiff(str(input.old_string), str(input.new_source), 3)]);
+    }
+    return cap([{ k: "h", t: `@@ ${shortCwd(fp)}` }, ...str(input.new_source).split("\n").map((t) => ({ k: "a" as const, t: "+ " + t }))]);
   }
   if (tool === "Write" && input.content !== undefined) {
     return cap([{ k: "h", t: `@@ new content · ${shortCwd(fp)}` }, ...str(input.content).split("\n").map((t) => ({ k: "a" as const, t: "+ " + t }))]);
   }
-  const patch = tool === "apply_patch" ? str(input.patch || input.input || input.command) : "";
+  const patch = tool === "apply_patch" || tool === "ApplyPatch" ? str(input.patch || input.input || input.command) : "";
   if (patch) {
     return cap(
       patch.split("\n").map((t): Line => {
@@ -202,80 +293,195 @@ export function PaneAnswerCard({ s, onOpenPane, compact }: { s: Session; onOpenP
   return <PromptCard item={item || { kind: "prompt", key: `tp:${s.id}`, sessionId: s.id, agent: s.tool, at: s.lastActivityAt, answerable: false, message: s.permissionMessage || s.lastMessage }} onOpenPane={onOpenPane} compact={compact} />;
 }
 
-const PROMPT_ANSWERS: { label: string; answer: "yes" | "no"; cls: string }[] = [
-  { label: "Yes", answer: "yes", cls: "allow" },
-  { label: "No", answer: "no", cls: "deny" },
-];
+export const isCursorPrompt = (item: NeedsYouItem): boolean => !!item.promptKey?.startsWith("cursor-wait:") || item.agent === "cursor";
 
-/** A needs-you item of kind "prompt": the agent's question, answered by keys sent to its terminal. */
-export function PromptCard({ item, onOpenPane, compact, onSent }: { item: NeedsYouItem; onOpenPane?: () => void; compact?: boolean; onSent?: (r: "ok" | string) => void }) {
-  const [busy, setBusy] = useState(false);
+export interface PromptMeta {
+  cursor: boolean;
+  isCmd: boolean;
+  verb: string;
+  body: string;
+  allowLabel: string;
+  allowBusy: string;
+  denyLabel: string;
+  denyBusy: string;
+  unanswerableHint: string;
+}
+
+const RUN_CMD_PREFIX = /^Run command:\s*\n?/i;
+const SHELL_PROMPT_RE = /^(?:Run command\b|Run\s+(?:shell|terminal)\b)/i;
+const EDIT_PROMPT_RE = /^Edit\s+/i;
+
+/** Contextual labels and parsed command body for terminal and Cursor native prompts. */
+export function promptMeta(item: NeedsYouItem): PromptMeta {
+  const cursor = isCursorPrompt(item);
+  const menu = item.menu?.options.length ? item.menu : undefined;
+  const raw = (item.message || (menu ? [menu.title, menu.text].filter(Boolean).join("\n") : "")).trim();
+  const hasRunPrefix = RUN_CMD_PREFIX.test(raw);
+  const isCmd = hasRunPrefix || (cursor && SHELL_PROMPT_RE.test(raw));
+  const isEdit = !isCmd && cursor && EDIT_PROMPT_RE.test(raw);
+  const body = hasRunPrefix ? raw.replace(RUN_CMD_PREFIX, "").trim() : raw;
+  const unanswerableHint = item.why || (cursor ? "Respond in Cursor on your Mac." : "Answer it in the terminal.");
+  if (!cursor) {
+    return { cursor: false, isCmd: false, verb: "asks in the terminal", body, allowLabel: "Yes", allowBusy: "Sending…", denyLabel: "No", denyBusy: "Sending…", unanswerableHint };
+  }
+  if (isCmd) {
+    return { cursor: true, isCmd: true, verb: "wants to run", body, allowLabel: "Run", allowBusy: "Running…", denyLabel: "Skip", denyBusy: "Skipping…", unanswerableHint };
+  }
+  if (isEdit) {
+    return { cursor: true, isCmd: false, verb: "wants to edit", body, allowLabel: "Apply", allowBusy: "Applying…", denyLabel: "Reject", denyBusy: "Rejecting…", unanswerableHint };
+  }
+  return { cursor: true, isCmd: false, verb: "needs approval", body, allowLabel: "Approve", allowBusy: "Approving…", denyLabel: "Reject", denyBusy: "Rejecting…", unanswerableHint };
+}
+
+/** Monospace preview block with a visible Show all toggle instead of silent truncation. */
+export function PromptPreview({ text, label = "Prompt", lines = 8, chars: max = 600, preClass }: { text: string; label?: string; lines?: number; chars?: number; preClass?: string }) {
+  const chars = typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches ? Math.min(max, 240) : max;
+  const [all, setAll] = useState(false);
+  const ls = text.split("\n");
+  const long = ls.length > lines || text.length > chars;
+  let shown = text;
+  if (long && !all) {
+    shown = ls.slice(0, lines).join("\n");
+    if (shown.length > chars) shown = shown.slice(0, chars);
+  }
+  const hidden = text.length - shown.length;
+  return (
+    <div className="wfull">
+      <pre aria-label={label} className={`${preClass || ""}${all ? " all" : ""}`.trim()}>
+        {shown}
+        {long && !all && <span className="wcut">{`\n… ${hidden.toLocaleString()} more characters not shown`}</span>}
+      </pre>
+      {long && (
+        <button type="button" className="btn sm ghost" onClick={() => setAll(!all)} aria-expanded={all}>
+          {all ? "Show less" : `Show all (${ls.length.toLocaleString()} ${ls.length === 1 ? "line" : "lines"}, ${text.length.toLocaleString()} characters)`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** A needs-you item of kind "prompt": terminal or Cursor prompt styled to match workspace .wask cards. */
+export function PromptCard({
+  item,
+  onOpenPane,
+  onOpenCursor,
+  compact,
+  onSent,
+}: {
+  item: NeedsYouItem;
+  onOpenPane?: () => void;
+  onOpenCursor?: () => void;
+  compact?: boolean;
+  onSent?: (r: "ok" | string) => void;
+}) {
+  const [busyAct, setBusyAct] = useState<string | null>(null);
+  const busy = busyAct !== null;
   const sid = item.sessionId || "";
   const menu = item.menu?.options.length ? item.menu : undefined;
   const safe = menu?.options.find((o) => o.id !== "deny");
+  const meta = promptMeta(item);
+  const proj = projectName(item.cwd || "");
+
   const go = async (answer: "yes" | "no" | "option", option?: string) => {
     if (!item.answerable || !sid) return;
-    setBusy(true);
+    setBusyAct(option ? `opt:${option}` : answer);
     try {
       await api.answerPrompt(sid, answer, item.promptKey, option);
-      dropNeedsYou(item.key);
+      dropNeedsYou(item.key, item.promptKey);
       onSent?.("ok");
     } catch (e) {
       if (onSent) onSent((e as Error).message);
       else showToast("Not sent", (e as Error).message, { kind: "alert" });
     } finally {
-      setBusy(false);
+      setBusyAct(null);
       void refreshNeedsYou();
     }
   };
   const dismiss = async () => {
     if (!sid) return;
-    setBusy(true);
+    setBusyAct("dismiss");
     try {
-      await api.answerPrompt(sid, "dismiss");
-      dropNeedsYou(item.key);
+      await api.answerPrompt(sid, "dismiss", item.promptKey);
+      dropNeedsYou(item.key, item.promptKey);
     } catch (e) {
       showToast("Not dismissed", (e as Error).message, { kind: "alert" });
     } finally {
-      setBusy(false);
+      setBusyAct(null);
       void refreshNeedsYou();
     }
   };
+  const openCursor = async () => {
+    if (onOpenCursor) return onOpenCursor();
+    if (!sid) return;
+    setBusyAct("open");
+    try {
+      await cursorApi.open(sid);
+      showToast("Opened in Cursor", "Switched to this chat in Cursor on your Mac.");
+    } catch (e) {
+      showToast("Could not open Cursor", (e as Error).message, { kind: "alert" });
+    } finally {
+      setBusyAct(null);
+    }
+  };
+
+  const hasSecondary = (meta.cursor && !!sid) || !!onOpenPane || !item.answerable || meta.cursor;
+
   return (
-    <div className={`appr${compact ? " compact" : ""}`}>
-      <div className="why">
-        <span className="risk md">Needs you</span>
-        <span>{[agentName(item.agent || "claude"), projectName(item.cwd || "")].filter(Boolean).join(" · ")}</span>
+    <div className={`wask wprompt${compact ? " compact" : ""}`} role="group" aria-label={`${agentName(item.agent || "claude")} ${meta.verb}`}>
+      <div className="hd">
+        <span className="st need">● Needs you</span>
+        <AgentIcon agent={item.agent || "claude"} size={14} />
+        <span className="wprompt-who">{agentName(item.agent || "claude")}</span>
+        <span className="wprompt-verb">{meta.verb}</span>
+        {proj && <span className="muted xs">in {proj}</span>}
       </div>
-      {(item.message || menu) && <pre>{(item.message || [menu?.title, menu?.text].filter(Boolean).join("\n")).slice(0, 600)}</pre>}
-      {!item.answerable && <div className="muted xs">{item.why || "Answer it in the terminal."}</div>}
-      <div className={`acts${menu ? " col" : ""}`}>
-        {menu && !item.answerable
-          ? null
-          : menu
-          ? menu.options.map((o) => (
-              <button key={o.id} className={`btn ${o.id === "deny" ? "deny" : o.id === safe?.id ? "allow" : "ghost"}`} disabled={busy} onClick={() => void go("option", o.id)}>
-                {o.label}
-              </button>
-            ))
-          : !item.answerable
-          ? null
-          : PROMPT_ANSWERS.map((k) => (
-              <button key={k.label} className={`btn ${k.cls}`} disabled={busy} onClick={() => void go(k.answer)}>
-                {k.label}
-              </button>
-            ))}
-        {onOpenPane && (
-          <button className="btn ghost" onClick={onOpenPane}>
-            Open terminal
+      {meta.body && (
+        <PromptPreview text={meta.body} label={meta.isCmd ? "Command" : "Prompt"} preClass={meta.isCmd ? "wprompt-cmd" : undefined} />
+      )}
+      {!item.answerable && <div className="wnote-s">{meta.unanswerableHint}</div>}
+      {menu && item.answerable ? (
+        <div className="btns-sec">
+          {menu.options.map((o) => (
+            <button
+              key={o.id}
+              type="button"
+              className={`btn ${o.id === "deny" ? "deny" : o.id === safe?.id ? "allow" : "ghost"}`}
+              disabled={busy}
+              onClick={() => void go("option", o.id)}
+            >
+              {busyAct === `opt:${o.id}` ? "Sending…" : o.label}
+            </button>
+          ))}
+        </div>
+      ) : item.answerable ? (
+        <div className="btns">
+          <button type="button" className="btn allow" disabled={busy} onClick={() => void go("yes")}>
+            {busyAct === "yes" ? meta.allowBusy : meta.allowLabel}
           </button>
-        )}
-        {!item.answerable && (
-          <button className="btn ghost" disabled={busy} onClick={() => void dismiss()}>
-            Dismiss
+          <button type="button" className="btn deny" disabled={busy} onClick={() => void go("no")}>
+            {busyAct === "no" ? meta.denyBusy : meta.denyLabel}
           </button>
-        )}
-      </div>
+        </div>
+      ) : null}
+      {hasSecondary && (
+        <div className="btns-sec">
+          {meta.cursor && sid && (
+            <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void openCursor()}>
+              {busyAct === "open" ? "Opening…" : "Open in Cursor"}
+            </button>
+          )}
+          {!meta.cursor && onOpenPane && (
+            <button type="button" className="btn sm ghost" disabled={busy} onClick={onOpenPane}>
+              Open terminal
+            </button>
+          )}
+          {(!item.answerable || meta.cursor) && sid && (
+            <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void dismiss()}>
+              {busyAct === "dismiss" ? "Dismissing…" : "Dismiss"}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

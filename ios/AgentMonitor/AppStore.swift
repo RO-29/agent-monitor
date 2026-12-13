@@ -129,8 +129,11 @@ final class AppStore {
     var reviewTasks = 0
     /// Counts "login" and "secret" events, so those cards reload at once instead of polling fast.
     var cardsTick = 0
-    /// Counts "cursor" events, so an open Cursor chat reloads its state at once.
-    var cursorTick = 0
+    /// Per-session Cursor desktop state pushed over /ws, so only the matching composer refreshes.
+    @ObservationIgnored private var cursorChats: [String: CursorChatState] = [:]
+
+    func cachedCursorChat(_ sid: String) -> CursorChatState? { cursorChats[sid] }
+    func cacheCursorChat(_ sid: String, _ state: CursorChatState) { cursorChats[sid] = state }
 
     // New thread sheet, reachable from every tab; `newThreadFolder` preselects a folder.
     var showNewThread = false
@@ -481,19 +484,41 @@ final class AppStore {
     @ObservationIgnored private var needsYouApplied = 0
     @ObservationIgnored private var needsYouRemovals = 0
 
+    private struct SuppressedNeed {
+        var at: Date
+        var until: Date
+        var promptKey: String?
+    }
+    @ObservationIgnored private var suppressedNeeds: [String: SuppressedNeed] = [:]
+
     func loadNeedsYou() async {
         needsYouSeq += 1
-        let mine = needsYouSeq, removals = needsYouRemovals
+        let mine = needsYouSeq, removals = needsYouRemovals, t0 = Date()
         do {
             let r = try await APIClient.shared.needsYou()
             guard mine > needsYouApplied, removals == needsYouRemovals else { return }
             needsYouApplied = mine
-            let items = r.items ?? []
+            let now = Date()
+            let raw = r.items ?? []
+            let byKey = Dictionary(raw.map { ($0.key, $0) }, uniquingKeysWith: { _, b in b })
+            for (k, entry) in suppressedNeeds {
+                let cur = byKey[k]
+                if now >= entry.until { suppressedNeeds.removeValue(forKey: k) }
+                else if cur == nil, t0 >= entry.at { suppressedNeeds.removeValue(forKey: k) }
+                else if let cur, let ep = entry.promptKey, !ep.isEmpty, let cp = cur.promptKey, !cp.isEmpty, cp != ep {
+                    suppressedNeeds.removeValue(forKey: k)
+                }
+            }
+            let items = raw.filter { it in
+                guard let entry = suppressedNeeds[it.key], now < entry.until else { return true }
+                if let ep = entry.promptKey, !ep.isEmpty, let cp = it.promptKey, !cp.isEmpty, cp != ep { return true }
+                return false
+            }
             needsYouSupported = true
             notifyNeeds(items)
             needsYouList = items
-            needsYouAt = Date()
-            needsYouTotal = r.count ?? items.count
+            needsYouAt = now
+            needsYouTotal = items.count < raw.count ? items.count : (r.count ?? items.count)
         } catch let e as APIError where e.status == 404 {
             guard mine > needsYouApplied else { return }
             needsYouSupported = false
@@ -1008,9 +1033,13 @@ final class AppStore {
         case .talkRequest(let t), .talkResolved(let t):
             talksByID[t.id] = t
 
+        case .cursor(let key, let state):
+            if !key.isEmpty, let state { cursorChats[key] = state }
+            var info: [String: Any] = ["key": key]
+            if let state { info["state"] = state }
+            NotificationCenter.default.post(name: .cursorChatUpdated, object: nil, userInfo: info)
         case .unknown(let kind):
             if kind == "login" || kind == "secret" { cardsTick &+= 1 }
-            if kind == "cursor" { cursorTick &+= 1 }
             if kind == "board" {
                 boardTick &+= 1
                 Task { await loadReviewTasks() }
@@ -1030,6 +1059,18 @@ final class AppStore {
         permissionsByID.removeValue(forKey: id)
         pruneNeedsYou { $0.key == "perm:" + id }
     }
+
+    /// Drops an answered item at once and suppresses resurrection until cleared or ttl elapses.
+    func dropNeedsYou(key: String, promptKey: String? = nil, ttl: TimeInterval = 8) {
+        let now = Date()
+        let pk = promptKey ?? needsYouList?.first(where: { $0.key == key })?.promptKey
+        suppressedNeeds[key] = SuppressedNeed(at: now, until: now + ttl, promptKey: pk)
+        pruneNeedsYou { $0.key == key }
+    }
+}
+
+extension Notification.Name {
+    static let cursorChatUpdated = Notification.Name("am.cursorChatUpdated")
 }
 
 struct TaskDraft: Identifiable, Equatable {

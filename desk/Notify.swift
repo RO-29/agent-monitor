@@ -27,8 +27,8 @@ struct PendingApproval: Decodable {
 // authorized adds the device token when the daemon is remote, and the per-boot local token (read per call) when it is loopback.
 func authorized(_ r: inout URLRequest) {
     if !kToken.isEmpty { r.setValue("Bearer " + kToken, forHTTPHeaderField: "Authorization") }
-    let h = r.url?.host
-    guard h == "127.0.0.1" || h == "localhost" else { return }
+    let h = r.url?.host?.lowercased()
+    guard h == "127.0.0.1" || h == "localhost" || h == "::1" else { return }
     let dir = ProcessInfo.processInfo.environment["AGENT_MONITOR_HOME"] ?? (NSHomeDirectory() + "/.agent-monitor")
     if let t = try? String(contentsOfFile: dir + "/local-token", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
         r.setValue(t, forHTTPHeaderField: "X-AM-Local")
@@ -73,7 +73,7 @@ final class NotifyStream: NSObject, URLSessionDataDelegate {
         var r = URLRequest(url: url)
         r.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         if !lastId.isEmpty { r.setValue(lastId, forHTTPHeaderField: "Last-Event-ID") }
-        if !kToken.isEmpty { r.setValue("Bearer " + kToken, forHTTPHeaderField: "Authorization") }
+        authorized(&r)
         buffer.removeAll()
         s.dataTask(with: r).resume()
     }

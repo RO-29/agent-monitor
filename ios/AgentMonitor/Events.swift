@@ -29,10 +29,39 @@ enum WSEvent {
     // needs-you: the hello (threads true) or a change; thread: an open thread changed (parts: items, queue, question).
     case needsYou(threads: Bool)
     case thread(String, machine: String?, [String])
+    case cursor(String, CursorChatState?)
 
     case unknown(String)
 
     private struct ThreadEvent: Decodable { let id: String?; let machine: String?; let parts: [String]?; let threads: Bool? }
+
+    private struct DynamicKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    private struct CursorEvent: Decodable {
+        let key: String
+        let payload: CursorChatState?
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: DynamicKey.self)
+            if let kKey = DynamicKey(stringValue: "key"), let k = try? c.decode(String.self, forKey: kKey), !k.isEmpty {
+                key = k
+                payload = DynamicKey(stringValue: "payload").flatMap { try? c.decode(CursorChatState.self, forKey: $0) }
+                return
+            }
+            for dk in c.allKeys where dk.stringValue.hasPrefix("cursor:") {
+                key = dk.stringValue
+                payload = try? c.decode(CursorChatState.self, forKey: dk)
+                return
+            }
+            key = ""
+            payload = nil
+        }
+    }
 
     private struct KindPeek: Codable { let kind: String }
 
@@ -102,6 +131,9 @@ enum WSEvent {
         case "thread":
             guard let e = try? dec.decode(ThreadEvent.self, from: data), let id = e.id else { return nil }
             self = .thread(id, machine: e.machine, e.parts ?? [])
+        case "cursor":
+            let e = try? dec.decode(CursorEvent.self, from: data)
+            self = .cursor(e?.key ?? "", e?.payload)
         default:
             self = .unknown(peek.kind)
         }

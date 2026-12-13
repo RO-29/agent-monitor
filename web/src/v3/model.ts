@@ -5,6 +5,7 @@ import type { LiveState } from "../lib/ws";
 import type { Approval, Shipped, Stack, V3Thread } from "./api/types";
 import { needThreadIds, type NeedsYouState } from "./api/needsYou";
 import { agentName, approvalsByThread, type V3State } from "./live";
+import { statusToBucket, watchedThreadStatus } from "./views/workspace/threadStatus";
 
 export type ListKey = "needs-you" | "running" | "idle-today" | "done-today" | "all";
 export const LISTS: { key: ListKey; label: string; dot: string }[] = [
@@ -57,13 +58,11 @@ export function buildRows(st: V3State, live: LiveState, ny?: NeedsYouState): Row
     // The daemon decides the phase; the state rules below only cover an older daemon.
     const phase = session?.phase || t?.phase;
     const perms = permsBy.get(id) || [];
-    const needs = (need ? need.has(id) : appr.length > 0 || perms.length > 0) || (phase ? phase === "needs-you" : state === "awaiting-permission");
+    const hasNeed = need ? need.has(id) : appr.length > 0 || perms.length > 0;
     const lastAt = Math.max(t?.lastAt || 0, session?.lastActivityAt || 0, ...appr.map((a) => a.createdAt));
-    let bucket: Row["bucket"] = "older";
-    if (needs) bucket = "needs-you";
-    else if (phase ? phase === "working" : state === "running") bucket = "running";
-    else if (phase ? phase === "ready" : lastAt >= today && (state === "idle" || state === "awaiting-input")) bucket = "idle-today";
-    else if (lastAt >= today) bucket = "done-today";
+    const ts = watchedThreadStatus({ state, phase, hasNeedsYou: hasNeed, lastAt, today });
+    const needs = ts === "needs_action";
+    const bucket = statusToBucket(ts, lastAt, today);
     const sinceAt = appr.length ? appr[0].createdAt : perms.length ? perms[0].createdAt : lastAt;
     return {
       id,

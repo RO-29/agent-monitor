@@ -10,6 +10,7 @@ import { pinThread, settleThread, snoozeThread, useOrch } from "../../api/orch";
 import { typing } from "../../ctx";
 import { overlayOpen } from "../../keys";
 import { GROUPS, accountOf, profileOf, type WRow, type WTree } from "./rows";
+import { rowThreadStatus, STATUS_META } from "./threadStatus";
 import { agentKey } from "../../components/AgentIcon";
 import { loadOlderThreads, loadThreads, useV3 } from "../../live";
 import { v3 } from "../../api/client";
@@ -121,7 +122,7 @@ const ageOf = (r: WRow) => {
   const at = r.at || r.watched?.sinceAt || r.created || 0;
   return at && Date.now() - at < 5000 ? "now" : at ? fmtAgo(at, "") : "";
 };
-const dotCls = (r: WRow) => (r.group === "need" ? "need" : r.group === "working" ? "run" : r.status === "Error" ? "err" : r.group === "ready" ? "ready" : "done");
+const dotCls = (r: WRow) => STATUS_META[rowThreadStatus(r)].dotCls;
 const TOKEN_SHORT: Record<string, string> = { "Subagent needs you": "Subagent", "Subagents running": "Subagents" };
 const DOT_LABEL: Record<string, string> = { need: "Needs you", run: "Working", err: "Error", ready: "Ready to review", done: "Done" };
 
@@ -417,7 +418,7 @@ function byProject(tree: WTree): Proj[] {
   }
   for (const p of m.values()) {
     p.rows.sort((a, b) => RANK[a.group] - RANK[b.group] || b.at - a.at);
-    p.dot = p.rows.some((r) => r.group === "need") ? "need" : p.rows.some((r) => r.status === "Error") ? "err" : p.rows.some((r) => r.group === "working") ? "run" : "";
+    p.dot = p.rows.some((r) => STATUS_META[rowThreadStatus(r)].dotCls === "need") ? "need" : p.rows.some((r) => rowThreadStatus(r) === "error") ? "err" : p.rows.some((r) => rowThreadStatus(r) === "working") ? "run" : "";
   }
   const urgent = (p: Proj) => (p.dot === "need" ? 0 : p.dot === "err" ? 1 : 2);
   return [...m.values()].sort((a, b) => urgent(a) - urgent(b) || b.at - a.at);
@@ -639,7 +640,7 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
       {notice}
       <BgAll rows={rows} />
       <div className="wlist sb-list" role="listbox" aria-label="Threads">
-        {total === 0 && !q && <div className="sb-none">{orchStatus === "loading" ? "Loading threads…" : "No threads yet. Start one with the + button."}</div>}
+        {total === 0 && !q && <div className="sb-none">{orchStatus === "loading" || v.threadsStatus === "loading" ? "Loading threads…" : "No threads yet. Start one with the + button."}</div>}
         {total === 0 && q && <div className="sb-none">No thread title matches.</div>}
         {groupBy === "project" && projs.map((p) => <ProjGroup key={p.name} p={p} sel={sel} q={q} tree={shown} open={open} setOpen={toggle} onMenu={(r, x, y, anchor) => setMenu({ r, x, y, anchor })} />)}
         {groupBy === "state" && GROUPS.map((g) => {

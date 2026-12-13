@@ -335,6 +335,13 @@ func codexHandleLine(s *Store, fp, line string) {
 	}
 	in := base
 	in.State, in.HasState = StateRunning, true
+	if prev := s.Get(sid(ToolCodex, meta.SessionID)); prev != nil {
+		switch prev.State {
+		case StateAwaitingInput, StateAwaitingPermission, StateCompleted, StateAbandoned:
+			in.HasState = false
+			in.LastActivityAtOverride = prev.LastActivityAt
+		}
+	}
 	in.EventKind, in.EventText = innerType, text
 	s.Upsert(in)
 }

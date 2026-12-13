@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toMs, type OItem } from "../../api/orch";
 
 export type Pending = { id: string; text: string; at: number; queued: boolean };
 
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
+let pendingSeq = 0;
 
 // Messages sent from here until the transcript shows them; the iOS app has the same rule.
 export function usePendingSends(items: OItem[] | undefined, reset: string) {
@@ -21,12 +22,15 @@ export function usePendingSends(items: OItem[] | undefined, reset: string) {
     });
     if (left.length !== list.length) setList(left);
   }, [items, list]);
-  const add = (text: string, queued: boolean) => {
-    if (!text.trim() || /^[/!]/.test(text.trim())) return;
-    setList((l) => [...l, { id: `p${Date.now()}-${l.length}`, text, at: Date.now(), queued }]);
+  const add = (text: string, queued: boolean): string | undefined => {
+    if (!text.trim() || /^[/!]/.test(text.trim())) return undefined;
+    const id = `p${Date.now()}-${++pendingSeq}`;
+    setList((l) => [...l, { id, text, at: Date.now(), queued }]);
+    return id;
   };
   const drop = (id: string) => setList((l) => l.filter((p) => p.id !== id));
-  return { list, add, drop };
+  const dropQueued = () => setList((l) => l.filter((p) => !p.queued));
+  return { list, add, drop, dropQueued };
 }
 
 export function PendingBubbles({ list, drop }: { list: Pending[]; drop: (id: string) => void }) {
@@ -40,7 +44,7 @@ export function PendingBubbles({ list, drop }: { list: Pending[]; drop: (id: str
     <>
       {list.map((p) => {
         const late = now - p.at > (p.queued ? 600_000 : 90_000);
-        const st = late ? "Not in the transcript yet." : p.queued ? "Queued: it goes when the turn ends" : "Sent. Waiting for the transcript…";
+        const st = late ? "Not in the transcript yet." : p.queued ? "Queued · sends next turn" : "Sent. Waiting for the transcript…";
         return (
           <div key={p.id} className="wu-wrap wpend">
             <div className="wu">{p.text}</div>
@@ -55,55 +59,95 @@ export function PendingBubbles({ list, drop }: { list: Pending[]; drop: (id: str
   );
 }
 
-// The "New" line: the first agent item after the last time this chat was read to the bottom.
-export function useNewMark(key: string, items: OItem[] | undefined, atBottom: boolean) {
-  const sk = "chat.seen:" + key;
-  const read = () => {
-    try {
-      return Number(localStorage.getItem(sk)) || 0;
-    } catch {
-      return 0;
-    }
-  };
-  const [seenAtOpen, setSeenAtOpen] = useState(read);
-  const keyRef = useRef(key);
-  // The newest item at the first load: turns that arrive while the chat is open are not "new".
-  const openLast = useRef(0);
-  if (keyRef.current !== key) {
-    keyRef.current = key;
-    openLast.current = 0;
-    setSeenAtOpen(read());
+const readSeen = (sk: string) => {
+  try {
+    return Number(localStorage.getItem(sk)) || 0;
+  } catch {
+    return 0;
   }
+};
+
+export interface NewMarkState {
+  mark: string;
+  showJump: boolean;
+  onSawNew: () => void;
+  onJumpNew: () => void;
+}
+
+// The "New" line: the first agent item after the last time this chat was read to the bottom.
+export function useNewMark(key: string, items: OItem[] | undefined, atBottom: boolean): NewMarkState {
+  const sk = "chat.seen:" + key;
+  const [visit, setVisit] = useState(() => ({
+    key,
+    seenAtOpen: readSeen(sk),
+    openLast: 0,
+    leftBottom: false,
+    sawUnread: false,
+    jumped: false,
+  }));
+  const prevKey = useRef(key);
   const last = useMemo(() => (items || []).reduce((m, i) => Math.max(m, toMs(i.startedAt)), 0), [items]);
-  const hasItems = last > 0;
-  if (!openLast.current && last) openLast.current = last;
+
+  // Reset visit state in an effect when key changes (never setState during render).
+  useEffect(() => {
+    if (prevKey.current === key) return;
+    prevKey.current = key;
+    setVisit({ key, seenAtOpen: readSeen("chat.seen:" + key), openLast: 0, leftBottom: false, sawUnread: false, jumped: false });
+  }, [key]);
+
+  useEffect(() => {
+    if (!last) return;
+    setVisit((v) => (v.key === key && !v.openLast ? { ...v, openLast: last } : v));
+  }, [key, last]);
+
+  useEffect(() => {
+    if (!atBottom) setVisit((v) => (v.key === key && !v.leftBottom ? { ...v, leftBottom: true } : v));
+  }, [atBottom, key]);
+
   useEffect(() => {
     if (!atBottom || !last) return;
     try {
-      if (last > read()) localStorage.setItem(sk, String(last));
+      if (last > readSeen(sk)) localStorage.setItem(sk, String(last));
     } catch {
       /* storage blocked: the line still shows for this visit */
     }
-  }, [atBottom, last, sk]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Clear the visit marker after dwelling at bottom so "New ↑" does not stay pinned on tall blocks.
+  }, [atBottom, last, sk]);
+
+  // Clear only after the user views the unread range and settles back at bottom.
   useEffect(() => {
-    if (!atBottom || !hasItems || !seenAtOpen) return;
-    const t = window.setTimeout(() => setSeenAtOpen(0), 4000);
+    if (!atBottom || !visit.seenAtOpen || !visit.sawUnread) return;
+    const t = window.setTimeout(() => {
+      setVisit((v) => (v.key === key && v.sawUnread && v.seenAtOpen ? { ...v, seenAtOpen: 0 } : v));
+    }, 350);
     return () => window.clearTimeout(t);
-  }, [atBottom, hasItems, seenAtOpen, sk]);
-  return useMemo(() => {
-    if (!seenAtOpen || !items) return "";
-    const first = [...items].sort((a, b) => toMs(a.startedAt) - toMs(b.startedAt)).find((i) => i.kind !== "user" && toMs(i.startedAt) > seenAtOpen && toMs(i.startedAt) <= openLast.current);
+  }, [atBottom, visit.sawUnread, visit.seenAtOpen, key]);
+
+  const mark = useMemo(() => {
+    if (visit.key !== key || !visit.seenAtOpen || !visit.openLast || !items) return "";
+    const first = [...items]
+      .sort((a, b) => toMs(a.startedAt) - toMs(b.startedAt))
+      .find((i) => i.kind !== "user" && toMs(i.startedAt) > visit.seenAtOpen && toMs(i.startedAt) <= visit.openLast);
     return first ? first.runId || "_" : "";
-  }, [items, seenAtOpen]);
+  }, [items, key, visit.key, visit.seenAtOpen, visit.openLast]);
+
+  const onSawNew = useCallback(() => {
+    setVisit((v) => (v.key === key && v.leftBottom && !v.sawUnread ? { ...v, sawUnread: true } : v));
+  }, [key]);
+
+  const onJumpNew = useCallback(() => {
+    setVisit((v) => (v.key === key ? { ...v, leftBottom: true, sawUnread: true, jumped: true } : v));
+  }, [key]);
+
+  return { mark, showJump: !!mark && !visit.jumped, onSawNew, onJumpNew };
 }
 
 // "Since you left": turns, files changed and errors from the New line down.
 export function sinceText(items: OItem[] | undefined, mark: string): string {
   if (!items || !mark) return "";
-  const i = items.findIndex((x) => (x.runId || "_") === mark);
+  const sorted = [...items].sort((a, b) => toMs(a.startedAt) - toMs(b.startedAt));
+  const i = sorted.findIndex((x) => (x.runId || "_") === mark);
   if (i < 0) return "";
-  const after = items.slice(i);
+  const after = sorted.slice(i);
   const turns = new Set(after.map((x) => x.runId)).size;
   const files = new Set(after.flatMap((x) => (x.files || []).map((f) => f.path))).size;
   const errs = after.filter((x) => x.kind === "error" || x.status === "failed" || (x.exitCode !== undefined && x.exitCode !== 0)).length;

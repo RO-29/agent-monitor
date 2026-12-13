@@ -10,11 +10,12 @@ import { api } from "../../api/client";
 import { fmtAgo, projectName, shortCwd } from "../../lib/format";
 import { dropPerm, useLive } from "../../lib/ws";
 import { ApiError } from "../api/client";
+import { cursorApi } from "../api/cursor";
 import { dropNeedsYou, refreshNeedsYou, useNeedsYou, type NeedsYouItem } from "../api/needsYou";
 import { p7, type TermAnswerBody, type TermQuestion } from "../api/p7";
 import type { Approval } from "../api/types";
 import { AgentIcon } from "../components/AgentIcon";
-import { diffLines, DiffView } from "../components/ApprovalCard";
+import { diffLines, DiffView, promptMeta, PromptPreview } from "../components/ApprovalCard";
 import { agentName, startV3Live, useV3 } from "../live";
 import { useTick } from "./workspace/DrivenChat";
 import { PlanBody as TermPlanBody, QuestionsBody as TermQuestionsBody } from "./workspace/TermQuestion";
@@ -131,7 +132,9 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
   // Decisions wait UNDO_MS before they are sent; a sent request stays hidden until the list drops it.
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [pend, setPend] = useState<{ key: string; label: string; until: number } | null>(null);
-  const pendRef = useRef<{ key: string; fire: () => Promise<Result>; timer: number } | null>(null);
+  const pendRef = useRef<{ key: string; promptKey?: string; fire: () => Promise<Result>; timer: number } | null>(null);
+  const lastDecisionAtRef = useRef(0);
+  const lastDecisionKeyRef = useRef("");
   const [note, setNote] = useState<{ text: string; err: boolean } | null>(null);
   const [failed, setFailed] = useState<Record<string, string>>({});
   useEffect(() => {
@@ -148,12 +151,11 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
     setPend(null);
     void p.fire().then((r) => {
       if (r === "ok") {
-        dropNeedsYou(p.key);
+        dropNeedsYou(p.key, p.promptKey);
       } else if (r === "elsewhere") {
         setNote({ text: "Answered elsewhere", err: false });
-        dropNeedsYou(p.key);
+        dropNeedsYou(p.key, p.promptKey);
       } else {
-        setNote({ text: `Not sent: ${r}`, err: true });
         setFailed((f) => ({ ...f, [p.key]: r }));
         unhide(p.key);
         setSelKey(p.key);
@@ -171,8 +173,13 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
   const commitFor =
     (key: string): Commit =>
     (label, fire) => {
-      // The second click of a double-click lands on the next card: the same settle time as the keys.
-      if (Date.now() - since.current < SETTLE_MS) return;
+      const now = Date.now();
+      // Prevent accidental double-click from approving the next request that shifts into place.
+      if (key === lastDecisionKeyRef.current && hidden.has(key)) return;
+      if (key !== lastDecisionKeyRef.current && now - lastDecisionAtRef.current < 350) return;
+      lastDecisionAtRef.current = now;
+      lastDecisionKeyRef.current = key;
+      const promptKey = all.find((r) => r.key === key)?.it.promptKey;
       flush();
       setHidden((h) => new Set(h).add(key));
       setNote(null);
@@ -182,7 +189,7 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
         return n;
       });
       const timer = window.setTimeout(flush, UNDO_MS);
-      pendRef.current = { key, fire, timer };
+      pendRef.current = { key, promptKey, fire, timer };
       setPend({ key, label, until: Date.now() + UNDO_MS });
       setSelKey(null);
     };
@@ -190,6 +197,8 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
     const p = pendRef.current;
     if (!p) return;
     pendRef.current = null;
+    lastDecisionKeyRef.current = "";
+    lastDecisionAtRef.current = 0;
     window.clearTimeout(p.timer);
     setPend(null);
     unhide(p.key);
@@ -344,14 +353,14 @@ function reqLine(r: Req): string {
 
 function Undo({ label, until, onUndo }: { label: string; until: number; onUndo: () => void }) {
   const now = useTick(true, 250);
-  const left = Math.max(0, Math.ceil((until - now) / 1000));
+  const left = Math.max(1, Math.ceil((until - now) / 1000));
   return (
     <>
-      <span className="apv-sent">Sent</span>
+      <span className="apv-sending tab-num">Sending in {left}s…</span>
       <span className="trunc">{label}</span>
       <span className="sp" />
       <button className="btn sm" onClick={onUndo}>
-        Undo <span className="muted tab-num">({left} s)</span>
+        Undo
       </button>
     </>
   );
@@ -602,22 +611,38 @@ function ErrorFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract
   );
 }
 
-function PromptFocus({ req, pos, total, commit, acts }: FocusProps<Extract<Req, { type: "prompt" }>>) {
+function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<Req, { type: "prompt" }>>) {
   const { it, sid } = req;
   const on = it.answerable;
-  const yes = () => commit("Yes", () => answerPrompt(sid, "yes", it.promptKey));
-  const no = () => commit("No", () => answerPrompt(sid, "no", it.promptKey));
-  const dismiss = () => commit("Dismissed", () => answerPrompt(sid, "dismiss"));
+  const [opening, setOpening] = useState(false);
+  const [openErr, setOpenErr] = useState("");
+  const meta = promptMeta(it);
+  const yes = () => commit(meta.allowLabel, () => answerPrompt(sid, "yes", it.promptKey));
+  const no = () => commit(meta.denyLabel, () => answerPrompt(sid, "no", it.promptKey));
+  const dismiss = () => commit("Dismissed", () => answerPrompt(sid, "dismiss", it.promptKey));
+  const openCursor = async () => {
+    if (!sid || opening) return;
+    setOpening(true);
+    setOpenErr("");
+    try {
+      await cursorApi.open(sid);
+    } catch (e) {
+      setOpenErr((e as Error).message || "Could not open Cursor");
+    } finally {
+      setOpening(false);
+    }
+  };
   const menu = it.menu?.options.length ? it.menu : undefined;
   const pick = (o: { id: string; label: string }) => commit(o.label, () => answerPrompt(sid, "option", it.promptKey, o.id));
   const deny = menu && menu.options.find((o) => o.id === "deny");
   const safe = menu?.options.find((o) => o.id !== "deny");
   acts.current = !on ? { deny: dismiss } : menu ? { primary: safe ? () => pick(safe) : undefined, deny: deny ? () => pick(deny) : undefined } : { primary: yes, deny: no };
-  const text = it.message || (menu ? [menu.title, menu.text].filter(Boolean).join("\n") : "");
   return (
     <>
-      <Head agent={agentOf(req)} verb="asks in the terminal" title={projectName(it.cwd || "")} at={req.at} pos={pos} total={total} plain />
-      {text && <pre className="apv-cmd soft">{text.slice(0, 1200)}</pre>}
+      <Head agent={agentOf(req)} verb={meta.verb} title={title || projectName(it.cwd || "")} at={req.at} pos={pos} total={total} plain={!meta.cursor} />
+      {meta.body && (
+        <PromptPreview text={meta.body} label={meta.isCmd ? "Command" : "Prompt"} preClass={meta.isCmd ? "apv-cmd" : "apv-cmd soft"} />
+      )}
       {menu && !on ? null : menu ? (
         <div className="apv-acts menu-opts">
           {menu.options.map((o) => (
@@ -627,20 +652,26 @@ function PromptFocus({ req, pos, total, commit, acts }: FocusProps<Extract<Req, 
           ))}
         </div>
       ) : !on ? null : (
-      <div className="apv-acts">
-        <button className="apv-btn yes" onClick={yes}>
-          Yes <span className="kbd">↵</span>
-        </button>
-        <button className="apv-btn no" onClick={no}>
-          No <span className="kbd">D</span>
-        </button>
-      </div>
-      )}
-      {!on && <div className="apv-note xs">{it.why || "Answer it in the terminal."}</div>}
-      {!on && (
         <div className="apv-acts">
+          <button className="apv-btn yes" onClick={yes}>
+            {meta.allowLabel} <span className="kbd">↵</span>
+          </button>
+          <button className="apv-btn no" onClick={no}>
+            {meta.denyLabel} <span className="kbd">D</span>
+          </button>
+        </div>
+      )}
+      {!on && <div className="apv-note xs">{meta.unanswerableHint}</div>}
+      {openErr && <div className="apv-note xs">{openErr}</div>}
+      {(!on || meta.cursor) && (
+        <div className="apv-acts">
+          {meta.cursor && sid && (
+            <button className="apv-btn" disabled={opening} onClick={() => void openCursor()}>
+              {opening ? "Opening…" : "Open in Cursor"}
+            </button>
+          )}
           <button className="apv-btn no" onClick={dismiss}>
-            Dismiss <span className="kbd">D</span>
+            Dismiss {!on && <span className="kbd">D</span>}
           </button>
         </div>
       )}

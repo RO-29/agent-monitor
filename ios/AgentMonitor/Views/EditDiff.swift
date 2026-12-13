@@ -15,9 +15,18 @@ enum EditDiff {
         var out: [DiffLine] = []
         if let f = file { out.append(DiffLine(mark: "@", text: (f as NSString).lastPathComponent)) }
         switch tool {
-        case "Edit":
-            guard let old = s("old_string"), let new = s("new_string") else { return nil }
-            out += hunk(old, new)
+        case "Edit", "StrReplace":
+            let old = s("old_string"), new = s("new_string")
+            guard old != nil || new != nil else { return nil }
+            let o = old ?? "", n = new ?? ""
+            guard !o.isEmpty || !n.isEmpty else { return nil }
+            if o.isEmpty {
+                out += n.split(separator: "\n", omittingEmptySubsequences: false).map { DiffLine(mark: "+", text: String($0)) }
+            } else if n.isEmpty {
+                out += o.split(separator: "\n", omittingEmptySubsequences: false).map { DiffLine(mark: "-", text: String($0)) }
+            } else {
+                out += hunk(o, n)
+            }
         case "MultiEdit":
             guard case .array(let edits)? = input["edits"] else { return nil }
             for case .object(let e) in edits {

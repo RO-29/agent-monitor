@@ -1,14 +1,18 @@
 package main
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,26 +47,143 @@ var cursorWorkspaces = struct {
 	m  map[string]string
 }{m: map[string]string{}}
 
-// cursorWorkspaceFolder reads workspaceStorage/<id>/workspace.json for the folder path.
+func cursorFileURIPath(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "file" {
+		return ""
+	}
+	return u.Path
+}
+
+// stripJSONC strips // and /* */ comments and trailing commas outside string literals for .code-workspace files.
+func stripJSONC(raw []byte) []byte {
+	out := make([]byte, 0, len(raw))
+	inStr, esc := false, false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if inStr {
+			out = append(out, c)
+			if esc {
+				esc = false
+			} else if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if c == '"' {
+			inStr = true
+			out = append(out, c)
+			continue
+		}
+		if c == '/' && i+1 < len(raw) && raw[i+1] == '/' {
+			for i += 2; i < len(raw) && raw[i] != '\n'; i++ {
+			}
+			if i < len(raw) {
+				out = append(out, '\n')
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(raw) && raw[i+1] == '*' {
+			for i += 2; i+1 < len(raw) && !(raw[i] == '*' && raw[i+1] == '/'); i++ {
+			}
+			i++
+			continue
+		}
+		out = append(out, c)
+	}
+	clean := make([]byte, 0, len(out))
+	inStr, esc = false, false
+	for i := 0; i < len(out); i++ {
+		c := out[i]
+		if inStr {
+			clean = append(clean, c)
+			if esc {
+				esc = false
+			} else if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if c == '"' {
+			inStr = true
+			clean = append(clean, c)
+			continue
+		}
+		if c == ',' {
+			j := i + 1
+			for j < len(out) && (out[j] == ' ' || out[j] == '\t' || out[j] == '\r' || out[j] == '\n') {
+				j++
+			}
+			if j < len(out) && (out[j] == '}' || out[j] == ']') {
+				continue
+			}
+		}
+		clean = append(clean, c)
+	}
+	return clean
+}
+
+// cursorWorkspaceFolder reads workspaceStorage/<id>/workspace.json for folder or workspace path.
 func cursorWorkspaceFolder(id string) string {
 	if id == "" {
 		return ""
 	}
+	key := cursorDesktopDir() + "\x00" + id
 	cursorWorkspaces.mu.Lock()
-	defer cursorWorkspaces.mu.Unlock()
-	if f, ok := cursorWorkspaces.m[id]; ok {
+	if f, ok := cursorWorkspaces.m[key]; ok {
+		cursorWorkspaces.mu.Unlock()
 		return f
 	}
+	cursorWorkspaces.mu.Unlock()
+
 	var w struct {
-		Folder string `json:"folder"`
+		Folder    string `json:"folder"`
+		Workspace string `json:"workspace"`
 	}
 	raw, _ := os.ReadFile(filepath.Join(cursorDesktopDir(), "workspaceStorage", id, "workspace.json"))
 	_ = json.Unmarshal(raw, &w)
-	f := ""
-	if u, err := url.Parse(w.Folder); err == nil && u.Scheme == "file" {
-		f = u.Path
+	f := cursorFileURIPath(w.Folder)
+	if f == "" {
+		if wsPath := cursorFileURIPath(w.Workspace); wsPath != "" {
+			if wsRaw, err := os.ReadFile(wsPath); err == nil {
+				var cw struct {
+					Folders []struct {
+						Path string `json:"path"`
+						URI  string `json:"uri"`
+					} `json:"folders"`
+				}
+				if json.Unmarshal(stripJSONC(wsRaw), &cw) == nil {
+					for _, fld := range cw.Folders {
+						if fld.Path != "" {
+							if filepath.IsAbs(fld.Path) {
+								f = filepath.Clean(fld.Path)
+							} else {
+								f = filepath.Clean(filepath.Join(filepath.Dir(wsPath), fld.Path))
+							}
+							break
+						}
+						if p := cursorFileURIPath(fld.URI); p != "" {
+							f = p
+							break
+						}
+					}
+					if f == "" && len(cw.Folders) == 0 {
+						f = filepath.Dir(wsPath)
+					}
+				}
+			}
+		}
 	}
-	cursorWorkspaces.m[id] = f
+	cursorWorkspaces.mu.Lock()
+	cursorWorkspaces.m[key] = f
+	cursorWorkspaces.mu.Unlock()
 	return f
 }
 
@@ -93,11 +214,11 @@ func cursorDesktopHasChat(composerID string) bool {
 	return db.QueryRow(`SELECT 1 FROM cursorDiskKV WHERE key=? LIMIT 1`, "composerData:"+composerID).Scan(&one) == nil
 }
 
-// startCursorDesktopWatcher checks the database every 2 s and files changed chats as cursor sessions.
+// startCursorDesktopWatcher checks the database every 2 s and tracks per-chat update timestamps.
 func startCursorDesktopWatcher(s *Store) {
 	go func() {
 		var stamp string
-		since := int64(0)
+		seen := map[string]int64{}
 		for ; ; time.Sleep(2 * time.Second) {
 			st := cursorDesktopFileStamp()
 			if st == "" || st == stamp {
@@ -105,10 +226,8 @@ func startCursorDesktopWatcher(s *Store) {
 			}
 			stamp = st
 			_ = readCursorDesktopRules()
-			if n, err := scanCursorDesktop(s, since); err != nil {
+			if _, err := scanCursorDesktopSeen(s, 0, seen); err != nil {
 				log.Printf("cursor desktop: %v", err)
-			} else if n > 0 {
-				since = max(since, n)
 			}
 		}
 	}()
@@ -116,6 +235,59 @@ func startCursorDesktopWatcher(s *Store) {
 
 // scanCursorDesktop upserts top-level chats updated after since; it returns the newest update time seen.
 func scanCursorDesktop(s *Store, since int64) (int64, error) {
+	return scanCursorDesktopSeen(s, since, nil)
+}
+
+func cursorDesktopHasBubbles(db *sql.DB, composerID string) bool {
+	var one int
+	if db.QueryRow(`SELECT 1 FROM cursorDiskKV WHERE key >= ? AND key < ? LIMIT 1`,
+		"bubbleId:"+composerID+":", "bubbleId:"+composerID+";").Scan(&one) == nil {
+		return true
+	}
+	if db.QueryRow(`SELECT 1 FROM cursorDiskKV WHERE key >= ? AND key < ? LIMIT 1`,
+		"composerConvHeaders:"+composerID+":", "composerConvHeaders:"+composerID+";").Scan(&one) == nil {
+		return true
+	}
+	var hdrs string
+	if db.QueryRow(`SELECT COALESCE(json_extract(value,'$.fullConversationHeadersOnly'),'') FROM cursorDiskKV WHERE key=?`,
+		"composerData:"+composerID).Scan(&hdrs) == nil && len(strings.TrimSpace(hdrs)) > 2 {
+		return true
+	}
+	return false
+}
+
+func cursorDesktopBubbleCount(db *sql.DB, composerID string) int {
+	var n int
+	if db.QueryRow(`SELECT COUNT(*) FROM cursorDiskKV WHERE key >= ? AND key < ?`,
+		"bubbleId:"+composerID+":", "bubbleId:"+composerID+";").Scan(&n) == nil && n > 0 {
+		return n
+	}
+	var hCount int
+	if db.QueryRow(`SELECT COALESCE(json_extract(value,'$.headerLog.count'),0) FROM cursorDiskKV WHERE key=?`,
+		"composerData:"+composerID).Scan(&hCount) == nil && hCount > 0 {
+		return hCount
+	}
+	return 0
+}
+
+func recentlyStopped(prev *Session, now int64) bool {
+	if prev == nil || (prev.State != StateIdle && prev.State != StateCompleted) {
+		return false
+	}
+	for i := len(prev.RecentEvents) - 1; i >= 0; i-- {
+		ev := prev.RecentEvents[i]
+		if now-ev.Ts > 10_000 {
+			break
+		}
+		switch ev.Kind {
+		case "Stop", "SessionEnd", "state:idle", "state:completed":
+			return true
+		}
+	}
+	return false
+}
+
+func scanCursorDesktopSeen(s *Store, since int64, seen map[string]int64) (int64, error) {
 	db, err := openCursorDesktop()
 	if err != nil {
 		return 0, nil
@@ -132,42 +304,99 @@ func scanCursorDesktop(s *Store, since int64) (int64, error) {
 		return 0, err
 	}
 	defer rows.Close()
-	newest := int64(0)
-	now := time.Now().UnixMilli()
+	waitingSet := map[string]bool{}
+	for _, c := range cursorWaiting(false) {
+		fp := firstOf(c.BubbleKey, strconv.FormatInt(c.Updated, 10))
+		if !cursorIsDismissed(c.ID, fp) {
+			waitingSet[c.ID] = true
+		}
+	}
+	for id, n := range pendingApprovalsBySession() {
+		if n > 0 {
+			if raw, ok := strings.CutPrefix(id, string(ToolCursor)+":"); ok {
+				waitingSet[raw] = true
+			}
+		}
+	}
+	type deskHdrRow struct {
+		id, ws, val, subType string
+		created, updated     int64
+		isSub                int64
+	}
+	var hdrs []deskHdrRow
 	for rows.Next() {
-		var id, ws, val, subType string
-		var created, updated, isSub int64
-		if rows.Scan(&id, &ws, &created, &updated, &val, &isSub, &subType) != nil {
+		var r deskHdrRow
+		if rows.Scan(&r.id, &r.ws, &r.created, &r.updated, &r.val, &r.isSub, &r.subType) != nil {
 			continue
 		}
+		hdrs = append(hdrs, r)
+	}
+	rowsErr := rows.Err()
+	rows.Close() // Release the single pooled SQLite conn before per-row helper queries.
+
+	newest := int64(0)
+	now := time.Now().UnixMilli()
+	for _, r := range hdrs {
+		id, ws, val, subType := r.id, r.ws, r.val, r.subType
+		created, updated, isSub := r.created, r.updated, r.isSub
 		if updated == 0 {
 			updated = created
 		}
+		if seen != nil {
+			if prevUpd, ok := seen[id]; ok && updated <= prevUpd {
+				continue
+			}
+		}
+		if id == "empty-state-draft" || (strings.HasPrefix(id, "draft-") && !cursorDesktopHasBubbles(db, id)) {
+			if seen != nil {
+				seen[id] = updated
+			}
+			continue
+		}
 		name, parent := cursorSubagentParent(val)
 		if isSub != 0 && (parent == "" || now-updated > 3*24*3600_000) {
+			if seen != nil {
+				seen[id] = updated
+			}
 			continue // a subagent needs a parent; older ones stay out of the first scan
 		}
 		state := ClassifyAge(now - updated)
-		if state == StateRunning && now-updated > 60_000 {
-			state = StateIdle
-		}
 		hasState := true
-		// Keep a hook-reported idle or completed state until the DB timestamp advances past it.
-		if prev := s.Get(sid(ToolCursor, id)); prev != nil && state == StateRunning &&
-			(prev.State == StateIdle || prev.State == StateCompleted || prev.State == StateAwaitingPermission) &&
-			updated <= prev.LastActivityAt {
-			hasState = false
+		lastActivity := updated
+		prev := s.Get(sid(ToolCursor, id))
+		if waitingSet[id] && (state == StateIdle || state == StateCompleted) {
+			if prev != nil && (prev.State == StateAwaitingPermission || prev.State == StateRunning) {
+				hasState = false
+			} else {
+				state = StateAwaitingPermission
+			}
+		}
+		if prev != nil {
+			hookAuth := prev.State == StateRunning || prev.State == StateAwaitingPermission || prev.State == StateIdle || prev.State == StateCompleted
+			if hookAuth && updated <= prev.LastActivityAt {
+				hasState = false
+				lastActivity = prev.LastActivityAt
+			}
+			if state == StateRunning && recentlyStopped(prev, now) {
+				hasState = false
+			}
+			if waitingSet[id] && prev.State == StateAwaitingPermission && state != StateAwaitingPermission {
+				hasState = false
+			}
 		}
 		in := UpsertInput{
 			Tool: ToolCursor, SessionID: id, State: state, HasState: hasState,
 			EventKind: "cursor-desktop", TranscriptPath: cursorDeskPrefix + id, HasTranscript: true,
-			StartedAtOverride: created, LastActivityAtOverride: updated,
+			StartedAtOverride: created, LastActivityAtOverride: lastActivity,
 		}
 		if cwd := cursorWorkspaceFolder(ws); cwd != "" {
 			in.Cwd, in.HasCwd = cwd, true
 		}
 		if name != "" {
 			in.Title, in.HasTitle = name, true
+		}
+		if cnt := cursorDesktopBubbleCount(db, id); cnt > 0 && (prev == nil || prev.MessageCount == 0) {
+			in.MessageCountSet, in.HasMessageCount = cnt, true
 		}
 		if isSub != 0 {
 			cursorRecordSub(cursorSub{ID: id, Parent: parent, Name: name, Type: subType, Started: created})
@@ -176,9 +405,12 @@ func scanCursorDesktop(s *Store, since int64) (int64, error) {
 			}
 		}
 		s.Upsert(in)
+		if seen != nil {
+			seen[id] = updated
+		}
 		newest = max(newest, updated)
 	}
-	return newest, rows.Err()
+	return newest, rowsErr
 }
 
 type cursorDeskCached struct {
@@ -202,6 +434,41 @@ var cursorDeskStampCache = struct {
 	mu sync.Mutex
 	m  map[string]cursorDeskStampEntry
 }{m: map[string]cursorDeskStampEntry{}}
+
+func cursorLatestBubblesHash(db *sql.DB, composerID string, rawMeta []byte) string {
+	var heads []cursorBubbleHead
+	if pages := cursorConvHeaderPages(db, composerID); len(pages) > 0 {
+		heads = parseCursorHeaderPage(pages[len(pages)-1].val)
+	}
+	if len(heads) == 0 && len(rawMeta) > 0 {
+		var cd struct {
+			Headers []cursorBubbleHead `json:"fullConversationHeadersOnly"`
+		}
+		if json.Unmarshal(rawMeta, &cd) == nil {
+			heads = cd.Headers
+		}
+	}
+	h := sha256.New()
+	if len(heads) > 0 {
+		start := max(0, len(heads)-4)
+		for i := start; i < len(heads); i++ {
+			var v []byte
+			if db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key=?`, "bubbleId:"+composerID+":"+heads[i].BubbleID).Scan(&v) == nil {
+				h.Write([]byte(heads[i].BubbleID))
+				h.Write(v)
+			}
+		}
+	} else {
+		bp := "bubbleId:" + composerID + ":"
+		be := "bubbleId:" + composerID + ";"
+		var v []byte
+		if db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key >= ? AND key < ? ORDER BY key DESC LIMIT 1`, bp, be).Scan(&v) == nil {
+			h.Write(v)
+		}
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:6])
+}
 
 func cursorDesktopChatMeta(db *sql.DB, composerID string) ([]byte, string, error) {
 	var raw []byte
@@ -228,9 +495,10 @@ func cursorDesktopChatMeta(db *sql.DB, composerID string) ([]byte, string, error
 	var bCount, bBytes int64
 	_ = db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(length(value)), 0) FROM cursorDiskKV WHERE key >= ? AND key < ?`, bp, be).Scan(&bCount, &bBytes)
 
-	stamp := fmt.Sprintf("%d/%d/%d/%s/%d/%s|%d/%d|%d/%d",
+	tailHash := cursorLatestBubblesHash(db, composerID, raw)
+	stamp := fmt.Sprintf("%d/%d/%d/%s/%d/%s|%d/%d|%d/%d|%s",
 		len(raw), meta.UpdatedAt, meta.CheckpointAt, meta.Status, meta.HeaderLog.Count, meta.HeaderLog.Generation,
-		hCount, hBytes, bCount, bBytes)
+		hCount, hBytes, bCount, bBytes, tailHash)
 	return raw, stamp, err
 }
 
@@ -239,17 +507,25 @@ func cursorDesktopChatStamp(db *sql.DB, composerID string) string {
 	return stamp
 }
 
+func cursorSessionRunTag(composerID string) string {
+	if s := sessionFor(sid(ToolCursor, composerID)); s != nil && s.State == StateRunning {
+		return "|run=1"
+	}
+	return "|run=0"
+}
+
 // cursorDesktopItemsStamp returns a change stamp for one chat without opening SQLite while DB/WAL are unchanged.
 func cursorDesktopItemsStamp(composerID string) string {
 	fileStamp := cursorDesktopFileStamp()
 	if fileStamp == "" {
 		return ""
 	}
+	runTag := cursorSessionRunTag(composerID)
 	key := cursorDesktopDir() + "\x00" + composerID
 	cursorDeskStampCache.mu.Lock()
 	if e, ok := cursorDeskStampCache.m[key]; ok && e.fileStamp == fileStamp {
 		cursorDeskStampCache.mu.Unlock()
-		return e.chatStamp
+		return e.chatStamp + runTag
 	}
 	cursorDeskStampCache.mu.Unlock()
 
@@ -271,12 +547,16 @@ func cursorDesktopItemsStamp(composerID string) string {
 	}
 	cursorDeskStampCache.m[key] = cursorDeskStampEntry{fileStamp: fileStamp, chatStamp: chatStamp}
 	cursorDeskStampCache.mu.Unlock()
-	return chatStamp
+	return chatStamp + runTag
 }
 
-// cursorDesktopItems reads one desktop chat; cached by DB/WAL fileStamp and per-chat chatStamp.
+// cursorDesktopItems reads one desktop chat; cached by DB/WAL fileStamp, per-chat chatStamp, and live running state.
 func cursorDesktopItems(threadID, composerID string) ([]*OItem, []*ORun, error) {
+	runTag := cursorSessionRunTag(composerID)
 	fileStamp := cursorDesktopFileStamp()
+	if fileStamp != "" {
+		fileStamp += runTag
+	}
 	cacheKey := cursorDesktopDir() + "\x00" + threadID + "\x00" + composerID
 	if fileStamp != "" {
 		cursorDeskCache.mu.Lock()
@@ -296,6 +576,7 @@ func cursorDesktopItems(threadID, composerID string) ([]*OItem, []*ORun, error) 
 	if err != nil {
 		return nil, nil, fmt.Errorf("cursor chat %s: %w", composerID, err)
 	}
+	chatStamp += runTag
 	cursorDeskCache.mu.Lock()
 	if c, ok := cursorDeskCache.m[cacheKey]; ok && c.chatStamp == chatStamp {
 		c.fileStamp = fileStamp
@@ -337,6 +618,15 @@ func cursorDesktopItems(threadID, composerID string) ([]*OItem, []*ORun, error) 
 	if cd.Status == "generating" && len(runs) > 0 {
 		runs[len(runs)-1].Status, runs[len(runs)-1].EndedAt = "running", 0
 	}
+	if store != nil && len(items) > 0 {
+		if sess := store.Get(sid(ToolCursor, composerID)); sess != nil && sess.MessageCount != len(items) {
+			store.Upsert(UpsertInput{
+				Tool: ToolCursor, SessionID: composerID,
+				MessageCountSet: len(items), HasMessageCount: true,
+				LastActivityAtOverride: sess.LastActivityAt,
+			})
+		}
+	}
 	cursorDeskCache.mu.Lock()
 	if len(cursorDeskCache.m) > 16 {
 		for k := range cursorDeskCache.m {
@@ -357,21 +647,59 @@ type cursorBubbleHead struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-// cursorConvHeaders reads the paged composerConvHeaders:<chat>:<page> records of the newest layout.
-func cursorConvHeaders(db *sql.DB, composerID string) []cursorBubbleHead {
+func parseCursorHeaderPage(raw []byte) []cursorBubbleHead {
+	var page []cursorBubbleHead
+	if json.Unmarshal(raw, &page) == nil {
+		return page
+	}
+	var wrap struct {
+		Headers []cursorBubbleHead `json:"headers"`
+	}
+	if json.Unmarshal(raw, &wrap) == nil {
+		return wrap.Headers
+	}
+	return nil
+}
+
+type cursorHeaderPage struct {
+	key  string
+	num  int
+	hasN bool
+	val  []byte
+}
+
+// cursorConvHeaderPages reads paged composerConvHeaders in numeric page order.
+func cursorConvHeaderPages(db *sql.DB, composerID string) []cursorHeaderPage {
 	p := "composerConvHeaders:" + composerID + ":"
-	rows, err := db.Query(`SELECT value FROM cursorDiskKV WHERE key >= ? AND key < ? ORDER BY key`, p, "composerConvHeaders:"+composerID+";")
+	rows, err := db.Query(`SELECT key, value FROM cursorDiskKV WHERE key >= ? AND key < ?`, p, "composerConvHeaders:"+composerID+";")
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
-	var out []cursorBubbleHead
+	var pages []cursorHeaderPage
 	for rows.Next() {
+		var k string
 		var v []byte
-		var page []cursorBubbleHead
-		if rows.Scan(&v) == nil && json.Unmarshal(v, &page) == nil {
-			out = append(out, page...)
+		if rows.Scan(&k, &v) != nil {
+			continue
 		}
+		n, err := strconv.Atoi(strings.TrimPrefix(k, p))
+		pages = append(pages, cursorHeaderPage{key: k, num: n, hasN: err == nil, val: append([]byte(nil), v...)})
+	}
+	sort.Slice(pages, func(i, j int) bool {
+		if pages[i].hasN && pages[j].hasN && pages[i].num != pages[j].num {
+			return pages[i].num < pages[j].num
+		}
+		return pages[i].key < pages[j].key
+	})
+	return pages
+}
+
+// cursorConvHeaders reads the paged composerConvHeaders:<chat>:<page> records in numeric order.
+func cursorConvHeaders(db *sql.DB, composerID string) []cursorBubbleHead {
+	var out []cursorBubbleHead
+	for _, pg := range cursorConvHeaderPages(db, composerID) {
+		out = append(out, parseCursorHeaderPage(pg.val)...)
 	}
 	return out
 }
@@ -391,17 +719,90 @@ func cursorStateOrder(state string) []string {
 	return cursorOrder(b)
 }
 
+type cursorBubbleTool struct {
+	Name           string          `json:"name"`
+	RawArgs        string          `json:"rawArgs"`
+	Params         json.RawMessage `json:"params"`
+	Status         string          `json:"status"`
+	Result         json.RawMessage `json:"result"`
+	AdditionalData *struct {
+		Status     string `json:"status"`
+		ReviewData *struct {
+			Status string `json:"status"`
+		} `json:"reviewData"`
+	} `json:"additionalData"`
+}
+
 type cursorBubble struct {
-	Type     int             `json:"type"`
-	Text     string          `json:"text"`
-	Thinking json.RawMessage `json:"thinking"`
-	Tool     *struct {
-		Name    string          `json:"name"`
-		RawArgs string          `json:"rawArgs"`
-		Params  json.RawMessage `json:"params"`
-		Status  string          `json:"status"`
-		Result  json.RawMessage `json:"result"`
-	} `json:"toolFormerData"`
+	Type         int               `json:"type"`
+	Text         string            `json:"text"`
+	Thinking     json.RawMessage   `json:"thinking"`
+	IsError      bool              `json:"isError"`
+	ErrorDetails json.RawMessage   `json:"errorDetails"`
+	Tool         *cursorBubbleTool `json:"toolFormerData"`
+}
+
+func cursorToolFailedStatus(st string) bool {
+	switch st {
+	case "error", "failed", "cancelled", "canceled", "rejected", "aborted":
+		return true
+	}
+	return false
+}
+
+func cursorToolIsPendingApproval(t *cursorBubbleTool) bool {
+	if t == nil || t.AdditionalData == nil {
+		return false
+	}
+	switch strings.ToLower(t.Status) {
+	case "loading", "pending", "waiting":
+	default:
+		return false
+	}
+	adSt := strings.ToLower(t.AdditionalData.Status)
+	if cursorToolFailedStatus(adSt) || adSt == "success" || adSt == "done" || adSt == "completed" {
+		return false
+	}
+	rdSt := ""
+	if t.AdditionalData.ReviewData != nil {
+		rdSt = strings.ToLower(t.AdditionalData.ReviewData.Status)
+	}
+	return adSt == "pending" || rdSt == "requested"
+}
+
+func cursorBubbleErrorText(isErr bool, raw json.RawMessage) string {
+	unwrapped := cursorUnwrapJSON(raw)
+	if len(unwrapped) > 0 && string(unwrapped) != "null" {
+		var s string
+		if json.Unmarshal(unwrapped, &s) == nil && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+		var ed struct {
+			Title   string `json:"title"`
+			Message string `json:"message"`
+			Detail  string `json:"detail"`
+			Error   *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(unwrapped, &ed) == nil {
+			msg := firstOf(strings.TrimSpace(ed.Message), strings.TrimSpace(ed.Detail))
+			if msg == "" && ed.Error != nil {
+				msg = strings.TrimSpace(ed.Error.Message)
+			}
+			title := strings.TrimSpace(ed.Title)
+			if title != "" && msg != "" && !strings.Contains(msg, title) {
+				return title + ": " + msg
+			}
+			if out := firstOf(msg, title); out != "" {
+				return out
+			}
+		}
+	}
+	if isErr {
+		return "The step failed"
+	}
+	return ""
 }
 
 // cursorBubbleItems turns layout A and B bubbles into items, in header order.
@@ -409,7 +810,18 @@ func cursorBubbleItems(db *sql.DB, threadID, composerID string, heads []cursorBu
 	var items []*OItem
 	var runs []*ORun
 	var run *ORun
+	hasPendingBubble := false
 	ts := createdAt
+	closeStarted := func(endTs int64) {
+		if run == nil {
+			return
+		}
+		for k := len(items) - 1; k >= 0 && items[k].RunID == run.ID; k-- {
+			if items[k].Status == "started" {
+				items[k].Status, items[k].EndedAt = "completed", endTs
+			}
+		}
+	}
 	for i, h := range heads {
 		if t, err := time.Parse(time.RFC3339Nano, h.CreatedAt); err == nil {
 			ts = t.UnixMilli()
@@ -424,27 +836,34 @@ func cursorBubbleItems(db *sql.DB, threadID, composerID string, heads []cursorBu
 		if json.Unmarshal(raw, &b) != nil {
 			continue
 		}
-		// Keep full bubbleId: Glass Layout B prefixes every step in a turn with the same 36-char turn UUID.
-		bid := h.BubbleID
+		// Keep full bubbleId with newlines sanitized; Glass Layout B shares one turn UUID prefix.
+		bid := sanitizeCursorID(h.BubbleID)
 		if bid == "" {
 			bid = fmt.Sprintf("b%d", i)
 		}
 		add := func(n string, it *OItem) {
-			it.ID, it.ThreadID, it.StartedAt = threadID+"@"+bid+n, threadID, ts
+			it.ID, it.ThreadID, it.StartedAt = sanitizeCursorID(threadID+"@"+bid+n), threadID, ts
 			if run != nil {
 				it.RunID = run.ID
 			}
 			items = append(items, it)
 		}
 		if b.Type == 1 {
-			text := strings.TrimSpace(b.Text)
+			if m := reCursorTime.FindStringSubmatch(b.Text); m != nil {
+				if at := parseCursorTime(m[1]); at > 0 {
+					ts = at
+				}
+			}
+			text, _ := cleanCursorUserText(b.Text)
 			if text == "" {
 				continue
 			}
+			closeStarted(ts)
+			hasPendingBubble = false
 			if run != nil && run.Status == "running" {
 				run.Status, run.EndedAt = "completed", ts
 			}
-			run = &ORun{ID: threadID + "@" + bid, ThreadID: threadID, Index: len(runs), Prompt: text, Status: "running", StartedAt: ts}
+			run = &ORun{ID: sanitizeCursorID(threadID + "@" + bid), ThreadID: threadID, Index: len(runs), Prompt: text, Status: "running", StartedAt: ts}
 			runs = append(runs, run)
 			add(".0", &OItem{Kind: "user", Status: "completed", Text: text, EndedAt: ts})
 			continue
@@ -455,22 +874,49 @@ func cursorBubbleItems(db *sql.DB, threadID, composerID string, heads []cursorBu
 		if b.Tool != nil && b.Tool.Name != "" {
 			args := cursorMergeToolArgs(b.Tool.RawArgs, b.Tool.Params)
 			it := cursorToolItem(cursorPart{ToolName: b.Tool.Name, Args: args})
-			if b.Tool.Status == "completed" || b.Tool.Status == "error" || b.Tool.Status == "cancelled" {
+			st := strings.ToLower(b.Tool.Status)
+			adSt := ""
+			if b.Tool.AdditionalData != nil {
+				adSt = strings.ToLower(b.Tool.AdditionalData.Status)
+			}
+			if cursorToolFailedStatus(st) || cursorToolFailedStatus(adSt) {
+				it.Status, it.EndedAt = "failed", ts
+			} else if st == "completed" || adSt == "success" || adSt == "completed" || adSt == "done" {
 				it.Status, it.EndedAt = "completed", ts
-				if b.Tool.Status != "completed" {
-					it.Status = "failed"
-				}
+			}
+			if cursorToolIsPendingApproval(b.Tool) {
+				hasPendingBubble = true
 			}
 			if len(b.Tool.Result) > 0 {
 				it.Output = clipString(cursorResultText(b.Tool.Result), 8192)
 			}
 			add(".t", it)
 		}
-		if t := strings.TrimSpace(b.Text); t != "" {
-			add(".a", &OItem{Kind: "agent", Status: "completed", Text: t})
+		thinks, bodyText := splitCursorThinking(b.Text)
+		for ti, t := range thinks {
+			add(fmt.Sprintf(".r%d", ti), &OItem{Kind: "reasoning", Status: "completed", Text: t})
+		}
+		if errText := cursorBubbleErrorText(b.IsError, b.ErrorDetails); errText != "" {
+			if b.IsError && bodyText != "" && errText == "The step failed" {
+				errText, bodyText = bodyText, ""
+			}
+			add(".e", &OItem{Kind: "error", Status: "failed", Text: clipString(errText, 2000), EndedAt: ts})
+		}
+		if bodyText != "" {
+			if b.Tool == nil {
+				hasPendingBubble = false
+			}
+			add(".a", &OItem{Kind: "agent", Status: "completed", Text: bodyText})
 		}
 	}
-	if run != nil && run.Status == "running" && len(items) > 0 && items[len(items)-1].Kind == "agent" {
+	active := hasPendingBubble
+	if !active {
+		if s := sessionFor(sid(ToolCursor, composerID)); s != nil && s.State == StateRunning {
+			active = true
+		}
+	}
+	if run != nil && run.Status == "running" && !active {
+		closeStarted(ts)
 		run.Status, run.EndedAt = "completed", ts
 	}
 	return items, runs

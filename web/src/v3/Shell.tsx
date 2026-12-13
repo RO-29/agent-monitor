@@ -24,6 +24,7 @@ import { useOrch } from "./api/orch";
 import { setNotifyNav, useNotify } from "./api/notify";
 import { drivenRows, drivenSig } from "./driven";
 import { buildRows, counts } from "./model";
+import { isLiveSession } from "./views/workspace/threadStatus";
 import "./styles/v3.css";
 import "./styles/p6.css";
 import "./styles/settings.css";
@@ -110,7 +111,7 @@ export default function V3Shell() {
   const c = useMemo(() => counts(rows), [rows]);
   const liveCount = useMemo(() => {
     let n = 0;
-    for (const s of live.sessions.values()) if (s.state === "running" || s.state.startsWith("awaiting")) n++;
+    for (const s of live.sessions.values()) if (isLiveSession(s)) n++;
     return n;
   }, [live.sessions]);
 

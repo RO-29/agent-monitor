@@ -657,11 +657,11 @@ func (s *childScan) codexSubNote(text string, ts int64) {
 }
 func serveSessionChildren(w http.ResponseWriter, id string) {
 	ref := resolveWatched(id)
-	if !ref.Resolved || ref.Path == "" {
+	if !ref.Resolved || (ref.Path == "" && ref.Tool != ToolCursor) {
 		writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "no transcript for session"})
 		return
 	}
-	if ref.Tool != ToolClaude && ref.Tool != ToolCodex {
+	if ref.Tool != ToolClaude && ref.Tool != ToolCodex && ref.Tool != ToolCursor {
 		writeJSON(w, &SessionChildren{ID: ref.ID, Agent: ref.Tool, Children: []*SessionChild{}})
 		return
 	}

@@ -458,7 +458,9 @@ struct ThreadRow: View {
                 switch it?.kind {
                 case "mcp": return "Asks permission for a tool"
                 case "question": return it?.question?.isPlan == true ? "Has a plan to review" : "Asks a question"
-                case "prompt": return "Asks in the terminal"
+                case "prompt":
+                    return (it?.promptKey?.hasPrefix("cursor-wait:") == true || agentKey(it?.agent ?? "") == "cursor")
+                        ? "Waits for approval in Cursor" : "Asks in the terminal"
                 default: return "Needs you"
                 }
             }

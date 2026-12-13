@@ -24,12 +24,13 @@ func newApprovalEnv(t *testing.T) *approvalEnv {
 	t.Helper()
 	s := newApprovalStore(t.TempDir())
 	s.focused = func(string) bool { return false }
-	prevFront, prevRules, prevSel := cursorDesktopInFront, cursorDesktopRulesFn, cursorDesktopSelectedChatFn
+	prevFront, prevRules, prevSel, prevIdle := cursorDesktopInFront, cursorDesktopRulesFn, cursorDesktopSelectedChatFn, macIdle
 	cursorDesktopInFront = func() bool { return false }
 	cursorDesktopRulesFn = func() *cursorDesktopRules { return nil }
 	cursorDesktopSelectedChatFn = func() string { return "" }
+	macIdle = func() time.Duration { return 0 }
 	t.Cleanup(func() {
-		cursorDesktopInFront, cursorDesktopRulesFn, cursorDesktopSelectedChatFn = prevFront, prevRules, prevSel
+		cursorDesktopInFront, cursorDesktopRulesFn, cursorDesktopSelectedChatFn, macIdle = prevFront, prevRules, prevSel, prevIdle
 	})
 	mux := http.NewServeMux()
 	s.routes(mux)

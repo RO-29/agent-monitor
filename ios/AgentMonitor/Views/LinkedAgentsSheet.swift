@@ -315,13 +315,15 @@ struct SubagentTranscriptView: View {
     let sessionID: String
     let child: SessionChild
     @State private var items: [String: WItem] = [:]
+    @State private var itemOrder: [String: Int] = [:]
+    @State private var nextOrder = 0
     @State private var cursor: Int64?
     @State private var error: String?
     @State private var loaded = false
     @State private var expanded: Set<String> = []
 
     private var sorted: [WItem] {
-        items.values.sorted { $0.startedAt == $1.startedAt ? $0.id < $1.id : $0.startedAt < $1.startedAt }
+        items.values.sorted { WItem.inOrder($0, $1, order: itemOrder) }
     }
 
     var body: some View {
@@ -359,8 +361,11 @@ struct SubagentTranscriptView: View {
         while !Task.isCancelled {
             do {
                 let r = try await APIClient.shared.subagentItems(sessionID, agentID: aid, after: cursor)
-                if r.reset ?? false { items = [:] }
-                for it in r.items ?? [] { items[it.id] = it }
+                if r.reset ?? false { items = [:]; itemOrder = [:]; nextOrder = 0 }
+                for it in r.items ?? [] {
+                    if itemOrder[it.id] == nil { itemOrder[it.id] = nextOrder; nextOrder += 1 }
+                    items[it.id] = it
+                }
                 cursor = r.cursor
                 error = nil
             } catch {

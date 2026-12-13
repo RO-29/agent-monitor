@@ -86,13 +86,15 @@ export function askFromRequest(r: ORequest, approval: Approval | undefined, item
 }
 export function askFromApproval(a: Approval): AskInfo {
   const cmd = str(a.input?.command);
-  const kind: AskKind = a.kind === "question" ? "question" : a.kind === "plan" ? "plan" : "command";
+  const isFile = a.kind === "permission" && FILE_WRITE.has(a.toolName);
+  const kind: AskKind = a.kind === "question" ? "question" : a.kind === "plan" ? "plan" : isFile ? "fileChange" : cmd || SHELL.has(a.toolName) ? "command" : "permissions";
+  const fp = str(a.input?.file_path) || str(a.input?.notebook_path) || str(a.input?.path);
   return {
     approvalId: a.id,
     agent: a.agent,
     kind,
-    verb: a.kind === "question" ? "asks" : a.kind === "plan" ? "has a plan ready" : cmd ? "wants to run" : `wants ${a.toolName}`,
-    body: a.kind === "plan" ? a.plan || a.summary : cmd || a.summary,
+    verb: a.kind === "question" ? "asks" : a.kind === "plan" ? "has a plan ready" : isFile ? "wants to edit files" : cmd ? "wants to run" : `wants ${a.toolName}`,
+    body: a.kind === "plan" ? a.plan || a.summary : cmd || fp || a.summary,
     questions: a.kind === "question" ? questionsOf(a, undefined) : undefined,
     plan: a.kind === "plan" ? a.plan || str(a.input?.plan) || a.summary : undefined,
     risk: a.kind === "permission" ? a.risk : undefined,
@@ -111,7 +113,7 @@ const MH = (window as unknown as { webkit?: { messageHandlers?: Record<string, u
 const SURFACE: DecideBody["surface"] = MH?.approvals || MH?.layout ? "mac" : "web";
 
 /** true when the daemon took the decision, else "elsewhere" (409, answered first) or the daemon's reason. */
-export async function decideAskBody(ask: AskInfo, b: DecideBody, mock: boolean): Promise<true | string> {
+export async function decideAskBody(ask: AskInfo, b: DecideBody, mock: boolean, silent = false): Promise<true | string> {
   if (mock && mockHooks) {
     mockHooks.decide(ask.approvalId, b.behavior === "allow", b);
     return true;
@@ -124,14 +126,16 @@ export async function decideAskBody(ask: AskInfo, b: DecideBody, mock: boolean):
     return true;
   } catch (e) {
     const elsewhere = e instanceof ApiError && e.status === 409;
-    if (elsewhere) showToast("Already answered", "Another surface answered first.");
-    else showToast("Decision failed", (e as Error).message, { kind: "alert" });
+    if (!silent) {
+      if (elsewhere) showToast("Already answered", "Another surface answered first.");
+      else showToast("Decision failed", (e as Error).message, { kind: "alert" });
+    }
     void loadApprovals();
     return elsewhere ? "elsewhere" : (e as Error).message;
   }
 }
 
-export function decideAsk(ask: AskInfo, how: How, mock: boolean, opt?: PermOption, extra?: Partial<DecideBody>): Promise<true | string> {
+export function decideAsk(ask: AskInfo, how: How, mock: boolean, opt?: PermOption, extra?: Partial<DecideBody>, silent = false): Promise<true | string> {
   const o = opt || ask.options?.find((x) => howOf(x) === how && !String(x.kind).endsWith("_always")) || ask.options?.find((x) => howOf(x) === how);
   const b: DecideBody =
     how === "deny"
@@ -140,7 +144,7 @@ export function decideAsk(ask: AskInfo, how: How, mock: boolean, opt?: PermOptio
         ? { behavior: "allow", updatedInput: ask.approval?.input }
         : { behavior: "allow", always: how === "always" || undefined };
   if (o) b.optionId = o.optionId;
-  return decideAskBody(ask, { ...b, ...extra }, mock);
+  return decideAskBody(ask, { ...b, ...extra }, mock, silent);
 }
 
 
@@ -243,7 +247,8 @@ function useAskSlot(id: string, act: (k: "a" | "d") => void) {
 /** Per card: one decision in flight, and a second press for high risk and plans. */
 function useDecide() {
   const hook = useContext(DecideHookCtx);
-  const [busy, setBusy] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const busy = busyKey !== null;
   const flight = useRef(false);
   const [armed, setArmed] = useState<"a" | "d" | null>(null);
   useEffect(() => {
@@ -251,17 +256,17 @@ function useDecide() {
     const t = window.setTimeout(() => setArmed(null), 4000);
     return () => window.clearTimeout(t);
   }, [armed]);
-  const run = async (fn: () => Promise<true | string>, label = "Sent") => {
+  const run = async (fn: () => Promise<true | string>, label = "Sent", actKey = "run") => {
     if (hook) return hook(label, fn);
     if (flight.current) return;
     flight.current = true;
-    setBusy(true);
+    setBusyKey(actKey);
     setArmed(null);
     try {
       await fn();
     } finally {
       flight.current = false;
-      setBusy(false);
+      setBusyKey(null);
     }
   };
   /** Keyboard path: returns true when this press only arms the confirmation. */
@@ -270,7 +275,7 @@ function useDecide() {
     setArmed(k);
     return true;
   };
-  return { busy, flight, run, armed, arm };
+  return { busy, busyKey, hasHook: !!hook, flight, run, armed, arm };
 }
 
 function Head({ ask }: { ask: AskInfo }) {
@@ -472,9 +477,9 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
     }
     if (!Object.keys(out).length) return;
     clearOther();
-    void d.run(() => decideAskBody(ask, { behavior: "allow", answers: out }, mock), "Answered: " + Object.values(out).join(", "));
+    void d.run(() => decideAskBody(ask, { behavior: "allow", answers: out }, mock, d.hasHook), "Answered: " + Object.values(out).join(", "), "allow");
   };
-  const decline = () => void d.run(() => decideAskBody(ask, { behavior: "deny", message: "The user declined to answer." }, mock), "Declined");
+  const decline = () => void d.run(() => decideAskBody(ask, { behavior: "deny", message: "The user declined to answer." }, mock, d.hasHook), "Declined", "deny");
   const { ref, isCur } = useAskSlot(ask.approvalId, (k) => {
     if (k === "a") showToast("Pick an answer", "Questions need an option or a typed answer.");
     else decline();
@@ -535,11 +540,11 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
       <div className="btns">
         {(!single || Object.values(other).some((v) => v.trim())) && (
           <button className="btn allow" data-k="a" disabled={d.busy || answered < qs.length} onClick={() => submit()}>
-            Send answer{qs.length > 1 ? ` (${answered}/${qs.length})` : ""}
+            {d.busyKey === "allow" ? "Sending…" : `Send answer${qs.length > 1 ? ` (${answered}/${qs.length})` : ""}`}
           </button>
         )}
         <button className="btn deny" data-k="d" disabled={d.busy} onClick={decline}>
-          Decline <KeyHint k="d" show={isCur && keysOn} />
+          {d.busyKey === "deny" ? "Declining…" : <>Decline <KeyHint k="d" show={isCur && keysOn} /></>}
         </button>
       </div>
     </Card>
@@ -552,8 +557,8 @@ function PlanAsk({ ask }: { ask: AskInfo }) {
   const d = useDecide();
   const [keep, setKeep] = useState(false);
   const [msg, setMsg] = useState("");
-  const approve = () => void d.run(() => decideAskBody(ask, { behavior: "allow", updatedInput: ask.approval?.input }, mock), "Plan approved");
-  const keepPlanning = (m?: string) => void d.run(() => decideAskBody(ask, { behavior: "deny", message: (m ?? msg).trim() || "Keep planning. Do not start yet." }, mock), "Keep planning");
+  const approve = () => void d.run(() => decideAskBody(ask, { behavior: "allow", updatedInput: ask.approval?.input }, mock, d.hasHook), "Plan approved", "allow");
+  const keepPlanning = (m?: string) => void d.run(() => decideAskBody(ask, { behavior: "deny", message: (m ?? msg).trim() || "Keep planning. Do not start yet." }, mock, d.hasHook), "Keep planning", "deny");
   const { ref, isCur } = useAskSlot(ask.approvalId, (k) => {
     if (d.flight.current) return;
     if (k === "a") {
@@ -584,11 +589,11 @@ function PlanAsk({ ask }: { ask: AskInfo }) {
       )}
       <div className="btns">
         <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onClick={approve}>
-          Approve plan <KeyHint k="a a" show={isCur && keysOn} />
+          {d.busyKey === "allow" ? "Approving…" : <>Approve plan <KeyHint k="a a" show={isCur && keysOn} /></>}
         </button>
         {keep ? (
           <button className="btn" data-k="d" disabled={d.busy} onClick={() => keepPlanning()}>
-            Send and keep planning
+            {d.busyKey === "deny" ? "Sending…" : "Send and keep planning"}
           </button>
         ) : (
           <button className="btn" data-k="d" disabled={d.busy} onClick={() => setKeep(true)}>
@@ -618,13 +623,14 @@ function PermAsk({ ask }: { ask: AskInfo }) {
   const d = useDecide();
   const high = ask.risk === "high";
   const keys = useContext(AskKeysCtx);
-  const go = (how: How, o?: PermOption, extra?: Partial<DecideBody>) => {
+  const go = (how: How, o?: PermOption, extra?: Partial<DecideBody>, actKey?: string) => {
     // Without keys, the first click on a high-risk allow only arms the confirmation.
     if (!keys && high && how !== "deny" && d.arm("a")) return;
-    void d.run(() => decideAsk(ask, how, mock, o, extra), o ? o.name : how === "deny" ? "Denied" : how === "always" ? "Always allowed" : "Allowed");
+    const key = actKey || (o ? `opt:${o.optionId}` : how);
+    void d.run(() => decideAsk(ask, how, mock, o, extra, d.hasHook), o ? o.name : how === "deny" ? "Denied" : how === "always" ? "Always allowed" : "Allowed", key);
   };
   const denyWith = (stop: boolean) => {
-    go("deny", undefined, { message: why.trim() || undefined, interrupt: stop || undefined });
+    go("deny", undefined, { message: why.trim() || undefined, interrupt: stop || undefined }, stop ? "deny-stop" : "deny-why");
     closeDeny();
   };
   const firstAllow = ask.options?.find((o) => howOf(o) === "allow");
@@ -641,6 +647,25 @@ function PermAsk({ ask }: { ask: AskInfo }) {
   // A Claude request that carries permission_suggestions can also write the CLI's own rule.
   const claudeRule = ask.always && ask.agent === "claude" && !!ask.approval?.suggestions?.length;
   const offersAlways = ask.options ? ask.options.some((o) => o.kind === "allow_always") && !!ask.approval?.alwaysOk : ask.always;
+  const optEntries = ask.options ? ask.options.map((o, i) => ({ o, i })) : [];
+  const splitOpts = optEntries.length > 2 && !!(firstAllow || firstDeny);
+  const priOpts = splitOpts ? optEntries.filter(({ o }) => o === firstAllow || o === firstDeny) : optEntries;
+  const secOpts = splitOpts ? optEntries.filter(({ o }) => o !== firstAllow && o !== firstDeny) : [];
+  const renderOpt = ({ o, i }: { o: PermOption; i: number }) => {
+    const how = howOf(o);
+    const k = `opt:${o.optionId}`;
+    return (
+      <button key={o.optionId} className={`btn ${how === "allow" ? "allow" : how === "deny" ? "deny" : ""}`} data-k={o === firstAllow ? "a" : o === firstDeny ? "d" : undefined} data-n={i + 1} disabled={d.busy || (how !== "deny" && !ask.loaded)} onClick={() => go(how, o, undefined, k)}>
+        {d.busyKey === k ? (how === "deny" ? "Denying…" : "Allowing…") : (
+          <>
+            {o.name} {o === firstAllow && hint("a")}
+            {o === firstDeny && hint("d")}
+          </>
+        )}
+      </button>
+    );
+  };
+  const hasSecondary = !ask.options && (ask.always || (!high && !!ask.approval?.sessionId) || claudeRule || !denyOpen || !!ask.approval?.passable);
   return (
     <Card ask={ask} label="Approval request" isCur={isCur} slotRef={ref}>
       <AskBody ask={ask} />
@@ -659,51 +684,48 @@ function PermAsk({ ask }: { ask: AskInfo }) {
       <Armed armed={d.armed === "a" ? "a" : null} what="allow this high-risk request" />
       <div className="btns">
         {ask.options ? (
-          ask.options.map((o, i) => {
-            const how = howOf(o);
-            return (
-              <button key={o.optionId} className={`btn ${how === "allow" ? "allow" : how === "deny" ? "deny" : ""}`} data-k={o === firstAllow ? "a" : o === firstDeny ? "d" : undefined} data-n={i + 1} disabled={d.busy || (how !== "deny" && !ask.loaded)} onClick={() => go(how, o)}>
-                {o.name} {o === firstAllow && hint("a")}
-                {o === firstDeny && hint("d")}
-              </button>
-            );
-          })
+          priOpts.map(renderOpt)
         ) : (
           <>
-            <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onClick={() => go("allow")}>
-              {high ? "Allow once" : "Allow"} {hint("a")}
+            <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onClick={() => go("allow", undefined, undefined, "allow")}>
+              {d.busyKey === "allow" ? "Allowing…" : <>{high ? "Allow once" : "Allow"} {hint("a")}</>}
             </button>
-            {ask.always && (
-              <button className="btn" disabled={d.busy} onClick={() => go("always")}>
-                Always
-              </button>
-            )}
-            {!high && ask.approval?.sessionId && (
-              <button className="btn" disabled={d.busy || !ask.loaded} title="Also allow this session's low and medium risk requests for 10 minutes" onClick={() => go("allow", undefined, { forMinutes: 10 })}>
-                Allow 10 min
-              </button>
-            )}
-            {claudeRule && (
-              <button className="btn cr" disabled={d.busy} onClick={() => go("always", undefined, { applySuggestions: true })}>
-                Always (Claude rule)
-              </button>
-            )}
-            <button className="btn deny" data-k="d" disabled={d.busy} onClick={() => go("deny")}>
-              Deny {hint("d")}
+            <button className="btn deny" data-k="d" disabled={d.busy} onClick={() => go("deny", undefined, undefined, "deny")}>
+              {d.busyKey === "deny" ? "Denying…" : <>Deny {hint("d")}</>}
             </button>
-            {!denyOpen && (
-              <button className="btn ghost" disabled={d.busy} onClick={() => setDenyOpen(true)}>
-                Deny with reason…
-              </button>
-            )}
-            {ask.approval?.passable && (
-              <button className="btn ghost" disabled={d.busy} title="The agent shows its own prompt in its terminal" onClick={() => void d.run(() => decideAskBody(ask, { behavior: "terminal" }, mock), "Sent to the terminal")}>
-                Answer in terminal
-              </button>
-            )}
           </>
         )}
       </div>
+      {secOpts.length > 0 && <div className="btns-sec">{secOpts.map(renderOpt)}</div>}
+      {hasSecondary && (
+        <div className="btns-sec">
+          {ask.always && (
+            <button className="btn sm" disabled={d.busy} onClick={() => go("always", undefined, undefined, "always")}>
+              {d.busyKey === "always" ? "Allowing…" : "Always"}
+            </button>
+          )}
+          {!high && ask.approval?.sessionId && (
+            <button className="btn sm" disabled={d.busy || !ask.loaded} title="Also allow this session's low and medium risk requests for 10 minutes" onClick={() => go("allow", undefined, { forMinutes: 10 }, "10m")}>
+              {d.busyKey === "10m" ? "Allowing…" : "Allow 10 min"}
+            </button>
+          )}
+          {claudeRule && (
+            <button className="btn sm cr" disabled={d.busy} onClick={() => go("always", undefined, { applySuggestions: true }, "claude-rule")}>
+              {d.busyKey === "claude-rule" ? "Allowing…" : "Always (Claude rule)"}
+            </button>
+          )}
+          {!denyOpen && (
+            <button className="btn sm ghost" disabled={d.busy} onClick={() => setDenyOpen(true)}>
+              Deny with reason…
+            </button>
+          )}
+          {ask.approval?.passable && (
+            <button className="btn sm ghost" disabled={d.busy} title="The agent shows its own prompt in its terminal" onClick={() => void d.run(() => decideAskBody(ask, { behavior: "terminal" }, mock, d.hasHook), "Sent to the terminal", "terminal")}>
+              {d.busyKey === "terminal" ? "Sending…" : "Answer in terminal"}
+            </button>
+          )}
+        </div>
+      )}
       {!ask.options && ask.approval && <AllowGroup a={ask.approval} />}
       {denyOpen && !ask.options && (
         <div className="wdeny">
@@ -722,11 +744,11 @@ function PermAsk({ ask }: { ask: AskInfo }) {
           />
           <div className="btns">
             <button className="btn deny" disabled={d.busy} onClick={() => denyWith(false)}>
-              Deny
+              {d.busyKey === "deny-why" ? "Denying…" : "Deny"}
             </button>
             {ask.agent === "claude" && (
               <button className="btn deny" disabled={d.busy} onClick={() => denyWith(true)}>
-                Deny and stop
+                {d.busyKey === "deny-stop" ? "Denying…" : "Deny and stop"}
               </button>
             )}
             <button className="btn ghost" onClick={closeDeny}>

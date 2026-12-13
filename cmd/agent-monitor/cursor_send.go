@@ -22,25 +22,52 @@ import (
 
 const cursorMsgMax = 32 << 10
 
+type cursorHold struct {
+	ch     chan struct{}
+	closed bool
+}
+
+// signalLocked wakes an open hold; caller holds cursorMsgs.Lock().
+func (h *cursorHold) signalLocked() {
+	if h == nil || h.closed {
+		return
+	}
+	select {
+	case h.ch <- struct{}{}:
+	default:
+	}
+}
+
+// closeLocked closes a hold once; caller holds cursorMsgs.Lock().
+func (h *cursorHold) closeLocked() {
+	if h == nil || h.closed {
+		return
+	}
+	h.closed = true
+	close(h.ch)
+}
+
 var cursorMsgs = struct {
 	sync.Mutex
-	q     map[string][]string      // chat id -> messages waiting for the turn to end
-	holds map[string]chan struct{} // chat id -> an open stop hook, woken when a message arrives
-	since map[string]int64         // chat id -> when its stop hook started to wait
-}{q: map[string][]string{}, holds: map[string]chan struct{}{}, since: map[string]int64{}}
+	q     map[string][]string    // chat id -> messages waiting for the turn to end
+	holds map[string]*cursorHold // chat id -> an open stop hook, woken when a message arrives
+	since map[string]int64       // chat id -> when its stop hook started to wait
+}{q: map[string][]string{}, holds: map[string]*cursorHold{}, since: map[string]int64{}}
+
+func publishCursorChat(raw string) {
+	publishV3Event(V3Event{
+		"kind":    "cursor",
+		"key":     sid(ToolCursor, raw),
+		"payload": cursorChatState(raw),
+	})
+}
 
 func cursorQueue(raw, text string) {
 	cursorMsgs.Lock()
 	cursorMsgs.q[raw] = append(cursorMsgs.q[raw], text)
-	ch := cursorMsgs.holds[raw]
+	cursorMsgs.holds[raw].signalLocked()
 	cursorMsgs.Unlock()
-	if ch != nil {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
-	publishV3("cursor", sid(ToolCursor, raw), cursorChatState(raw))
+	publishCursorChat(raw)
 }
 
 func cursorTake(raw string) string {
@@ -59,6 +86,52 @@ func cursorACPInstalled() bool {
 	return ok && resolveBinary(a.Command) != ""
 }
 
+func cursorIsDraftID(raw string) bool {
+	return raw == "" || raw == "empty-state-draft" || strings.HasPrefix(raw, "draft-")
+}
+
+var cursorFlagsCache = struct {
+	sync.Mutex
+	stamp string
+	m     map[string][2]bool
+}{m: map[string][2]bool{}}
+
+// cursorDesktopChatFlags reports whether raw is archived or a subagent chat.
+func cursorDesktopChatFlags(raw string) (archived, subagent bool) {
+	cursorSubs.mu.Lock()
+	_, subagent = cursorSubs.byChild[raw]
+	cursorSubs.mu.Unlock()
+	stamp := cursorDesktopFileStamp()
+	if stamp == "" {
+		return false, subagent
+	}
+	cursorFlagsCache.Lock()
+	if cursorFlagsCache.stamp != stamp {
+		cursorFlagsCache.stamp = stamp
+		cursorFlagsCache.m = map[string][2]bool{}
+	}
+	if fl, ok := cursorFlagsCache.m[raw]; ok {
+		cursorFlagsCache.Unlock()
+		return fl[0], subagent || fl[1]
+	}
+	cursorFlagsCache.Unlock()
+
+	var dbArch, dbSub bool
+	if db, err := openCursorDesktop(); err == nil {
+		var arch, sub int64
+		if db.QueryRow(`SELECT COALESCE(isArchived,0), COALESCE(isSubagent,0) FROM composerHeaders WHERE composerId=? LIMIT 1`, raw).Scan(&arch, &sub) == nil {
+			dbArch, dbSub = arch != 0, sub != 0
+		}
+		db.Close()
+	}
+	cursorFlagsCache.Lock()
+	if cursorFlagsCache.stamp == stamp {
+		cursorFlagsCache.m[raw] = [2]bool{dbArch, dbSub}
+	}
+	cursorFlagsCache.Unlock()
+	return dbArch, subagent || dbSub
+}
+
 // cursorChatState reports delivery and approval modes for a Cursor desktop chat.
 func cursorChatState(raw string) map[string]any {
 	cursorMsgs.Lock()
@@ -70,22 +143,25 @@ func cursorChatState(raw string) map[string]any {
 	now := time.Now()
 	official := cursorOfficialBridge()
 	ext := cursorExtWindows(now) > 0
-	deskConn, deskTrusted, cursorRunning := deskAXStatus(now)
-	deskReady := deskConn && deskTrusted && cursorRunning
+	deskConn, deskTrusted, cursorRunning, deskReady := deskAXStatus(now)
 	fullAuto := cursorDesktopFullAuto()
 	s := sessionFor(sid(ToolCursor, raw))
 	running := s != nil && s.State == StateRunning
+	archived, subagent := cursorDesktopChatFlags(raw)
+	unsendable := cursorIsDraftID(raw) || archived || subagent
 
 	deliveryMode := "idle"
-	switch {
-	case official:
-		deliveryMode = "official-bridge"
-	case open:
-		deliveryMode = "hook-hold"
-	case running:
-		deliveryMode = "running-queue"
-	case deskReady:
-		deliveryMode = "desk-ax"
+	if !unsendable {
+		switch {
+		case official:
+			deliveryMode = "official-bridge"
+		case open:
+			deliveryMode = "hook-hold"
+		case running:
+			deliveryMode = "running-queue"
+		case deskReady:
+			deliveryMode = "desk-ax"
+		}
 	}
 
 	approvalMode := "manual"
@@ -114,7 +190,7 @@ func cursorChatState(raw string) map[string]any {
 		"deliveryMode":   deliveryMode,
 		"approvalMode":   approvalMode,
 		"canContinueAcp": cursorACPInstalled(),
-		"canSend":        open || official || running || deskReady,
+		"canSend":        !unsendable && (open || official || running || deskReady),
 	}
 }
 
@@ -138,53 +214,111 @@ var cursorAway = func(raw string) bool {
 func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 	var p struct {
 		ConversationID string `json:"conversation_id"`
+		SessionID      string `json:"session_id"`
 		Status         string `json:"status"`
 		CursorVersion  string `json:"cursor_version"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&p); err != nil || p.ConversationID == "" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&p); err != nil {
 		writeJSON(w, map[string]any{})
 		return
 	}
-	raw := p.ConversationID
+	raw := firstOf(p.ConversationID, p.SessionID)
+	if raw == "" {
+		writeJSON(w, map[string]any{})
+		return
+	}
+	adoptCursorPane(raw)
+	noteCursorHookPid(raw, r.URL.Query().Get("ppid"))
+	markIdle := func() {
+		if store != nil && !claudeOwnsID(raw) {
+			store.SetState(ToolCursor, raw, StateIdle, "")
+		}
+		if approvalStore != nil {
+			approvalStore.terminalEvent(ToolCursor, raw, "Stop", "")
+		}
+	}
+	keepRunning := func() {
+		if store != nil && !claudeOwnsID(raw) {
+			store.SetState(ToolCursor, raw, StateRunning, "")
+		}
+	}
 	// CLI runs in a reachable terminal; aborted turns drop queued follow-ups instead of delivering them.
 	if cursorFromCLI(p.CursorVersion) {
+		markIdle()
 		writeJSON(w, map[string]any{})
 		return
 	}
 	if p.Status == "aborted" {
-		if cursorTake(raw) != "" {
-			publishV3("cursor", sid(ToolCursor, raw), cursorChatState(raw))
+		had := cursorTake(raw) != ""
+		markIdle()
+		if had {
+			publishCursorChat(raw)
 		}
 		writeJSON(w, map[string]any{})
 		return
 	}
 	if m := cursorTake(raw); m != "" {
+		keepRunning()
 		writeJSON(w, map[string]any{"followup_message": m})
-		publishV3("cursor", sid(ToolCursor, raw), cursorChatState(raw))
+		publishCursorChat(raw)
 		return
 	}
 	limit := time.Duration(cursorHoldMinutes()) * time.Minute
 	if limit == 0 || !cursorAway(raw) {
+		markIdle()
+		if m := cursorTake(raw); m != "" {
+			keepRunning()
+			writeJSON(w, map[string]any{"followup_message": m})
+			publishCursorChat(raw)
+			return
+		}
 		writeJSON(w, map[string]any{})
 		return
 	}
-	wake := make(chan struct{}, 1)
+	hold := &cursorHold{ch: make(chan struct{}, 1)}
 	cursorMsgs.Lock()
-	if old := cursorMsgs.holds[raw]; old != nil {
-		close(old) // a newer stop of the same chat replaces the older wait
+	if len(cursorMsgs.q[raw]) > 0 {
+		m := strings.Join(cursorMsgs.q[raw], "\n\n")
+		delete(cursorMsgs.q, raw)
+		cursorMsgs.Unlock()
+		keepRunning()
+		writeJSON(w, map[string]any{"followup_message": m})
+		publishCursorChat(raw)
+		return
 	}
-	cursorMsgs.holds[raw], cursorMsgs.since[raw] = wake, time.Now().UnixMilli()
+	if old := cursorMsgs.holds[raw]; old != nil {
+		old.closeLocked() // a newer stop of the same chat replaces the older wait
+	}
+	cursorMsgs.holds[raw], cursorMsgs.since[raw] = hold, time.Now().UnixMilli()
 	cursorMsgs.Unlock()
-	publishV3("cursor", sid(ToolCursor, raw), cursorChatState(raw))
+	markIdle()
+	publishCursorChat(raw)
 	defer func() {
 		cursorMsgs.Lock()
-		if cursorMsgs.holds[raw] == wake {
+		if cursorMsgs.holds[raw] == hold {
 			delete(cursorMsgs.holds, raw)
 			delete(cursorMsgs.since, raw)
+			hold.closeLocked()
 		}
 		cursorMsgs.Unlock()
-		publishV3("cursor", sid(ToolCursor, raw), cursorChatState(raw))
+		publishCursorChat(raw)
 	}()
+	unregisterAndTake := func() string {
+		cursorMsgs.Lock()
+		defer cursorMsgs.Unlock()
+		if cursorMsgs.holds[raw] != hold {
+			return ""
+		}
+		delete(cursorMsgs.holds, raw)
+		delete(cursorMsgs.since, raw)
+		hold.closeLocked()
+		if len(cursorMsgs.q[raw]) == 0 {
+			return ""
+		}
+		m := strings.Join(cursorMsgs.q[raw], "\n\n")
+		delete(cursorMsgs.q, raw)
+		return m
+	}
 	deadline := time.NewTimer(limit)
 	defer deadline.Stop()
 	tick := time.NewTicker(3 * time.Second)
@@ -192,27 +326,60 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 	present := 0
 	for {
 		select {
-		case _, ok := <-wake:
+		case _, ok := <-hold.ch:
 			if !ok {
 				writeJSON(w, map[string]any{})
 				return
 			}
-			if m := cursorTake(raw); m != "" {
+			cursorMsgs.Lock()
+			if len(cursorMsgs.q[raw]) > 0 {
+				m := strings.Join(cursorMsgs.q[raw], "\n\n")
+				delete(cursorMsgs.q, raw)
+				if cursorMsgs.holds[raw] == hold {
+					delete(cursorMsgs.holds, raw)
+					delete(cursorMsgs.since, raw)
+					hold.closeLocked()
+				}
+				cursorMsgs.Unlock()
+				keepRunning()
 				writeJSON(w, map[string]any{"followup_message": m})
 				return
 			}
+			cursorMsgs.Unlock()
 		case <-tick.C:
 			// Someone works in Cursor on the Mac again: end the hold within about 10 s.
 			if cursorAway(raw) {
 				present = 0
 			} else if present++; present >= 3 {
+				if m := unregisterAndTake(); m != "" {
+					keepRunning()
+					writeJSON(w, map[string]any{"followup_message": m})
+					return
+				}
 				writeJSON(w, map[string]any{})
 				return
 			}
 		case <-deadline.C:
+			if m := unregisterAndTake(); m != "" {
+				keepRunning()
+				writeJSON(w, map[string]any{"followup_message": m})
+				return
+			}
 			writeJSON(w, map[string]any{})
 			return
 		case <-r.Context().Done():
+			// Never consume queued messages on a disconnected hook; keep them for the next turn/retry.
+			cursorMsgs.Lock()
+			removed := cursorMsgs.holds[raw] == hold
+			if removed {
+				delete(cursorMsgs.holds, raw)
+				delete(cursorMsgs.since, raw)
+				hold.closeLocked()
+			}
+			cursorMsgs.Unlock()
+			if removed {
+				publishCursorChat(raw)
+			}
 			return
 		}
 	}
@@ -226,26 +393,35 @@ func cursorSend(raw, text string) (string, int, error) {
 	if len(text) > cursorMsgMax {
 		return "", http.StatusRequestEntityTooLarge, errors.New("the message is too long for Cursor (32 KB at most)")
 	}
+	archived, subagent := cursorDesktopChatFlags(raw)
+	if cursorIsDraftID(raw) || archived || subagent {
+		return "", http.StatusConflict, errors.New("cannot send to an archived chat, empty draft, or subagent")
+	}
 	// Tier 1: Cursor's own desktopBridge when enabled.
 	if cursorOfficialBridge() {
 		if st, err := cursorBridgeSend(raw, text); err == nil {
 			return st, http.StatusOK, nil
 		}
 	}
-	// Tier 2: live stop-hook hold or running turn queue.
-	cursorMsgs.Lock()
-	open := cursorMsgs.holds[raw] != nil
-	cursorMsgs.Unlock()
+	// Tier 2: live stop-hook hold or running turn queue (atomic under cursorMsgs.Lock).
 	s := sessionFor(sid(ToolCursor, raw))
 	running := s != nil && s.State == StateRunning
-	if open || running {
-		cursorQueue(raw, text)
-		if open {
-			return "sent", http.StatusOK, nil
-		}
+	cursorMsgs.Lock()
+	if h := cursorMsgs.holds[raw]; h != nil {
+		cursorMsgs.q[raw] = append(cursorMsgs.q[raw], text)
+		h.signalLocked()
+		cursorMsgs.Unlock()
+		publishCursorChat(raw)
+		return "sent", http.StatusOK, nil
+	}
+	if running {
+		cursorMsgs.q[raw] = append(cursorMsgs.q[raw], text)
+		cursorMsgs.Unlock()
+		publishCursorChat(raw)
 		return "queued", http.StatusOK, nil
 	}
-	// Tier 3A: signed AgentMonitor.app Accessibility bridge for idle Glass chats.
+	cursorMsgs.Unlock()
+	// Tier 3: signed AgentMonitor.app Accessibility bridge for idle Glass chats.
 	if deskAXReady(time.Now()) {
 		title := sessionTitle(sid(ToolCursor, raw))
 		if err := deskAXRun("send", raw, title, text, 15*time.Second); err != nil {
@@ -454,15 +630,17 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 			writeJSON(w, map[string]any{"ok": true, "plain": cursorExtWindows(time.Now()) == 0})
 		case "clear":
 			cursorTake(raw)
-			publishV3("cursor", sid(ToolCursor, raw), cursorChatState(raw))
+			publishCursorChat(raw)
 			writeJSON(w, map[string]any{"ok": true})
 		case "release":
 			cursorMsgs.Lock()
-			if ch := cursorMsgs.holds[raw]; ch != nil {
-				close(ch)
+			if h := cursorMsgs.holds[raw]; h != nil {
 				delete(cursorMsgs.holds, raw)
+				h.closeLocked()
 			}
+			delete(cursorMsgs.since, raw)
 			cursorMsgs.Unlock()
+			publishCursorChat(raw)
 			writeJSON(w, map[string]any{"ok": true})
 		default:
 			http.NotFound(w, r)

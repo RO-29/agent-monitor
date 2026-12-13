@@ -17,10 +17,11 @@ import { PromptCard } from "../../components/ApprovalCard";
 import { sessionKey, useNeedsYou } from "../../api/needsYou";
 import { hostTitle } from "./rows";
 import { useLive } from "../../../lib/ws";
-import { continueSession, sendMessage, useOrch } from "../../api/orch";
+import { agentCls, continueSession, sendMessage, useOrch } from "../../api/orch";
 import { useShell } from "../../ctx";
 import { agentName, approvalsByThread, useV3 } from "../../live";
 import type { Row } from "../../model";
+import { watchedThreadStatus } from "./threadStatus";
 import { BarMenu, blocksOf, ChatAgentCtx, FoldItem, NarrowBarItems, RunBlock, useTick } from "./DrivenChat";
 import { DiffView } from "./Diff";
 import { filesOf, useDiffNav } from "./git";
@@ -32,7 +33,7 @@ import { isMissing, v3 } from "../../api/client";
 import { Composer, useAttachments } from "./Composer";
 import { EditTitle, PaneCtx, startRename } from "../../components/EditTitle";
 import { cliApi, queueApi, useQueue } from "../../api/queue";
-import { cursorApi, useCursorChat } from "../../api/cursor";
+import { cursorApi, useCursorChat, type CursorChat } from "../../api/cursor";
 import { QueueList, type QueueListHandle } from "./QueueList";
 import { Boundary } from "../../components/Boundary";
 import { askFromApproval, AskAnnouncer, WsApproval } from "./WsApproval";
@@ -199,6 +200,20 @@ function useTouch() {
   return n;
 }
 
+function cursorTransportDetails(c: CursorChat): string {
+  const parts: string[] = [];
+  if (c.deliveryMode === "official-bridge") parts.push("Send: Cursor bridge");
+  else if (c.deliveryMode === "desk-ax") parts.push("Send: agent-monitor.app Accessibility");
+  else if (c.deliveryMode === "hook-hold") parts.push("Send: reply hold");
+  else if (c.deliveryMode === "running-queue") parts.push("Send: turn queue");
+  else parts.push("Send: idle");
+  if (c.approvalMode === "hook-gate") parts.push("Approvals: Hook-Gate");
+  else if (c.approvalMode === "desk-ax") parts.push("Approvals: Accessibility");
+  else if (c.approvalMode === "classic-ext") parts.push("Approvals: Bridge");
+  else parts.push("Approvals: setup needed");
+  return parts.join(" · ");
+}
+
 export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, linkedPage }: { row: Row; feed: WatchedFeedState; onBack?: () => void; onSide?: () => void; tab?: string; onTab?: (id: string) => void; hit?: HitReq | null; kids?: SessionChildren | null; linkedPage?: boolean }) {
   const v = useV3();
   const lv = useLive();
@@ -266,6 +281,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   }, [size, row.id, tab]);
   useEffect(() => {
     pinned.current = true;
+    setAtBottom(true);
     setMore(false);
   }, [row.id, tab]);
   useStickBottom(scroller, pinned, `${row.id}|${tab}|${!!linkedPage}`);
@@ -296,6 +312,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       : "This daemon cannot continue sessions.";
   const termOpen = useTermOpen();
   const [text, setText] = useDraft("w:" + row.id);
+  const textRef = useRef(text);
+  textRef.current = text;
   useDocTitle(title);
   const [busy, setBusy] = useState(false);
   const awaiting = session?.state === "awaiting-permission" || session?.state === "awaiting-input";
@@ -309,12 +327,17 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const busyNow = running || session?.state === "awaiting-permission";
   const cliQueues = mode === "tmux" && busyNow;
   // Esc in the terminal stops the turn (or closes an open prompt), as in Claude Code and Codex.
+  const [escBusy, setEscBusy] = useState(false);
   const pressEsc = async () => {
+    if (escBusy) return;
+    setEscBusy(true);
     try {
       await api.sendKeys(sid, ["Escape"]);
       showToast("Esc sent to the terminal");
     } catch (e) {
       showToast("Esc not sent", e instanceof Error ? e.message : undefined, { kind: "alert" });
+    } finally {
+      setEscBusy(false);
     }
   };
   const amQueue = async (body: string) => {
@@ -322,41 +345,122 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   };
   const att = useAttachments(row.id, "new");
   const cur = useCursorChat(sid, mode === "cursor");
+  const [optQueued, setOptQueued] = useState<string[] | null>(null);
+  const [optListening, setOptListening] = useState<boolean | null>(null);
+  const [clearBusy, setClearBusy] = useState(false);
+  const [endBusy, setEndBusy] = useState(false);
+  const [contBusy, setContBusy] = useState(false);
+  const [openBusy, setOpenBusy] = useState(false);
+  const [cursorDetails, setCursorDetails] = useState(false);
+  useEffect(() => {
+    setOptQueued(null);
+    setOptListening(null);
+    setCursorDetails(false);
+  }, [sid]);
+  useEffect(() => {
+    setOptQueued(null);
+    setOptListening(null);
+  }, [cur.chat]);
+  const effectiveQueued = optQueued ?? cur.chat?.queued ?? [];
+  const effectiveListening = optListening ?? cur.chat?.listening ?? false;
+
   const openInCursor = async (body: string) => {
+    if (openBusy) return;
+    setOpenBusy(true);
     try {
       const r = await cursorApi.open(sid, body);
       const paste = body ? "The text is on the Mac clipboard: paste it and press Enter." : undefined;
       showToast(r?.plain ? "Cursor is in front on the Mac" : "Opened in Cursor on the Mac", r?.plain && body ? "Select this chat there. " + paste : paste);
     } catch (e) {
       showToast("Not opened", (e as Error).message, { kind: "alert" });
+    } finally {
+      setOpenBusy(false);
     }
   };
   const newThreadHere = (body: string) => {
     seedNewThread(row.cwd || session?.cwd || "", body);
     nav("/w/new");
   };
-  const continueInCursorAcp = async (body: string) => {
-    if (busy) return;
+  const continueInBackground = async (body: string) => {
+    if (busy || contBusy) return;
+    setContBusy(true);
     setBusy(true);
     try {
       const r = await cursorApi.continueAcp(sid, body);
       setText(clearSent(body));
       nav(`/w/${encodeURIComponent(r.thread.id)}`);
     } catch (e) {
-      showToast("Could not continue in Cursor ACP", (e as Error).message, { kind: "alert" });
+      showToast("Could not continue in background", (e as Error).message, { kind: "alert" });
     } finally {
+      setContBusy(false);
       setBusy(false);
+    }
+  };
+  const clearCursorQueue = async () => {
+    if (clearBusy) return;
+    const prev = effectiveQueued;
+    setClearBusy(true);
+    setOptQueued([]);
+    try {
+      await cursorApi.clear(sid);
+      sent.dropQueued();
+    } catch (e) {
+      setOptQueued(prev);
+      showToast("Not cleared", (e as Error).message, { kind: "alert" });
+    } finally {
+      setClearBusy(false);
+      cur.reload();
+    }
+  };
+  const endTurn = async () => {
+    if (endBusy) return;
+    setEndBusy(true);
+    setOptListening(false);
+    try {
+      await cursorApi.release(sid);
+    } catch (e) {
+      setOptListening(true);
+      showToast("Not ended", (e as Error).message, { kind: "alert" });
+    } finally {
+      setEndBusy(false);
+      cur.reload();
     }
   };
   const cursorIdleBlocked = mode === "cursor" && cur.chat?.canSend === false && !running;
   const sendCursor = async (body: string) => {
+    const queuedNow = Boolean((running && !effectiveListening) || effectiveQueued.length > 0);
+    const pendId = sent.add(body, queuedNow);
+    if (queuedNow) setOptQueued([...effectiveQueued, body]);
+    setText(clearSent(body));
+    pinned.current = true;
     try {
       const r = await cursorApi.send(sid, body);
-      setText(clearSent(body));
-      showToast(r.status === "queued" ? "Queued. Cursor gets it when this turn ends" : "Sent to Cursor");
+      if (r.status === "sent") {
+        setOptListening(false);
+        setOptQueued(null);
+      } else if (r.status === "queued" && !queuedNow) {
+        setOptQueued([...effectiveQueued, body]);
+      }
+      showToast(r.status === "queued" ? "Queued · sends next turn" : "Sent to Cursor");
     } catch (e) {
-      if ((e as { status?: number }).status === 409) showToast("Not sent: this Cursor chat is idle", "Open agent-monitor.app with Accessibility enabled to send to idle Cursor chats, or use Continue in Cursor ACP.", { action: cur.chat?.canContinueAcp ? "Continue in Cursor ACP" : "Copy and open Cursor", onClick: () => void (cur.chat?.canContinueAcp ? continueInCursorAcp(body) : openInCursor(body)), ms: 15000 });
-      else showToast("Send failed", (e as Error).message, { kind: "alert" });
+      if (pendId) sent.drop(pendId);
+      setOptQueued(null);
+      const hasNewDraft = textRef.current.trim().length > 0;
+      if (!hasNewDraft) setText(body);
+      if ((e as { status?: number }).status === 409) {
+        const openLbl = body ? "Copy draft & open Cursor" : "Open in Cursor";
+        showToast(
+          "Chat is idle",
+          hasNewDraft ? "Your new draft was kept. Open in Cursor or continue with the failed message." : "Open in Cursor or continue this chat in the background.",
+          { action: cur.chat?.canContinueAcp ? "Continue in background" : openLbl, onClick: () => void (cur.chat?.canContinueAcp ? continueInBackground(body) : openInCursor(body)), ms: 15000 },
+        );
+      } else {
+        showToast(
+          "Send failed",
+          hasNewDraft ? `${(e as Error).message} Your new draft was kept.` : (e as Error).message,
+          hasNewDraft ? { kind: "alert", action: "Copy failed message", onClick: () => void navigator.clipboard?.writeText(body), ms: 12000 } : { kind: "alert" },
+        );
+      }
     } finally {
       void cur.reload();
     }
@@ -369,8 +473,12 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     const ids = again ? [] : att.ids;
     if (busy || mode === "off" || att.uploading || (mode === "tmux" && !body && !ids.length)) return;
     if (mode === "cursor") {
-      if (cursorIdleBlocked) return;
-      if (!body) return;
+      if (cursorIdleBlocked) {
+        if (cur.chat?.canContinueAcp) void continueInBackground(body);
+        else void openInCursor(body);
+        return;
+      }
+      if (!body || cur.status === "loading") return;
       setBusy(true);
       await sendCursor(body);
       setBusy(false);
@@ -430,9 +538,26 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     const el = scroller.current;
     if (el && tqShown && pinned.current) el.scrollTop = el.scrollHeight;
   }, [tqShown]);
-  // A turn with no output for 2 min may be stuck: say how long it has been quiet.
-  const quietMin = running && session?.lastActivityAt ? Math.floor((now - session.lastActivityAt) / 60_000) : 0;
-  const status = asks.length || waitingInTerm || tqShown ? { cls: "need", l: "Needs you" } : running ? { cls: "run", l: quietMin >= 2 ? `Working · quiet ${quietMin} m` : "Working" } : null;
+  // Single canonical thread status drives header badge and bottom activity spinner together.
+  const hasAction = asks.length > 0 || !!prompt || waitingInTerm || tqShown;
+  const threadSt = watchedThreadStatus({
+    state: session?.state || (running ? "running" : t?.state),
+    phase: session?.phase || t?.phase,
+    hasNeedsYou: hasAction,
+    waitingReply: mode === "cursor" && effectiveListening,
+    lastAt: row.lastAt,
+  });
+  const quietMin = threadSt === "working" && session?.lastActivityAt ? Math.floor((now - session.lastActivityAt) / 60_000) : 0;
+  const status =
+    threadSt === "needs_action"
+      ? { cls: "need", l: "Needs you" }
+      : threadSt === "waiting_reply"
+        ? { cls: "wait", l: "Waiting for reply" }
+        : threadSt === "working"
+          ? { cls: "run", l: quietMin >= 2 ? `Working · quiet ${quietMin} m` : "Working" }
+          : threadSt === "error"
+            ? { cls: "err", l: "Error" }
+            : null;
   const linked = useMemo<LinkedEntry[]>(() => {
     const out = sessionLinks(curTab, kids?.children || []);
     if (!oldTab) for (const b of session?.bgRunning || []) out.unshift({ key: "bg:" + b.id, group: "Background", label: "running", title: b.label || b.tool, sub: fmtAgo(b.startedAt, ""), dot: "run", bg: { sid, task: b.task } });
@@ -537,7 +662,11 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             <i style={{ width: "40%" }} />
           </div>
         )}
-        {!f && feed.error === "waiting" && <div className="state">No transcript yet. The agent is waiting on its terminal.</div>}
+        {!f && feed.error === "waiting" && (
+          <div className="state">
+            {row.agent === "cursor" ? "No messages yet. Waiting for first message…" : "No transcript yet. The agent is waiting on its terminal."}
+          </div>
+        )}
         {!f && feed.error && feed.error !== "waiting" && <div className="werr">Could not read this session: {feed.error}</div>}
         {f && feed.error && feed.error !== "waiting" && <div className="werr">Cannot refresh this session: {feed.error}. The page tries again.</div>}
         {continued && !oldTab && (
@@ -570,19 +699,23 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         )}
         {shownBlocks.map((b) => (
           <Fragment key={b.key}>
-            {b.key === newMark && b !== shownBlocks[0] && <NewLine since={sinceText(f?.items, newMark)} />}
-            <RunBlock boxed run={b.run} items={b.items} now={now} idle={!running || b !== shownBlocks[shownBlocks.length - 1]} />
+            {b.key === newMark.mark && b !== shownBlocks[0] && <NewLine since={sinceText(f?.items, newMark.mark)} />}
+            <RunBlock boxed run={b.run} items={b.items} now={now} idle={threadSt !== "working" || b !== shownBlocks[shownBlocks.length - 1]} />
           </Fragment>
         ))}
         {!oldTab && <PendingBubbles list={sent.list} drop={sent.drop} />}
-        {/* After the turns: a menu on the terminal waits now, so it goes where the reader is. */}
+        {/* After the turns: a prompt waits now, so it goes where the reader is. */}
         {!oldTab && !asks.length && prompt && (
           <Boundary what="This prompt">
-            <PromptCard item={prompt} onOpenPane={session && !prompt.promptKey?.startsWith("cursor-wait:") ? () => shell.openPane(session) : undefined} />
+            <PromptCard
+              item={prompt}
+              onOpenPane={session && mode === "tmux" ? () => shell.openPane(session) : undefined}
+              onOpenCursor={mode === "cursor" || prompt.promptKey?.startsWith("cursor-wait:") || prompt.agent === "cursor" ? () => void openInCursor("") : undefined}
+            />
           </Boundary>
         )}
         {!oldTab && <RunningKids sid={tab || latestSession(row)} data={kids} />}
-        {!oldTab && (q.activity || running) && (
+        {!oldTab && threadSt === "working" && (q.activity || running) && (
           <div className="wactivity" role="status" aria-live="polite">
             <span className="wic run wpulse">●</span> {q.activity || `${cliName} is working…`}
           </div>
@@ -622,12 +755,13 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           </div>
         )}
       </div>
-      <ScrollJump el={scroller} />
+      <ScrollJump el={scroller} showNew={newMark.showJump} onSawNew={newMark.onSawNew} onJumpNew={newMark.onJumpNew} />
       </ChatAgentCtx.Provider>
       </HitCtx.Provider>
       </SelectCtx.Provider>
       </ChildCtx.Provider>
       <SelectBar sel={sel} blocks={blocks} title={title} />
+      <div className="wdock">
       {q.cli?.draft && mode === "tmux" && (
         <div className="wdraft" role="status">
           <span className="wdraft-k">In the terminal box</span>
@@ -665,49 +799,75 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           {[...(q.statusLine || []), ...(credits ? [credits] : [])].slice(0, statusOpen ? undefined : 1).join("\n")}
         </pre>
       )}
-      {mode === "cursor" && cur.chat && (
-        <div className="wcur muted xs" role="status">
-          {cur.chat.listening && (
-            <span>
-              Cursor waits for your message{" "}
-              <button className="lk" onClick={() => void cursorApi.release(sid).then(cur.reload, (e: Error) => showToast("Not ended", e.message, { kind: "alert" }))}>End turn</button>
-            </span>
-          )}
-          {cur.chat.queued.length > 0 && (
-            <span>
-              {cur.chat.queued.length} queued{" "}
-              <button className="lk" onClick={() => void cursorApi.clear(sid).then(cur.reload, (e: Error) => showToast("Not cleared", e.message, { kind: "alert" }))}>Clear</button>
-            </span>
-          )}
-          {cur.chat.deliveryMode === "desk-ax" && !cur.chat.listening && !running && (
-            <span>Send ready via agent-monitor.app Accessibility</span>
-          )}
-          {cur.chat.deliveryMode === "official-bridge" && !cur.chat.listening && !running && (
-            <span>Direct send via Cursor desktop bridge</span>
-          )}
-          {cursorIdleBlocked && (
-            <span>
-              {cur.chat.cursorRunning === false
-                ? "Cursor desktop is not running."
-                : cur.chat.deskConnected && cur.chat.deskAxTrusted === false
-                  ? "This chat is idle. Enable Accessibility for agent-monitor.app to send directly."
-                  : "This chat is idle. Open agent-monitor.app with Accessibility enabled to send directly."}{" "}
-              {cur.chat.canContinueAcp && (
-                <>
-                  <button className="lk" onClick={() => void continueInCursorAcp(text.trim())}>Continue in Cursor ACP</button>{" "}
-                </>
-              )}
-              <button className="lk" onClick={() => void openInCursor(text.trim())}>Copy and open Cursor</button>{" "}
-              <button className="lk" onClick={() => newThreadHere(text.trim())}>New thread in this folder</button>
-            </span>
-          )}
-          {cur.chat.approvalMode === "hook-gate" && <span>Approvals: Hook-Gate active (Cursor Run Everything)</span>}
-          {cur.chat.approvalMode === "desk-ax" && <span>Approvals: agent-monitor.app Accessibility</span>}
-          {(!cur.chat.approvalMode || cur.chat.approvalMode === "manual") && !cur.chat.bridge && (
-            <span>Approvals: enable Run Everything in Cursor for Hook-Gate, or open agent-monitor.app with Accessibility enabled.</span>
-          )}
+      {mode === "cursor" && cur.status === "error" && !cur.chat && (
+        <div className="wcur wcur-warn" role="status">
+          <div className="wcur-row">
+            <span>Could not read Cursor chat status</span>
+            <button type="button" className="btn sm ghost" onClick={() => cur.reload()}>Retry</button>
+          </div>
         </div>
       )}
+      {mode === "cursor" && cur.chat && (() => {
+        const c = cur.chat;
+        const needsSetup = c.cursorRunning !== false && (!c.approvalMode || c.approvalMode === "manual") && !c.bridge;
+        const hasWarn = cursorIdleBlocked || c.cursorRunning === false || needsSetup;
+        const hasPills = effectiveListening || effectiveQueued.length > 0;
+        if (!hasPills && !hasWarn) return null;
+        const openLbl = text.trim() ? "Copy draft & open Cursor" : "Open in Cursor";
+        const transport = cursorTransportDetails(c);
+        return (
+          <div className={`wcur ${hasWarn ? "wcur-warn" : ""}`} role="status" title={transport}>
+            <div className="wcur-row">
+              {effectiveListening && (
+                <span className="wcur-item">
+                  <span className="wcur-pill wait">Waiting for your reply</span>
+                  <button type="button" className="btn sm ghost" disabled={endBusy} onClick={() => void endTurn()}>
+                    {endBusy ? "Ending…" : "Done waiting"}
+                  </button>
+                </span>
+              )}
+              {effectiveQueued.length > 0 && (
+                <span className="wcur-item">
+                  <span className="wcur-pill tab-num" title={effectiveQueued.join("\n")}>{effectiveQueued.length} queued</span>
+                  <button type="button" className="btn sm ghost" disabled={clearBusy} onClick={() => void clearCursorQueue()}>
+                    {clearBusy ? "Clearing…" : "Clear"}
+                  </button>
+                </span>
+              )}
+              {c.cursorRunning === false ? (
+                <span className="wcur-msg">
+                  Cursor is not running
+                  <button type="button" className="btn sm ghost" disabled={openBusy} onClick={() => void openInCursor(text.trim())}>
+                    {openBusy ? "Opening…" : openLbl}
+                  </button>
+                </span>
+              ) : cursorIdleBlocked ? (
+                <span className="wcur-msg">
+                  Chat is idle: open in Cursor or continue in background
+                  <button type="button" className="btn sm ghost" disabled={openBusy} onClick={() => void openInCursor(text.trim())}>
+                    {openBusy ? "Opening…" : openLbl}
+                  </button>
+                  <button type="button" className="btn sm ghost" onClick={() => newThreadHere(text.trim())}>
+                    New thread
+                  </button>
+                </span>
+              ) : needsSetup ? (
+                <span className="wcur-msg">
+                  Setup needed for remote approvals
+                  <button type="button" className="btn sm ghost" onClick={() => setCursorDetails((d) => !d)} aria-expanded={cursorDetails}>
+                    {cursorDetails ? "Hide details" : "Details"}
+                  </button>
+                </span>
+              ) : null}
+            </div>
+            {cursorDetails && needsSetup && (
+              <div className="wcur-det">
+                Enable Run Everything in Cursor Settings, or grant Accessibility access to agent-monitor.app on your Mac. ({transport})
+              </div>
+            )}
+          </div>
+        );
+      })()}
       <Composer
         value={text}
         onChange={setText}
@@ -721,14 +881,32 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         onRunCmd={bashOk ? (cmd) => void send(cmd) : undefined}
         onEmptyUp={() => qref.current?.selectNewest() ?? false}
         disabled={mode === "off"}
-        placeholder={cliQueues ? `${cliName} is working.${touch ? "" : " ⌘↵ adds the message to its own queue."} @ inserts a file` : mode === "tmux" ? (bashOk ? "Message the agent · ! command · / commands · @ file" : "Message the agent · @ file") : mode === "cursor" ? "Message the Cursor chat" : mode === "continue" ? `Continue this session here (message optional).${touch ? "" : " ⌘↵"}` : offWhy}
+        placeholder={
+          cliQueues
+            ? `${cliName} is working.${touch ? "" : " ⌘↵ adds the message to its own queue."} @ inserts a file`
+            : mode === "tmux"
+              ? bashOk
+                ? "Message the agent · ! command · / commands · @ file"
+                : "Message the agent · @ file"
+              : mode === "cursor"
+                ? cursorIdleBlocked
+                  ? "Continue in background (optional message)"
+                  : effectiveListening
+                    ? "Reply to Cursor…"
+                    : running
+                      ? "Queue a message for Cursor…"
+                      : "Message the Cursor chat"
+                : mode === "continue"
+                  ? `Continue this session here (message optional).${touch ? "" : " ⌘↵"}`
+                  : offWhy
+        }
         cwd={row.cwd}
         files
         attach={mode === "off" ? undefined : att}
         attachOff={mode === "cursor" ? "Attachments are not supported for Cursor chats" : undefined}
       >
-          <span className="wchip" title={agentName(row.agent)}>
-            <span className={`wag ${row.agent === "codex" ? "cx" : row.agent === "claude" ? "cl" : ""}`} />
+          <span className="wchip" title={mode === "cursor" && cur.chat ? `${agentName(row.agent)} · ${cursorTransportDetails(cur.chat)}` : agentName(row.agent)}>
+            <span className={`wag ${agentCls(row.agent)}`} />
             <span className="wagname">
               {agentName(row.agent)}
               {modelShort(t?.model) && !q.statusLine?.length ? ` · ${modelShort(t?.model)}` : ""}
@@ -744,22 +922,43 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
               {busy ? "Continuing…" : "Continue here"}
             </button>
           ) : cursorIdleBlocked && cur.chat?.canContinueAcp ? (
-            <button className="btn sm pri" onClick={() => void continueInCursorAcp(text.trim())} disabled={busy} title="Continue this idle Cursor chat in a headless Cursor ACP thread with recent context">
-              {busy ? "Starting…" : "Continue in Cursor ACP"}
+            <button className="btn sm pri" onClick={() => void continueInBackground(text.trim())} disabled={contBusy || busy} title="Continue this idle Cursor chat in the background (⌘↵)">
+              {contBusy ? "Starting…" : "Continue in background"}
+            </button>
+          ) : cursorIdleBlocked ? (
+            <button className="btn sm pri" onClick={() => void openInCursor(text.trim())} disabled={openBusy} title="Open this chat in Cursor on your Mac (⌘↵)">
+              {openBusy ? "Opening…" : text.trim() ? "Copy draft & open Cursor" : "Open in Cursor"}
             </button>
           ) : (
             <>
             {mode === "tmux" && busyNow && (
-              <button className="btn sm ghost" onClick={() => void pressEsc()} title={`Press Esc in the terminal: ${cliName} stops its turn`} aria-label="Stop with Esc">
-                Esc
+              <button className="btn sm ghost" disabled={escBusy} onClick={() => void pressEsc()} title={`Press Esc in the terminal: ${cliName} stops its turn`} aria-label="Stop with Esc">
+                {escBusy ? "Esc…" : "Esc"}
               </button>
             )}
-            <button className="wsend" onClick={() => void send()} disabled={busy || mode === "off" || cursorIdleBlocked || att.uploading || (!text.trim() && (mode === "cursor" || !att.ids.length))} aria-label={cliQueues ? "Queue" : "Send"} title={cursorIdleBlocked ? "Chat is idle; open agent-monitor.app with Accessibility enabled" : touch ? (cliQueues ? `Add to the ${cliName} queue` : "Send") : cliQueues ? `Add to the ${cliName} queue (⌘↵)` : "Send (⌘↵)"}>
+            <button
+              className="wsend"
+              onClick={() => void send()}
+              disabled={busy || mode === "off" || att.uploading || (mode === "cursor" && cur.status === "loading") || (!text.trim() && (mode === "cursor" || !att.ids.length))}
+              aria-label={cliQueues || (mode === "cursor" && running && !effectiveListening) ? "Queue" : "Send"}
+              title={
+                mode === "cursor"
+                  ? `${running && !effectiveListening ? "Queue for Cursor" : "Send to Cursor"}${touch ? "" : " (⌘↵)"}${cur.chat ? ` · ${cursorTransportDetails(cur.chat)}` : ""}`
+                  : touch
+                    ? cliQueues
+                      ? `Add to the ${cliName} queue`
+                      : "Send"
+                    : cliQueues
+                      ? `Add to the ${cliName} queue (⌘↵)`
+                      : "Send (⌘↵)"
+              }
+            >
               ↑
             </button>
             </>
           )}
       </Composer>
+      </div>
       </>
       )}
       <TermDock target={mode === "tmux" && pane.target ? agentTerm(sid, row.cwd) : cwdTerm(row.cwd)} />

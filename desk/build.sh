@@ -30,7 +30,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+SIGN_ID="${AM_SIGN_IDENTITY:--}"
+if ! codesign --force --sign "$SIGN_ID" "$APP" >/dev/null; then
+  echo "warning: codesign failed for identity '$SIGN_ID'; Accessibility permission may not persist" >&2
+fi
 echo "built $APP"
 
 # Refresh the installed copy: /Applications when one is there (Spotlight indexes it), else ~/Applications. AM_APP_COPY=0 skips it.

@@ -14,6 +14,9 @@ struct ThreadChatView: View {
     private var fullscreen: Bool { store.chatFullscreen }
 
     @State private var items: [String: WItem] = [:]
+    @State private var itemOrder: [String: Int] = [:]
+    @State private var nextOrder = 0
+    @State private var minOrder = 0
     @State private var sortedItems: [WItem] = []
     @State private var tree: (top: [WItem], kids: [String: [WItem]]) = ([], [:])
     @State private var renamed: String?
@@ -27,6 +30,7 @@ struct ThreadChatView: View {
     @State private var cursor: Int64 = 0
     @State private var earlier: Int64?
     @State private var loaded = false
+    @State private var transcriptMissing = false
     @State private var feedError: String?
     @State private var earlierBusy = false
     @State private var expanded: Set<String> = []
@@ -99,6 +103,17 @@ struct ThreadChatView: View {
         if let d = drivenID { return store.approvals.filter { $0.drivenId == d } }
         return sessionID.map { store.approvals(forSession: $0) } ?? []
     }
+    /// Prompt cards (including Cursor desktop approvals) belonging to this open chat.
+    private var sessionPrompts: [NeedsYouItem] {
+        guard peer == nil, hostID == nil else { return [] }
+        var sids = Set(thread?.sessionIDs ?? [])
+        if let sid = sessionID { sids.insert(sid) }
+        return store.needsYouItems.filter { it in
+            guard it.kind == "prompt", !(it.sessionId ?? "").hasPrefix("host:") else { return false }
+            if let sid = it.sessionId, sids.contains(sid) { return true }
+            return it.threadId == threadID
+        }
+    }
     private var running: Bool {
         if peer != nil { return thread?.state == .running }
         // A "!" command runs outside the agent turn; Stop ends it too.
@@ -115,7 +130,7 @@ struct ThreadChatView: View {
     /// Rebuilds the ordered list and the script tree; call after any change to the id set or order.
     private func reindex() {
         let merged = prior.isEmpty ? Array(items.values) : Array(items.values) + prior.values.filter { items[$0.id] == nil }
-        let ord = merged.sorted { $0.startedAt == $1.startedAt ? $0.id < $1.id : $0.startedAt < $1.startedAt }
+        let ord = merged.sorted { WItem.inOrder($0, $1, order: itemOrder) }
         let all = WakeFold.fold(ord)
         let ids = Set(all.map(\.id))
         var top: [WItem] = []
@@ -478,9 +493,8 @@ struct ThreadChatView: View {
     }
 
     private var threadMenu: some View {
-        let n = linked.count
         // The actions moved into the details sheet; this view only hosts their alert and dialog.
-        return Color.clear.frame(width: 1, height: 1)
+        Color.clear.frame(width: 1, height: 1)
         .alert("Rename", isPresented: $renaming) {
             TextField("Title", text: $renameText)
             Button("Cancel", role: .cancel) {}
@@ -537,7 +551,7 @@ struct ThreadChatView: View {
     private func titleBody(now: Date) -> some View {
         let quietMin = running && lastActive > 0 ? Int((now.timeIntervalSince1970 * 1000 - Double(lastActive)) / 60_000) : 0
         let work = quietMin >= 2 ? "Working · quiet \(quietMin) m" : "Working"
-        let status: (String, Color)? = !asks.isEmpty ? ("Needs you", Tok.need) : running ? (work, quietMin >= 2 ? Tok.need : Tok.run) : nil
+        let status: (String, Color)? = (!asks.isEmpty || !sessionPrompts.isEmpty) ? ("Needs you", Tok.need) : running ? (work, quietMin >= 2 ? Tok.need : Tok.run) : nil
         return VStack(spacing: 1) {
             HStack(spacing: 4) {
                 Text(title).font(.headline).foregroundStyle(Tok.fg).lineLimit(1).minimumScaleFactor(0.85)
@@ -565,205 +579,242 @@ struct ThreadChatView: View {
         }
     }
 
+    @ViewBuilder private func chatItemsStack(_ target: ChatTarget) -> some View {
+        LazyVStack(alignment: .leading, spacing: 14) {
+            Color.clear.frame(height: 1).id("top")
+                .onAppear { atTop = true }
+                .onDisappear { atTop = false }
+            if earlier != nil, let sid = earlierSID(target) {
+                Button {
+                    Task { await loadEarlier(sid) }
+                } label: {
+                    HStack(spacing: 6) {
+                        if earlierBusy { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.up.circle") }
+                        Text("Load earlier turns")
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                .tint(Tok.fg2)
+                .frame(maxWidth: .infinity)
+                .disabled(earlierBusy)
+            }
+            if let hostID {
+                HostWaitCard(hostID: hostID)
+            } else if !loaded {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text(feedError ?? "Loading the transcript").font(.subheadline).foregroundStyle(Tok.muted)
+                }
+                .frame(maxWidth: .infinity).padding(.top, 60)
+            } else if sorted.isEmpty && transcriptMissing && feedError == nil {
+                Label("Transcript file not found on the Mac.", systemImage: "doc.questionmark")
+                    .font(.subheadline).foregroundStyle(Tok.muted)
+                    .frame(maxWidth: .infinity).padding(.top, 48)
+            }
+            chatItemRows
+            chatFooterCards(target)
+            Color.clear.frame(height: 1).id("bottom")
+                .onAppear { atBottom = true }
+                .onDisappear { atBottom = false; bottomLeftAt = Date() }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 16)
+    }
+
+    @ViewBuilder private var chatItemRows: some View {
+        let tree = scriptTree
+        let firstID = sorted.first?.id
+        let curHit = finding && findHits.indices.contains(findAt) ? findHits[findAt] : nil
+        ForEach(tree.top) { it in
+            VStack(alignment: .leading, spacing: 4) {
+                if it.id == newMark { NewLine() }
+                ChatItemView(item: it, expanded: expanded.contains(it.id), agent: agent,
+                             selecting: selecting, selected: selected.contains(it.id)) {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        if expanded.contains(it.id) { expanded.remove(it.id) } else { expanded.insert(it.id) }
+                    }
+                } onSelect: {
+                    if selected.contains(it.id) { selected.remove(it.id) } else { selected.insert(it.id) }
+                }
+                if let kids = tree.kids[it.id] { scriptCalls(it.id, kids) }
+            }
+            .id(it.id)
+            .overlay {
+                if curHit == it.id {
+                    RoundedRectangle(cornerRadius: 8).stroke(Tok.accent, lineWidth: 2).padding(-4)
+                }
+            }
+            .padding(.top, it.kind == "user" && it.id != firstID ? 12 : 0)
+        }
+        ForEach(pending) { p in
+            PendingBubble(msg: p).onTapGesture { withAnimation { pending.removeAll { $0.id == p.id } } }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Hides this message until the transcript shows it")
+        }
+    }
+
+    @ViewBuilder private func chatFooterCards(_ target: ChatTarget) -> some View {
+        if running {
+            HStack(spacing: 10) { WorkingPulse(); Text("Working").font(.subheadline) }
+                .foregroundStyle(Tok.muted)
+                .padding(.leading, 4)
+                .accessibilityElement(children: .combine)
+        }
+        if let e = driven?.error, !e.isEmpty, driven?.status == "error" {
+            InlineError(message: e)
+        }
+        ForEach(asks) { a in HookApprovalCard(a: a, showHeader: false) }
+        if asks.isEmpty {
+            ForEach(sessionPrompts) { it in
+                PromptNeedCard(item: it, showHeader: false, api: api)
+            }
+        }
+        // The card polls /question itself and shows only while a question is open in the terminal.
+        if let rh = resumeHostID { HostWaitCard(hostID: rh, resumed: true) }
+        if case .watched(let sid) = target, asks.isEmpty, agent == "claude", hostID == nil {
+            TermQuestionCard(api: api, sessionID: sid)
+        }
+        if loaded, let feedError {
+            InlineError(message: feedError)
+        }
+    }
+
+    @ViewBuilder private func chatBottomInset(_ target: ChatTarget, proxy: ScrollViewProxy) -> some View {
+        if selecting {
+            selectBar
+        } else if !fullscreen, let p = peer, thread?.canAct == false {
+            Label("View only on \(p). Ask its owner for Full access to answer or send.", systemImage: "eye")
+                .font(.footnote).foregroundStyle(Tok.fg2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
+                .padding(.horizontal, 12).padding(.bottom, 8)
+        } else if !fullscreen {
+            VStack(spacing: 6) {
+                RunningWorkBar(api: api, sessionID: drivenID == nil ? sessionID : nil, kids: drivenID == nil ? kids : [],
+                               drivenKids: drivenID == nil ? [] : drivenKids,
+                               bgRuns: drivenID == nil ? runningBg : []) { store.workspacePath.append(store.resolveThreadID($0)) }
+                Composer(target: target, agent: agent,
+                         busyCLI: running || session?.state == .awaitingPermission,
+                         model: session?.model ?? thread?.model, profile: thread?.profile, cwd: session?.cwd ?? thread?.cwd ?? driven?.cwd ?? "",
+                         nativeID: session?.sessionId ?? String((sessionID ?? "").split(separator: ":", maxSplits: 1).last ?? ""),
+                         closed: driven?.status == "closed",
+                         onHistory: canRunBash && sessionID != nil ? { showHistory = true } : nil,
+                         draftID: threadID, api: api)
+                // The queue panel or an error makes the composer taller: keep a reader who was at the bottom there.
+                .background(GeometryReader { g in
+                    Color.clear.onChange(of: g.size.height) { old, new in
+                        guard new != old, atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 else { return }
+                        // No slide: rows that come and go one by one (Working, Alert, mode line) made the chat bounce.
+                        var t = Transaction(); t.disablesAnimations = true
+                        withTransaction(t) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
+                })
+            }
+        }
+    }
+
+    @ViewBuilder private func scrollTopButton(_ proxy: ScrollViewProxy) -> some View {
+        Group {
+            if !atTop && loaded {
+                Button {
+                    withAnimation { proxy.scrollTo("top", anchor: .top) }
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Tok.fg)
+                        .frame(width: 40, height: 40)
+                        .background(.regularMaterial, in: Circle())
+                        .overlay(Circle().stroke(Tok.line, lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                }
+                .padding(.trailing, 16).padding(.top, 10)
+                .transition(.scale.combined(with: .opacity))
+                .accessibilityLabel("Go to top")
+            }
+        }
+        .animation(.snappy, value: atTop)
+    }
+
+    @ViewBuilder private func scrollBottomButton(_ proxy: ScrollViewProxy) -> some View {
+        Group {
+            if !atBottom && loaded {
+                Button {
+                    withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Tok.fg)
+                        .frame(width: 44, height: 44)
+                        .background(.regularMaterial, in: Circle())
+                        .overlay(Circle().stroke(Tok.line, lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                }
+                .padding(.trailing, 16).padding(.bottom, 12)
+                .transition(.scale.combined(with: .opacity))
+                .accessibilityLabel("Scroll to the latest message")
+            }
+        }
+        .animation(.snappy, value: atBottom)
+    }
+
+    private func chatScroll(_ target: ChatTarget, proxy: ScrollViewProxy) -> some View {
+        ScrollView {
+            chatItemsStack(target)
+        }
+        .defaultScrollAnchor(.bottom)
+        .modifier(FindFollow(view: self, proxy: proxy))
+        .scrollDismissesKeyboard(.interactively)
+        .simultaneousGesture(TapGesture().onEnded { hideKeyboard() })
+        .modifier(FullscreenGestures(fullscreen: Binding(get: { store.chatFullscreen }, set: { store.chatFullscreen = $0 })))
+        .onChange(of: sorted.last?.id) { _, _ in
+            // Follow new output only while the reader is at the bottom.
+            if atBottom { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+            markSeen()
+            settlePending()
+        }
+        .onChange(of: atBottom) { _, _ in markSeen() }
+        .onReceive(NotificationCenter.default.publisher(for: .chatSent)) { n in
+            guard let sid = n.userInfo?["sid"] as? String, sid == sessionID, let text = n.userInfo?["text"] as? String else { return }
+            pending.append(PendingMsg(text: text, queued: n.userInfo?["queued"] as? Bool ?? false,
+                                      cursor: n.userInfo?["cursor"] as? Bool ?? false))
+            settlePending() // a poll may have brought the message before this notice
+            withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+        }
+        .onChange(of: items.count) { _, _ in settlePending() }
+        // A Resume terminal waiting on its start menu: bring the card into view.
+        .onChange(of: resumeHostID) { _, new in
+            if new != nil { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+        }
+    }
+
     private func chat(_ target: ChatTarget) -> some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    Color.clear.frame(height: 1).id("top")
-                        .onAppear { atTop = true }
-                        .onDisappear { atTop = false }
-                    if earlier != nil, let sid = earlierSID(target) {
-                        Button {
-                            Task { await loadEarlier(sid) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if earlierBusy { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.up.circle") }
-                                Text("Load earlier turns")
-                            }
-                            .font(.subheadline.weight(.medium))
-                            .frame(minHeight: 44)
-                        }
-                        .buttonStyle(.borderless)
-                        .tint(Tok.fg2)
-                        .frame(maxWidth: .infinity)
-                        .disabled(earlierBusy)
-                    }
-                    if let hostID {
-                        HostWaitCard(hostID: hostID)
-                    } else if !loaded {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text(feedError ?? "Loading the transcript").font(.subheadline).foregroundStyle(Tok.muted)
-                        }
-                        .frame(maxWidth: .infinity).padding(.top, 60)
-                    }
-                    let tree = scriptTree
-                    let firstID = sorted.first?.id
-                    let curHit = finding && findHits.indices.contains(findAt) ? findHits[findAt] : nil
-                    ForEach(tree.top) { it in
-                        VStack(alignment: .leading, spacing: 4) {
-                            if it.id == newMark { NewLine() }
-                            ChatItemView(item: it, expanded: expanded.contains(it.id), agent: agent,
-                                         selecting: selecting, selected: selected.contains(it.id)) {
-                                withAnimation(.snappy(duration: 0.2)) {
-                                    if expanded.contains(it.id) { expanded.remove(it.id) } else { expanded.insert(it.id) }
-                                }
-                            } onSelect: {
-                                if selected.contains(it.id) { selected.remove(it.id) } else { selected.insert(it.id) }
-                            }
-                            if let kids = tree.kids[it.id] { scriptCalls(it.id, kids) }
-                        }
-                        .id(it.id)
-                        .overlay {
-                            if curHit == it.id {
-                                RoundedRectangle(cornerRadius: 8).stroke(Tok.accent, lineWidth: 2).padding(-4)
-                            }
-                        }
-                        .padding(.top, it.kind == "user" && it.id != firstID ? 12 : 0)
-                    }
-                    ForEach(pending) { p in
-                        PendingBubble(msg: p).onTapGesture { withAnimation { pending.removeAll { $0.id == p.id } } }
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityHint("Hides this message until the transcript shows it")
-                    }
-                    if running {
-                        HStack(spacing: 10) { WorkingPulse(); Text("Working").font(.subheadline) }
-                            .foregroundStyle(Tok.muted)
-                            .padding(.leading, 4)
-                            .accessibilityElement(children: .combine)
-                    }
-                    if let e = driven?.error, !e.isEmpty, driven?.status == "error" {
-                        InlineError(message: e)
-                    }
-                    ForEach(asks) { a in HookApprovalCard(a: a, showHeader: false) }
-                    // The card polls /question itself and shows only while a question is open in the terminal.
-                    if let rh = resumeHostID { HostWaitCard(hostID: rh, resumed: true) }
-                    if case .watched(let sid) = target, asks.isEmpty, agent == "claude", hostID == nil {
-                        TermQuestionCard(api: api, sessionID: sid)
-                    }
-                    if loaded, let feedError {
-                        InlineError(message: feedError)
-                    }
-                    Color.clear.frame(height: 1).id("bottom")
-                        .onAppear { atBottom = true }
-                        .onDisappear { atBottom = false; bottomLeftAt = Date() }
+            chatScroll(target, proxy: proxy)
+                // A new request scrolls into view only for a reader at the bottom; others get the jump button.
+                .onChange(of: asks.count) { old, new in
+                    if new > old, atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 16)
-            }
-            .defaultScrollAnchor(.bottom)
-            .modifier(FindFollow(view: self, proxy: proxy))
-            .scrollDismissesKeyboard(.interactively)
-            .simultaneousGesture(TapGesture().onEnded { hideKeyboard() })
-            .modifier(FullscreenGestures(fullscreen: Binding(get: { store.chatFullscreen }, set: { store.chatFullscreen = $0 })))
-            .onChange(of: sorted.last?.id) { _, _ in
-                // Follow new output only while the reader is at the bottom.
-                if atBottom { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-                markSeen()
-                settlePending()
-            }
-            .onChange(of: atBottom) { _, _ in markSeen() }
-            .onReceive(NotificationCenter.default.publisher(for: .chatSent)) { n in
-                guard let sid = n.userInfo?["sid"] as? String, sid == sessionID, let text = n.userInfo?["text"] as? String else { return }
-                pending.append(PendingMsg(text: text, queued: n.userInfo?["queued"] as? Bool ?? false))
-                settlePending() // a poll may have brought the message before this notice
-                withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
-            }
-            .onChange(of: items.count) { _, _ in settlePending() }
-            // A Resume terminal waiting on its start menu: bring the card into view.
-            .onChange(of: resumeHostID) { _, new in
-                if new != nil { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-            }
-            // A new request scrolls into view only for a reader at the bottom; others get the jump button.
-            .onChange(of: asks.count) { old, new in
-                if new > old, atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
-            }
-            .environment(\.canFillComposer, true)
-            .overlay(alignment: .topTrailing) {
-                Group {
-                    if !atTop && loaded {
-                        Button {
-                            withAnimation { proxy.scrollTo("top", anchor: .top) }
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(Tok.fg)
-                                .frame(width: 40, height: 40)
-                                .background(.regularMaterial, in: Circle())
-                                .overlay(Circle().stroke(Tok.line, lineWidth: 0.5))
-                                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-                        }
-                        .padding(.trailing, 16).padding(.top, 10)
-                        .transition(.scale.combined(with: .opacity))
-                        .accessibilityLabel("Go to top")
+                .onChange(of: sessionPrompts.count) { old, new in
+                    if new > old, atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                }
+                .environment(\.canFillComposer, true)
+                .overlay(alignment: .topTrailing) { scrollTopButton(proxy) }
+                .overlay(alignment: .bottomTrailing) { scrollBottomButton(proxy) }
+                .task(id: jump) { if let jump { await jumpTo(jump, target, proxy) } }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    chatBottomInset(target, proxy: proxy)
+                }
+                .task(id: target) {
+                    switch target {
+                    case .watched(let sid): await feedLoop(sid)
+                    case .driven(let id): await drivenLoop(id)
                     }
                 }
-                .animation(.snappy, value: atTop)
-            }
-            .overlay(alignment: .bottomTrailing) {
-                Group {
-                    if !atBottom && loaded {
-                        Button {
-                            withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
-                        } label: {
-                            Image(systemName: "arrow.down")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(Tok.fg)
-                                .frame(width: 44, height: 44)
-                                .background(.regularMaterial, in: Circle())
-                                .overlay(Circle().stroke(Tok.line, lineWidth: 0.5))
-                                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-                        }
-                        .padding(.trailing, 16).padding(.bottom, 12)
-                        .transition(.scale.combined(with: .opacity))
-                        .accessibilityLabel("Scroll to the latest message")
-                    }
-                }
-                .animation(.snappy, value: atBottom)
-            }
-            .task(id: jump) { if let jump { await jumpTo(jump, target, proxy) } }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if selecting {
-                    selectBar
-                } else if !fullscreen, let p = peer, thread?.canAct == false {
-                    Label("View only on \(p). Ask its owner for Full access to answer or send.", systemImage: "eye")
-                        .font(.footnote).foregroundStyle(Tok.fg2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                        .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
-                        .padding(.horizontal, 12).padding(.bottom, 8)
-                } else if !fullscreen {
-                    VStack(spacing: 6) {
-                    RunningWorkBar(api: api, sessionID: drivenID == nil ? sessionID : nil, kids: drivenID == nil ? kids : [],
-                                   drivenKids: drivenID == nil ? [] : drivenKids,
-                                   bgRuns: drivenID == nil ? runningBg : []) { store.workspacePath.append(store.resolveThreadID($0)) }
-                    Composer(target: target, agent: agent,
-                             busyCLI: running || session?.state == .awaitingPermission,
-                             model: session?.model ?? thread?.model, profile: thread?.profile, cwd: session?.cwd ?? thread?.cwd ?? driven?.cwd ?? "",
-                             nativeID: session?.sessionId ?? String((sessionID ?? "").split(separator: ":", maxSplits: 1).last ?? ""),
-                             closed: driven?.status == "closed",
-                             onHistory: canRunBash && sessionID != nil ? { showHistory = true } : nil,
-                             draftID: threadID, api: api)
-                    // The queue panel or an error makes the composer taller: keep a reader who was at the bottom there.
-                    .background(GeometryReader { g in
-                        Color.clear.onChange(of: g.size.height) { old, new in
-                            guard new != old, atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 else { return }
-                            // No slide: rows that come and go one by one (Working, Alert, mode line) made the chat bounce.
-                            var t = Transaction(); t.disablesAnimations = true
-                            withTransaction(t) { proxy.scrollTo("bottom", anchor: .bottom) }
-                        }
-                    })
-                    }
-                }
-            }
-            .task(id: target) {
-                switch target {
-                case .watched(let sid): await feedLoop(sid)
-                case .driven(let id): await drivenLoop(id)
-                }
-            }
-            // Back from the background: read now, not at the next 20 s safety read.
-            .onChange(of: scenePhase) { _, p in if p == .active { store.threadWake.wakeAll() } }
+                // Back from the background: read now, not at the next 20 s safety read.
+                .onChange(of: scenePhase) { _, p in if p == .active { store.threadWake.wakeAll() } }
         }
     }
 
@@ -796,19 +847,29 @@ struct ThreadChatView: View {
     // MARK: feed
 
     private func apply(_ r: WatchedItems, first: Bool) {
-        if first || (r.reset ?? false) {
+        let reset = first || (r.reset ?? false)
+        if reset {
             items = [:]
+            itemOrder = [:]
+            nextOrder = 0
+            minOrder = 0
             earlier = r.earlier
         }
-        for it in r.items ?? [] { items[it.id] = it }
-        if first || !(r.items ?? []).isEmpty { reindex() }
+        let incoming = r.items ?? []
+        for it in incoming {
+            if itemOrder[it.id] == nil { itemOrder[it.id] = nextOrder; nextOrder += 1 }
+            items[it.id] = it
+        }
+        if reset || !incoming.isEmpty { reindex() }
+        if let m = r.missing { transcriptMissing = m } else if !incoming.isEmpty { transcriptMissing = false }
         cursor = r.cursor
         loaded = true
     }
 
     /// First read retries every 2 s (a new session writes its transcript late); then reads after the cursor.
     private func feedLoop(_ sid: String) async {
-        items = [:]; prior = [:]; priorSID = nil; cursor = 0; earlier = nil; loaded = false; feedError = nil
+        items = [:]; itemOrder = [:]; nextOrder = 0; minOrder = 0; prior = [:]; priorSID = nil
+        cursor = 0; earlier = nil; loaded = false; transcriptMissing = false; feedError = nil
         reindex()
         pending = []; newMark = nil; markSet = false
         #if DEBUG
@@ -860,8 +921,14 @@ struct ThreadChatView: View {
         let sid = "\(t.agent):\(native)"
         guard let r = try? await api.watchedItems(sid) else { return }
         let cut = t.createdAt ?? .max
+        let kept = (r.items ?? []).filter { $0.startedAt < cut }
         var next: [String: WItem] = [:]
-        for it in r.items ?? [] where it.startedAt < cut { next["prior:" + it.id] = it.withID("prior:" + it.id) }
+        minOrder -= kept.count
+        for (i, it) in kept.enumerated() {
+            let pid = "prior:" + it.id
+            next[pid] = it.withID(pid)
+            if itemOrder[pid] == nil { itemOrder[pid] = minOrder + i }
+        }
         // Keep the session even when this page holds only later turns: Load earlier reaches the older ones.
         guard !next.isEmpty || r.earlier != nil else { return }
         prior = next
@@ -871,7 +938,8 @@ struct ThreadChatView: View {
     }
 
     private func drivenLoop(_ id: String) async {
-        items = [:]; prior = [:]; priorSID = nil; earlier = nil; loaded = false; feedError = nil
+        items = [:]; itemOrder = [:]; nextOrder = 0; minOrder = 0; prior = [:]; priorSID = nil
+        earlier = nil; loaded = false; transcriptMissing = false; feedError = nil
         reindex()
         pending = []; newMark = nil; markSet = false; drivenKids = []
         var hasStream = true
@@ -925,7 +993,10 @@ struct ThreadChatView: View {
         let k = d.children ?? []
         if k != drivenKids { drivenKids = k }
         var next: [String: WItem] = [:]
-        for it in d.items { next[it.id] = it }
+        for it in d.items {
+            if itemOrder[it.id] == nil { itemOrder[it.id] = nextOrder; nextOrder += 1 }
+            next[it.id] = it
+        }
         if next != items { items = next; reindex() }
         loaded = true
     }
@@ -939,6 +1010,7 @@ struct ThreadChatView: View {
             guard var it = d.item else { return }
             // A re-sent started item has no text; keep what the deltas built.
             if ev.type == "item.started", it.text.isEmpty, let was = items[it.id] { it.text = was.text }
+            if itemOrder[it.id] == nil { itemOrder[it.id] = nextOrder; nextOrder += 1 }
             if items[it.id] != it { items[it.id] = it; reindex() }
         case "item.delta":
             guard let iid = d.itemId, let text = d.text, var x = items[iid] else { return }
@@ -973,10 +1045,21 @@ struct ThreadChatView: View {
             let r = try await api.watchedItems(sid, before: before)
             if sid == priorSID {
                 let cut = driven?.createdAt ?? .max
-                for it in r.items ?? [] where it.startedAt < cut && prior["prior:" + it.id] == nil { prior["prior:" + it.id] = it.withID("prior:" + it.id) }
+                let added = (r.items ?? []).filter { $0.startedAt < cut && prior["prior:" + $0.id] == nil }
+                minOrder -= added.count
+                for (i, it) in added.enumerated() {
+                    let pid = "prior:" + it.id
+                    prior[pid] = it.withID(pid)
+                    if itemOrder[pid] == nil { itemOrder[pid] = minOrder + i }
+                }
                 reindex()
             } else {
-                for it in r.items ?? [] where items[it.id] == nil { items[it.id] = it }
+                let added = (r.items ?? []).filter { items[$0.id] == nil }
+                minOrder -= added.count
+                for (i, it) in added.enumerated() {
+                    items[it.id] = it
+                    if itemOrder[it.id] == nil { itemOrder[it.id] = minOrder + i }
+                }
                 reindex()
             }
             earlier = r.earlier

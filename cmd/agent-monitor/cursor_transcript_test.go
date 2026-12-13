@@ -18,7 +18,7 @@ func TestCursorTranscriptItems(t *testing.T) {
 {"role":"assistant","message":{"content":[{"type":"text","text":"<think>look first</think>Reading it."},{"type":"tool_use","name":"Read","input":{"path":"/x/a.go"}},{"type":"tool_use","name":"StrReplace","input":{"path":"/x/a.go"}}]}}
 {"role":"assistant","message":{"content":[{"type":"tool_use","name":"Shell","input":{"command":"go test ./..."}}]}}
 {"type":"turn_ended","status":"success"}
-{"role":"user","message":{"content":[{"type":"text","text":"context only"}]}}
+{"role":"user","message":{"content":[{"type":"text","text":"<user_info>OS Version: darwin</user_info>"}]}}
 `
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)

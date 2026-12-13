@@ -182,14 +182,17 @@ func cursorDesktopSelectedChat() string {
 
 var cursorDesktopSelectedChatFn = cursorDesktopSelectedChat
 
-// cursorDesktopChatInFront is true only when Cursor is frontmost and either shows sessionID or active chat is unknown.
+// cursorDesktopChatInFront is true when the user actively views sessionID in Cursor on this Mac.
 func cursorDesktopChatInFront(sessionID string) bool {
-	if !cursorDesktopInFront() {
+	if !cursorDesktopInFront() || macIdle() >= 30*time.Second {
 		return false
 	}
 	raw := strings.TrimPrefix(sessionID, "cursor:")
 	if raw == "" {
 		return true
+	}
+	if threadOnScreen(sid(ToolCursor, raw), time.Now()) {
+		return false
 	}
 	sel := cursorDesktopSelectedChatFn()
 	return sel == "" || sel == raw

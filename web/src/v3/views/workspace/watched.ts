@@ -3,6 +3,7 @@ import { onThreadChange, PUSHED_POLL_MS, threadPushOn } from "../../../lib/threa
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../../api/client";
 import type { DetailTool, SessionDetail, Span, TraceFull } from "../../../api/types";
+import { cleanMessageText } from "../../../lib/format";
 import { onLiveEvent } from "../../../lib/ws";
 import { isMissing } from "../../api/client";
 import { toMs, type OFile, type OItem, type OItemKind, type ORun } from "../../api/orch";
@@ -47,7 +48,7 @@ function toolItem(t: DetailTool, span: Span | undefined, runId: string, threadId
   const res = t.result || "";
   const exit = /^Exit code (\d+)/.exec(res);
   const failed = !!span?.err || /^<tool_use_error>/.test(res) || !!(exit && exit[1] !== "0");
-  const base = { id: t.id || `${t.ts}-${name}`, threadId, runId, status: (failed ? "failed" : "completed") as OItem["status"], startedAt: t.ts, endedAt: span?.dur ? t.ts + span.dur : undefined, output: res };
+  const base = { id: t.id || `${t.ts}-${name}`, threadId, runId, status: (failed ? "failed" : "completed") as OItem["status"], startedAt: t.ts, endedAt: span?.dur ? t.ts + span.dur : undefined, output: cleanMessageText(res) };
   let kind: OItemKind = "other";
   let text = "";
   let command: string | undefined = name;
@@ -91,8 +92,9 @@ function userText(raw: string): { text: string; shell?: string } | null {
     const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(t);
     return { text: `${cmd[1].trim()} ${args?.[1].trim() || ""}`.trim() };
   }
-  if (TAG.test(t) || /^Caveat: /.test(t) || /^\[Request interrupted/.test(t)) return null;
-  return { text: t };
+  const cleaned = cleanMessageText(t);
+  if (!cleaned || TAG.test(cleaned) || /^Caveat: /.test(cleaned) || /^\[Request interrupted/.test(cleaned)) return null;
+  return { text: cleaned };
 }
 
 /** Builds runs and items from the full session detail, using trace spans only for timing and errors. */
@@ -275,6 +277,54 @@ export function useWatchedFeed(sessionId: string, threadId: string, running: boo
   return !sessionId || late ? { ...s, error: "waiting" } : s;
 }
 
+function sameFiles(a?: OFile[], b?: OFile[]): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((x, i) => x.path === b[i].path && x.kind === b[i].kind && x.add === b[i].add && x.del === b[i].del);
+}
+function sameAtts(a?: OItem["attachments"], b?: OItem["attachments"]): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((x, i) => x.id === b[i].id && x.url === b[i].url && x.mime === b[i].mime && x.name === b[i].name && x.size === b[i].size);
+}
+function sameItem(a: OItem, b: OItem): boolean {
+  return (
+    a.id === b.id &&
+    a.threadId === b.threadId &&
+    a.runId === b.runId &&
+    a.kind === b.kind &&
+    a.status === b.status &&
+    a.text === b.text &&
+    a.command === b.command &&
+    a.cwd === b.cwd &&
+    a.exitCode === b.exitCode &&
+    a.output === b.output &&
+    a.startedAt === b.startedAt &&
+    a.endedAt === b.endedAt &&
+    a.repeat === b.repeat &&
+    a.childId === b.childId &&
+    a.parentId === b.parentId &&
+    a.by === b.by &&
+    a.bg === b.bg &&
+    sameFiles(a.files, b.files) &&
+    sameAtts(a.attachments, b.attachments)
+  );
+}
+function sameRun(a: ORun, b: ORun): boolean {
+  return (
+    a.id === b.id &&
+    a.threadId === b.threadId &&
+    a.index === b.index &&
+    a.prompt === b.prompt &&
+    a.status === b.status &&
+    a.startedAt === b.startedAt &&
+    a.endedAt === b.endedAt &&
+    a.usage?.inTokens === b.usage?.inTokens &&
+    a.usage?.outTokens === b.usage?.outTokens &&
+    a.usage?.costUsd === b.usage?.costUsd
+  );
+}
+
 function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean, live: boolean, machine?: string): WatchedFeedState {
   const [mode, setMode] = useState<"probe" | "items" | "legacy">("probe");
   const [ver, setVer] = useState(0);
@@ -288,17 +338,67 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
     const s = st.current;
     // An empty incremental poll changes nothing, so it must not re-render the transcript.
     if (!first && !r.reset && !r.items?.length && !r.runs?.length && r.cursor === s.cursor && s.loaded) return;
+    let changed = first || !s.loaded;
     if (first || r.reset) {
-      s.items = new Map();
-      s.runs = new Map();
+      if (s.more !== !!r.more || s.earlier !== r.earlier) changed = true;
       s.more = !!r.more;
       s.earlier = r.earlier;
+      // Reconcile by ID in place, reusing unchanged references so React keeps DOM nodes and scroll position.
+      const nextItems = new Map<string, OItem>();
+      for (const it of r.items || []) {
+        const prev = s.items.get(it.id);
+        if (prev && sameItem(prev, it)) nextItems.set(it.id, prev);
+        else {
+          nextItems.set(it.id, it);
+          changed = true;
+        }
+      }
+      if (nextItems.size !== s.items.size) changed = true;
+      else if (!changed) {
+        const itKeys = nextItems.keys();
+        for (const k of s.items.keys()) {
+          if (itKeys.next().value !== k) {
+            changed = true;
+            break;
+          }
+        }
+      }
+      if (changed) s.items = nextItems;
+
+      const nextRuns = new Map<string, ORun>();
+      let runsChanged = false;
+      for (const ru of r.runs || []) {
+        const prev = s.runs.get(ru.id);
+        if (prev && sameRun(prev, ru)) nextRuns.set(ru.id, prev);
+        else {
+          nextRuns.set(ru.id, ru);
+          runsChanged = true;
+        }
+      }
+      if (nextRuns.size !== s.runs.size) runsChanged = true;
+      if (runsChanged) {
+        s.runs = nextRuns;
+        changed = true;
+      }
+    } else {
+      for (const it of r.items || []) {
+        const prev = s.items.get(it.id);
+        if (!prev || !sameItem(prev, it)) {
+          s.items.set(it.id, it);
+          changed = true;
+        }
+      }
+      for (const ru of r.runs || []) {
+        const prev = s.runs.get(ru.id);
+        if (!prev || !sameRun(prev, ru)) {
+          s.runs.set(ru.id, ru);
+          changed = true;
+        }
+      }
     }
-    for (const it of r.items || []) s.items.set(it.id, it);
-    for (const ru of r.runs || []) s.runs.set(ru.id, ru);
     s.cursor = r.cursor;
     s.loaded = true;
-    setVer((v) => v + 1);
+    if (changed) setVer((v) => v + 1);
   };
 
   useEffect(() => {

@@ -96,13 +96,28 @@ struct HookApprovalCard: View {
                 RiskBadge(risk: a.risk)
                 Text(a.displayTool).font(Typo.mono(12, .medium)).foregroundStyle(Tok.fg2).lineLimit(1)
             }
-            if let diff = EditDiff.lines(tool: a.toolName, input: a.input) {
+            let diff = EditDiff.lines(tool: a.toolName, input: a.input)
+            if let diff {
                 EditDiffView(lines: diff)
             }
-            AskPre(text: a.command ?? a.summary, lines: EditDiff.lines(tool: a.toolName, input: a.input) == nil ? 12 : 2)
+            AskPre(text: a.command ?? a.summary, lines: diff == nil ? 12 : 2)
                 .contextMenu {
                     Button { UIPasteboard.general.string = a.command ?? a.summary } label: { Label("Copy", systemImage: "doc.on.doc") }
                 }
+            if let notes = a.notes?.filter({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }), !notes.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: "info.circle").font(.caption2).foregroundStyle(Tok.fg2)
+                            Text(note).font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
+                        }
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))
+                .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(Tok.line, lineWidth: 1))
+            }
             if !a.riskReason.isEmpty && a.risk != "low" {
                 (Text("Why \(a.risk) risk: ").bold() + Text(a.riskReason))
                     .font(Typo.ui(12.5))

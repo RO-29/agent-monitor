@@ -355,7 +355,7 @@ func serveOpencodeItems(w http.ResponseWriter, ref watchedRef, after int64) {
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	res := &WatchedItems{ID: ref.ID, Agent: ToolOpencode, Items: items, Runs: runs, Cursor: cursorChatCursor(items)}
+	res := &WatchedItems{ID: ref.ID, Agent: ToolOpencode, Items: items, Runs: runs, Cursor: cursorChatCursor(items, runs)}
 	if after >= 0 && after == res.Cursor {
 		items, runs = nil, nil
 	}

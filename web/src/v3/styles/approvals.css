@@ -104,6 +104,7 @@
 .v3.apv .apv-status{flex:none;display:flex;align-items:center;gap:8px;padding:9px 14px;border-top:1px solid var(--line);background:var(--panel);font-size:12.5px;animation:apv-in .18s ease-out}
 .v3.apv .apv-status.err{color:var(--err)}
 .v3.apv .apv-sent{color:var(--ok);font-weight:700}
+.v3.apv .apv-sending{color:var(--need);font-weight:700}
 
 @media (max-width:460px){
   .v3.apv .apv-body{padding:10px;gap:12px}
@@ -120,8 +121,10 @@
 }
 /* The shared approval card (WsApproval) inside the panel: the panel draws the header, the card the body. */
 .v3.apv .apv-card .wask{background:transparent;border:0;padding:0}
-.v3.apv .apv-card .wask .btns{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:8px}
+.v3.apv .apv-card .wask .btns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.v3.apv .apv-card .wask .btns > :only-child{grid-column:1/-1}
 .v3.apv .apv-card .wask .btns .btn{padding:9px 12px;font-size:14px;justify-content:center}
+.v3.apv .apv-card .wask .btns-sec{display:flex;flex-wrap:wrap;gap:6px}
 .apv .menu-opts{flex-direction:column}
 .apv .menu-opts .apv-btn.apv-btn.apv-btn{white-space:normal;justify-content:flex-start;text-align:left;flex:none}
 

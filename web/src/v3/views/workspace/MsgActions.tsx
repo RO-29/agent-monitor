@@ -249,5 +249,5 @@ export function ResumeChip({ tool, sessionId, cwd, profile, transcriptPath }: { 
   const profiles = useClaudeProfiles();
   const cmd = sessionId ? resumeCommand({ tool: tool as Tool, sessionId, cwd, configDir: profileDir(profiles, profile), transcriptPath }) : null;
   if (!cmd) return null;
-  return <CopyBtn text={cmd} label="Resume ⧉" className="wchip wresume" title={`Copy: ${cmd}`} />;
+  return <CopyBtn text={cmd} label="Copy resume cmd" className="wchip wresume" title={`Copy: ${cmd}`} />;
 }

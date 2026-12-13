@@ -300,8 +300,9 @@ func TestCursorDesktopLiveBubblesInvalidateCacheAndStamp(t *testing.T) {
 
 	// threadParts must surface cursordb: items stamp for 1-second WS pushes.
 	parts := threadParts("cursor:" + cid)
-	if parts["items"] != stamp3 {
-		t.Fatalf("threadParts items = %q, want %q", parts["items"], stamp3)
+	wantStamp := cursorDesktopItemsStamp(cid)
+	if parts["items"] != wantStamp {
+		t.Fatalf("threadParts items = %q, want %q", parts["items"], wantStamp)
 	}
 
 	// threadParts must also detect store.db-wal writes inside a Cursor CLI chat dir.

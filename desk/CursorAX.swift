@@ -67,11 +67,28 @@ final class CursorAXBridge {
     static var isTrusted: Bool { AXIsProcessTrusted() }
 
     static func promptAccessibility() {
+        if AXIsProcessTrusted() {
+            let alert = NSAlert()
+            alert.messageText = "Cursor Bridge Accessibility is enabled"
+            alert.informativeText = "agent-monitor has Accessibility permission for Cursor desktop chats."
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Open System Settings")
+            if alert.runModal() == .alertSecondButtonReturn,
+               let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(u)
+            }
+            return
+        }
+        let promptedKey = "CursorAXPrompted"
+        if UserDefaults.standard.bool(forKey: promptedKey) {
+            if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(u)
+            }
+            return
+        }
+        UserDefaults.standard.set(true, forKey: promptedKey)
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
-        if !AXIsProcessTrusted(), let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(u)
-        }
     }
 
     func start() {
@@ -166,14 +183,31 @@ final class CursorAXBridge {
         }
     }
 
+    private func activateApp(_ app: NSRunningApplication, allWindows: Bool = false) {
+        _ = app.activate(options: allWindows ? [.activateAllWindows] : [])
+    }
+
     private func postResult(id: String, ok: Bool, error: String?, data: InspectData?, done: @escaping () -> Void) {
         guard let u = URL(string: kBase + "/api/desk/bridge/result") else { done(); return }
         var req = URLRequest(url: u, timeoutInterval: 8)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         authorized(&req)
-        req.httpBody = try? JSONEncoder().encode(BridgeResultReq(id: id, ok: ok, error: error, data: data))
-        session.dataTask(with: req) { _, _, _ in done() }.resume()
+        do {
+            req.httpBody = try JSONEncoder().encode(BridgeResultReq(id: id, ok: ok, error: error, data: data))
+        } catch {
+            NSLog("agent-monitor cursor-ax: encode result %@ failed: %@", id, error.localizedDescription)
+            done()
+            return
+        }
+        session.dataTask(with: req) { _, resp, err in
+            if let err {
+                NSLog("agent-monitor cursor-ax: post result %@ error: %@", id, err.localizedDescription)
+            } else if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                NSLog("agent-monitor cursor-ax: post result %@ HTTP %d", id, http.statusCode)
+            }
+            done()
+        }.resume()
     }
 
     private func execute(_ op: BridgeOp, done: @escaping (Bool, String?, InspectData?) -> Void) {
@@ -195,9 +229,48 @@ final class CursorAXBridge {
                 let info = self.performInspect(appEl: appEl, pid: app.processIdentifier, composerID: composerID, title: title)
                 done(true, nil, info)
             case "open":
-                app.activate(options: [])
-                if !title.isEmpty && (composerID.isEmpty || self.selectedGlassAgentID() != composerID) {
-                    _ = self.selectChat(appEl: appEl, title: title)
+                app.unhide()
+                self.activateApp(app)
+                let currentSel = composerID.isEmpty ? nil : self.selectedGlassAgentID()
+                if !composerID.isEmpty && currentSel == composerID {
+                    done(true, nil, nil)
+                    return
+                }
+                if !title.isEmpty {
+                    let wins = self.ensureWebTreesLoaded(appEl: appEl)
+                    let needle = self.normalize(title)
+                    // Only trust title-only shortcut when Glass selectedAgent ID is unavailable.
+                    let knownMismatch = !composerID.isEmpty && currentSel != nil && currentSel != composerID
+                    if !knownMismatch && wins.contains(where: { self.windowShowsChat($0, needle: needle) }) {
+                        done(true, nil, nil)
+                        return
+                    }
+                    let clicked = self.selectChat(appEl: appEl, title: title)
+                    var verified = false
+                    if clicked {
+                        for _ in 0..<6 {
+                            Thread.sleep(forTimeInterval: 0.12)
+                            if !composerID.isEmpty {
+                                let afterSel = self.selectedGlassAgentID()
+                                if afterSel == composerID {
+                                    verified = true
+                                    break
+                                }
+                                if afterSel != nil { continue }
+                            }
+                            if self.cursorWindows(appEl).contains(where: { self.windowShowsChat($0, needle: needle) }) {
+                                verified = true
+                                break
+                            }
+                        }
+                    }
+                    if !verified {
+                        done(false, "could not select Cursor chat \"\(title)\"", nil)
+                        return
+                    }
+                } else if !composerID.isEmpty && currentSel != nil && currentSel != composerID {
+                    done(false, "Cursor is showing another chat", nil)
+                    return
                 }
                 done(true, nil, nil)
             case "send":
@@ -302,7 +375,7 @@ final class CursorAXBridge {
             return nil
         }
         // Final attempt: activate and press Return while composer holds focus.
-        app.activate(options: [])
+        activateApp(app)
         Thread.sleep(forTimeInterval: 0.08)
         AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         postKey(pid: pid, keyCode: 36, flags: [])
@@ -310,24 +383,30 @@ final class CursorAXBridge {
     }
 
     private func pasteIntoComposer(app: NSRunningApplication, pid: pid_t, composer: AXUIElement, text: String) -> Bool {
+        let item = NSPasteboardItem()
+        guard item.setString(text, forType: .string) else { return false }
         let saved = savePasteboard()
         let pb = NSPasteboard.general
         pb.clearContents()
-        guard pb.setString(text, forType: .string) else { return false }
+        guard pb.writeObjects([item]) else {
+            restorePasteboard(saved, ifUnchangedFrom: pb.changeCount)
+            return false
+        }
         let stamp = pb.changeCount
 
-        app.activate(options: [])
+        activateApp(app)
         Thread.sleep(forTimeInterval: 0.12)
         AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         if !axBool(composer, kAXFocusedAttribute) {
             _ = axPress(composer)
-            if !axBool(composer, kAXFocusedAttribute), let frame = axFrame(composer) {
+            // Only synthesize a global click while Cursor is frontmost.
+            if !axBool(composer, kAXFocusedAttribute), app.isActive, let frame = axFrame(composer) {
                 clickPoint(CGPoint(x: frame.midX, y: frame.midY))
             }
         }
         Thread.sleep(forTimeInterval: 0.08)
         postKey(pid: pid, keyCode: 9, flags: .maskCommand) // Cmd+V
-        Thread.sleep(forTimeInterval: 0.22)
+        Thread.sleep(forTimeInterval: 0.28)
         restorePasteboard(saved, ifUnchangedFrom: stamp)
         return true
     }
@@ -352,7 +431,7 @@ final class CursorAXBridge {
         if wins.isEmpty {
             // Hidden or off-Space Electron apps expose no AXWindows until unhidden and activated.
             app.unhide()
-            app.activate(options: [.activateIgnoringOtherApps])
+            activateApp(app, allWindows: true)
             for _ in 0..<4 {
                 Thread.sleep(forTimeInterval: 0.20)
                 wins = ensureWebTreesLoaded(appEl: appEl)
@@ -386,16 +465,20 @@ final class CursorAXBridge {
     }
 
     private func matchActiveWindow(wins: [AXUIElement], composerID: String, needle: String) -> AXUIElement? {
-        if !composerID.isEmpty, selectedGlassAgentID() == composerID {
-            if !needle.isEmpty {
-                for w in wins where windowShowsChat(w, needle: needle) && findComposer(in: w) != nil {
+        if !composerID.isEmpty {
+            if let sel = selectedGlassAgentID(), !sel.isEmpty {
+                // Honor an authoritative composer-ID mismatch; never fall back to a loose title match.
+                guard sel == composerID else { return nil }
+                if !needle.isEmpty {
+                    for w in wins where windowShowsChat(w, needle: needle) && findComposer(in: w) != nil {
+                        return w
+                    }
+                }
+                for w in wins where findComposer(in: w) != nil {
                     return w
                 }
+                return wins.first
             }
-            for w in wins where findComposer(in: w) != nil {
-                return w
-            }
-            return wins.first
         }
         if !needle.isEmpty {
             for w in wins where windowShowsChat(w, needle: needle) {
@@ -408,11 +491,16 @@ final class CursorAXBridge {
 
     private func ensureWebTreesLoaded(appEl: AXUIElement) -> [AXUIElement] {
         var wins = cursorWindows(appEl)
-        if wins.contains(where: { webAreaChildCount($0) > 0 }) {
+        let cold = wins.filter { webAreaChildCount($0) == 0 }
+        if !wins.isEmpty && cold.isEmpty {
             return wins
         }
         AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        for w in cold {
+            AXUIElementSetAttributeValue(w, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            AXUIElementSetAttributeValue(w, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        }
         Thread.sleep(forTimeInterval: 0.30)
         wins = cursorWindows(appEl)
         return wins
@@ -503,8 +591,11 @@ final class CursorAXBridge {
     }
 
     private func clickSidebarMatch(in win: AXUIElement, needle: String) -> Bool {
-        var exact: AXUIElement?
-        var fuzzy: AXUIElement?
+        let winX = axFrame(win)?.origin.x ?? 0
+        var sideExact: AXUIElement?
+        var sideFuzzy: (el: AXUIElement, score: Int)?
+        var otherExact: AXUIElement?
+        var otherFuzzy: (el: AXUIElement, score: Int)?
         axWalk(win, maxNodes: kWalkLimit) { el, role, title, desc in
             guard role == "AXButton" || role == "AXRow" || role == "AXCell" || role == "AXStaticText" || role == "AXGroup" || role == "AXLink" || role == "AXTab" else {
                 return true
@@ -513,17 +604,29 @@ final class CursorAXBridge {
             for cand in [title, desc, val] {
                 let n = normalize(cand)
                 if n.isEmpty { continue }
+                let inSidebar = axFrame(el).map { ($0.origin.x - winX) < 340 } ?? false
                 if n == needle {
-                    exact = el
-                    return false
+                    if inSidebar {
+                        sideExact = el
+                        return false
+                    }
+                    if otherExact == nil { otherExact = el }
+                    break
                 }
-                if fuzzy == nil && needle.count >= 6 && (n.hasPrefix(needle) || needle.hasPrefix(n)) {
-                    fuzzy = el
+                let trimmed = cand.trimmingCharacters(in: .whitespacesAndNewlines)
+                let ellipsized = trimmed.hasSuffix("…") || trimmed.hasSuffix("...")
+                let stem = ellipsized ? normalize(String(trimmed.dropLast(trimmed.hasSuffix("...") ? 3 : 1))) : n
+                if ellipsized && stem.count >= 6 && needle.hasPrefix(stem) {
+                    if inSidebar {
+                        if sideFuzzy == nil || stem.count > sideFuzzy!.score { sideFuzzy = (el, stem.count) }
+                    } else if otherFuzzy == nil || stem.count > otherFuzzy!.score {
+                        otherFuzzy = (el, stem.count)
+                    }
                 }
             }
             return true
         }
-        guard let target = exact ?? fuzzy else { return false }
+        guard let target = sideExact ?? sideFuzzy?.el ?? otherExact ?? otherFuzzy?.el else { return false }
         return pressSelfOrAncestor(target)
     }
 
@@ -605,20 +708,26 @@ final class CursorAXBridge {
 
     private static let allowApprovalExact: Set<String> = ["run", "run command", "approve", "allow", "accept", "confirm", "continue", "yes"]
     private static let rejectApprovalExact: Set<String> = ["reject", "skip", "deny", "cancel", "decline", "refuse", "no"]
-    private static let approvalDenyWords = ["all", "auto", "always", "allowlist", "search", "settings", "terminal", "file", "tab", "annotation"]
+    private static let approvalDenyWords: Set<String> = ["all", "auto", "always", "allowlist", "search", "settings", "terminal", "file", "tab", "annotation"]
+    private static let shortcutWords = ["enter", "return", "escape", "esc", "backspace", "cmd", "ctrl", "shift", "opt"]
 
     private func findApprovalButton(in win: AXUIElement, accept: Bool) -> AXUIElement? {
         let want = accept ? Self.allowApprovalExact : Self.rejectApprovalExact
-        var match: AXUIElement?
+        var matches: [(el: AXUIElement, frame: CGRect?)] = []
         axWalk(win, maxNodes: kWalkLimit) { el, role, title, desc in
             guard role == "AXButton", axBool(el, kAXEnabledAttribute) else { return true }
-            if matchingApprovalLabel(title: title, desc: desc, want: want) != nil {
-                match = el
-                return false
+            if matchingApprovalLabel(for: el, title: title, desc: desc, want: want) != nil {
+                matches.append((el, axFrame(el)))
             }
             return true
         }
-        return match
+        guard !matches.isEmpty else { return nil }
+        if matches.count == 1 { return matches[0].el }
+        // Approval cards live in the chat pane, below top toolbars and right of the sidebar.
+        let winX = axFrame(win)?.origin.x ?? 0
+        let main = matches.filter { ($0.frame.map { $0.origin.x - winX >= 180 }) ?? false }
+        let pool = main.isEmpty ? matches : main
+        return pool.max(by: { ($0.frame?.origin.y ?? -.greatestFiniteMagnitude) < ($1.frame?.origin.y ?? -.greatestFiniteMagnitude) })?.el
     }
 
     private func findApprovalButtonLabels(in win: AXUIElement) -> [String] {
@@ -627,7 +736,7 @@ final class CursorAXBridge {
         var seen: Set<String> = []
         axWalk(win, maxNodes: kWalkLimit) { el, role, title, desc in
             guard role == "AXButton", axBool(el, kAXEnabledAttribute) else { return true }
-            if let label = matchingApprovalLabel(title: title, desc: desc, want: want), seen.insert(label).inserted {
+            if let label = matchingApprovalLabel(for: el, title: title, desc: desc, want: want), seen.insert(label).inserted {
                 out.append(label)
             }
             return true
@@ -635,11 +744,30 @@ final class CursorAXBridge {
         return out
     }
 
-    private func matchingApprovalLabel(title: String, desc: String, want: Set<String>) -> String? {
-        for raw in [title, desc] {
+    private func approvalCandidates(for el: AXUIElement, title: String, desc: String) -> [String] {
+        var out = [title, desc]
+        if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+           desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let texts: [String] = axChildren(el).compactMap { child in
+                guard axString(child, kAXRoleAttribute) == "AXStaticText" else { return nil }
+                let v = axString(child, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !v.isEmpty { return v }
+                let t = axString(child, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? nil : t
+            }
+            if !texts.isEmpty { out.append(texts.joined(separator: " ")) }
+            let help = axString(el, kAXHelpAttribute)
+            if !help.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(help) }
+        }
+        return out
+    }
+
+    private func matchingApprovalLabel(for el: AXUIElement, title: String, desc: String, want: Set<String>) -> String? {
+        for raw in approvalCandidates(for: el, title: title, desc: desc) {
             let full = normalize(raw)
             if full.isEmpty { continue }
-            if Self.approvalDenyWords.contains(where: { full.contains($0) }) { continue }
+            let words = Set(full.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+            if !words.isDisjoint(with: Self.approvalDenyWords) { continue }
             let cleaned = normalizeApprovalLabel(full)
             if !cleaned.isEmpty && want.contains(cleaned) {
                 return raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -648,14 +776,14 @@ final class CursorAXBridge {
         return nil
     }
 
-    // Strip trailing shortcut hints (e.g. "Run ↵", "Run ⌘↵", "Run Return") before exact button matching.
+    // Strip trailing shortcut hints (e.g. "Run ⌘↵", "Skip ⎋", "Reject ⌘⌫") before exact matching.
     private func normalizeApprovalLabel(_ s: String) -> String {
         var out = normalize(s)
-        let syms = CharacterSet(charactersIn: "↵⏎↩⌘⌥⇧⌃ \t()")
+        let syms = CharacterSet(charactersIn: "↵⏎↩⌘⌥⇧⌃⎋⌫ \t()+")
         while !out.isEmpty {
             let prev = out
             out = out.trimmingCharacters(in: syms)
-            for word in ["enter", "return"] {
+            for word in Self.shortcutWords {
                 if out == word {
                     out = ""
                 } else if out.hasSuffix(word) {
@@ -673,15 +801,28 @@ final class CursorAXBridge {
 
     // MARK: AX and input primitives
 
+    private func asAXElement(_ ref: AnyObject?) -> AXUIElement? {
+        guard let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
+        return unsafeBitCast(ref, to: AXUIElement.self)
+    }
+
+    private func asAXValue(_ ref: AnyObject?) -> AXValue? {
+        guard let ref, CFGetTypeID(ref) == AXValueGetTypeID() else { return nil }
+        return unsafeBitCast(ref, to: AXValue.self)
+    }
+
+    private func asAXElements(_ ref: AnyObject?) -> [AXUIElement] {
+        guard let arr = ref as? [AnyObject] else { return [] }
+        return arr.compactMap(asAXElement)
+    }
+
     private func cursorWindows(_ appEl: AXUIElement) -> [AXUIElement] {
         var out: [AXUIElement] = []
-        if let focused = axAttr(appEl, kAXFocusedWindowAttribute) {
-            out.append(focused as! AXUIElement)
+        if let focused = asAXElement(axAttr(appEl, kAXFocusedWindowAttribute)) {
+            out.append(focused)
         }
-        if let arr = axAttr(appEl, kAXWindowsAttribute) as? [AXUIElement] {
-            for w in arr where !out.contains(where: { CFEqual($0, w) }) {
-                out.append(w)
-            }
+        for w in asAXElements(axAttr(appEl, kAXWindowsAttribute)) where !out.contains(where: { CFEqual($0, w) }) {
+            out.append(w)
         }
         return out
     }
@@ -724,21 +865,20 @@ final class CursorAXBridge {
     }
 
     private func axChildren(_ el: AXUIElement) -> [AXUIElement] {
-        (axAttr(el, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        asAXElements(axAttr(el, kAXChildrenAttribute))
     }
 
     private func axParent(_ el: AXUIElement) -> AXUIElement? {
-        guard let p = axAttr(el, kAXParentAttribute) else { return nil }
-        return (p as! AXUIElement)
+        asAXElement(axAttr(el, kAXParentAttribute))
     }
 
     private func axFrame(_ el: AXUIElement) -> CGRect? {
-        guard let posVal = axAttr(el, kAXPositionAttribute),
-              let szVal = axAttr(el, kAXSizeAttribute) else { return nil }
+        guard let posVal = asAXValue(axAttr(el, kAXPositionAttribute)),
+              let szVal = asAXValue(axAttr(el, kAXSizeAttribute)) else { return nil }
         var pos = CGPoint.zero
         var sz = CGSize.zero
-        guard AXValueGetValue(posVal as! AXValue, .cgPoint, &pos),
-              AXValueGetValue(szVal as! AXValue, .cgSize, &sz) else { return nil }
+        guard AXValueGetValue(posVal, .cgPoint, &pos),
+              AXValueGetValue(szVal, .cgSize, &sz) else { return nil }
         return CGRect(origin: pos, size: sz)
     }
 
@@ -809,6 +949,19 @@ final class CursorAXBridge {
         let n = normalize(cand)
         if n.isEmpty || needle.isEmpty { return false }
         if n == needle { return true }
-        return needle.count >= 6 && (n.contains(needle) || needle.contains(n))
+        // Accept Electron window title format "<chat title> - Cursor" / "<chat title> — Cursor".
+        for suffix in [" - cursor", " — cursor", " – cursor"] {
+            if n.hasSuffix(suffix) {
+                let stripped = String(n.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if stripped == needle { return true }
+            }
+        }
+        // Only allow prefix match when the UI explicitly truncated the label with an ellipsis.
+        let trimmed = cand.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasSuffix("…") || trimmed.hasSuffix("...") {
+            let stem = normalize(String(trimmed.dropLast(trimmed.hasSuffix("...") ? 3 : 1)))
+            if stem.count >= 6 && needle.hasPrefix(stem) { return true }
+        }
+        return false
     }
 }

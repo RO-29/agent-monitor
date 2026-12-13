@@ -201,13 +201,18 @@ func ensureClaudeTail(s *Store, transcriptPath, sessionID, cwd string) {
 			}
 		}
 		text, isToolResult, isUserText, isAssistantText := extractClaudeContent(j)
-		// Claude Code still writes assistant and system lines after Stop; they must not turn a finished
-		// turn (or an open prompt) back into running. A new prompt from the user always starts a turn.
+		// Keep waiting or explicitly ended states on delayed lines; still revive age-decayed sessions on real content.
 		in.State, in.HasState = StateRunning, true
 		if kind == "user" && claudeLocalRecord(line) {
 			in.HasState = false // a ! command or a local slash command: no turn, and no Stop ever ends it
-		} else if prev := s.Get(sid(ToolClaude, sessionID)); prev != nil && (prev.State == StateAwaitingInput || prev.State == StateAwaitingPermission) && !(isUserText && !isToolResult) {
-			in.HasState = false
+		} else if prev := s.Get(sid(ToolClaude, sessionID)); prev != nil {
+			if (prev.State == StateAwaitingInput || prev.State == StateAwaitingPermission) && !(isUserText && !isToolResult) {
+				in.HasState = false
+			} else if (prev.State == StateCompleted || prev.State == StateAbandoned) &&
+				(sessionEnded(sid(ToolClaude, sessionID)) || (!isUserText && !isAssistantText)) {
+				in.HasState = false
+				in.LastActivityAtOverride = prev.LastActivityAt
+			}
 		}
 		if model, _ := getNested(j, "message", "model").(string); model != "" {
 			in.Model, in.HasModel = model, true

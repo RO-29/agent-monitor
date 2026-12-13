@@ -14,7 +14,7 @@ func needsYouSig(items []NeedsYouItem) string {
 		if i.Question != nil {
 			step, sent = i.Question.Step, i.Question.SentAt
 		}
-		fmt.Fprintf(&b, "%s:%t:%d:%d:%s|", i.Key, i.Answerable, step, sent, i.Message)
+		fmt.Fprintf(&b, "%s:%t:%d:%d:%s:%s:%s|", i.Key, i.Answerable, step, sent, i.PromptKey, i.Why, i.Message)
 	}
 	return b.String()
 }

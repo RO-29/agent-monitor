@@ -70,6 +70,7 @@ struct Approval: Codable, Identifiable, Hashable {
     var source: String?
     var sentAt: Int64?
     var choice: String?
+    var notes: [String]? = nil
 
     var isPending: Bool { state == "pending" }
     var project: String { (cwd as NSString).lastPathComponent }
@@ -93,7 +94,7 @@ struct Approval: Codable, Identifiable, Hashable {
         case "plan": return "\(who) has a plan ready"
         default:
             if ["Bash", "shell", "exec_command", "local_shell", "unified_exec"].contains(toolName) { return "\(who) wants to run" }
-            if ["Edit", "MultiEdit", "Write", "NotebookEdit"].contains(toolName) { return "\(who) wants to edit a file" }
+            if ["Edit", "MultiEdit", "Write", "NotebookEdit", "StrReplace"].contains(toolName) { return "\(who) wants to edit a file" }
             return "\(who) wants to use \(displayTool)"
         }
     }
@@ -317,6 +318,15 @@ struct WItem: Codable, Identifiable, Hashable {
     var wakeSince: Int64?
 
     var failed: Bool { status == "failed" || (exitCode ?? 0) != 0 }
+
+    /// Orders items by timestamp, then arrival index, then numeric ID (so @t2 sorts before @t10).
+    static func inOrder(_ a: WItem, _ b: WItem, order: [String: Int] = [:]) -> Bool {
+        if a.startedAt != b.startedAt { return a.startedAt < b.startedAt }
+        if let oa = order[a.id], let ob = order[b.id], oa != ob { return oa < ob }
+        let cmp = a.id.compare(b.id, options: .numeric)
+        if cmp != .orderedSame { return cmp == .orderedAscending }
+        return a.id < b.id
+    }
 }
 
 enum WakeFold {
@@ -380,9 +390,10 @@ struct WatchedItems: Decodable {
     var more: Bool?
     var earlier: Int64?
     var reset: Bool?
+    var missing: Bool?
 
     private enum CodingKeys: String, CodingKey {
-        case id, agent, runs, cursor, more, earlier, reset
+        case id, agent, runs, cursor, more, earlier, reset, missing
         case lossyItems = "items"
     }
 }

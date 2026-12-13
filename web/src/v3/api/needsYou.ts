@@ -44,8 +44,14 @@ let stopTimer: (() => void) | undefined;
 let inflight = false;
 let again = false;
 let offLive: (() => void) | undefined;
-// Keys answered on this page: a read that started before the answer must not bring the card back.
-const dropped = new Map<string, number>();
+// Answered items stay suppressed for up to 8s or until the server clears or advances promptKey.
+interface DroppedEntry {
+  at: number;
+  until: number;
+  promptKey?: string;
+}
+const dropped = new Map<string, DroppedEntry>();
+const DROP_TTL_MS = 8000;
 
 const emit = (n: Partial<NeedsYouState>) => {
   st = { ...st, ...n, version: st.version + 1 };
@@ -65,10 +71,23 @@ export async function refreshNeedsYou(): Promise<void> {
     const r = await fetch("/api/needs-you", { cache: "no-store", credentials: "same-origin" });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const d = (await r.json()) as { items?: NeedsYouItem[]; count?: number };
-    for (const [k, at] of dropped) if (t0 - at > 30_000) dropped.delete(k);
-    const items = (d.items || []).filter((i) => !((dropped.get(i.key) ?? 0) > t0));
+    const now = Date.now();
+    const raw = d.items || [];
+    const byKey = new Map(raw.map((i) => [i.key, i]));
+    for (const [k, entry] of dropped) {
+      const cur = byKey.get(k);
+      if (now >= entry.until) dropped.delete(k);
+      else if (!cur && t0 >= entry.at) dropped.delete(k);
+      else if (cur && entry.promptKey && cur.promptKey && cur.promptKey !== entry.promptKey) dropped.delete(k);
+    }
+    const items = raw.filter((i) => {
+      const entry = dropped.get(i.key);
+      if (!entry || now >= entry.until) return true;
+      if (entry.promptKey && i.promptKey && entry.promptKey !== i.promptKey) return true;
+      return false;
+    });
     const sig = (l: NeedsYouItem[]) => l.map((i) => `${i.key}:${i.answerable ? 1 : 0}:${i.question?.step ?? ""}:${i.question?.sentAt ?? ""}:${i.message ?? ""}:${i.promptKey ?? ""}`).join("|");
-    if (st.status !== "ok" || st.error || sig(items) !== sig(st.items)) emit({ items, count: items.length < (d.items || []).length ? items.length : (d.count ?? items.length), status: "ok", error: "" });
+    if (st.status !== "ok" || st.error || sig(items) !== sig(st.items)) emit({ items, count: items.length < raw.length ? items.length : (d.count ?? items.length), status: "ok", error: "" });
   } catch (e) {
     // A failed read keeps the last list, so a short daemon hiccup does not empty every badge; error marks it as old.
     if (!st.error) emit({ status: st.status === "ok" ? "ok" : "error", error: (e as Error).message });
@@ -139,10 +158,15 @@ export function useNeedsYou(opts: { fast?: boolean; paused?: boolean } = {}): Ne
   );
 }
 
-/** Drops one item at once, for example after an answer, until the next read confirms it. */
-export function dropNeedsYou(key: string) {
-  dropped.set(key, Date.now());
-  if (!st.items.some((i) => i.key === key)) return;
+/** Drops one item at once after an answer, suppressing resurrection until cleared or 8s elapses. */
+export function dropNeedsYou(key: string, promptKey?: string) {
+  const now = Date.now();
+  const cur = st.items.find((i) => i.key === key);
+  // If a newer prompt already replaced the answered one under the same key, do not drop or suppress it.
+  if (promptKey && cur?.promptKey && cur.promptKey !== promptKey) return;
+  const pk = promptKey ?? cur?.promptKey;
+  dropped.set(key, { at: now, until: now + DROP_TTL_MS, promptKey: pk });
+  if (!cur) return;
   const items = st.items.filter((i) => i.key !== key);
   emit({ items, count: items.length });
 }

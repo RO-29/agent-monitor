@@ -393,6 +393,17 @@ func registerPromptAnswerRoute(mux *http.ServeMux) {
 			return
 		}
 		if id := r.PathValue("id"); strings.HasPrefix(in.Key, "cursor-wait:") {
+			if in.Answer == "dismiss" {
+				raw := strings.TrimPrefix(id, "cursor:")
+				if !strings.HasPrefix(in.Key, "cursor-wait:"+raw+":") {
+					writeJSONStatus(w, http.StatusConflict, map[string]any{"error": "this Cursor prompt changed; reload and look again"})
+					return
+				}
+				cursorDismissWait(raw, in.Key)
+				logAnswer(id, requestDeviceName(r), "dismiss", "", "")
+				writeJSON(w, map[string]any{"ok": true})
+				return
+			}
 			if code, err := cursorAnswerWait(id, in.Answer, in.Key); err != nil {
 				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 				return

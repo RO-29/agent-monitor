@@ -414,6 +414,7 @@
   .v3 .trgrid > .wfx{border-right:0!important}
   .v3 .grid2{grid-template-columns:1fr}
   .v3 .hidephone{display:none!important}
+  .v3 .toasts{bottom:calc(68px + env(safe-area-inset-bottom,0px));left:12px;right:12px;align-items:stretch}
   .v3 table.tbl{min-width:620px}
 }
 

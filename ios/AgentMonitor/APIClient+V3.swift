@@ -164,7 +164,7 @@ struct CursorChatState: Decodable {
     var deskAx = false
     var deskConnected = false
     var deskAxTrusted = false
-    var cursorRunning = false
+    var cursorRunning: Bool? = nil
     var fullAuto = false
     var deliveryMode = "idle"
     var approvalMode = "manual"
@@ -187,7 +187,7 @@ struct CursorChatState: Decodable {
         deskAx = (try? c.decode(Bool.self, forKey: .deskAx)) ?? false
         deskConnected = (try? c.decode(Bool.self, forKey: .deskConnected)) ?? false
         deskAxTrusted = (try? c.decode(Bool.self, forKey: .deskAxTrusted)) ?? false
-        cursorRunning = (try? c.decode(Bool.self, forKey: .cursorRunning)) ?? false
+        cursorRunning = try? c.decode(Bool.self, forKey: .cursorRunning)
         fullAuto = (try? c.decode(Bool.self, forKey: .fullAuto)) ?? false
         deliveryMode = (try? c.decode(String.self, forKey: .deliveryMode)) ?? (listening ? "hook-hold" : "idle")
         approvalMode = (try? c.decode(String.self, forKey: .approvalMode)) ?? (bridge ? "classic-ext" : "manual")
@@ -215,8 +215,11 @@ extension APIClient {
         return try JSONDecoder().decode(R.self, from: data).thread.id
     }
 
-    func cursorOpen(_ sessionID: String, text: String) async throws {
-        try await post("/api/cursor/chat/\(enc(sessionID))/open", body: ["text": text])
+    @discardableResult
+    func cursorOpen(_ sessionID: String, text: String = "") async throws -> Bool {
+        struct R: Decodable { var plain: Bool? }
+        let data = try await post("/api/cursor/chat/\(enc(sessionID))/open", body: ["text": text])
+        return (try? JSONDecoder().decode(R.self, from: data))?.plain ?? false
     }
 
     func cursorClear(_ sessionID: String) async throws {

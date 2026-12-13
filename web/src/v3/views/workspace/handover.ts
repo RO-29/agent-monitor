@@ -1,5 +1,6 @@
 // Who owns a continued session: the driven thread or a terminal. Mirrors orchHandover in orch_handover.go.
 import type { Session } from "../../../api/types";
+import { cleanMessageText, firstRealLine } from "../../../lib/format";
 import { toMs, type ORun, type OThread } from "../../api/orch";
 import type { V3Thread } from "../../api/types";
 import type { Row } from "../../model";
@@ -41,7 +42,7 @@ export function terminalTarget(sid: string, threads: V3Thread[]): string {
 export function rowFromSession(s: Session): Row {
   return {
     id: s.id,
-    title: s.title || (s.firstMessage || "").split("\n")[0] || s.id,
+    title: cleanMessageText(s.title || "") || firstRealLine(s.firstMessage) || s.id,
     agent: s.tool,
     cwd: s.cwd,
     session: s,

@@ -22,10 +22,44 @@ export const projectName = (p?: string) => {
   return last === "" || /^\/Users\/[^/]+$/.test(s) || s === "~" ? "home" : last;
 };
 
+const STRIP_XML_RE = /<(system[-_]reminder|timestamp|attached_files|ide_opened_file|ide_selection|user_info)(?:\s[^>]*)?>[\s\S]*?(?:<\/\1>|$)/gi;
+const STRIP_SELF_XML_RE = /<(system[-_]reminder|timestamp|attached_files|ide_opened_file|ide_selection|user_info)(?:\s[^>]*)?\/>/gi;
+const USER_QUERY_RE = /<user_query(?:\s[^>]*)?>([\s\S]*?)<\/user_query>/gi;
+const USER_QUERY_OPEN_RE = /<user_query(?:\s[^>]*)?>([\s\S]*)$/i;
+const SYS_NOTE_RE = /<system[-_]notification(?:\s[^>]*)?>([\s\S]*?)(?:<\/system[-_]notification>|$)/gi;
+const TOOL_ERR_RE = /<tool_use_error(?:\s[^>]*)?>([\s\S]*?)(?:<\/tool_use_error>|$)/gi;
+
+/** Strips prompt envelope XML tags, extracts <user_query>, condenses <system_notification>, and unwraps <tool_use_error>. */
+export function cleanMessageText(raw: string): string {
+  if (!raw || !raw.includes("<")) return raw || "";
+  let s = raw;
+  const queries: string[] = [];
+  let m: RegExpExecArray | null;
+  USER_QUERY_RE.lastIndex = 0;
+  while ((m = USER_QUERY_RE.exec(s)) !== null) {
+    const q = m[1].trim();
+    if (q) queries.push(q);
+  }
+  if (queries.length > 0) {
+    s = queries.join("\n\n");
+  } else {
+    const open = USER_QUERY_OPEN_RE.exec(s);
+    if (open) s = open[1];
+  }
+  s = s.replace(STRIP_SELF_XML_RE, "").replace(STRIP_XML_RE, "");
+  s = s.replace(SYS_NOTE_RE, (_, body: string) => {
+    const line = body.replace(/\s+/g, " ").trim();
+    return line ? `[System: ${line.length > 140 ? line.slice(0, 140) + "…" : line}]` : "";
+  });
+  s = s.replace(TOOL_ERR_RE, (_, body: string) => body.trim());
+  return s.replace(/\n{3,}/g, "\n\n").trim();
+}
+
 const NOISE_RE = /^(<|caveat:|the messages below were generated|do not respond|system-reminder|# agents?\.md|# claude\.md|instructions for |you are (an?|the) |\[image|\{|\/<slash-command>)/i;
 export function firstRealLine(text?: string): string {
   if (!text) return "";
-  for (let ln of text.split("\n")) {
+  const cleaned = cleanMessageText(text);
+  for (let ln of cleaned.split("\n")) {
     ln = ln.replace(/^[▎▏│┃|]+\s*/, "").trim();
     if (!ln || NOISE_RE.test(ln)) continue;
     ln = ln.replace(/^#+\s*/, "").replace(/^[-*>]\s*/, "").replace(/^["'“”]+|["'“”]+$/g, "");

@@ -6,7 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -63,6 +67,19 @@ func cursorExtWindows(now time.Time) int {
 	return n
 }
 
+func removeCursorExtOpLocked(w *cursorExtWin, id string) {
+	if w == nil || len(w.ops) == 0 {
+		return
+	}
+	out := w.ops[:0]
+	for _, op := range w.ops {
+		if op.ID != id {
+			out = append(out, op)
+		}
+	}
+	w.ops = out
+}
+
 // cursorExtRun sends an op to every live window (all) or to the window that best fits cwd, then waits for an answer.
 // With all, the first ok wins: Cursor's commands do nothing in a window that has not loaded the chat.
 func cursorExtRun(op, composerID, text, cwd string, all bool, wait time.Duration) error {
@@ -102,6 +119,9 @@ func cursorExtRun(op, composerID, text, cwd string, all bool, wait time.Duration
 	defer func() {
 		cursorExt.Lock()
 		delete(cursorExt.waiters, id)
+		for _, w := range targets {
+			removeCursorExtOpLocked(w, id)
+		}
 		cursorExt.Unlock()
 	}()
 	timer := time.NewTimer(wait)
@@ -199,12 +219,12 @@ func registerCursorExtRoutes(mux *http.ServeMux) {
 		writeJSON(w, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("GET /api/cursor/status", func(w http.ResponseWriter, r *http.Request) {
-		conn, ax, running := deskAXStatus(time.Now())
+		conn, ax, running, ready := deskAXStatus(time.Now())
 		writeJSON(w, map[string]any{
 			"windows":        cursorExtWindows(time.Now()),
 			"officialBridge": cursorOfficialBridge(),
 			"fullAuto":       cursorDesktopFullAuto(),
-			"deskAx":         conn && ax && running,
+			"deskAx":         ready,
 			"deskConnected":  conn,
 			"deskAxTrusted":  ax,
 			"cursorRunning":  running,
@@ -253,6 +273,7 @@ func cursorWaiting(fresh bool) []cursorWait {
 		COALESCE(value,'')
 		FROM composerHeaders
 		WHERE COALESCE(isArchived,0)=0
+		  AND COALESCE(isSubagent,0)=0
 		  AND MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0), COALESCE(createdAt,0)) > ?
 		ORDER BY ts DESC LIMIT 25`, since)
 	if err != nil {
@@ -307,20 +328,13 @@ func cursorLegacyChatActive(db *sql.DB, composerID string) bool {
 	return true
 }
 
-// cursorPendingBubble inspects the latest bubbles of a Cursor chat for a tool call waiting on native approval.
+// cursorPendingBubble inspects the newest bubbles of a Cursor chat for a live native approval.
 func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 	var heads []cursorBubbleHead
-	var pageRaw []byte
-	lo := "composerConvHeaders:" + composerID + ":"
-	hi := "composerConvHeaders:" + composerID + ";"
-	if db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key >= ? AND key < ? ORDER BY key DESC LIMIT 1`, lo, hi).Scan(&pageRaw) == nil && len(pageRaw) > 0 {
-		if json.Unmarshal(pageRaw, &heads) != nil {
-			var wrap struct {
-				Headers []cursorBubbleHead `json:"headers"`
-			}
-			if json.Unmarshal(pageRaw, &wrap) == nil {
-				heads = wrap.Headers
-			}
+	if pages := cursorConvHeaderPages(db, composerID); len(pages) > 0 {
+		from := max(0, len(pages)-2)
+		for _, pg := range pages[from:] {
+			heads = append(heads, parseCursorHeaderPage(pg.val)...)
 		}
 	}
 	if len(heads) == 0 {
@@ -332,8 +346,11 @@ func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 	if len(heads) == 0 {
 		return "", "", false
 	}
-	start := max(0, len(heads)-12)
+	start := max(0, len(heads)-16)
 	for i := len(heads) - 1; i >= start; i-- {
+		if heads[i].Type == 1 {
+			break
+		}
 		bid := heads[i].BubbleID
 		if bid == "" {
 			continue
@@ -343,6 +360,8 @@ func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 			continue
 		}
 		var b struct {
+			Type int    `json:"type"`
+			Text string `json:"text"`
 			Tool *struct {
 				Name           string          `json:"name"`
 				Status         string          `json:"status"`
@@ -357,7 +376,13 @@ func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 				} `json:"additionalData"`
 			} `json:"toolFormerData"`
 		}
-		if json.Unmarshal(braw, &b) != nil || b.Tool == nil {
+		if json.Unmarshal(braw, &b) != nil {
+			continue
+		}
+		if b.Type == 1 || (b.Type == 2 && b.Tool == nil && strings.TrimSpace(b.Text) != "") {
+			break
+		}
+		if b.Tool == nil {
 			continue
 		}
 		switch strings.ToLower(b.Tool.Status) {
@@ -370,7 +395,7 @@ func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 		}
 		adSt := strings.ToLower(b.Tool.AdditionalData.Status)
 		switch adSt {
-		case "cancelled", "canceled", "rejected", "success", "error", "done", "completed":
+		case "cancelled", "canceled", "rejected", "aborted", "success", "error", "failed", "done", "completed":
 			continue
 		}
 		rdSt := ""
@@ -387,26 +412,117 @@ func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 	return "", "", false
 }
 
+func formatCursorMCPName(name string) string {
+	low := strings.ToLower(name)
+	if strings.HasPrefix(low, "mcp__") {
+		rest := name[5:]
+		if s, t, ok := strings.Cut(rest, "__"); ok {
+			return s + "/" + t
+		}
+		return rest
+	}
+	if strings.HasPrefix(low, "mcp-") {
+		rest := name[4:]
+		if i := strings.LastIndex(rest, "-"); i > 0 {
+			return rest[:i] + "/" + rest[i+1:]
+		}
+		return rest
+	}
+	return name
+}
+
 func cursorPendingSummary(toolName, rawArgs string, params json.RawMessage) string {
 	var args map[string]any
 	if merged := cursorMergeToolArgs(rawArgs, params); len(merged) > 0 {
 		_ = json.Unmarshal(merged, &args)
 	}
-	switch toolName {
-	case "run_terminal_command_v2", "run_terminal_cmd", "Shell":
+	filePath := firstOf(str(args["relativeWorkspacePath"]), str(args["file_path"]), str(args["path"]), str(args["target_file"]), str(args["targetFile"]))
+	low := strings.ToLower(toolName)
+	switch {
+	case low == "run_terminal_command_v2" || low == "run_terminal_cmd" || low == "shell" || low == "bash":
 		if cmd := strings.TrimSpace(str(args["command"])); cmd != "" {
 			return "Run command:\n" + clipString(cmd, 300)
 		}
 		return "Cursor waits for approval to run a shell command."
-	case "edit_file_v2", "write", "Write", "StrReplace":
-		if p := firstOf(str(args["relativeWorkspacePath"]), str(args["file_path"]), str(args["path"])); p != "" {
-			return "Edit " + p
+	case low == "read_file" || low == "read_file_v2" || low == "read":
+		if filePath != "" {
+			return "Read " + clipString(filePath, 240)
 		}
+		return "Cursor waits for approval to read a file."
+	case cursorIsDelete(toolName):
+		if filePath != "" {
+			return "Delete " + clipString(filePath, 240)
+		}
+		return "Cursor waits for approval to delete a file."
+	case low == "web_fetch" || low == "webfetch" || low == "fetch_url":
+		if u := firstOf(str(args["url"]), str(args["uri"])); u != "" {
+			return "Fetch " + clipString(u, 240)
+		}
+		return "Cursor waits for approval to fetch a URL."
+	case low == "edit_file_v2" || low == "write" || low == "strreplace" || low == "str_replace" || low == "apply_patch":
+		if filePath != "" {
+			return "Edit " + clipString(filePath, 240)
+		}
+		return "Cursor waits for approval to edit a file."
+	case strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__"):
+		label := formatCursorMCPName(toolName)
+		if detail := firstOf(str(args["query"]), str(args["url"]), filePath, str(args["command"])); detail != "" {
+			return "MCP " + label + ": " + clipString(detail, 240)
+		}
+		return "MCP " + label
 	}
 	if toolName != "" {
 		return "Cursor waits for approval: " + toolName
 	}
 	return "Cursor waits for your approval in this chat."
+}
+
+const cursorDismissTTL = 2 * time.Hour
+
+var cursorDismissed = struct {
+	sync.Mutex
+	m  map[string]string
+	at map[string]time.Time
+}{m: map[string]string{}, at: map[string]time.Time{}}
+
+// cursorDismissWait hides one Cursor native prompt bubble until a newer bubble appears or TTL expires.
+func cursorDismissWait(raw, key string) {
+	raw = strings.TrimPrefix(raw, "cursor:")
+	fp := strings.TrimPrefix(key, "cursor-wait:"+raw+":")
+	if raw == "" || fp == "" {
+		return
+	}
+	now := time.Now()
+	cursorDismissed.Lock()
+	if len(cursorDismissed.m) > 256 {
+		for k, t := range cursorDismissed.at {
+			if now.Sub(t) > cursorDismissTTL || len(cursorDismissed.m) > 128 {
+				delete(cursorDismissed.m, k)
+				delete(cursorDismissed.at, k)
+			}
+		}
+	}
+	cursorDismissed.m[raw] = fp
+	cursorDismissed.at[raw] = now
+	cursorDismissed.Unlock()
+}
+
+func cursorIsDismissed(raw, fp string) bool {
+	if raw == "" || fp == "" {
+		return false
+	}
+	cursorDismissed.Lock()
+	defer cursorDismissed.Unlock()
+	k, ok := cursorDismissed.m[raw]
+	if !ok {
+		return false
+	}
+	if time.Since(cursorDismissed.at[raw]) > cursorDismissTTL {
+		delete(cursorDismissed.m, raw)
+		delete(cursorDismissed.at, raw)
+		return false
+	}
+	return k == fp
 }
 
 func cursorWaitingChat(raw string) (cursorWait, bool) {
@@ -434,6 +550,9 @@ func needsYouCursor(held map[string]bool) []NeedsYouItem {
 			continue
 		}
 		fp := firstOf(c.BubbleKey, strconv.FormatInt(c.Updated, 10))
+		if cursorIsDismissed(c.ID, fp) {
+			continue
+		}
 		it := NeedsYouItem{Kind: "prompt", Key: "cw:" + c.ID, SessionID: id, Agent: string(ToolCursor), Cwd: cursorWorkspaceFolder(c.Ws),
 			Title: firstOf(c.Name, sessionTitle(id)), At: c.Updated, Message: firstOf(c.Message, "Cursor waits for your approval in this chat."),
 			PromptKey: "cursor-wait:" + c.ID + ":" + fp, Answerable: live}
@@ -445,38 +564,68 @@ func needsYouCursor(held map[string]bool) []NeedsYouItem {
 	return out
 }
 
+var errCursorBridgeOff = errors.New("no Cursor bridge is ready; open AgentMonitor.app with Accessibility enabled, or enable Auto-Run (Run Everything) in Cursor")
+
 // cursorAnswerWait answers a Cursor prompt card: yes accepts and no rejects pending actions via ext or desk AX.
 func cursorAnswerWait(id, answer, key string) (int, error) {
 	raw := strings.TrimPrefix(id, "cursor:")
 	if !strings.HasPrefix(key, "cursor-wait:"+raw+":") {
 		return http.StatusConflict, errors.New("this Cursor prompt changed; reload and look again")
 	}
+	if answer == "dismiss" {
+		cursorDismissWait(raw, key)
+		return http.StatusOK, nil
+	}
 	op := map[string]string{"yes": "accept", "no": "reject"}[answer]
 	if op == "" {
-		return http.StatusBadRequest, errors.New("answer must be yes or no for a Cursor prompt")
+		return http.StatusBadRequest, errors.New("answer must be yes, no or dismiss for a Cursor prompt")
+	}
+	sentKey := sid(ToolCursor, raw) + "\x00" + key
+	promptAnswerMu.Lock()
+	defer promptAnswerMu.Unlock()
+	loadPromptAnswered()
+	if e, ok := promptAnswered[sentKey]; ok && e.state != "failed" && time.Since(e.at) < 10*time.Second {
+		return http.StatusConflict, errors.New("an answer to this prompt was already sent")
+	}
+	promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "sending"}
+	savePromptAnswered()
+	fail := func(code int, err error) (int, error) {
+		promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "failed"}
+		savePromptAnswered()
+		return code, err
 	}
 	c, ok := cursorWaitingChat(raw)
 	if !ok {
-		return http.StatusConflict, errors.New("Cursor has no open prompt in this chat now")
+		return fail(http.StatusConflict, errors.New("Cursor has no open prompt in this chat now"))
 	}
 	if c.BubbleKey != "" && key != "cursor-wait:"+raw+":"+c.BubbleKey {
-		return http.StatusConflict, errors.New("this Cursor prompt changed; reload and look again")
+		return fail(http.StatusConflict, errors.New("this Cursor prompt changed; reload and look again"))
 	}
 	now := time.Now()
 	if cursorExtWindows(now) > 0 {
 		if err := cursorExtRun(op, raw, "", "", true, 8*time.Second); err != nil {
-			return http.StatusBadGateway, err
+			return fail(http.StatusBadGateway, err)
 		}
 	} else if deskAXReady(now) {
 		if err := deskAXRun(op, raw, firstOf(c.Name, sessionTitle(sid(ToolCursor, raw))), "", 10*time.Second); err != nil {
-			return http.StatusBadGateway, err
+			return fail(http.StatusBadGateway, err)
 		}
 	} else {
-		return http.StatusBadGateway, errCursorExtOff
+		return fail(http.StatusBadGateway, errCursorBridgeOff)
 	}
-	cursorWaiting(true)
+	promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "sent"}
+	savePromptAnswered()
+	cursorWaitCache.Lock()
+	cursorWaitCache.stamp = ""
+	cursorWaitCache.at = time.Time{}
+	cursorWaitCache.Unlock()
 	return http.StatusOK, nil
 }
+
+var cursorAfterMu = struct {
+	sync.Mutex
+	active map[string]bool
+}{active: map[string]bool{}}
 
 // cursorAfterDecision: when Cursor still opens a native prompt after hook "allow", ext or desk AX accepts it.
 func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
@@ -490,8 +639,20 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 		return
 	}
 	raw := strings.TrimPrefix(a.SessionID, "cursor:")
+	cursorAfterMu.Lock()
+	if cursorAfterMu.active[raw] {
+		cursorAfterMu.Unlock()
+		return
+	}
+	cursorAfterMu.active[raw] = true
+	cursorAfterMu.Unlock()
 	title := sessionTitle(a.SessionID)
 	go func() {
+		defer func() {
+			cursorAfterMu.Lock()
+			delete(cursorAfterMu.active, raw)
+			cursorAfterMu.Unlock()
+		}()
 		attempts := 0
 		for range 10 {
 			time.Sleep(800 * time.Millisecond)
@@ -512,8 +673,67 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 	}()
 }
 
-// cursorOfficialBridge is true when Cursor's own desktop bridge runs (it writes discovery files).
+// cursorOfficialBridge is true when a desktop-bridge discovery file points to a live PID or port.
 func cursorOfficialBridge() bool {
-	m, _ := filepath.Glob(filepath.Join(homeDir(), ".cursor", "desktop-bridge", "*.json"))
-	return len(m) > 0
+	matches, _ := filepath.Glob(filepath.Join(homeDir(), ".cursor", "desktop-bridge", "*.json"))
+	for _, p := range matches {
+		if cursorBridgeFileLive(p) {
+			return true
+		}
+	}
+	return false
+}
+
+func cursorBridgeFileLive(path string) bool {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	var d struct {
+		PID        int    `json:"pid"`
+		Port       int    `json:"port"`
+		URL        string `json:"url"`
+		Address    string `json:"address"`
+		SocketPath string `json:"socketPath"`
+		Socket     string `json:"socket"`
+	}
+	if json.Unmarshal(raw, &d) != nil {
+		return false
+	}
+	checked := false
+	if d.PID > 0 {
+		checked = true
+		if !pidAlive(d.PID) {
+			return false
+		}
+	}
+	addr := ""
+	if d.Port > 0 {
+		addr = fmt.Sprintf("127.0.0.1:%d", d.Port)
+	} else if u, err := url.Parse(firstOf(d.URL, d.Address)); err == nil && u.Host != "" {
+		addr = u.Host
+	} else if strings.Contains(d.Address, ":") {
+		addr = d.Address
+	}
+	if addr != "" {
+		checked = true
+		conn, err := net.DialTimeout("tcp", addr, 150*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+	}
+	if sock := firstOf(d.SocketPath, d.Socket); sock != "" {
+		checked = true
+		conn, err := net.DialTimeout("unix", sock, 150*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+	}
+	if checked {
+		return true
+	}
+	st, err := os.Stat(path)
+	return err == nil && time.Since(st.ModTime()) < 24*time.Hour
 }

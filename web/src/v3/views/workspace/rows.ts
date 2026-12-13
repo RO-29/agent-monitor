@@ -1,6 +1,6 @@
 import { agentKey } from "../../components/AgentIcon";
 // Merges driven (orch) threads and watched (v3) threads into one list for the Workspace.
-import { projectName } from "../../../lib/format";
+import { cleanMessageText, projectName } from "../../../lib/format";
 import { agentName } from "../../live";
 import { toMs, type OGroup, type OPermissionMode, type OThread, type OWorkspace, type OrchState } from "../../api/orch";
 import type { Approval, V3Thread } from "../../api/types";
@@ -8,12 +8,14 @@ import type { Session } from "../../../api/types";
 import { handoverOf, serverDrivenRow, terminalTarget } from "./handover";
 import type { Row } from "../../model";
 import { peerKey, type PeerThread } from "../../api/fleet";
+import { drivenThreadStatus, startOfDay, STATUS_META, watchedThreadStatus, type ThreadStatus } from "./threadStatus";
 
 export type WGroup = OGroup;
 export interface WRow {
   id: string;
   mode: "driven" | "watched";
   group: WGroup;
+  threadStatus?: ThreadStatus;
   title: string;
   agent: string;
   repo: string;
@@ -122,8 +124,9 @@ export function drivenLabel(t: OThread, openRequests = 0, kidState?: Own, now = 
 const DEFAULT_TITLE = /^New session - \d{4}-\d\d-\d\dT/;
 /** OpenCode names a fresh session "New session - <ISO time>"; show the first prompt instead. */
 export function realTitle(title: string, first?: string): string {
-  if (title && !DEFAULT_TITLE.test(title.trim())) return title;
-  const f = (first || "").trim().split("\n").find((l) => l.trim())?.trim() || "";
+  const cleanTitle = cleanMessageText(title || "").trim();
+  if (cleanTitle && !DEFAULT_TITLE.test(cleanTitle)) return cleanTitle;
+  const f = cleanMessageText(first || "").split("\n").find((l) => l.trim())?.trim() || "";
   return f ? (f.length > 60 ? `${f.slice(0, 59)}…` : f) : "Untitled";
 }
 
@@ -160,10 +163,12 @@ export function buildWRows(orch: OrchState, watched: Row[], needIds: Set<string>
     const open = det ? det.requests.filter((r) => r.state === "open").length : 0;
     const desc = descendants(t.id, kids).map((d) => own.get(d.id) ?? null);
     const kidState: Own = desc.includes("need") ? "need" : desc.includes("working") ? "working" : null;
+    const threadStatus = drivenThreadStatus(t, open, needIds.has(t.id), kidState ?? undefined, now);
     out.push({
       id: t.id,
       mode: "driven",
       group: groupOf(t, own.get(t.id) ?? null, desc, now),
+      threadStatus,
       title: realTitle(t.title || projectName(t.cwd), h0(t, sessions)?.firstMessage),
       agent: t.agent,
       repo: t.repo || projectName(t.cwd),
@@ -183,7 +188,8 @@ export function buildWRows(orch: OrchState, watched: Row[], needIds: Set<string>
   for (const r of [...watched].sort((a, b) => b.lastAt - a.lastAt)) {
     if (r.thread && (r.thread.kind === "driven" || isDrivenCopy(r.thread, natives))) continue;
     if (!r.thread && r.approvals.length && r.approvals.every((a) => a.drivenId)) continue;
-    const group: WGroup = r.bucket === "needs-you" ? "need" : r.bucket === "running" ? "working" : r.bucket === "idle-today" ? "ready" : "settled";
+    const threadStatus: ThreadStatus = r.bucket === "needs-you" ? "needs_action" : r.bucket === "running" ? "working" : r.bucket === "idle-today" ? "ready" : "done";
+    const group: WGroup = STATUS_META[threadStatus].group;
     const mk = r.thread?.mark;
     const snoozeAt = mk?.snoozedUntil && mk.snoozedUntil > now ? mk.snoozedUntil : undefined;
     // A finished thread with no prompt and no outcome is noise (a CLI opened and closed); Cursor does not count turns.
@@ -193,12 +199,13 @@ export function buildWRows(orch: OrchState, watched: Row[], needIds: Set<string>
       id: r.id,
       mode: "watched",
       group,
+      threadStatus,
       title: r.id.startsWith("host:") ? hostTitle(r.title, r.agent, r.cwd, false) : realTitle(r.title, r.thread?.sessions?.map((sid) => sessions?.get(sid)?.firstMessage).find(Boolean)),
       agent: agentKey(r.id) || r.agent,
       repo: r.thread?.repo || projectName(r.cwd),
       cwd: r.cwd,
       branch: r.thread?.ref || "",
-      status: group === "need" ? "Needs you" : group === "working" ? "Working" : r.bucket === "idle-today" ? "Ready" : "Done",
+      status: STATUS_META[threadStatus].label,
       at: r.lastAt,
       pinned: !!mk?.pinned,
       snoozedUntil: group === "settled" ? snoozeAt : undefined,
@@ -208,20 +215,22 @@ export function buildWRows(orch: OrchState, watched: Row[], needIds: Set<string>
   return out.sort((a, b) => b.at - a.at);
 }
 
-/** Rows for threads on other machines, grouped with the same rules as this machine's watched rows. */
+/** Rows for threads on other machines, grouped with the same canonical status rules as local rows. */
 export function peerRows(threads: PeerThread[], now = Date.now()): WRow[] {
+  const today = startOfDay(now);
   return threads.map((t) => {
-    const today = now - t.lastAt < DAY;
-    const group: WGroup = t.attention || t.state === "awaiting-permission" || t.state === "awaiting-input" ? "need" : t.state === "running" ? "working" : today ? "ready" : "settled";
+    const threadStatus = watchedThreadStatus({ state: t.state, phase: t.phase, attention: t.attention, lastAt: t.lastAt, today });
+    const meta = STATUS_META[threadStatus];
     return {
       id: peerKey(t.machine, t.id),
       mode: "watched" as const,
-      group,
+      group: meta.group,
+      threadStatus,
       title: realTitle(t.display || t.title || projectName(t.cwd)),
       agent: agentKey(t.sessions?.[t.sessions.length - 1] || t.id) || t.tools?.[0] || "",
       repo: t.repo || projectName(t.cwd),
       branch: t.ref || "",
-      status: group === "need" ? "Needs you" : group === "working" ? "Working" : today ? "Ready" : "Done",
+      status: meta.label,
       at: t.lastAt,
       machine: t.machine,
       level: t.level,

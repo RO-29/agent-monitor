@@ -4,12 +4,11 @@ import SwiftUI
 // An older daemon has no such list; AppStore then builds the same items from the older endpoints.
 struct NeedsCards: View {
     @Environment(AppStore.self) private var store
-    @State private var error: String?
+    @State private var errors: [String: String] = [:]
     @State private var working: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let error { InlineError(message: error).padding(.horizontal, Tok.s1) }
             SecretCardsSection()
             LoginCardsSection()
             ForEach(store.needsYouItems) { it in
@@ -30,14 +29,14 @@ struct NeedsCards: View {
             }
         case "mcp":
             if let req = it.mcp {
-                PermissionCard(req: req, working: working.contains(req.id),
-                               onRespond: { allow in await respondMCP(req, allow: allow) })
+                PermissionCard(req: req, working: working.contains(req.id), error: errors[it.key],
+                               onRespond: { allow in await respondMCP(req, key: it.key, allow: allow) })
             }
         case "question":
             if let sid = it.sessionId { TermQuestionCard(sessionID: sid, item: it) }
         case "error":
             if let tid = it.threadId {
-                ErrorNeedCard(item: it, working: working.contains(it.key),
+                ErrorNeedCard(item: it, working: working.contains(it.key), error: errors[it.key],
                               onOpen: { store.openThread(tid) },
                               onDismiss: { await dismiss(it, tid) })
             }
@@ -45,16 +44,7 @@ struct NeedsCards: View {
             if let sid = it.sessionId {
                 // The older daemon sends no question items, so its card polls for one as before.
                 if it.legacy == true, agentKey(it.agent ?? "") == "claude" { TermQuestionCard(sessionID: sid) }
-                SessionApprovalCard(
-                    item: it,
-                    waitingOnly: store.sessionsByID[sid]?.state == .awaitingInput,
-                    working: working.contains(sid),
-                    onKeys: { keys in await sendKeys(sid, keys) },
-                    onAnswer: { yes in await answerPrompt(sid, yes: yes, key: it.promptKey) },
-                    onReply: { text in await replyPane(sid, text: text) },
-                    onDismiss: { await dismissPrompt(sid) },
-                    onOption: { opt in await answerOption(sid, option: opt, key: it.promptKey) }
-                )
+                PromptNeedCard(item: it)
             }
         }
     }
@@ -77,62 +67,155 @@ struct NeedsCards: View {
 
     // MARK: responders
 
-    private func respondMCP(_ req: PermissionRequest, allow: Bool) async {
+    private func respondMCP(_ req: PermissionRequest, key: String, allow: Bool) async {
         working.insert(req.id); defer { working.remove(req.id) }
         do {
             try await APIClient.shared.respondPermission(req.id, allow: allow)
             store.dropPermission(req.id)
-            error = nil
+            errors.removeValue(forKey: key)
         } catch let e as APIError where e.status == 409 || e.status == 404 {
             // 404: the request is gone (answered on another surface, or its caller ended).
-            error = "Answered elsewhere."
+            errors.removeValue(forKey: key)
             store.dropPermission(req.id)
+            ToastCenter.shared.show("Answered elsewhere.")
         } catch {
-            self.error = error.localizedDescription
+            errors[key] = error.localizedDescription
             await store.loadNeedsYou()
         }
     }
 
     private func dismiss(_ it: NeedsYouItem, _ tid: String) async {
         working.insert(it.key); defer { working.remove(it.key) }
-        do { try await APIClient.shared.drivenSettle(tid); error = nil }
+        do {
+            try await APIClient.shared.drivenSettle(tid)
+            errors.removeValue(forKey: it.key)
+            store.dropNeedsYou(key: it.key)
+        } catch {
+            errors[it.key] = error.localizedDescription
+        }
+        await store.loadNeedsYou()
+    }
+}
+
+/// Self-contained prompt card used both in NeedsCards and inline inside ThreadChatView.
+struct PromptNeedCard: View {
+    @Environment(AppStore.self) private var store
+    let item: NeedsYouItem
+    var showHeader = true
+    var api: APIClient = .shared
+
+    @State private var working = false
+    @State private var error: String?
+    @State private var status: String?
+
+    private var sid: String { item.sessionId ?? "" }
+    private var cursorWait: Bool { (item.promptKey ?? "").hasPrefix("cursor-wait:") }
+    private var waitingOnly: Bool { api.via == nil && store.sessionsByID[sid]?.state == .awaitingInput }
+
+    var body: some View {
+        SessionApprovalCard(
+            item: item,
+            showHeader: showHeader,
+            waitingOnly: waitingOnly,
+            api: api,
+            working: working,
+            error: error,
+            status: status,
+            onKeys: { keys in await sendKeys(keys) },
+            onAnswer: { yes in await answerPrompt(yes: yes) },
+            onReply: { text in await replyPane(text: text) },
+            onDismiss: { await dismissPrompt() },
+            onOption: { opt in await answerOption(opt) },
+            onOpenCursor: cursorWait ? { await openInCursor() } : nil
+        )
+        .onChange(of: item.promptKey) { _, _ in error = nil; status = nil }
+    }
+
+    private func dropItem() {
+        if api.via == nil { store.dropNeedsYou(key: item.key, promptKey: item.promptKey) }
+    }
+
+    private func sendKeys(_ keys: [String]) async {
+        guard !sid.isEmpty else { return }
+        working = true; defer { working = false }
+        do { try await api.keys(sid, keys); error = nil }
         catch { self.error = error.localizedDescription }
         await store.loadNeedsYou()
     }
 
-    private func sendKeys(_ sid: String, _ keys: [String]) async {
-        working.insert(sid); defer { working.remove(sid) }
-        do { try await APIClient.shared.keys(sid, keys); error = nil }
-        catch { self.error = error.localizedDescription }
+    private func answerPrompt(yes: Bool) async {
+        guard !sid.isEmpty else { return }
+        working = true; defer { working = false }
+        do {
+            try await api.answerPrompt(sid, yes: yes, key: item.promptKey)
+            error = nil; status = nil
+            dropItem()
+        } catch let e as APIError where e.status == 409 || e.status == 404 {
+            error = nil; status = nil
+            dropItem()
+            ToastCenter.shared.show("Answered elsewhere.")
+        } catch {
+            self.error = error.localizedDescription
+        }
         await store.loadNeedsYou()
     }
 
-    private func answerPrompt(_ sid: String, yes: Bool, key: String?) async {
-        working.insert(sid); defer { working.remove(sid) }
-        do { try await APIClient.shared.answerPrompt(sid, yes: yes, key: key); error = nil }
-        catch { self.error = error.localizedDescription }
+    private func answerOption(_ option: String) async {
+        guard !sid.isEmpty else { return }
+        working = true; defer { working = false }
+        do {
+            try await api.answerPromptOption(sid, option: option, key: item.promptKey)
+            error = nil; status = nil
+            dropItem()
+        } catch let e as APIError where e.status == 409 || e.status == 404 {
+            error = nil; status = nil
+            dropItem()
+            ToastCenter.shared.show("Answered elsewhere.")
+        } catch {
+            self.error = error.localizedDescription
+        }
         await store.loadNeedsYou()
     }
 
-    private func answerOption(_ sid: String, option: String, key: String?) async {
-        working.insert(sid); defer { working.remove(sid) }
-        do { try await APIClient.shared.answerPromptOption(sid, option: option, key: key); error = nil }
-        catch { self.error = error.localizedDescription }
+    private func dismissPrompt() async {
+        guard !sid.isEmpty else { return }
+        working = true; defer { working = false }
+        do {
+            try await api.dismissPrompt(sid, key: item.promptKey)
+            error = nil; status = nil
+            dropItem()
+        } catch let e as APIError where e.status == 409 || e.status == 404 {
+            error = nil; status = nil
+            dropItem()
+        } catch {
+            self.error = error.localizedDescription
+        }
         await store.loadNeedsYou()
     }
 
-    private func dismissPrompt(_ sid: String) async {
-        working.insert(sid); defer { working.remove(sid) }
-        do { try await APIClient.shared.dismissPrompt(sid); error = nil }
-        catch { self.error = error.localizedDescription }
+    private func replyPane(text: String) async {
+        guard !sid.isEmpty else { return }
+        working = true; defer { working = false }
+        do {
+            try await api.replyViaPane(sid, text: text)
+            error = nil; status = nil
+            dropItem()
+        } catch {
+            self.error = error.localizedDescription
+        }
         await store.loadNeedsYou()
     }
 
-    private func replyPane(_ sid: String, text: String) async {
-        working.insert(sid); defer { working.remove(sid) }
-        do { try await APIClient.shared.replyViaPane(sid, text: text); error = nil }
-        catch { self.error = error.localizedDescription }
-        await store.loadNeedsYou()
+    private func openInCursor() async {
+        guard !sid.isEmpty else { return }
+        working = true; defer { working = false }
+        do {
+            try await api.cursorOpen(sid)
+            error = nil
+            status = "Opened in Cursor on the Mac."
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
 
@@ -141,6 +224,7 @@ struct NeedsCards: View {
 struct PermissionCard: View {
     let req: PermissionRequest
     let working: Bool
+    var error: String? = nil
     let onRespond: (Bool) async -> Void
     @State private var confirmHigh = false
 
@@ -192,6 +276,7 @@ struct PermissionCard: View {
             }
             .disabled(working)
             .overlay { if working { ProgressView() } }
+            if let error { Text(error).font(Typo.ui(12.5)).foregroundStyle(Tok.err) }
         }
         .askCard(high ? Tok.err : Tok.need)
         .confirmationDialog("High-risk request", isPresented: $confirmHigh, titleVisibility: .visible) {
@@ -208,14 +293,19 @@ struct PermissionCard: View {
 // Shows the bottom of the terminal and answers with the keys a person would press there.
 struct SessionApprovalCard: View {
     let item: NeedsYouItem
+    var showHeader = true
     /// Older daemon only: the session ended its turn and waits for a reply.
     var waitingOnly = false
+    var api: APIClient = .shared
     let working: Bool
+    var error: String? = nil
+    var status: String? = nil
     let onKeys: ([String]) async -> Void
     let onAnswer: (Bool) async -> Void
     let onReply: (String) async -> Void
     var onDismiss: (() async -> Void)? = nil
     var onOption: ((String) async -> Void)? = nil
+    var onOpenCursor: (() async -> Void)? = nil
 
     @State private var reply = ""
     @State private var capture = ""
@@ -228,14 +318,22 @@ struct SessionApprovalCard: View {
 
     private var canSend: Bool { !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !working }
     private var sid: String { item.sessionId ?? "" }
-    /// A "cursor-wait:" prompt has no terminal: only Yes and No answer it.
+    /// A "cursor-wait:" prompt comes from Cursor desktop rather than a tmux terminal.
     private var cursorWait: Bool { (item.promptKey ?? "").hasPrefix("cursor-wait:") }
+    private var isCursorPrompt: Bool { cursorWait || agentKey(item.agent ?? "") == "cursor" }
     private var who: String { agentName(item.agent ?? "") }
     private var accent: Color { waitingOnly ? Tok.accent : Tok.need }
     private var hasMenu: Bool { item.answerable && !(item.menu?.options.isEmpty ?? true) && onOption != nil }
     private var staleDays: Int {
         let ms = Int64(Date().timeIntervalSince1970 * 1000) - item.at
         return item.at > 0 && ms > 86_400_000 ? Int(ms / 86_400_000) : 0
+    }
+    private var answerLabels: (yes: String, no: String) {
+        guard isCursorPrompt else { return ("Yes", "No") }
+        let m = (item.message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if m.hasPrefix("Run command:") { return ("Run", "Skip") }
+        if m.hasPrefix("Edit ") { return ("Apply", "Reject") }
+        return ("Approve", "Reject")
     }
     /// Short heading for a menu card; the question itself shows on the terminal screen.
     private var heading: String {
@@ -249,34 +347,50 @@ struct SessionApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                AgentGlyph(agent: item.agent ?? "", size: 14)
-                Text(heading).font(Typo.ui(14, .semibold)).foregroundStyle(Tok.fg)
-                    .lineLimit(hasMenu ? 2 : 3).multilineTextAlignment(.leading)
-                Spacer()
-                Text(staleDays > 0 ? "Stale, \(staleDays)d" : relativeTime(item.at)).font(Typo.xs).foregroundStyle(Tok.muted)
+            if showHeader {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    AgentGlyph(agent: item.agent ?? "", size: 14)
+                    Text(heading).font(Typo.ui(14, .semibold)).foregroundStyle(Tok.fg)
+                        .lineLimit(hasMenu ? 2 : 3).multilineTextAlignment(.leading)
+                    Spacer()
+                    Text(staleDays > 0 ? "Stale, \(staleDays)d" : relativeTime(item.at)).font(Typo.xs).foregroundStyle(Tok.muted)
+                }
             }
 
             if !hasMenu {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Circle().fill(accent).frame(width: 6, height: 6)
                         .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
-                    Text(waitingOnly ? "\(who) is waiting on you" : "\(who) asks in the terminal")
+                    Text(waitingOnly ? "\(who) is waiting on you" : isCursorPrompt ? "Cursor waits for your approval" : "\(who) asks in the terminal")
                         .font(Typo.ui(12, .medium)).foregroundStyle(accent).lineLimit(3)
                 }
             }
 
             if !item.answerable {
                 if let msg = item.message, !msg.isEmpty { promptBox(msg, mono: false) }
-                Text(whyText(item.why ?? (item.legacy == true ? "Answer it in the terminal: agent-monitor cannot reach this session" : nil)))
-                    .font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
-                if !waitingOnly {
-                    Text("Open the terminal on the Mac to answer.").font(Typo.ui(12.5, .medium)).foregroundStyle(Tok.fg)
+                if let w = item.why, !w.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(whyText(w)).font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
+                } else if !isCursorPrompt {
+                    Text(whyText(item.legacy == true ? "Answer it in the terminal: agent-monitor cannot reach this session" : nil))
+                        .font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
                 }
-                if let onDismiss, !waitingOnly {
-                    Button { Task { await onDismiss() } } label: {
-                        Text("Dismiss").lineLimit(1).frame(maxWidth: .infinity)
-                    }.buttonStyle(.am(full: true)).disabled(working)
+                if !waitingOnly {
+                    Text(isCursorPrompt ? "Respond in Cursor on your Mac." : "Open the terminal on the Mac to answer.")
+                        .font(Typo.ui(12.5, .medium)).foregroundStyle(Tok.fg)
+                }
+                if (cursorWait && onOpenCursor != nil) || (onDismiss != nil && !waitingOnly) {
+                    HStack(spacing: Tok.s2) {
+                        if cursorWait, let onOpenCursor {
+                            Button { Task { await onOpenCursor() } } label: {
+                                Label("Open in Cursor", systemImage: "macwindow").lineLimit(1).frame(maxWidth: .infinity)
+                            }.buttonStyle(.am(.ghost, full: true)).disabled(working)
+                        }
+                        if let onDismiss, !waitingOnly {
+                            Button { Task { await onDismiss() } } label: {
+                                Text("Dismiss").lineLimit(1).frame(maxWidth: .infinity)
+                            }.buttonStyle(.am(full: true)).disabled(working)
+                        }
+                    }
                 }
             } else {
                 // The bottom of the terminal: the prompt and its numbered options.
@@ -296,6 +410,7 @@ struct SessionApprovalCard: View {
                         .sensoryFeedback(.impact(weight: .medium), trigger: tapped)
                 }
 
+                let labels = answerLabels
                 HStack(spacing: Tok.s2) {
                     if !cursorWait {
                     Button { movedCursor = true; Task { await onKeys(["Up"]) } } label: { Image(systemName: "chevron.up").frame(minWidth: 44, minHeight: 44) }
@@ -304,13 +419,21 @@ struct SessionApprovalCard: View {
                         .buttonStyle(.am()).accessibilityLabel("Down")
                     }
                     Button { let m = movedCursor; movedCursor = false; Task { if m { await onKeys(["Enter"]) } else { await onAnswer(true) } } } label: {
-                        Label("Yes", systemImage: "checkmark").lineLimit(1).frame(maxWidth: .infinity, minHeight: 44)
+                        Label(labels.yes, systemImage: "checkmark").lineLimit(1).frame(maxWidth: .infinity, minHeight: 44)
                     }.buttonStyle(.am(.allow))
                     Button { movedCursor = false; Task { await onAnswer(false) } } label: {
-                        Label("No", systemImage: "xmark").lineLimit(1).frame(maxWidth: .infinity, minHeight: 44)
+                        Label(labels.no, systemImage: "xmark").lineLimit(1).frame(maxWidth: .infinity, minHeight: 44)
                     }.buttonStyle(.am(.deny))
                 }
                 .disabled(working)
+
+                if cursorWait, let onOpenCursor {
+                    Button { Task { await onOpenCursor() } } label: {
+                        Label("Open in Cursor", systemImage: "macwindow").lineLimit(1).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.am(.ghost, full: true))
+                    .disabled(working)
+                }
                 }
 
                 // Free text answers "No, and tell the agent what to do instead".
@@ -333,6 +456,9 @@ struct SessionApprovalCard: View {
                 }
                 }
             }
+
+            if let status { Text(status).font(Typo.ui(12.5)).foregroundStyle(Tok.muted) }
+            if let error { Text(error).font(Typo.ui(12.5)).foregroundStyle(Tok.err) }
         }
         .overlay(alignment: .topTrailing) { if working { ProgressView().padding(6) } }
         .askCard(accent)
@@ -417,7 +543,7 @@ struct SessionApprovalCard: View {
     private func pollCapture() async {
         polling = true
         while polling && !Task.isCancelled {
-            if let v = try? await APIClient.shared.paneView(sid, lines: 16), v.ok {
+            if let v = try? await api.paneView(sid, lines: 16), v.ok {
                 capture = (v.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -431,6 +557,7 @@ struct SessionApprovalCard: View {
 struct ErrorNeedCard: View {
     let item: NeedsYouItem
     let working: Bool
+    var error: String? = nil
     let onOpen: () -> Void
     let onDismiss: () async -> Void
 
@@ -472,6 +599,7 @@ struct ErrorNeedCard: View {
                     .buttonStyle(.am(.deny, big: true, full: true))
             }
             .disabled(working)
+            if let error { Text(error).font(Typo.ui(12.5)).foregroundStyle(Tok.err) }
         }
         .askCard(Tok.err)
     }

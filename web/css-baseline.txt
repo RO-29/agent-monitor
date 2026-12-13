@@ -51,7 +51,7 @@ leak: .backbtn x3
 leak: .bd x3
 leak: .body x3
 leak: .brand-mark x2
-leak: .btn x29
+leak: .btn x28
 leak: .chip x5
 leak: .col x2
 leak: .composer x4

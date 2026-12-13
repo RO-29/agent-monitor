@@ -61,7 +61,7 @@
 .v3 .ws .sb-br::before{content:"· "}
 .v3 .ws .sb-meta.crowded > .sb-br{display:none}
 @container (max-width:150px){.v3 .ws .sb-br{display:none}}
-.v3 .ws .sb-tok{grid-column:3;grid-row:2;max-width:68px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;font:400 12px var(--f-ui);color:var(--muted)}
+.v3 .ws .sb-tok{grid-column:3;grid-row:2;white-space:nowrap;text-align:right;font:400 12px var(--f-ui);color:var(--muted)}
 .v3 .ws .sb-tok.cost{color:var(--fg-2);font-variant-numeric:tabular-nums}
 .v3 .ws .sb-tok.need{color:var(--need)}
 .v3 .ws .sb-tok.err{color:var(--err);font-weight:500}

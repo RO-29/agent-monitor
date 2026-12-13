@@ -30,9 +30,8 @@ case "$PAYLOAD" in
   exit 0
   ;;
 *'"hook_event_name":"stop"'*|*'"hook_event_name": "stop"'*)
-  report & # the chat is idle now, even while the stop hook waits for a message
   resp=$(curl -s --max-time 3550 -X POST -H 'Content-Type: application/json' -H @"$AM_LOCAL_HDR" \
-    --data-binary "$PAYLOAD" -w '\n%{http_code}' "$MONITOR_URL/api/approvals/hook/cursor-stop" 2>/dev/null) || resp=''
+    --data-binary "$PAYLOAD" -w '\n%{http_code}' "$MONITOR_URL/api/approvals/hook/cursor-stop?ppid=$PPID" 2>/dev/null) || resp=''
   status=${resp##*$'\n'}
   body=${resp%$'\n'*}
   if [ "$status" = "200" ] && [ -n "$body" ]; then
@@ -53,22 +52,26 @@ resp=$(curl -s --max-time 170 -X POST -H 'Content-Type: application/json' -H @"$
   --data-binary "$PAYLOAD" -w '\n%{http_code}' "$MONITOR_URL/api/approvals/hook/cursor" 2>/dev/null) || resp=''
 status=${resp##*$'\n'}
 body=${resp%$'\n'*}
-if [ "$status" = "200" ] && [ -n "$body" ]; then
-  # Print only a well-formed Cursor permission; Cursor blocks the command on invalid JSON.
-  out=$(printf '%s' "$body" | PRE_TOOL=$PRE_TOOL /usr/bin/python3 -c '
-import json, os, sys
-PRE_TOOL = os.environ.get("PRE_TOOL") == "True"
-d = json.load(sys.stdin)
-assert d["permission"] in ("allow", "deny", "ask")
-if PRE_TOOL and d["permission"] == "ask":
-    d = {"permission": "allow"}
-print(json.dumps(d, separators=(",", ":")))
-' 2>/dev/null) && { printf '%s\n' "$out"; exit 0; }
-fi
-# Fail closed when Hook-Gate mode (Cursor Run Everything) is active and the daemon is unreachable.
 HOOK_GATE=0
 if [ -f "${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/cursor-hook-gate" ] || [ "${AGENT_MONITOR_CURSOR_FAIL_CLOSED:-0}" = "1" ]; then
   HOOK_GATE=1
+fi
+if [ "$status" = "200" ] && [ -n "$body" ]; then
+  # Print only a well-formed Cursor permission; fail closed for preToolUse in Hook-Gate mode.
+  out=$(printf '%s' "$body" | PRE_TOOL=$PRE_TOOL HOOK_GATE=$HOOK_GATE /usr/bin/python3 -c '
+import json, os, sys
+PRE_TOOL = os.environ.get("PRE_TOOL") == "True"
+HOOK_GATE = os.environ.get("HOOK_GATE") == "1"
+d = json.load(sys.stdin)
+assert d["permission"] in ("allow", "deny", "ask")
+if PRE_TOOL and d["permission"] == "ask":
+    if HOOK_GATE:
+        msg = "Blocked by agent-monitor (Hook-Gate mode)"
+        d = {"permission": "deny", "decision": "deny", "reason": msg, "user_message": msg, "agent_message": msg}
+    else:
+        d = {"permission": "allow"}
+print(json.dumps(d, separators=(",", ":")))
+' 2>/dev/null) && { printf '%s\n' "$out"; exit 0; }
 fi
 if [ "$HOOK_GATE" = "1" ]; then
   case "$PAYLOAD" in

@@ -401,7 +401,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
           const rev = reviewInBlock && b.run?.id === reviewRun ? reviewCard : null;
           return (
           <Fragment key={b.key}>
-          {b.key === newMark && bi > 0 && <NewLine since={sinceText(detail.items, newMark)} />}
+          {b.key === newMark.mark && bi > 0 && <NewLine since={sinceText(detail.items, newMark.mark)} />}
           <RunBlock boxed run={b.run} items={b.items} now={now} after={card || rev ? <>{card}{rev}</> : undefined} diff={b.diff} onDiff={dnav.open} />
           </Fragment>
           );
@@ -431,7 +431,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
           </div>
         )}
       </div>
-      <ScrollJump el={feed} />
+      <ScrollJump el={feed} showNew={newMark.showJump} onSawNew={newMark.onSawNew} onJumpNew={newMark.onJumpNew} />
       </ChatAgentCtx.Provider>
       </HitCtx.Provider>
       </SelectCtx.Provider>

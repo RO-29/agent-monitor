@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -110,9 +111,10 @@ func cursorChildren(ref watchedRef) *SessionChildren {
 }
 
 var cursorSubScan = struct {
-	mu sync.Mutex
-	at time.Time
-}{}
+	mu     sync.Mutex
+	at     time.Time
+	stamps map[string]string
+}{stamps: map[string]string{}}
 
 // cursorScanSubDirs registers each <project>/agent-transcripts/<parent>/subagents/<sub>.jsonl as a subagent session.
 // parent "" scans every parent.
@@ -135,6 +137,13 @@ func cursorScanSubDirs(s *Store, parent string) {
 		if err != nil {
 			continue
 		}
+		stamp := fmt.Sprintf("%d/%d", st.Size(), st.ModTime().UnixNano())
+		cursorSubScan.mu.Lock()
+		same := cursorSubScan.stamps[f] == stamp
+		cursorSubScan.mu.Unlock()
+		if same && known && s.Get(sid(ToolCursor, id)) != nil {
+			continue
+		}
 		items, runs, err := cursorTranscriptItems(sid(ToolCursor, id), f)
 		if err != nil {
 			continue
@@ -146,9 +155,6 @@ func cursorScanSubDirs(s *Store, parent string) {
 		c.Name = clipString(cursorPromptTitle(c.Prompt), 80)
 		cursorRecordSub(c)
 		state := ClassifyAge(now - st.ModTime().UnixMilli())
-		if state == StateRunning && now-st.ModTime().UnixMilli() > 60_000 {
-			state = StateIdle
-		}
 		in := UpsertInput{Tool: ToolCursor, SessionID: id, State: state, HasState: true, EventKind: "cursor-subagent",
 			TranscriptPath: f, HasTranscript: true, StartedAtOverride: c.Started, LastActivityAtOverride: st.ModTime().UnixMilli(),
 			MessageCountSet: len(items), HasMessageCount: true}
@@ -159,5 +165,8 @@ func cursorScanSubDirs(s *Store, parent string) {
 			in.Cwd, in.HasCwd = ps.Cwd, true
 		}
 		s.Upsert(in)
+		cursorSubScan.mu.Lock()
+		cursorSubScan.stamps[f] = stamp
+		cursorSubScan.mu.Unlock()
 	}
 }

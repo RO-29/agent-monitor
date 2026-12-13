@@ -43,8 +43,9 @@ func cursorTranscriptItems(threadID, path string) ([]*OItem, []*ORun, error) {
 		return nil, nil, err
 	}
 	stamp := fmt.Sprintf("%d/%d", st.Size(), st.ModTime().UnixNano())
+	cacheKey := threadID + "\x00" + path
 	cursorTCache.mu.Lock()
-	if c, ok := cursorTCache.m[path]; ok && c.stamp == stamp {
+	if c, ok := cursorTCache.m[cacheKey]; ok && c.stamp == stamp {
 		cursorTCache.mu.Unlock()
 		return c.items, c.runs, nil
 	}
@@ -64,7 +65,7 @@ func cursorTranscriptItems(threadID, path string) ([]*OItem, []*ORun, error) {
 			}
 		}
 	}
-	cursorTCache.m[path] = cursorParsed{stamp: stamp, items: items, runs: runs}
+	cursorTCache.m[cacheKey] = cursorParsed{stamp: stamp, items: items, runs: runs}
 	cursorTCache.mu.Unlock()
 	return items, runs, nil
 }
@@ -78,7 +79,7 @@ func cursorTranscriptBuild(threadID string, sc *bufio.Scanner, fileAt int64) ([]
 	n := 0
 	add := func(it *OItem) {
 		n++
-		it.ID, it.ThreadID, it.StartedAt = fmt.Sprintf("%s@t%d", threadID, n), threadID, ts
+		it.ID, it.ThreadID, it.StartedAt = sanitizeCursorID(fmt.Sprintf("%s@t%d", threadID, n)), threadID, ts
 		if it.EndedAt == 0 && it.Status == "completed" {
 			it.EndedAt = ts
 		}
@@ -121,38 +122,35 @@ func cursorTranscriptBuild(threadID string, sc *bufio.Scanner, fileAt int64) ([]
 		}
 		switch l.Role {
 		case "user":
-			var text string
+			var rawText string
 			for _, p := range l.Message.Content {
 				if p.Type == "text" {
-					text += p.Text
+					rawText += p.Text
 				}
 			}
-			q := reCursorQuery.FindStringSubmatch(text)
-			if q == nil {
-				continue // context Cursor adds, not something the user typed
-			}
-			if t := reCursorTime.FindStringSubmatch(text); t != nil {
+			if t := reCursorTime.FindStringSubmatch(rawText); t != nil {
 				if at := parseCursorTime(t[1]); at > 0 {
 					ts = at
 				}
 			}
+			q, _ := cleanCursorUserText(rawText)
+			if q == "" {
+				continue
+			}
 			end(ts)
-			run = &ORun{ID: fmt.Sprintf("%s@r%d", threadID, len(runs)), ThreadID: threadID, Index: len(runs), Prompt: q[1], Status: "running", StartedAt: ts}
+			run = &ORun{ID: sanitizeCursorID(fmt.Sprintf("%s@r%d", threadID, len(runs))), ThreadID: threadID, Index: len(runs), Prompt: q, Status: "running", StartedAt: ts}
 			runs = append(runs, run)
-			add(&OItem{Kind: "user", Status: "completed", Text: q[1]})
+			add(&OItem{Kind: "user", Status: "completed", Text: q})
 		case "assistant":
 			for _, p := range l.Message.Content {
 				switch p.Type {
 				case "text":
-					text := p.Text
-					if th := reCursorThink.FindStringSubmatch(text); th != nil {
-						if t := strings.TrimSpace(th[1]); t != "" {
-							add(&OItem{Kind: "reasoning", Status: "completed", Text: t})
-						}
-						text = text[len(th[0]):]
+					thinks, text := splitCursorThinking(p.Text)
+					for _, t := range thinks {
+						add(&OItem{Kind: "reasoning", Status: "completed", Text: t})
 					}
-					if t := strings.TrimSpace(text); t != "" {
-						add(&OItem{Kind: "agent", Status: "completed", Text: t})
+					if text != "" {
+						add(&OItem{Kind: "agent", Status: "completed", Text: text})
 					}
 				case "tool_use":
 					it := cursorToolItem(cursorPart{ToolName: p.Name, Args: p.Input})

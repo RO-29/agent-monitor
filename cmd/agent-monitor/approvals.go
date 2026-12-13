@@ -677,6 +677,11 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 		a.noAutoAllow = true // the allow rule for Read covers the workspace only
 	}
 
+	if d := s.denyDecision(a); d != nil {
+		writeJSON(w, hookResponse(hook, a, *d))
+		return
+	}
+
 	s.mu.Lock()
 	holdAll := s.settings.ApprovalsMode == approvalsModeHold && s.settings.ModeSet
 	s.mu.Unlock()
@@ -740,6 +745,9 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 	if a.Kind != "permission" {
 		hold = settings.QuestionHoldSeconds
 	}
+	if hook == hookCursor {
+		hold = min(hold, 155) // answer before cursor-hook.sh's 170 s curl timeout
+	}
 	a.HoldUntil = a.CreatedAt + int64(hold)*1000
 	// Shell calls in Hook-Gate mode can return "ask" to force Cursor's native prompt on demand.
 	a.Passable = ((hook != hookCursor || cursorFromCLI(p.CursorVersion)) && s.reachable != nil && s.reachable(a.SessionID)) ||
@@ -766,7 +774,16 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 			s.answerHook(w, hook, a, d)
 			return
 		case <-look.C:
-			if hook == hookCursor || s.focused == nil || !settings.SkipWhenFocused || !s.focused(a.SessionID) {
+			if !settings.SkipWhenFocused {
+				continue
+			}
+			nowFocused := false
+			if hook == hookCursor && !cursorFromCLI(p.CursorVersion) {
+				nowFocused = !cursorDeskFullAuto && p.HookEventName != "preToolUse" && cursorDesktopChatInFront(p.SessionID)
+			} else if s.focused != nil {
+				nowFocused = s.focused(a.SessionID)
+			}
+			if !nowFocused {
 				continue
 			}
 			if _, ok := s.finish(a.ID, "passed", "terminal", "", nil); ok {
@@ -775,6 +792,10 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 			}
 		case <-timer.C:
 			if _, ok := s.finish(a.ID, "expired", "", "", nil); ok {
+				if hook == hookCursor && cursorDeskFullAuto {
+					writeJSON(w, hookResponse(hook, a, approvalDecision{Behavior: "deny", Message: "Timed out waiting for approval in agent-monitor"}))
+					return
+				}
 				passHook(w, hook)
 				return
 			}
@@ -790,6 +811,10 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 	case d := <-pa.reply:
 		s.answerHook(w, hook, a, d)
 	case <-time.After(2 * time.Second):
+		if hook == hookCursor && cursorDeskFullAuto {
+			writeJSON(w, hookResponse(hook, a, approvalDecision{Behavior: "deny", Message: "Timed out waiting for approval in agent-monitor"}))
+			return
+		}
 		passHook(w, hook)
 	}
 }

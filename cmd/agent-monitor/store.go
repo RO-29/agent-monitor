@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -521,9 +522,41 @@ func (s *Store) StartDecayLoop() {
 	}()
 }
 
+func activePermissionBlockers() map[string]bool {
+	out := map[string]bool{}
+	for id, n := range pendingApprovalsBySession() {
+		if n > 0 {
+			out[id] = true
+		}
+	}
+	for _, c := range cursorWaiting(false) {
+		fp := firstOf(c.BubbleKey, strconv.FormatInt(c.Updated, 10))
+		if !cursorIsDismissed(c.ID, fp) {
+			out[sid(ToolCursor, c.ID)] = true
+		}
+	}
+	return out
+}
+
 func (s *Store) tick() {
 	s.mu.Lock()
 	now := time.Now().UnixMilli()
+	needBlockers := false
+	for _, v := range s.sessions {
+		if v.State == StateAwaitingPermission && time.Duration(now-v.LastActivityAt)*time.Millisecond > completedAfter {
+			needBlockers = true
+			break
+		}
+	}
+	s.mu.Unlock()
+
+	var blockers map[string]bool
+	if needBlockers {
+		blockers = activePermissionBlockers()
+	}
+
+	s.mu.Lock()
+	now = time.Now().UnixMilli()
 	var events []ServerEvent
 	for k, v := range s.sessions {
 		dt := time.Duration(now-v.LastActivityAt) * time.Millisecond
@@ -533,7 +566,12 @@ func (s *Store) tick() {
 			next = StateIdle
 		case v.State == StateIdle && dt > completedAfter:
 			next = StateCompleted
-		case (v.State == StateAwaitingPermission || v.State == StateAwaitingInput) && dt > completedAfter:
+		case v.State == StateAwaitingPermission && dt > completedAfter:
+			if blockers[k] || blockers[v.SessionID] {
+				continue
+			}
+			next = StateCompleted
+		case v.State == StateAwaitingInput && dt > completedAfter:
 			next = StateCompleted
 		default:
 			continue
@@ -541,6 +579,9 @@ func (s *Store) tick() {
 		// Copy on write and collect events before unlocking so map iteration stays under s.mu.
 		cp := *v
 		cp.State = next
+		if v.State == StateAwaitingPermission {
+			cp.PermissionMessage = ""
+		}
 		s.sessions[k] = &cp
 		s.seq++
 		events = append(events, ServerEvent{Kind: "upsert", Session: &cp, Seq: s.seq})
@@ -570,7 +611,7 @@ func toolCallOpen(v *Session) bool {
 		switch v.RecentEvents[i].Kind {
 		case "PreToolUse":
 			return true
-		case "PostToolUse", "PostToolUseFailure", "Stop", "UserPromptSubmit", "Notification", "SessionEnd":
+		case "PostToolUse", "PostToolUseFailure", "Stop", "SubagentStop", "UserPromptSubmit", "Notification", "SessionEnd":
 			return false
 		}
 	}

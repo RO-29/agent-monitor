@@ -31,11 +31,227 @@ type cursorPart struct {
 }
 
 var (
-	reCursorQuery = regexp.MustCompile(`(?s)<user_query>\s*(.*?)\s*</user_query>`)
-	reCursorTime  = regexp.MustCompile(`<timestamp>([^<]+)</timestamp>`)
-	reCursorThink = regexp.MustCompile(`(?s)^\s*<think>(.*?)</think>\s*`)
-	reCursorWS    = regexp.MustCompile(`Workspace Path: ([^\\"]+)`) // raw JSON: stop at \n or the closing quote
+	reCursorTime = regexp.MustCompile(`<timestamp>([^<]+)</timestamp>`)
+	reCursorWS   = regexp.MustCompile(`Workspace Path: ([^\\"]+)`) // raw JSON: stop at \n or the closing quote
 )
+
+var cursorIDReplacer = strings.NewReplacer("\n", "_", "\r", "_")
+
+func sanitizeCursorID(id string) string {
+	return cursorIDReplacer.Replace(id)
+}
+
+func cursorTagInner(s, tag string) string {
+	openPrefix := "<" + tag
+	closeTag := "</" + tag + ">"
+	start := strings.Index(s, openPrefix)
+	if start < 0 {
+		return ""
+	}
+	after := start + len(openPrefix)
+	if after >= len(s) || (s[after] != '>' && s[after] != ' ' && s[after] != '\n' && s[after] != '\t') {
+		return ""
+	}
+	gt := strings.IndexByte(s[after:], '>')
+	if gt < 0 {
+		return ""
+	}
+	body := s[after+gt+1:]
+	if end := strings.Index(body, closeTag); end >= 0 {
+		return strings.TrimSpace(body[:end])
+	}
+	return strings.TrimSpace(body)
+}
+
+func stripXMLBlock(s, tag string) string {
+	openPrefix := "<" + tag
+	closeTag := "</" + tag + ">"
+	for {
+		start := strings.Index(s, openPrefix)
+		if start < 0 {
+			return s
+		}
+		after := start + len(openPrefix)
+		if after >= len(s) || (s[after] != '>' && s[after] != ' ' && s[after] != '\n' && s[after] != '\t') {
+			gt := strings.IndexByte(s[start:], '>')
+			if gt < 0 {
+				return s
+			}
+			return s[:start+gt+1] + stripXMLBlock(s[start+gt+1:], tag)
+		}
+		gt := strings.IndexByte(s[after:], '>')
+		if gt < 0 {
+			return s[:start]
+		}
+		end := strings.Index(s[after+gt+1:], closeTag)
+		if end < 0 {
+			return strings.TrimSpace(s[:start])
+		}
+		s = s[:start] + s[after+gt+1+end+len(closeTag):]
+	}
+}
+
+func cursorImageNote(raw string) string {
+	inner := cursorTagInner(raw, "image_files")
+	if inner == "" {
+		return ""
+	}
+	n := strings.Count(inner, "<image_file>") + strings.Count(inner, "<image_file ")
+	if n == 0 {
+		for _, ln := range strings.Split(inner, "\n") {
+			if strings.TrimSpace(ln) != "" {
+				n++
+			}
+		}
+	}
+	if n <= 1 {
+		return "[1 image attached]"
+	}
+	return fmt.Sprintf("[%d images attached]", n)
+}
+
+var cursorStripTags = []string{
+	"timestamp", "system_reminder", "system-reminder", "user_info", "attached_files", "image_files",
+	"rules", "agent_skills", "dynamic_tool_catalog", "available_subagent_types", "available_subagent_models",
+	"agent_transcripts", "system_communication", "system-communication",
+}
+
+// cleanCursorUserText strips Cursor XML wrappers, condenses system notifications, and keeps plain user turns.
+func cleanCursorUserText(raw string) (text string, isSystemNotice bool) {
+	imgNote := cursorImageNote(raw)
+	if start := strings.Index(raw, "<user_query>"); start >= 0 {
+		inner := raw[start+len("<user_query>"):]
+		if end := strings.LastIndex(inner, "</user_query>"); end >= 0 {
+			inner = inner[:end]
+		}
+		text = strings.TrimSpace(inner)
+		if imgNote != "" {
+			if text == "" {
+				text = imgNote
+			} else {
+				text += "\n" + imgNote
+			}
+		}
+		return text, false
+	}
+	if strings.Contains(raw, "<system_notification>") || strings.Contains(raw, "<system_notification ") {
+		blk := cursorTagInner(raw, "system_notification")
+		summary := strings.Join(strings.Fields(cursorTagInner(blk, "user_visible_high_level_summary")), " ")
+		title := strings.Join(strings.Fields(cursorTagInner(blk, "title")), " ")
+		status := strings.Join(strings.Fields(cursorTagInner(blk, "status")), " ")
+		label := "Subagent completed"
+		if status != "" && !strings.EqualFold(status, "completed") {
+			label = "Subagent " + strings.ToLower(status)
+		}
+		body := summary
+		if body == "" {
+			body = title
+		} else if title != "" && !strings.Contains(strings.ToLower(body), strings.ToLower(title)) {
+			body = title + ": " + body
+		}
+		if body != "" {
+			return "[" + label + "] " + clipString(body, 600), true
+		}
+		return "[" + label + "]", true
+	}
+	s := raw
+	for _, tag := range cursorStripTags {
+		s = stripXMLBlock(s, tag)
+	}
+	text = strings.TrimSpace(s)
+	if imgNote != "" {
+		if text == "" {
+			text = imgNote
+		} else {
+			text += "\n" + imgNote
+		}
+	}
+	return text, false
+}
+
+// splitCursorThinking extracts standalone <think> envelopes outside code fences without corrupting literal code/prose.
+func splitCursorThinking(raw string) (thinking []string, text string) {
+	if !strings.Contains(raw, "<think>") {
+		return nil, strings.TrimSpace(raw)
+	}
+	lines := strings.Split(raw, "\n")
+	var out []string
+	var thinkBuf []string
+	inThink := false
+	fenceChar := byte(0)
+	fenceLen := 0
+	flushThink := func() {
+		if t := strings.TrimSpace(strings.Join(thinkBuf, "\n")); t != "" {
+			thinking = append(thinking, t)
+		}
+		thinkBuf = nil
+		inThink = false
+	}
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !inThink {
+			if fenceChar == 0 {
+				if (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) && len(trimmed) >= 3 {
+					ch := trimmed[0]
+					n := 0
+					for n < len(trimmed) && trimmed[n] == ch {
+						n++
+					}
+					if n >= 3 {
+						fenceChar, fenceLen = ch, n
+					}
+					out = append(out, line)
+					continue
+				}
+			} else {
+				n := 0
+				for n < len(trimmed) && trimmed[n] == fenceChar {
+					n++
+				}
+				if n >= fenceLen && strings.TrimSpace(trimmed[n:]) == "" {
+					fenceChar, fenceLen = 0, 0
+				}
+				out = append(out, line)
+				continue
+			}
+			// Only treat <think> at line start outside fences as a reasoning envelope.
+			if strings.HasPrefix(trimmed, "<think>") {
+				rest := trimmed[len("<think>"):]
+				if end := strings.Index(rest, "</think>"); end >= 0 {
+					if t := strings.TrimSpace(rest[:end]); t != "" {
+						thinking = append(thinking, t)
+					}
+					if after := strings.TrimSpace(rest[end+len("</think>"):]); after != "" {
+						out = append(out, after)
+					}
+					continue
+				}
+				inThink = true
+				if rest != "" {
+					thinkBuf = append(thinkBuf, rest)
+				}
+				continue
+			}
+			out = append(out, line)
+			continue
+		}
+		if end := strings.Index(line, "</think>"); end >= 0 {
+			if before := line[:end]; strings.TrimSpace(before) != "" {
+				thinkBuf = append(thinkBuf, before)
+			}
+			flushThink()
+			if after := strings.TrimSpace(line[end+len("</think>"):]); after != "" {
+				out = append(out, after)
+			}
+			continue
+		}
+		thinkBuf = append(thinkBuf, line)
+	}
+	if inThink {
+		flushThink()
+	}
+	return thinking, strings.TrimSpace(strings.Join(out, "\n"))
+}
 
 var cursorItemCache = struct {
 	mu sync.Mutex
@@ -61,8 +277,9 @@ func cursorItemsFor(threadID, chatDir string) ([]*OItem, []*ORun, error) {
 	if stamp == "" {
 		return nil, nil, os.ErrNotExist
 	}
+	cacheKey := threadID + "\x00" + chatDir
 	cursorItemCache.mu.Lock()
-	if c, ok := cursorItemCache.m[chatDir]; ok && c.stamp == stamp {
+	if c, ok := cursorItemCache.m[cacheKey]; ok && c.stamp == stamp {
 		cursorItemCache.mu.Unlock()
 		return c.items, c.runs, nil
 	}
@@ -86,7 +303,7 @@ func cursorItemsFor(threadID, chatDir string) ([]*OItem, []*ORun, error) {
 			}
 		}
 	}
-	cursorItemCache.m[chatDir] = cursorParsed{stamp: stamp, items: items, runs: runs, cwd: cursorWorkspace(order, blobs)}
+	cursorItemCache.m[cacheKey] = cursorParsed{stamp: stamp, items: items, runs: runs, cwd: cursorWorkspace(order, blobs)}
 	cursorItemCache.mu.Unlock()
 	return items, runs, nil
 }
@@ -119,7 +336,7 @@ func cursorChatCwd(chatDir string) string {
 	}
 	cursorItemCache.mu.Lock()
 	defer cursorItemCache.mu.Unlock()
-	return cursorItemCache.m[chatDir].cwd
+	return cursorItemCache.m["\x00"+chatDir].cwd
 }
 
 // cursorOrder returns the 32-byte ids in the root blob's field 1, in order.
@@ -166,11 +383,21 @@ func cursorBuild(threadID string, order []string, blobs map[string][]byte, creat
 	tools := map[string]*OItem{}
 	ts := createdAt
 	add := func(id string, it *OItem) {
-		it.ID, it.ThreadID, it.StartedAt = threadID+"@"+id, threadID, ts
+		it.ID, it.ThreadID, it.StartedAt = sanitizeCursorID(threadID+"@"+id), threadID, ts
 		if run != nil {
 			it.RunID = run.ID
 		}
 		items = append(items, it)
+	}
+	closeStarted := func(endTs int64) {
+		if run == nil {
+			return
+		}
+		for k := len(items) - 1; k >= 0 && items[k].RunID == run.ID; k-- {
+			if items[k].Status == "started" {
+				items[k].Status, items[k].EndedAt = "completed", endTs
+			}
+		}
 	}
 	for _, bid := range order {
 		raw := blobs[strings.ToUpper(bid)]
@@ -185,41 +412,43 @@ func cursorBuild(threadID string, order []string, blobs map[string][]byte, creat
 		short := bid[:12]
 		switch m.Role {
 		case "user":
-			var text string
+			var rawText string
 			for _, p := range parts {
 				if p.Type == "text" {
-					text += p.Text
+					rawText += p.Text
 				}
 			}
-			q := reCursorQuery.FindStringSubmatch(text)
-			if q == nil {
-				continue // context Cursor adds (user_info, rules), not something the user typed
-			}
-			if t := reCursorTime.FindStringSubmatch(text); t != nil {
+			if t := reCursorTime.FindStringSubmatch(rawText); t != nil {
 				if at := parseCursorTime(t[1]); at > 0 {
 					ts = at
 				}
 			}
+			text, _ := cleanCursorUserText(rawText)
+			if text == "" {
+				continue
+			}
+			closeStarted(ts)
 			if run != nil && run.Status == "running" {
 				run.Status, run.EndedAt = "completed", ts
 			}
-			run = &ORun{ID: threadID + "@" + short, ThreadID: threadID, Index: len(runs), Prompt: q[1], Status: "running", StartedAt: ts}
+			run = &ORun{ID: sanitizeCursorID(threadID + "@" + short), ThreadID: threadID, Index: len(runs), Prompt: text, Status: "running", StartedAt: ts}
 			runs = append(runs, run)
-			add(short+".0", &OItem{Kind: "user", Status: "completed", Text: q[1], EndedAt: ts})
+			add(short+".0", &OItem{Kind: "user", Status: "completed", Text: text, EndedAt: ts})
 		case "assistant":
 			for i, p := range parts {
 				id := fmt.Sprintf("%s.%d", short, i)
 				switch p.Type {
 				case "text":
-					text := p.Text
-					if th := reCursorThink.FindStringSubmatch(text); th != nil {
-						if t := strings.TrimSpace(th[1]); t != "" {
-							add(id+"r", &OItem{Kind: "reasoning", Status: "completed", Text: t})
+					thinks, text := splitCursorThinking(p.Text)
+					for ti, t := range thinks {
+						tid := id + "r"
+						if ti > 0 {
+							tid = fmt.Sprintf("%sr%d", id, ti)
 						}
-						text = text[len(th[0]):]
+						add(tid, &OItem{Kind: "reasoning", Status: "completed", Text: t})
 					}
-					if strings.TrimSpace(text) != "" {
-						add(id, &OItem{Kind: "agent", Status: "completed", Text: strings.TrimSpace(text)})
+					if text != "" {
+						add(id, &OItem{Kind: "agent", Status: "completed", Text: text})
 					}
 				case "reasoning":
 					if t := strings.TrimSpace(p.Text); t != "" {
@@ -241,7 +470,12 @@ func cursorBuild(threadID string, order []string, blobs map[string][]byte, creat
 			}
 		}
 	}
-	if run != nil && run.Status == "running" && len(items) > 0 && items[len(items)-1].Kind == "agent" {
+	active := false
+	if s := sessionFor(threadID); s != nil && s.State == StateRunning {
+		active = true
+	}
+	if run != nil && run.Status == "running" && !active {
+		closeStarted(ts)
 		run.Status, run.EndedAt = "completed", ts
 	}
 	return items, runs
@@ -300,36 +534,18 @@ func cursorMergeToolArgs(rawArgs string, params json.RawMessage) json.RawMessage
 	return b
 }
 
-// cursorToolItem shows a shell call as a command and other tools by name with their main argument.
+// cursorToolItem shows MCP, shell, file, and other Cursor tool calls with their main argument.
 func cursorToolItem(p cursorPart) *OItem {
 	rawArgs := cursorUnwrapJSON(p.Args)
 	var args map[string]any
 	_ = json.Unmarshal(rawArgs, &args)
-	if cmd, _ := args["command"].(string); cmd != "" {
-		it := &OItem{Kind: "command", Status: "started", Text: p.ToolName, Command: cmd}
-		if cwd, _ := args["cwd"].(string); cwd != "" {
-			it.Cwd = cwd
-		}
-		return it
-	}
 	detail := ""
 	for _, k := range []string{"relativeWorkspacePath", "target_file", "targetFile", "path", "file_path", "filePath", "effectiveUri",
-		"target_directory", "targetDirectory", "query", "pattern", "globPattern", "searchTerm", "url"} {
+		"target_directory", "targetDirectory", "query", "pattern", "globPattern", "searchTerm", "url", "command"} {
 		if v, _ := args[k].(string); v != "" {
 			detail = v
 			break
 		}
-	}
-	kind := cursorToolKind(p.ToolName)
-	if kind == "fileChange" {
-		if path := cursorEditPath(rawArgs); path != "" {
-			fk := "update"
-			if cursorIsDelete(p.ToolName) {
-				fk = "delete"
-			}
-			return &OItem{Kind: "fileChange", Status: "started", Text: p.ToolName + " " + path, Files: []OFile{{Path: path, Kind: fk}}}
-		}
-		kind = "other"
 	}
 	l := strings.ToLower(p.ToolName)
 	if strings.HasPrefix(l, "mcp-") || strings.HasPrefix(l, "mcp__") {
@@ -341,6 +557,24 @@ func cursorToolItem(p cursorPart) *OItem {
 			}
 		}
 		return &OItem{Kind: "mcp", Status: "started", Command: mcpName, Text: firstOf(detail, mcpName)}
+	}
+	if cmd, _ := args["command"].(string); cmd != "" {
+		it := &OItem{Kind: "command", Status: "started", Text: p.ToolName, Command: cmd}
+		if cwd, _ := args["cwd"].(string); cwd != "" {
+			it.Cwd = cwd
+		}
+		return it
+	}
+	kind := cursorToolKind(p.ToolName)
+	if kind == "fileChange" {
+		if path := cursorEditPath(rawArgs); path != "" {
+			fk := "update"
+			if cursorIsDelete(p.ToolName) {
+				fk = "delete"
+			}
+			return &OItem{Kind: "fileChange", Status: "started", Text: p.ToolName + " " + path, Files: []OFile{{Path: path, Kind: fk}}}
+		}
+		kind = "other"
 	}
 	switch l {
 	case "read_file", "read_file_v2", "read":
@@ -383,13 +617,26 @@ func cursorResultText(r json.RawMessage) string {
 	unwrapped := cursorUnwrapJSON(r)
 	var obj map[string]any
 	if json.Unmarshal(unwrapped, &obj) == nil {
+		out := ""
 		for _, k := range []string{"output", "stdout", "result", "content"} {
 			if s, _ := obj[k].(string); s != "" {
-				return s
+				out = s
+				break
 			}
 		}
-		if s, _ := obj["stderr"].(string); s != "" {
-			return s
+		if errOut, _ := obj["stderr"].(string); errOut != "" {
+			if out == "" {
+				return errOut
+			}
+			if !strings.Contains(out, errOut) {
+				if !strings.HasSuffix(out, "\n") {
+					out += "\n"
+				}
+				return out + errOut
+			}
+		}
+		if out != "" {
+			return out
 		}
 	}
 	var s string
@@ -423,10 +670,13 @@ func parseCursorTime(s string) int64 {
 }
 
 // cursorChatCursor is a change marker for the client's after= polling.
-func cursorChatCursor(items []*OItem) int64 {
+func cursorChatCursor(items []*OItem, runs []*ORun) int64 {
 	h := sha256.New()
+	for _, r := range runs {
+		fmt.Fprintf(h, "r|%s|%s|%d\n", r.ID, r.Status, r.EndedAt)
+	}
 	for _, it := range items {
-		fmt.Fprintf(h, "%s|%s|%d|%s\n", it.ID, it.Status, len(it.Text), it.Output)
+		fmt.Fprintf(h, "i|%s|%s|%s|%s\n", it.ID, it.Status, it.Text, it.Output)
 	}
 	b := h.Sum(nil)
 	return int64(binary.BigEndian.Uint64(b[:8]) >> 1)

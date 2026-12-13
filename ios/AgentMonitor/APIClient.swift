@@ -196,8 +196,10 @@ struct APIClient {
         try await post("/api/session/prompt/\(enc(id))", body: body)
     }
     /// Clears a prompt card answered elsewhere; a prompt still on a watched screen comes back.
-    func dismissPrompt(_ id: String) async throws {
-        try await post("/api/session/prompt/\(enc(id))", body: ["answer": "dismiss"])
+    func dismissPrompt(_ id: String, key: String? = nil) async throws {
+        var body: [String: Any] = ["answer": "dismiss"]
+        if let key, !key.isEmpty { body["key"] = key }
+        try await post("/api/session/prompt/\(enc(id))", body: body)
     }
     func keys(_ id: String, _ keys: [String]) async throws {
         try await post("/api/session/keys/\(enc(id))", body: ["keys": keys])

@@ -59,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     // Mirrors the Workspace layout (true = hidden) for the View menu titles.
     var layout: [String: Bool] = [:]
     var layoutItems: [String: NSMenuItem] = [:]
+    var accessibilityItem: NSMenuItem?
     // One configuration for every window: one process pool, one data store, one drop script.
     let config: WKWebViewConfiguration = {
         let c = WKWebViewConfiguration()
@@ -76,6 +77,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }()
     lazy var approvals = ApprovalsWindow(config: config)
 
+    private func activateSelf() {
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
     func applicationDidFinishLaunching(_ n: Notification) {
         buildMenu()
         // The page posts its layout on every change, so the toolbar side buttons follow keyboard shortcuts too.
@@ -83,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         restoreSession()
         approvals.start()
         cursorAX.start()
-        NSApp.activate(ignoringOtherApps: true)
+        activateSelf()
         notifier.open = { [weak self] in self?.open($0) }
         notifier.currentPath = { [weak self] in self?.front?.path }
         notifier.changed = { [weak self] in
@@ -133,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         if !path.hasPrefix("/") { path = "/" + path }
         if let w = front { w.go(path); w.window?.makeKeyAndOrderFront(nil) } else { newWindow(path: path, tabOf: nil, autosave: "AgentMonitorMain") }
-        NSApp.activate(ignoringOtherApps: true)
+        activateSelf()
     }
 
     // MARK: session
@@ -262,8 +271,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
-    // The page's shortcuts change the layout too, so read it again each time the View menu opens.
+    func accessibilityTitle() -> String {
+        CursorAXBridge.isTrusted ? "Cursor Bridge Accessibility: Granted" : "Cursor Bridge Accessibility: Enable…"
+    }
+
+    // Refresh dynamic menu items before the app or View menu opens.
     func menuNeedsUpdate(_ m: NSMenu) {
+        if m.title == "agent-monitor" {
+            accessibilityItem?.title = accessibilityTitle()
+            accessibilityItem?.state = CursorAXBridge.isTrusted ? .on : .off
+            return
+        }
         front?.web.evaluateJavaScript("window.__amLayout ? window.__amLayout() : null") { [weak self] r, _ in self?.layoutRead(r) }
     }
 
@@ -292,6 +310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             item.state = TouchIDGate.enabled ? .on : .off
             return true
         case #selector(openCursorAccessibility):
+            item.title = accessibilityTitle()
             item.state = CursorAXBridge.isTrusted ? .on : .off
             return true
         case #selector(toggleApprovalsAuto):
@@ -335,14 +354,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             i.keyEquivalentModifierMask = mods
             return i
         }
-        _ = menu("agent-monitor", [
+        let axItem = mine(accessibilityTitle(), #selector(openCursorAccessibility), "")
+        accessibilityItem = axItem
+        let appMenu = menu("agent-monitor", [
             std("About agent-monitor", "orderFrontStandardAboutPanel:", ""),
             .separator(),
             mine("Settings…", #selector(goSettings), ","),
             mine("Show Notifications", #selector(toggleNotifications), ""),
             mine("Show Approvals Automatically", #selector(toggleApprovalsAuto), ""),
             mine("Touch ID for Approvals", #selector(toggleTouchID), ""),
-            mine("Cursor Bridge Accessibility…", #selector(openCursorAccessibility), ""),
+            axItem,
             .separator(),
             std("Hide agent-monitor", "hide:", "h"),
             std("Hide Others", "hideOtherApplications:", "h", [.command, .option]),
@@ -350,6 +371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             .separator(),
             std("Quit agent-monitor", "terminate:", "q"),
         ])
+        appMenu.delegate = self
         _ = menu("File", [
             mine("New Window", #selector(newMain), "n"),
             mine("New Tab", #selector(newTab), "t"),

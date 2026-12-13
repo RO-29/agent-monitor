@@ -2,7 +2,7 @@
 import { createContext, Fragment, memo, useContext, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { splitFileNote } from "../../../lib/fileNote";
-import { fmtDuration, fmtUsd } from "../../../lib/format";
+import { cleanMessageText, fmtDuration, fmtUsd } from "../../../lib/format";
 import { agentCls, agentLabel, agentVar, toMs, type OItem, type ORun, type OThread } from "../../api/orch";
 import { IMAGE_TYPES, PLAYABLE } from "../../api/p7";
 import { AgentIcon, agentKey } from "../../components/AgentIcon";
@@ -85,7 +85,7 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
         {open && (
           <>
             {(it.command || "").includes("\n") || (it.command || "").length > 90 || cmdLabel(it.command || "") !== it.command ? <pre className="wcmd-c">{it.command}</pre> : null}
-            <pre className="wout">{it.output?.trim() || "No output"}</pre>
+            <pre className="wout">{(it.output || "").trim() || "No output"}</pre>
           </>
         )}
       </div>
@@ -488,10 +488,11 @@ const LONG_LINES = 14;
 // A long pasted prompt folds to its first lines; terminal output keeps its columns in mono.
 function UserText({ text }: { text: string }) {
   const [all, setAll] = useState(false);
-  const lines = text.split("\n");
-  const long = lines.length > LONG_LINES || text.length > 1500;
+  const clean = cleanMessageText(text);
+  const lines = clean.split("\n");
+  const long = lines.length > LONG_LINES || clean.length > 1500;
   const paste = lines.length >= 3 && lines.filter((l) => /^ {2,}|[│─┌└├╭╰]/.test(l)).length >= 2;
-  const shown = long && !all ? lines.slice(0, LONG_LINES).join("\n").slice(0, 1500) : text;
+  const shown = long && !all ? lines.slice(0, LONG_LINES).join("\n").slice(0, 1500) : clean;
   return (
     <>
       <span className={paste ? "wu-paste" : undefined}>{shown}</span>

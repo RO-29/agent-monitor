@@ -18,7 +18,7 @@ type watchedRef struct {
 	Resolved bool
 }
 
-var watchedTools = []Tool{ToolClaude, ToolCodex, ToolCursorAgent, ToolOpencode, ToolPi}
+var watchedTools = []Tool{ToolClaude, ToolCodex, ToolCursor, ToolCursorAgent, ToolOpencode, ToolPi}
 
 // resolveWatched finds a session by store id or raw id: store first, then the
 // transcript on disk, so a session that decayed out of the store still resolves.

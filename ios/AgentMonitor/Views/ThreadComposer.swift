@@ -46,9 +46,12 @@ struct Composer: View {
     @State private var histAt = Date.distantPast
     @State private var cursorChat: CursorChatState?
     @State private var cursorIdle = false
+    @State private var cursorNotFound = false
+    @State private var cursorStateGen = 0
 
     private var sessionID: String? { if case .watched(let s) = target { return s } else { return nil } }
     private var drivenID: String? { if case .driven(let d) = target { return d } else { return nil } }
+    private var session: Session? { sessionID.flatMap { store.sessionsByID[$0] } }
     private var cliName: String {
         switch agentKey(agent) {
         case "claude": return "Claude Code"
@@ -56,14 +59,31 @@ struct Composer: View {
         default: return agentName(agent)
         }
     }
-    /// A Cursor desktop chat: id "cursor:<id>", no terminal pane, and the daemon knows its chat state.
-    private var cursorDesktop: Bool {
-        (sessionID ?? "").hasPrefix("cursor:") && cursorChat != nil && pane?.sendable != true && pane?.registered != true
+    private var hasKnownPane: Bool {
+        if pane?.sendable == true || pane?.registered == true { return true }
+        if let sid = sessionID, store.hasPane(sid) { return true }
+        return false
     }
-    private var reachable: Bool { drivenID != nil ? !closed : cursorDesktop ? true : (pane?.sendable ?? true) }
+    /// Matches Web cursorCliChat: Cursor CLI transcripts live on disk, not under cursordb:.
+    private var cursorCliChat: Bool {
+        guard let s = session, s.tool == "cursor" else { return false }
+        if let p = s.transcriptPath, !p.isEmpty, !p.hasPrefix("cursordb:") { return true }
+        return false
+    }
+    /// True for a local Cursor desktop chat even while its initial cursorChat state is loading.
+    private var isCursorDesktopSession: Bool {
+        // Peer proxy does not expose /api/cursor/chat; keep peer Cursor sessions on the terminal path.
+        api.via == nil && (sessionID ?? "").hasPrefix("cursor:") && !cursorCliChat && !hasKnownPane && !cursorNotFound
+    }
+    /// A Cursor desktop chat whose daemon state has loaded.
+    private var cursorDesktop: Bool { isCursorDesktopSession && cursorChat != nil }
+    private var reachable: Bool { drivenID != nil ? !closed : isCursorDesktopSession ? true : (pane?.sendable ?? true) }
     private var cursorSendBlocked: Bool { cursorDesktop && cursorChat?.canSend == false && !busyCLI }
+    private var showContinuePrimary: Bool { cursorDesktop && (cursorSendBlocked || cursorIdle) && cursorChat?.canContinueAcp == true }
     private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !tray.ids.isEmpty }
-    private var canSend: Bool { reachable && !cursorSendBlocked && !sending && !tray.uploading && hasContent }
+    private var canSend: Bool {
+        reachable && !cursorSendBlocked && !(isCursorDesktopSession && cursorChat == nil) && !sending && !tray.uploading && hasContent
+    }
     private var draftKey: String { "chat:" + (draftID ?? sessionID ?? drivenID ?? "") }
     /// Claude Code and Codex run a line that starts with ! as a shell command in their terminal.
     private var bashCapable: Bool { sessionID != nil && ["claude", "codex"].contains(agentKey(agent)) }
@@ -149,9 +169,9 @@ struct Composer: View {
             if cursorDesktop, let c = cursorChat { cursorBar(c) }
             if cursorDesktop, (cursorIdle || cursorChat?.canSend == false) {
                 HStack(spacing: 8) {
-                    if cursorChat?.canContinueAcp == true {
-                        Button { Task { await continueInCursorACP() } } label: {
-                            Label("Continue in Cursor ACP", systemImage: "arrow.triangle.branch")
+                    if cursorChat?.canContinueAcp == true && !showContinuePrimary {
+                        Button { Task { await continueInBackground() } } label: {
+                            Label("Continue in background", systemImage: "arrow.triangle.branch")
                         }
                         .buttonStyle(.am(.pri)).disabled(acting)
                     }
@@ -264,7 +284,7 @@ struct Composer: View {
                     .accessibilityLabel("Hide keyboard")
                 } else if api.via == nil {
                     AttachButton(tray: tray)
-                        .disabled(!reachable || cursorDesktop)
+                        .disabled(!reachable || isCursorDesktopSession)
                 }
                 HStack(alignment: .bottom, spacing: 0) {
                     TextField(placeholder, text: $text, axis: .vertical)
@@ -290,7 +310,7 @@ struct Composer: View {
                 .background(bashMode ? Tok.needSoft : Tok.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(bashMode ? Tok.need : focused ? Tok.accent : Tok.line2, lineWidth: 1))
-                if busyCLI, sessionID != nil || drivenID != nil, reachable {
+                if busyCLI, (drivenID != nil || (sessionID != nil && !isCursorDesktopSession)), reachable {
                     // A driven turn stops through the daemon; Esc in the terminal stops a watched one.
                     Button { Task { if let d = drivenID { await stopDriven(d) } else { await pressEsc() } } } label: {
                         Image(systemName: "stop.fill").amIcon(14, .bold)
@@ -306,25 +326,48 @@ struct Composer: View {
                     .disabled(acting)
                     .accessibilityLabel(drivenID != nil ? "Stop the turn" : "Stop with Esc")
                 }
-                Button { Task { await send() } } label: {
-                    ZStack {
-                        Circle().fill(canSend ? Tok.accent : Tok.panel3)
-                        if sending {
-                            ProgressView().controlSize(.small).tint(Tok.onAccent)
-                        } else {
-                            Image(systemName: "arrow.up").amIcon(17, .bold)
-                                .foregroundStyle(canSend ? Tok.onAccent : Tok.muted)
+                if showContinuePrimary {
+                    Button { Task { await continueInBackground() } } label: {
+                        HStack(spacing: 5) {
+                            if acting {
+                                ProgressView().controlSize(.small).tint(Tok.onAccent)
+                            } else {
+                                Image(systemName: "arrow.triangle.branch").amIcon(13, .semibold)
+                            }
+                            Text(acting ? "Starting…" : "Continue in background")
+                                .font(Typo.ui(13, .semibold)).lineLimit(1)
                         }
+                        .foregroundStyle(Tok.onAccent)
+                        .padding(.horizontal, 12).frame(height: 36)
+                        .background(Tok.accent, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
                     }
-                    .frame(width: 36, height: 36)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Circle())
+                    .buttonStyle(.plain)
+                    .disabled(acting)
+                    .hoverEffect(.lift)
+                    .accessibilityLabel("Continue in background")
+                } else {
+                    Button { Task { await send() } } label: {
+                        ZStack {
+                            Circle().fill(canSend ? Tok.accent : Tok.panel3)
+                            if sending {
+                                ProgressView().controlSize(.small).tint(Tok.onAccent)
+                            } else {
+                                Image(systemName: "arrow.up").amIcon(17, .bold)
+                                    .foregroundStyle(canSend ? Tok.onAccent : Tok.muted)
+                            }
+                        }
+                        .frame(width: 36, height: 36)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .hoverEffect(.lift)
+                    .accessibilityLabel(busyCLI && drivenID == nil ? "Queue" : "Send")
                 }
-                .buttonStyle(.plain)
-                .disabled(!canSend)
-                .keyboardShortcut(.return, modifiers: .command)
-                .hoverEffect(.lift)
-                .accessibilityLabel(busyCLI && drivenID == nil ? "Queue" : "Send")
             }
             .opacity(reachable ? 1 : 0.6)
         }
@@ -384,6 +427,11 @@ struct Composer: View {
         .task(id: target) {
             status = nil
             error = nil
+            pane = nil
+            queue = nil
+            cursorIdle = false
+            cursorNotFound = false
+            cursorChat = api.via == nil ? sessionID.flatMap { store.cachedCursorChat($0) } : nil
             tray.threadID = drivenID
             #if DEBUG
             if DebugRoute.sample {
@@ -401,21 +449,57 @@ struct Composer: View {
             }
             #endif
             restoreDraft()
-            if let sid = sessionID { await refreshLoop(sid) }
         }
-        .task(id: "\(sessionID ?? "")#\(store.cursorTick)") {
-            guard let sid = sessionID, sid.hasPrefix("cursor:") else { return }
+        // Only watched terminal sessions poll /pane and /cli-queue; Cursor desktop chats skip both.
+        .task(id: "\(sessionID ?? "")|\(isCursorDesktopSession)") {
+            #if DEBUG
+            if DebugRoute.sample { return }
+            #endif
+            guard let sid = sessionID, !isCursorDesktopSession else { return }
+            await refreshLoop(sid)
+        }
+        .task(id: "\(sessionID ?? "")|\(cursorCliChat)|\(api.via ?? "")") {
+            guard api.via == nil, let sid = sessionID, sid.hasPrefix("cursor:"), !cursorCliChat else { return }
+            cursorStateGen += 1
+            if cursorChat == nil, let cached = store.cachedCursorChat(sid) { cursorChat = cached }
             while !Task.isCancelled {
                 await loadCursor(sid)
+                if cursorNotFound { return }
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .cursorChatUpdated)) { n in
+            guard api.via == nil, let sid = sessionID, sid.hasPrefix("cursor:"), !cursorCliChat else { return }
+            let key = n.userInfo?["key"] as? String ?? ""
+            guard key.isEmpty || key == sid else { return }
+            if let state = n.userInfo?["state"] as? CursorChatState {
+                cursorStateGen += 1
+                cursorNotFound = false
+                cursorChat = state
+                if state.canSend { cursorIdle = false }
+            } else {
+                Task { await loadCursor(sid) }
             }
         }
     }
 
     private func loadCursor(_ sid: String) async {
-        guard let c = try? await api.cursorChat(sid) else { return }
-        cursorChat = c
-        if c.canSend { cursorIdle = false }
+        let gen = cursorStateGen
+        do {
+            let c = try await api.cursorChat(sid)
+            // Discard stale GET responses started before a newer WS push or session switch.
+            guard gen == cursorStateGen, sid == sessionID else { return }
+            cursorNotFound = false
+            cursorChat = c
+            if api.via == nil { store.cacheCursorChat(sid, c) }
+            if c.canSend { cursorIdle = false }
+        } catch let e as APIError where [403, 404, 405, 501].contains(e.status) {
+            guard gen == cursorStateGen, sid == sessionID else { return }
+            cursorNotFound = true
+            cursorChat = nil
+        } catch {
+            // Keep the last known state across transient network blips.
+        }
     }
 
     private func cursorBar(_ c: CursorChatState) -> some View {
@@ -426,23 +510,30 @@ struct Composer: View {
             if !c.queued.isEmpty {
                 cursorRow("\(c.queued.count) queued", "Clear") { try await api.cursorClear($0) }
             }
-            if c.deliveryMode == "desk-ax", !c.listening {
-                Text("Send ready via agent-monitor.app Accessibility")
-                    .font(.caption).foregroundStyle(Tok.muted)
-            } else if !c.canSend {
-                Text(c.deskConnected && !c.deskAxTrusted
-                     ? "This chat is idle. Enable Accessibility for agent-monitor.app to send directly."
-                     : "This chat is idle. Open agent-monitor.app with Accessibility enabled, or continue in Cursor ACP.")
-                    .font(.caption).foregroundStyle(Tok.muted)
+            if !c.listening {
+                if c.deliveryMode == "official-bridge" {
+                    Text("Direct send via Cursor desktop bridge")
+                        .font(.caption).foregroundStyle(Tok.muted)
+                } else if c.deliveryMode == "desk-ax" {
+                    Text("Direct send via agent-monitor on your Mac")
+                        .font(.caption).foregroundStyle(Tok.muted)
+                } else if !c.canSend {
+                    Text(c.cursorRunning == false
+                         ? "Cursor desktop is not running on your Mac."
+                         : c.deskConnected && !c.deskAxTrusted
+                         ? "This chat is idle. Enable Accessibility for agent-monitor on your Mac to send directly."
+                         : "This chat is idle. Open agent-monitor on your Mac with Accessibility enabled, or continue in background.")
+                        .font(.caption).foregroundStyle(Tok.muted)
+                }
             }
             if c.approvalMode == "hook-gate" {
-                Text("Approvals: Hook-Gate active (Cursor Run Everything)")
+                Text("Approvals: automatic from Cursor")
                     .font(.caption).foregroundStyle(Tok.muted)
             } else if c.approvalMode == "desk-ax" {
-                Text("Approvals: agent-monitor.app Accessibility")
+                Text("Approvals: ready via agent-monitor on your Mac")
                     .font(.caption).foregroundStyle(Tok.muted)
             } else if !c.bridge {
-                Text("Approvals: enable Run Everything in Cursor for Hook-Gate, or open agent-monitor.app with Accessibility enabled.")
+                Text("Approvals: turn on Run Everything in Cursor, or enable Accessibility for agent-monitor on your Mac.")
                     .font(.caption).foregroundStyle(Tok.muted)
             }
         }
@@ -466,7 +557,7 @@ struct Composer: View {
         }
     }
 
-    private func continueInCursorACP() async {
+    private func continueInBackground() async {
         guard let sid = sessionID else { return }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         acting = true
@@ -490,9 +581,11 @@ struct Composer: View {
         acting = true
         defer { acting = false }
         do {
-            try await api.cursorOpen(sid, text: body)
+            let plain = try await api.cursorOpen(sid, text: body)
             error = nil
-            status = "Opened in Cursor on the Mac. The text is on the Mac clipboard."
+            status = !body.isEmpty && !plain
+                ? "Opened in Cursor on the Mac. Your text is on the Mac clipboard."
+                : "Opened in Cursor on the Mac."
         } catch {
             self.error = error.localizedDescription
         }
@@ -553,6 +646,9 @@ struct Composer: View {
 
     private var placeholder: String {
         if !reachable { return closed ? "Thread closed" : "Type in the terminal on the Mac" }
+        if isCursorDesktopSession && cursorChat == nil { return "Checking Cursor chat…" }
+        if showContinuePrimary { return "Optional message to continue in background" }
+        if cursorDesktop { return "Message the Cursor chat" }
         if bashCapable && busyCLI == false { return "Message \(agentName(agent)), or ! for bash" }
         if drivenID != nil { return "Message \(agentName(agent))" }
         return busyCLI ? "Queue a message" : "Message \(agentName(agent))"
@@ -694,8 +790,13 @@ struct Composer: View {
                 }
                 let queued = try await api.cursorSend(sid, text: body)
                 status = queued ? "Queued. Cursor gets it when this turn ends." : "Sent to Cursor."
+                NotificationCenter.default.post(name: .chatSent, object: nil,
+                                                userInfo: ["sid": sid, "text": body, "queued": queued, "cursor": true])
                 cursorIdle = false
                 await loadCursor(sid)
+            } else if isCursorDesktopSession {
+                // Initial cursorChat state is still loading; never fall back to tmux cliSendFull.
+                return
             } else if let sid = sessionID {
                 let sent = try await api.cliSendFull(sid, text: body, attachments: ids)
                 status = sent.queued ? "\(cliName) is busy and queued the message." : nil
@@ -727,9 +828,10 @@ struct Composer: View {
             error = "This daemon did not take the attachments (\(e.message)). Update agent-monitor on the Mac, or send text only."
             status = nil
         } catch let e as APIError where e.status == 409 && cursorDesktop {
-            // Idle: keep the text and offer to open the chat on the Mac.
+            // Preserve the server's HTTP 409 reason and keep the text in the box.
             cursorIdle = true
-            error = "Cursor is not waiting for a message. Your text stays in the box."
+            let msg = e.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            error = msg.isEmpty ? "Cursor could not accept the message. Your text stays in the box." : msg
             status = nil
         } catch {
             // 409: a prompt is open in the terminal, or the terminal cannot be reached.

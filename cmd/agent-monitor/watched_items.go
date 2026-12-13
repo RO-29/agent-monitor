@@ -153,7 +153,7 @@ func serveWatchedItems(w http.ResponseWriter, r *http.Request, id string) {
 			writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		res := &WatchedItems{ID: ref.ID, Agent: ToolCursor, Items: items, Runs: runs, Cursor: cursorChatCursor(items)}
+		res := &WatchedItems{ID: ref.ID, Agent: ToolCursor, Items: items, Runs: runs, Cursor: cursorChatCursor(items, runs)}
 		if after >= 0 && after == res.Cursor {
 			res.Items, res.Runs = []*OItem{}, []*ORun{}
 		} else if after >= 0 {

@@ -40,7 +40,7 @@ var deskAX = struct {
 
 const deskAXLive = 60 * time.Second
 
-func deskAXStatus(now time.Time) (connected, axTrusted, cursorRunning bool) {
+func deskAXStatus(now time.Time) (connected, axTrusted, cursorRunning, ready bool) {
 	deskAX.Lock()
 	defer deskAX.Unlock()
 	for id, c := range deskAX.clients {
@@ -57,14 +57,30 @@ func deskAXStatus(now time.Time) (connected, axTrusted, cursorRunning bool) {
 			if c.cursorRunning {
 				cursorRunning = true
 			}
+			if c.axTrusted && c.cursorRunning {
+				ready = true
+			}
 		}
 	}
-	return connected, axTrusted, cursorRunning
+	return connected, axTrusted, cursorRunning, ready
 }
 
 func deskAXReady(now time.Time) bool {
-	connected, axTrusted, cursorRunning := deskAXStatus(now)
-	return connected && axTrusted && cursorRunning
+	_, _, _, ready := deskAXStatus(now)
+	return ready
+}
+
+func removeDeskAXOpLocked(c *deskAXClient, id string) {
+	if c == nil || len(c.ops) == 0 {
+		return
+	}
+	out := c.ops[:0]
+	for _, op := range c.ops {
+		if op.ID != id {
+			out = append(out, op)
+		}
+	}
+	c.ops = out
 }
 
 func deskAXCall(op, composerID, title, text string, wait time.Duration) (json.RawMessage, error) {
@@ -96,6 +112,7 @@ func deskAXCall(op, composerID, title, text string, wait time.Duration) (json.Ra
 	defer func() {
 		deskAX.Lock()
 		delete(deskAX.waiters, id)
+		removeDeskAXOpLocked(target, id)
 		deskAX.Unlock()
 	}()
 
@@ -181,8 +198,8 @@ func registerCursorDeskAXRoutes(mux *http.ServeMux) {
 		writeJSON(w, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("GET /api/desk/bridge/status", func(w http.ResponseWriter, r *http.Request) {
-		conn, ax, running := deskAXStatus(time.Now())
-		writeJSON(w, map[string]any{"connected": conn, "axTrusted": ax, "cursorRunning": running, "ready": conn && ax && running})
+		conn, ax, running, ready := deskAXStatus(time.Now())
+		writeJSON(w, map[string]any{"connected": conn, "axTrusted": ax, "cursorRunning": running, "ready": ready})
 	})
 	mux.HandleFunc("GET /api/desk/bridge/inspect", func(w http.ResponseWriter, r *http.Request) {
 		data, err := deskAXCall("inspect", r.URL.Query().Get("composerId"), r.URL.Query().Get("title"), "", 10*time.Second)

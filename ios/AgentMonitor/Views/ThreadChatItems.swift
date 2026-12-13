@@ -6,6 +6,7 @@ struct PendingMsg: Identifiable {
     let id = UUID()
     let text: String
     let queued: Bool
+    var cursor = false
     let at = Date()
     static func norm(_ s: String) -> String { s.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 }
@@ -16,6 +17,7 @@ struct PendingBubble: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 5)) { ctx in
             let late = ctx.date.timeIntervalSince(msg.at) > (msg.queued ? 600 : 90)
+            let dest = msg.cursor ? "Cursor" : "the terminal"
             VStack(alignment: .trailing, spacing: 4) {
                 Text(msg.text)
                     .font(.body).foregroundStyle(Tok.fg).lineSpacing(2)
@@ -23,7 +25,7 @@ struct PendingBubble: View {
                     .background(Tok.panel3.opacity(0.6), in: UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 14, bottomTrailingRadius: 4, topTrailingRadius: 14))
                     .overlay(UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 14, bottomTrailingRadius: 4, topTrailingRadius: 14)
                         .stroke(late ? Tok.err : Tok.line, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                Label(late ? "Not in the transcript yet. Check the terminal. Tap to hide." : msg.queued ? "Queued in the terminal" : "Sent to the terminal",
+                Label(late ? "Not in the transcript yet. Check \(dest). Tap to hide." : msg.queued ? "Queued in \(dest)" : "Sent to \(dest)",
                       systemImage: late ? "exclamationmark.triangle" : msg.queued ? "tray.and.arrow.down" : "paperplane")
                     .font(.caption2).foregroundStyle(late ? Tok.err : Tok.muted)
             }
