@@ -1,5 +1,5 @@
 // Workspace (/w, the home page): one thread list and one conversation view for driven and watched threads.
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useLive } from "../../../lib/ws";
 import { useOrch, useOrchThread } from "../../api/orch";
@@ -11,7 +11,6 @@ import { DrivenChat, NotFoundChat, useTick } from "./DrivenChat";
 import { NewThread } from "./NewThread";
 import { SetupCard } from "./SetupCard";
 import { buildWRows, peerRows, treeOf, visualOrder } from "./rows";
-import { PeerChat } from "./PeerChat";
 import { parsePeerKey, useFleet } from "../../api/fleet";
 import { rowFromSession } from "./handover";
 import { DrivenSide, WatchedSide } from "./Side";
@@ -20,16 +19,31 @@ import { useWatchedFeed } from "./watched";
 import { useSessionChildren } from "./children";
 import { ThreadList } from "./ThreadList";
 import { Boundary } from "../../components/Boundary";
+import { PageFallback } from "../../components/PageFallback";
 import { useTermHotkey } from "./TermDock";
 import { hitFromParams } from "./hit";
-import { SearchView } from "./SearchView";
 import { EdgeBtns } from "./barToggles";
 import { barForKey, drawer, toggleBar, useLayout, wide } from "../../layout";
 import "../../styles/workspace.css";
 import "../../styles/sidebar.css";
 import "../../styles/p7.css";
 import { useNeedsYou, drivenNeedIds } from "../../api/needsYou";
-import { BesideChat, useSplitFits } from "./Beside";
+
+const SPLIT_MQ = "(min-width:1101px)";
+function useSplitFits(): boolean {
+  const [fits, setFits] = useState(() => window.matchMedia(SPLIT_MQ).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(SPLIT_MQ);
+    const on = () => setFits(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  return fits;
+}
+
+const SearchView = lazy(() => import("./SearchView").then((m) => ({ default: m.SearchView })));
+const PeerChat = lazy(() => import("./PeerChat").then((m) => ({ default: m.PeerChat })));
+const BesideChat = lazy(() => import("./Beside").then((m) => ({ default: m.BesideChat })));
 
 export default function Workspace() {
   const { threadId } = useParams();
@@ -137,7 +151,12 @@ export default function Workspace() {
   let main: React.ReactNode;
   let side: React.ReactNode = null;
   if (isNew) main = <NewThread onBack={back} />;
-  else if (isSearch) main = <SearchView onBack={back} />;
+  else if (isSearch)
+    main = (
+      <Suspense fallback={<PageFallback />}>
+        <SearchView onBack={back} />
+      </Suspense>
+    );
   else if (!sel)
     main = (
       <section className="wchat wempty">
@@ -153,7 +172,9 @@ export default function Workspace() {
     );
   else if (peerSel)
     main = selRow?.peer ? (
-      <PeerChat key={selRow.id} row={selRow} onBack={back} />
+      <Suspense fallback={<PageFallback />}>
+        <PeerChat key={selRow.id} row={selRow} onBack={back} />
+      </Suspense>
     ) : (
       <NotFoundChat status={fleet.at ? (fleet.machines.some((m) => m.name === peerSel.machine && m.status === "online") ? "missing" : "error") : "loading"} onBack={back} />
     );
@@ -173,7 +194,9 @@ export default function Workspace() {
       </Boundary>
       {split ? (
         <Boundary key={"beside:" + besideId} what="The second thread" className="wchat">
-          <BesideChat id={besideId} rows={rows} watchedRows={watchedRows} onClose={closeBeside} onSwap={swap} />
+          <Suspense fallback={<PageFallback />}>
+            <BesideChat id={besideId} rows={rows} watchedRows={watchedRows} onClose={closeBeside} onSwap={swap} />
+          </Suspense>
         </Boundary>
       ) : (
         side

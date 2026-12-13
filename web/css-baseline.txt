@@ -26,59 +26,13 @@ dup: .v3 .stack::after x2
 dup: .v3 .stack::before x2
 dup: .v3 .sx-copy-r .inp x2
 dup: .v3 .tbl th x2
-dup: .v3 .wask x2
 dup: .v3 .wcpy x2
-dup: .v3 .wqchip .k x2
-dup: .v3 .ws x3
-dup: .v3 .ws .wagent x2
 dup: .v3 .ws .wbang-c x2
 dup: .v3 .ws .wbang-c .wcpy x2
-dup: .v3 .ws .wbar x2
-dup: .v3 .ws .wbox x2
-dup: .v3 .ws .wbox h4 x2
-dup: .v3 .ws .wchat x2
-dup: .v3 .ws .wchat > .wstatus x2
-dup: .v3 .ws .wchip x2
-dup: .v3 .ws .wcmd-c x2
-dup: .v3 .ws .wcmd-o x3
-dup: .v3 .ws .wcomp x3
-dup: .v3 .ws .wcomp.off x2
-dup: .v3 .ws .wcp-c x2
-dup: .v3 .ws .wcrumb x2
-dup: .v3 .ws .wcrumb .rp x2
-dup: .v3 .ws .wcrumb b x3
-dup: .v3 .ws .wfan-opts x2
-dup: .v3 .ws .wfan-p x2
-dup: .v3 .ws .wfeed x2
-dup: .v3 .ws .wfeed > * x2
-dup: .v3 .ws .wfiles x2
-dup: .v3 .ws .wic.ok x2
-dup: .v3 .ws .witem x2
-dup: .v3 .ws .wkv x2
-dup: .v3 .ws .wkv .k x2
-dup: .v3 .ws .wlay-lshow x2
-dup: .v3 .ws .wmissing x2
-dup: .v3 .ws .wnone x2
-dup: .v3 .ws .wopen-m x2
+dup: .v3 .ws .wcomp x2
 dup: .v3 .ws .wopen-m button x2
-dup: .v3 .ws .worked x2
-dup: .v3 .ws .worked-row x2
-dup: .v3 .ws .wout x2
 dup: .v3 .ws .wseg x2
 dup: .v3 .ws .wseg button x2
-dup: .v3 .ws .wside x2
-dup: .v3 .ws .wsr-hits .k x2
-dup: .v3 .ws .wsteps x2
-dup: .v3 .ws .wth x2
-dup: .v3 .ws .wth .ti x2
-dup: .v3 .ws .wth:hover x2
-dup: .v3 .ws .wth[aria-selected=""] x2
-dup: .v3 .ws .wtodo x2
-dup: .v3 .ws .wtrail-mini x2
-dup: .v3 .ws .wu x2
-dup: .v3 .ws .wu-wrap x2
-dup: .v3 .ws h4.wh x3
-dup: .v3 .ws.no-side x2
 dup: .v3 h2 x2
 dup: .v3 h3 x2
 dup: :root[data-theme=""] x2
@@ -86,13 +40,7 @@ dup: @media (max-width: 600px) | .app x2
 dup: @media (max-width: 600px) | .pagehead .row > select x2
 dup: @media (max-width: 600px) | .tgrid x2
 dup: @media (max-width: 600px) | .topbar x2
-dup: @media (max-width:1100px) | .v3 .ws x2
-dup: @media (max-width:1100px) | .v3 .ws.no-side x2
-dup: @media (max-width:760px) | .v3 .ws x2
-dup: @media (max-width:760px) | .v3 .ws .wbar x2
 dup: @media (max-width:760px) | .v3 .ws .wfan-opts x2
-dup: @media (max-width:760px) | .v3 .ws .wfeed x2
-dup: @media (max-width:760px) | .v3 .ws.no-side x2
 dup: @media (min-width:761px) | .v3 .ws .wlay-edge:focus-visible x2
 dup: body x2
 leak: .ag x4
@@ -117,7 +65,7 @@ leak: .ell x5
 leak: .fg2 x2
 leak: .hamb x3
 leak: .inp x17
-leak: .k x13
+leak: .k x10
 leak: .kbd x7
 leak: .main x5
 leak: .md x3
@@ -160,7 +108,7 @@ leak: .v3 x3
 leak: .viewhead x3
 leak: .vox-mic x2
 leak: .wag x9
-leak: .wask x4
+leak: .wask x3
 leak: .wcpm x4
 leak: .wcpy x9
 leak: .wf x3
@@ -174,7 +122,7 @@ leak: .wq-b x7
 leak: .wq-box x2
 leak: .wq-t x2
 leak: .wq-tx x2
-leak: .ws x10
+leak: .ws x6
 leak: .wtstart x2
 leak: .wtstart-h x2
 leak: .xs x3

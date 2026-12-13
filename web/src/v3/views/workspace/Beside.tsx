@@ -1,5 +1,4 @@
 // The second chat of the side-by-side view (/w/<id>?beside=<id2>), on screens wider than 1100 px.
-import { useEffect, useState } from "react";
 import { useLive } from "../../../lib/ws";
 import { useOrch, useOrchThread } from "../../api/orch";
 import { PaneCtx } from "../../components/EditTitle";
@@ -10,20 +9,6 @@ import type { WRow } from "./rows";
 import { latestSession, WatchedChat, watchedLiveness } from "./WatchedChat";
 import { useWatchedFeed } from "./watched";
 import { useSessionChildren } from "./children";
-
-const SPLIT_MQ = "(min-width:1101px)";
-
-/** True while the window is wide enough for two chats. */
-export function useSplitFits(): boolean {
-  const [fits, setFits] = useState(() => window.matchMedia(SPLIT_MQ).matches);
-  useEffect(() => {
-    const mq = window.matchMedia(SPLIT_MQ);
-    const on = () => setFits(mq.matches);
-    mq.addEventListener("change", on);
-    return () => mq.removeEventListener("change", on);
-  }, []);
-  return fits;
-}
 
 export function BesideChat({ id, rows, watchedRows, onClose, onSwap }: { id: string; rows: WRow[]; watchedRows: Row[]; onClose: () => void; onSwap: () => void }) {
   const orch = useOrch();

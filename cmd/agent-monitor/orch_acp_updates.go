@@ -1,0 +1,375 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// ── session/update ──
+
+func (d *acpDriver) onNotify(c *codexConn, method string, params json.RawMessage) {
+	if method != "session/update" {
+		return
+	}
+	d.touch()
+	var p struct {
+		SessionID string          `json:"sessionId"`
+		Update    json.RawMessage `json:"update"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return
+	}
+	var u struct {
+		SessionUpdate string          `json:"sessionUpdate"`
+		Content       json.RawMessage `json:"content"`
+		Entries       []struct {
+			Content string `json:"content"`
+			Status  string `json:"status"`
+		} `json:"entries"`
+		Cost *struct {
+			Amount   float64 `json:"amount"`
+			Currency string  `json:"currency"`
+		} `json:"cost"`
+	}
+	if json.Unmarshal(p.Update, &u) != nil {
+		return
+	}
+	d.mu.Lock()
+	if d.loading || (d.sessionID != "" && p.SessionID != "" && p.SessionID != d.sessionID) {
+		d.mu.Unlock()
+		return
+	}
+	runID := d.runID
+	if u.SessionUpdate == "usage_update" && u.Cost != nil && (u.Cost.Currency == "" || strings.EqualFold(u.Cost.Currency, "USD")) {
+		if !d.hasCost && runID != "" {
+			d.costBase = 0
+		}
+		d.costLast, d.hasCost = u.Cost.Amount, true
+	}
+	d.mu.Unlock()
+	if runID == "" {
+		return
+	}
+	switch u.SessionUpdate {
+	case "agent_message_chunk", "agent_thought_chunk":
+		kind := "agent"
+		if u.SessionUpdate == "agent_thought_chunk" {
+			kind = "reasoning"
+		}
+		var c struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(u.Content, &c)
+		text := c.Text
+		if c.Type != "" && c.Type != "text" {
+			text = "[" + c.Type + "]"
+		}
+		if kind == "agent" {
+			d.mu.Lock()
+			if d.msgChunks == 0 {
+				d.msgText = text
+			}
+			d.msgChunks++
+			d.mu.Unlock()
+		}
+		d.chunk(runID, kind, text)
+	case "tool_call", "tool_call_update":
+		d.mu.Lock()
+		d.sawNonText = true
+		d.mu.Unlock()
+		var tc acpToolCall
+		if json.Unmarshal(p.Update, &tc) != nil || tc.ToolCallID == "" {
+			return
+		}
+		d.toolUpdate(runID, &tc)
+	case "plan":
+		d.mu.Lock()
+		d.sawNonText = true
+		d.mu.Unlock()
+		var b strings.Builder
+		for _, e := range u.Entries {
+			mark := " "
+			switch e.Status {
+			case "completed":
+				mark = "x"
+			case "in_progress":
+				mark = "~"
+			}
+			fmt.Fprintf(&b, "- [%s] %s\n", mark, e.Content)
+		}
+		d.closeChunk()
+		d.mu.Lock()
+		id, first := d.planItem, d.planItem == ""
+		if first {
+			id = runID + ".plan"
+			d.planItem = id
+		}
+		d.mu.Unlock()
+		_ = d.m.store.write(func(t *orchTx) error {
+			it := &OItem{ID: id, ThreadID: d.id, RunID: runID, Kind: "plan", Status: "completed", Text: strings.TrimRight(b.String(), "\n"), StartedAt: t.now, EndedAt: t.now}
+			if prev, err := t.item(id); err == nil {
+				it.StartedAt = prev.StartedAt
+			}
+			if err := t.putItem(it); err != nil {
+				return err
+			}
+			if first {
+				t.emit(d.id, "item.started", map[string]any{"item": it})
+			}
+			t.emit(d.id, "item.completed", map[string]any{"item": it})
+			return nil
+		})
+	}
+}
+
+// chunk appends text to the open item of kind, or starts a new item.
+func (d *acpDriver) chunk(runID, kind, text string) {
+	d.mu.Lock()
+	d.sawOutput = true
+	if d.chunkID != "" && d.chunkKind == kind {
+		id := d.chunkID
+		d.mu.Unlock()
+		d.m.store.AppendDelta(d.id, id, "text", text)
+		return
+	}
+	prev := d.chunkID
+	d.chunkN++
+	id := runID + ".c" + strconv.Itoa(d.chunkN)
+	d.chunkID, d.chunkKind = id, kind
+	d.mu.Unlock()
+	d.completeItem(prev)
+	_ = d.m.store.write(func(t *orchTx) error {
+		it := &OItem{ID: id, ThreadID: d.id, RunID: runID, Kind: kind, Status: "started", Text: text, StartedAt: t.now}
+		if err := t.putItem(it); err != nil {
+			return err
+		}
+		t.emit(d.id, "item.started", map[string]any{"item": it})
+		return nil
+	})
+}
+
+func (d *acpDriver) closeChunk() {
+	d.mu.Lock()
+	id := d.chunkID
+	d.chunkID, d.chunkKind = "", ""
+	d.mu.Unlock()
+	d.completeItem(id)
+}
+
+// toolUpdate merges a tool call into its state and writes the item snapshot.
+func (d *acpDriver) toolUpdate(runID string, tc *acpToolCall) *acpTool {
+	d.closeChunk()
+	d.mu.Lock()
+	st, ok := d.tools[tc.ToolCallID]
+	if !ok {
+		st = &acpTool{itemID: runID + ".t." + tc.ToolCallID, status: "pending"}
+		d.tools[tc.ToolCallID] = st
+	}
+	st.merge(tc)
+	snap := *st
+	d.mu.Unlock()
+	th, _ := d.m.store.Thread(d.id)
+	cwd := ""
+	if th != nil {
+		cwd = th.Cwd
+	}
+	it := acpToolItem(&snap, d.id, runID, cwd)
+	_ = d.m.store.write(func(t *orchTx) error {
+		prev, err := t.item(it.ID)
+		isNew := err != nil
+		if isNew {
+			it.StartedAt = t.now
+		} else {
+			it.StartedAt = prev.StartedAt
+		}
+		if it.Status != "started" {
+			it.EndedAt = t.now
+		}
+		if err := t.putItem(it); err != nil {
+			return err
+		}
+		if isNew {
+			t.emit(d.id, "item.started", map[string]any{"item": it})
+		}
+		if it.Status != "started" {
+			t.emit(d.id, "item.completed", map[string]any{"item": it})
+		}
+		return nil
+	})
+	return &snap
+}
+
+func acpStr(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []any:
+		parts := make([]string, 0, len(x))
+		for _, p := range x {
+			parts = append(parts, fmt.Sprint(p))
+		}
+		return strings.Join(parts, " ")
+	case nil:
+		return ""
+	}
+	return fmt.Sprint(v)
+}
+
+// lineDiffCounts counts added and removed lines after trimming the common head and tail.
+func lineDiffCounts(oldText, newText string) (add, del int) {
+	split := func(s string) []string {
+		if s == "" {
+			return nil
+		}
+		return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+	}
+	a, b := split(oldText), split(newText)
+	i := 0
+	for i < len(a) && i < len(b) && a[i] == b[i] {
+		i++
+	}
+	j := 0
+	for j < len(a)-i && j < len(b)-i && a[len(a)-1-j] == b[len(b)-1-j] {
+		j++
+	}
+	return len(b) - i - j, len(a) - i - j
+}
+
+func acpStatus(s string) string {
+	switch s {
+	case "completed":
+		return "completed"
+	case "failed":
+		return "failed"
+	}
+	return "started"
+}
+
+// acpToolItem maps a tool call to an OItem by its ToolKind.
+func acpToolItem(st *acpTool, threadID, runID, cwd string) *OItem {
+	it := &OItem{ID: st.itemID, ThreadID: threadID, RunID: runID, Status: acpStatus(st.status), Text: st.title}
+	var texts []string
+	type diff struct {
+		Path    string  `json:"path"`
+		OldText *string `json:"oldText"`
+		NewText string  `json:"newText"`
+	}
+	var diffs []diff
+	for _, raw := range st.content {
+		var c struct {
+			Type    string `json:"type"`
+			Content struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+			diff
+		}
+		if json.Unmarshal(raw, &c) != nil {
+			continue
+		}
+		switch c.Type {
+		case "content":
+			if c.Content.Text != "" {
+				texts = append(texts, c.Content.Text)
+			}
+		case "diff":
+			diffs = append(diffs, c.diff)
+		case "terminal":
+			texts = append(texts, "[terminal output]")
+		}
+	}
+	output := strings.Join(texts, "\n")
+	if output == "" && len(st.rawOutput) > 0 {
+		var ro map[string]any
+		if json.Unmarshal(st.rawOutput, &ro) == nil {
+			output = firstOf(acpStr(ro["output"]), acpStr(ro["stdout"]), acpStr(ro["content"]))
+		}
+		if output == "" {
+			output = clipJSON(st.rawOutput)
+		}
+	}
+	if len(output) > orchOutputCap {
+		output = output[len(output)-orchOutputCap:]
+	}
+	in := st.rawInput
+	switch st.kind {
+	case "execute":
+		it.Kind = "command"
+		it.Command = firstOf(acpStr(in["command"]), acpStr(in["cmd"]), st.title)
+		it.Cwd = firstOf(acpStr(in["cwd"]), acpStr(in["workdir"]), cwd)
+		it.Output = output
+		var ro map[string]any
+		if json.Unmarshal(st.rawOutput, &ro) == nil {
+			for _, k := range []string{"exitCode", "exit_code", "exit"} {
+				if f, ok := ro[k].(float64); ok {
+					n := int(f)
+					it.ExitCode = &n
+					break
+				}
+			}
+			if meta, ok := ro["metadata"].(map[string]any); ok && it.ExitCode == nil {
+				if f, ok := meta["exit"].(float64); ok {
+					n := int(f)
+					it.ExitCode = &n
+				}
+			}
+		}
+	case "edit", "delete", "move":
+		it.Kind = "fileChange"
+		var paths []string
+		for _, df := range diffs {
+			kind := "update"
+			if df.OldText == nil {
+				kind = "add"
+			}
+			old := ""
+			if df.OldText != nil {
+				old = *df.OldText
+			}
+			a, dl := lineDiffCounts(old, df.NewText)
+			it.Files = append(it.Files, OFile{Path: df.Path, Kind: kind, Add: a, Del: dl})
+			paths = append(paths, df.Path)
+		}
+		if len(it.Files) == 0 {
+			kind := map[string]string{"edit": "update", "delete": "delete", "move": "move"}[st.kind]
+			locs := st.locations
+			if len(locs) == 0 {
+				if p := firstOf(acpStr(in["filePath"]), acpStr(in["file_path"]), acpStr(in["path"])); p != "" {
+					locs = []string{p}
+				}
+			}
+			for _, p := range locs {
+				it.Files = append(it.Files, OFile{Path: p, Kind: kind})
+				paths = append(paths, p)
+			}
+		}
+		if len(paths) > 0 {
+			it.Text = strings.Join(paths, "\n")
+		}
+		if it.Status == "failed" {
+			it.Output = output
+		}
+	case "fetch":
+		it.Kind = "web"
+		it.Text = firstOf(acpStr(in["url"]), acpStr(in["query"]), st.title)
+		it.Output = output
+	case "search":
+		it.Kind = "other"
+		if strings.Contains(strings.ToLower(st.title), "web") {
+			it.Kind = "web"
+		}
+		it.Command = st.kind
+		it.Output = output
+	default:
+		it.Kind = "other"
+		it.Command = firstOf(st.kind, "tool")
+		it.Output = output
+	}
+	if it.Text == "" {
+		it.Text = firstOf(st.title, st.kind, "tool call")
+	}
+	return it
+}

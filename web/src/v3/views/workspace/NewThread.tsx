@@ -13,7 +13,7 @@ import { tplVars as varsOf, tplWhere, p7, type OTemplate } from "../../api/p7";
 import { TERM_AGENTS, TermStarting, useTermStart } from "./TermStart";
 import { Composer, useAttachments } from "./Composer";
 import { IconBtn } from "../../components/ui";
-import { startCompare } from "./Compare";
+import { startCompare } from "../../api/compare";
 import "../../styles/newthread.css";
 
 /** Folders of recent watched and driven threads, newest first. */

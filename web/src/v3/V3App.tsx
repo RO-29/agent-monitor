@@ -5,9 +5,9 @@ import { useOrch } from "./api/orch";
 import { useV3 } from "./live";
 import { PageFallback } from "./components/PageFallback";
 import V3Shell, { MorePage } from "./Shell";
-import ThreadPage from "./views/thread/ThreadView";
 import Workspace from "./views/workspace/Workspace";
 
+const ThreadPage = lazy(() => import("./views/thread/ThreadView"));
 const ReplayPage = lazy(() => import("./views/Replay"));
 const Compare = lazy(() => import("./views/workspace/Compare"));
 const Tasks = lazy(() => import("./views/Tasks"));
@@ -139,7 +139,7 @@ export default function V3App() {
         <Route path="/w/:threadId" element={<Workspace />} />
         <Route path="/w/:threadId/linked" element={<Workspace />} />
         <Route path="/inbox" element={<Legacy to="/w" />} />
-        <Route path="/t/:threadId" element={<ThreadOrWork />} />
+        <Route path="/t/:threadId" element={<Suspense fallback={<PageFallback />}><ThreadOrWork /></Suspense>} />
         <Route element={<Suspense fallback={<PageFallback />}><NeedsLayout /></Suspense>}>
           <Route path="/needs" element={<Suspense fallback={<PageFallback />}><NeedsPage /></Suspense>} />
           <Route path="/needs/recent" element={<Suspense fallback={<PageFallback />}><NeedsPage /></Suspense>} />
