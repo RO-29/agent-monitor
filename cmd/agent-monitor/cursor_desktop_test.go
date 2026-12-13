@@ -360,3 +360,65 @@ func TestCursorToolItemTaskV2(t *testing.T) {
 		t.Fatalf("task_v2 Command = %q, want Task", it.Command)
 	}
 }
+
+func TestCursorWaitingDetectsGlassPendingBubble(t *testing.T) {
+	_, db := makeTempCursorDesktopDB(t)
+	now := time.Now().UnixMilli()
+	activeID := "glass-wait-1"
+	cancelledID := "glass-cancel-1"
+
+	// Cursor Glass keeps composerData.status="aborted", lastUpdatedAt frozen, and hasBlockingPendingActions=false mid-turn.
+	if _, err := db.Exec(`INSERT INTO composerHeaders(composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, recency, checkpointAt, value) VALUES
+		(?, '', ?, ?, 0, 0, ?, ?, '{"name":"Menu bar bug fixes","hasBlockingPendingActions":false}'),
+		(?, '', ?, ?, 0, 0, ?, ?, '{"name":"Cancelled chat","hasBlockingPendingActions":false}')`,
+		activeID, now-600_000, now-300_000, now-300_000, now-1_000,
+		cancelledID, now-600_000, now-300_000, now-300_000, now-2_000,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO cursorDiskKV(key, value) VALUES
+		(?, '{"status":"aborted","lastUpdatedAt":1}'),
+		(?, '{"status":"aborted","lastUpdatedAt":1}'),
+		(?, '[{"bubbleId":"turn/t:1","type":2}]'),
+		(?, '[{"bubbleId":"turn/t:2","type":2}]'),
+		(?, ?),
+		(?, ?)`,
+		"composerData:"+activeID,
+		"composerData:"+cancelledID,
+		"composerConvHeaders:"+activeID+":000000",
+		"composerConvHeaders:"+cancelledID+":000000",
+		"bubbleId:"+activeID+":turn/t:1",
+		`{"type":2,"toolFormerData":{"name":"run_terminal_command_v2","status":"loading","toolCallId":"tc-1\nline2","rawArgs":"{\"command\":\"python3 probe.py\"}","additionalData":{"status":"pending","blockReason":"Not in allowlist: python3","reviewData":{"status":"Requested"}}}}`,
+		"bubbleId:"+cancelledID+":turn/t:2",
+		`{"type":2,"toolFormerData":{"name":"run_terminal_command_v2","status":"loading","toolCallId":"tc-2","rawArgs":"{\"command\":\"echo nope\"}","additionalData":{"status":"cancelled"}}}`,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	got := cursorWaiting(true)
+	if len(got) != 1 || got[0].ID != activeID {
+		t.Fatalf("cursorWaiting = %+v, want only %s", got, activeID)
+	}
+	if got[0].BubbleKey == "" || !strings.Contains(got[0].Message, "python3 probe.py") {
+		t.Fatalf("unexpected cursorWait metadata: %+v", got[0])
+	}
+
+	items := needsYouCursor(map[string]bool{})
+	if len(items) != 1 || items[0].SessionID != "cursor:"+activeID || items[0].PromptKey != "cursor-wait:"+activeID+":"+got[0].BubbleKey {
+		t.Fatalf("needsYouCursor = %+v", items)
+	}
+	if dedup := needsYouCursor(map[string]bool{"cursor:" + activeID: true}); len(dedup) != 0 {
+		t.Fatalf("expected held session to deduplicate, got %+v", dedup)
+	}
+
+	// Completing the bubble clears the waiting prompt.
+	if _, err := db.Exec(`UPDATE cursorDiskKV SET value=? WHERE key=?`,
+		`{"type":2,"toolFormerData":{"name":"run_terminal_command_v2","status":"completed","toolCallId":"tc-1\nline2","additionalData":{"status":"success"}}}`,
+		"bubbleId:"+activeID+":turn/t:1",
+	); err != nil {
+		t.Fatal(err)
+	}
+	if cleared := cursorWaiting(true); len(cleared) != 0 {
+		t.Fatalf("expected empty waiting list after completion, got %+v", cleared)
+	}
+}

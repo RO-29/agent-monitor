@@ -24,10 +24,13 @@ func newApprovalEnv(t *testing.T) *approvalEnv {
 	t.Helper()
 	s := newApprovalStore(t.TempDir())
 	s.focused = func(string) bool { return false }
-	prevFront, prevRules := cursorDesktopInFront, cursorDesktopRulesFn
+	prevFront, prevRules, prevSel := cursorDesktopInFront, cursorDesktopRulesFn, cursorDesktopSelectedChatFn
 	cursorDesktopInFront = func() bool { return false }
 	cursorDesktopRulesFn = func() *cursorDesktopRules { return nil }
-	t.Cleanup(func() { cursorDesktopInFront, cursorDesktopRulesFn = prevFront, prevRules })
+	cursorDesktopSelectedChatFn = func() string { return "" }
+	t.Cleanup(func() {
+		cursorDesktopInFront, cursorDesktopRulesFn, cursorDesktopSelectedChatFn = prevFront, prevRules, prevSel
+	})
 	mux := http.NewServeMux()
 	s.routes(mux)
 	srv := httptest.NewServer(mux)
@@ -600,6 +603,19 @@ func TestCursorDesktopUsesItsOwnRules(t *testing.T) {
 	if r := <-e.startHook("cursor", mcp); r.body["permission"] != "ask" || len(e.s.pending) != 0 {
 		t.Fatalf("Cursor in front: %+v", r)
 	}
+	// A background Cursor chat must still hold an approval card even when Cursor is the frontmost app.
+	cursorDesktopSelectedChatFn = func() string { return "other-chat" }
+	chBg := e.startHook("cursor", mcp)
+	aBg := e.waitPending()
+	e.post("/api/approvals/"+aBg.ID+"/decide", map[string]any{"behavior": "deny"})
+	if r := <-chBg; r.body["permission"] != "deny" {
+		t.Fatalf("background Cursor chat when other chat active: %+v", r)
+	}
+	cursorDesktopSelectedChatFn = func() string { return "d1" }
+	if r := <-e.startHook("cursor", mcp); r.body["permission"] != "ask" || len(e.s.pending) != 0 {
+		t.Fatalf("active Cursor chat in front: %+v", r)
+	}
+	cursorDesktopSelectedChatFn = func() string { return "" }
 	cursorDesktopRulesFn = func() *cursorDesktopRules {
 		return &cursorDesktopRules{UseYoloMode: true, YoloCommandAllowlist: []string{"git status"}, MCPAllowedTools: []string{"agent-monitor:permission_prompt"}}
 	}

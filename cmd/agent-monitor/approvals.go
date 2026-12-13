@@ -688,11 +688,11 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 		if cursorFromCLI(p.CursorVersion) {
 			pol = cursorPolicy(a.ToolName, a.Input)
 		} else if cursorDeskFullAuto {
-			if p.HookEventName == "beforeShellExecution" && s.settingsSkipWhenFocused() && cursorDesktopInFront() {
+			if p.HookEventName == "beforeShellExecution" && s.settingsSkipWhenFocused() && cursorDesktopChatInFront(p.SessionID) {
 				passHook(w, hook)
 				return
 			}
-		} else if pol = cursorDesktopPolicy(a.ToolName, a.Input); pol == "" && s.settingsSkipWhenFocused() && cursorDesktopInFront() {
+		} else if pol = cursorDesktopPolicy(a.ToolName, a.Input); pol == "" && s.settingsSkipWhenFocused() && cursorDesktopChatInFront(p.SessionID) {
 			passHook(w, hook)
 			return
 		}

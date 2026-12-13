@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -214,22 +217,30 @@ func registerCursorExtRoutes(mux *http.ServeMux) {
 type cursorWait struct {
 	ID, Name, Ws string
 	Updated      int64
+	BubbleKey    string
+	Message      string
 }
 
 var cursorWaitCache struct {
 	sync.Mutex
-	at   time.Time
-	list []cursorWait
+	at    time.Time
+	stamp string
+	list  []cursorWait
 }
 
-// cursorWaiting lists desktop chats with a pending approval (composerHeaders hasBlockingPendingActions), cached 3 s.
+// cursorWaiting lists desktop chats blocked on a Cursor native approval, cached by state.vscdb/WAL stamp.
 func cursorWaiting(fresh bool) []cursorWait {
+	stamp := cursorDesktopFileStamp()
 	cursorWaitCache.Lock()
 	defer cursorWaitCache.Unlock()
-	if !fresh && time.Since(cursorWaitCache.at) < 3*time.Second {
+	if !fresh && stamp != "" && cursorWaitCache.stamp == stamp {
+		return cursorWaitCache.list
+	}
+	if !fresh && time.Since(cursorWaitCache.at) < time.Second {
 		return cursorWaitCache.list
 	}
 	cursorWaitCache.at = time.Now()
+	cursorWaitCache.stamp = stamp
 	cursorWaitCache.list = nil
 	db, err := openCursorDesktop()
 	if err != nil {
@@ -237,41 +248,179 @@ func cursorWaiting(fresh bool) []cursorWait {
 	}
 	defer db.Close()
 	since := time.Now().Add(-12 * time.Hour).UnixMilli()
-	// The header flag stays true after a turn ends, so the chat's own status must still be mid-turn.
-	rows, err := db.Query(`SELECT h.composerId, COALESCE(h.workspaceId,''), COALESCE(h.lastUpdatedAt,0), COALESCE(h.value,'')
-		FROM composerHeaders h JOIN cursorDiskKV d ON d.key = 'composerData:' || h.composerId
-		WHERE COALESCE(h.isArchived,0)=0 AND h.lastUpdatedAt > ? AND h.value LIKE '%"hasBlockingPendingActions":true%'
-		AND COALESCE(json_extract(d.value,'$.status'),'') NOT IN ('completed','aborted','error','none','')`, since)
+	rows, err := db.Query(`SELECT composerId, COALESCE(workspaceId,''),
+		MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0), COALESCE(createdAt,0)) AS ts,
+		COALESCE(value,'')
+		FROM composerHeaders
+		WHERE COALESCE(isArchived,0)=0
+		  AND MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0), COALESCE(createdAt,0)) > ?
+		ORDER BY ts DESC LIMIT 25`, since)
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
+	type cand struct {
+		id, ws, name string
+		updated      int64
+		blocking     bool
+	}
+	var cands []cand
 	for rows.Next() {
-		var c cursorWait
-		var val string
-		if rows.Scan(&c.ID, &c.Ws, &c.Updated, &val) != nil {
+		var id, ws, val string
+		var ts int64
+		if rows.Scan(&id, &ws, &ts, &val) != nil {
 			continue
 		}
 		var h struct {
 			Name     string `json:"name"`
 			Blocking bool   `json:"hasBlockingPendingActions"`
 		}
-		if json.Unmarshal([]byte(val), &h) != nil || !h.Blocking {
+		_ = json.Unmarshal([]byte(val), &h)
+		cands = append(cands, cand{id: id, ws: ws, name: h.Name, updated: ts, blocking: h.Blocking})
+	}
+	rows.Close()
+
+	for _, c := range cands {
+		if bkey, msg, ok := cursorPendingBubble(db, c.id); ok {
+			cursorWaitCache.list = append(cursorWaitCache.list, cursorWait{
+				ID: c.id, Name: c.name, Ws: c.ws, Updated: c.updated, BubbleKey: bkey, Message: msg,
+			})
 			continue
 		}
-		c.Name = h.Name
-		cursorWaitCache.list = append(cursorWaitCache.list, c)
+		if c.blocking && cursorLegacyChatActive(db, c.id) {
+			cursorWaitCache.list = append(cursorWaitCache.list, cursorWait{
+				ID: c.id, Name: c.name, Ws: c.ws, Updated: c.updated,
+			})
+		}
 	}
 	return cursorWaitCache.list
 }
 
-func cursorIsWaiting(raw string) bool {
-	for _, c := range cursorWaiting(true) {
-		if c.ID == raw {
-			return true
+func cursorLegacyChatActive(db *sql.DB, composerID string) bool {
+	var st string
+	if db.QueryRow(`SELECT COALESCE(json_extract(value,'$.status'),'') FROM cursorDiskKV WHERE key=?`, "composerData:"+composerID).Scan(&st) != nil {
+		return false
+	}
+	switch st {
+	case "", "completed", "aborted", "error", "none":
+		return false
+	}
+	return true
+}
+
+// cursorPendingBubble inspects the latest bubbles of a Cursor chat for a tool call waiting on native approval.
+func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
+	var heads []cursorBubbleHead
+	var pageRaw []byte
+	lo := "composerConvHeaders:" + composerID + ":"
+	hi := "composerConvHeaders:" + composerID + ";"
+	if db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key >= ? AND key < ? ORDER BY key DESC LIMIT 1`, lo, hi).Scan(&pageRaw) == nil && len(pageRaw) > 0 {
+		if json.Unmarshal(pageRaw, &heads) != nil {
+			var wrap struct {
+				Headers []cursorBubbleHead `json:"headers"`
+			}
+			if json.Unmarshal(pageRaw, &wrap) == nil {
+				heads = wrap.Headers
+			}
 		}
 	}
-	return false
+	if len(heads) == 0 {
+		var raw []byte
+		if db.QueryRow(`SELECT json_extract(value,'$.fullConversationHeadersOnly') FROM cursorDiskKV WHERE key=?`, "composerData:"+composerID).Scan(&raw) == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &heads)
+		}
+	}
+	if len(heads) == 0 {
+		return "", "", false
+	}
+	start := max(0, len(heads)-12)
+	for i := len(heads) - 1; i >= start; i-- {
+		bid := heads[i].BubbleID
+		if bid == "" {
+			continue
+		}
+		var braw []byte
+		if db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key=?`, "bubbleId:"+composerID+":"+bid).Scan(&braw) != nil || len(braw) == 0 {
+			continue
+		}
+		var b struct {
+			Tool *struct {
+				Name           string          `json:"name"`
+				Status         string          `json:"status"`
+				ToolCallID     string          `json:"toolCallId"`
+				RawArgs        string          `json:"rawArgs"`
+				Params         json.RawMessage `json:"params"`
+				AdditionalData *struct {
+					Status     string `json:"status"`
+					ReviewData *struct {
+						Status string `json:"status"`
+					} `json:"reviewData"`
+				} `json:"additionalData"`
+			} `json:"toolFormerData"`
+		}
+		if json.Unmarshal(braw, &b) != nil || b.Tool == nil {
+			continue
+		}
+		switch strings.ToLower(b.Tool.Status) {
+		case "loading", "pending", "waiting":
+		default:
+			continue
+		}
+		if b.Tool.AdditionalData == nil {
+			continue
+		}
+		adSt := strings.ToLower(b.Tool.AdditionalData.Status)
+		switch adSt {
+		case "cancelled", "canceled", "rejected", "success", "error", "done", "completed":
+			continue
+		}
+		rdSt := ""
+		if b.Tool.AdditionalData.ReviewData != nil {
+			rdSt = strings.ToLower(b.Tool.AdditionalData.ReviewData.Status)
+		}
+		if adSt != "pending" && rdSt != "requested" {
+			continue
+		}
+		sum := sha256.Sum256([]byte(firstOf(b.Tool.ToolCallID, bid)))
+		bkey := hex.EncodeToString(sum[:6])
+		return bkey, cursorPendingSummary(b.Tool.Name, b.Tool.RawArgs, b.Tool.Params), true
+	}
+	return "", "", false
+}
+
+func cursorPendingSummary(toolName, rawArgs string, params json.RawMessage) string {
+	var args map[string]any
+	if merged := cursorMergeToolArgs(rawArgs, params); len(merged) > 0 {
+		_ = json.Unmarshal(merged, &args)
+	}
+	switch toolName {
+	case "run_terminal_command_v2", "run_terminal_cmd", "Shell":
+		if cmd := strings.TrimSpace(str(args["command"])); cmd != "" {
+			return "Run command:\n" + clipString(cmd, 300)
+		}
+		return "Cursor waits for approval to run a shell command."
+	case "edit_file_v2", "write", "Write", "StrReplace":
+		if p := firstOf(str(args["relativeWorkspacePath"]), str(args["file_path"]), str(args["path"])); p != "" {
+			return "Edit " + p
+		}
+	}
+	if toolName != "" {
+		return "Cursor waits for approval: " + toolName
+	}
+	return "Cursor waits for your approval in this chat."
+}
+
+func cursorWaitingChat(raw string) (cursorWait, bool) {
+	for _, c := range cursorWaiting(true) {
+		if c.ID == raw {
+			return c, true
+		}
+	}
+	return cursorWait{}, false
+}
+
+func cursorIsWaiting(raw string) bool {
+	_, ok := cursorWaitingChat(raw)
+	return ok
 }
 
 // needsYouCursor lists Cursor prompts that agent-monitor holds no request for; classic ext or desk AX answers them.
@@ -284,9 +433,10 @@ func needsYouCursor(held map[string]bool) []NeedsYouItem {
 		if held[id] || held[c.ID] {
 			continue
 		}
+		fp := firstOf(c.BubbleKey, strconv.FormatInt(c.Updated, 10))
 		it := NeedsYouItem{Kind: "prompt", Key: "cw:" + c.ID, SessionID: id, Agent: string(ToolCursor), Cwd: cursorWorkspaceFolder(c.Ws),
-			Title: firstOf(c.Name, sessionTitle(id)), At: c.Updated, Message: "Cursor waits for your approval in this chat.",
-			PromptKey: "cursor-wait:" + c.ID + ":" + strconv.FormatInt(c.Updated, 10), Answerable: live}
+			Title: firstOf(c.Name, sessionTitle(id)), At: c.Updated, Message: firstOf(c.Message, "Cursor waits for your approval in this chat."),
+			PromptKey: "cursor-wait:" + c.ID + ":" + fp, Answerable: live}
 		if !live {
 			it.Why = "Enable Auto-Run (Run Everything) in Cursor for hook approvals, or open AgentMonitor.app with Accessibility enabled."
 		}
@@ -305,8 +455,12 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 	if op == "" {
 		return http.StatusBadRequest, errors.New("answer must be yes or no for a Cursor prompt")
 	}
-	if !cursorIsWaiting(raw) {
+	c, ok := cursorWaitingChat(raw)
+	if !ok {
 		return http.StatusConflict, errors.New("Cursor has no open prompt in this chat now")
+	}
+	if c.BubbleKey != "" && key != "cursor-wait:"+raw+":"+c.BubbleKey {
+		return http.StatusConflict, errors.New("this Cursor prompt changed; reload and look again")
 	}
 	now := time.Now()
 	if cursorExtWindows(now) > 0 {
@@ -314,7 +468,7 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 			return http.StatusBadGateway, err
 		}
 	} else if deskAXReady(now) {
-		if err := deskAXRun(op, raw, sessionTitle(sid(ToolCursor, raw)), "", 10*time.Second); err != nil {
+		if err := deskAXRun(op, raw, firstOf(c.Name, sessionTitle(sid(ToolCursor, raw))), "", 10*time.Second); err != nil {
 			return http.StatusBadGateway, err
 		}
 	} else {
@@ -338,14 +492,20 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 	raw := strings.TrimPrefix(a.SessionID, "cursor:")
 	title := sessionTitle(a.SessionID)
 	go func() {
-		for range 8 {
-			time.Sleep(time.Second)
-			if cursorIsWaiting(raw) {
-				if useExt {
-					_ = cursorExtRun("accept", raw, "", a.Cwd, true, 8*time.Second)
-				} else {
-					_ = deskAXRun("accept", raw, title, "", 10*time.Second)
-				}
+		attempts := 0
+		for range 10 {
+			time.Sleep(800 * time.Millisecond)
+			if !cursorIsWaiting(raw) {
+				continue
+			}
+			attempts++
+			var err error
+			if useExt {
+				err = cursorExtRun("accept", raw, "", a.Cwd, true, 8*time.Second)
+			} else {
+				err = deskAXRun("accept", raw, title, "", 10*time.Second)
+			}
+			if err == nil || attempts >= 3 {
 				return
 			}
 		}

@@ -145,3 +145,52 @@ var cursorDesktopInFront = func() bool {
 	out, err := macFrontBundle()
 	return err == nil && strings.EqualFold(parseBundleID(out), cursorDesktopBundle)
 }
+
+var cursorSelectedCache struct {
+	sync.Mutex
+	stamp string
+	id    string
+}
+
+// cursorDesktopSelectedChat reads Cursor Glass's active chat UUID from state.vscdb, cached by DB/WAL stamp.
+func cursorDesktopSelectedChat() string {
+	stamp := cursorDesktopFileStamp()
+	if stamp == "" {
+		return ""
+	}
+	cursorSelectedCache.Lock()
+	if cursorSelectedCache.stamp == stamp {
+		id := cursorSelectedCache.id
+		cursorSelectedCache.Unlock()
+		return id
+	}
+	cursorSelectedCache.Unlock()
+
+	id := ""
+	if db, err := openCursorDesktop(); err == nil {
+		var raw string
+		if db.QueryRow(`SELECT value FROM ItemTable WHERE key='cursor/glass.selectedAgent' LIMIT 1`).Scan(&raw) == nil {
+			id = strings.Trim(strings.TrimSpace(raw), `"`)
+		}
+		db.Close()
+	}
+	cursorSelectedCache.Lock()
+	cursorSelectedCache.stamp, cursorSelectedCache.id = stamp, id
+	cursorSelectedCache.Unlock()
+	return id
+}
+
+var cursorDesktopSelectedChatFn = cursorDesktopSelectedChat
+
+// cursorDesktopChatInFront is true only when Cursor is frontmost and either shows sessionID or active chat is unknown.
+func cursorDesktopChatInFront(sessionID string) bool {
+	if !cursorDesktopInFront() {
+		return false
+	}
+	raw := strings.TrimPrefix(sessionID, "cursor:")
+	if raw == "" {
+		return true
+	}
+	sel := cursorDesktopSelectedChatFn()
+	return sel == "" || sel == raw
+}

@@ -132,7 +132,7 @@ func cursorHoldMinutes() int {
 }
 
 var cursorAway = func(raw string) bool {
-	return threadOnScreen(sid(ToolCursor, raw), time.Now()) || macIdle() >= 30*time.Second || !cursorDesktopInFront()
+	return threadOnScreen(sid(ToolCursor, raw), time.Now()) || macIdle() >= 30*time.Second || !cursorDesktopChatInFront(raw)
 }
 
 func handleCursorStop(w http.ResponseWriter, r *http.Request) {
