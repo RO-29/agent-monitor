@@ -85,7 +85,9 @@
 .v3 .ws .wthink{border-left:2px solid var(--line-2);border-radius:0}
 .v3 .ws .wthink .wih{padding:3px 10px;color:var(--fg-2)}
 .v3 .ws .wthink .wic{color:var(--claude);font-weight:400}
-.v3 .ws .wthink-b{padding:2px 12px 8px 32px;font-size:12.5px;line-height:1.55;color:var(--fg-2);white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto}
+.v3 .ws .wthink-b{padding:2px 12px 8px 32px;font-size:12.5px;line-height:1.55;color:var(--fg-2);word-break:break-word;max-height:360px;overflow:auto}
+.v3 .ws .wthink-b .md p{margin:0 0 6px}
+.v3 .ws .wthink-b .md p:last-child{margin-bottom:0}
 .v3 .ws .wic.mcp{color:var(--accent)} .v3 .ws .wic.web{color:var(--run)} .v3 .ws .wic.sub{color:var(--claude)}
 .v3 .ws .wtl{font-weight:600;color:var(--fg-2);font-size:12px}
 .v3 .ws .wtodo{border:1px solid var(--line);border-radius:8px;background:none;padding:6px 10px 8px}

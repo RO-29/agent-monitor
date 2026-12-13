@@ -257,10 +257,54 @@ func cursorParts(c json.RawMessage) []cursorPart {
 	return ps
 }
 
+// cursorUnwrapJSON unwraps a JSON-encoded JSON string (used by Cursor toolFormerData.params and result).
+func cursorUnwrapJSON(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		t := strings.TrimSpace(s)
+		if (strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")) && json.Valid([]byte(t)) {
+			return json.RawMessage(t)
+		}
+	}
+	return raw
+}
+
+// cursorMergeToolArgs merges rawArgs and params (unwrapping stringified JSON objects).
+func cursorMergeToolArgs(rawArgs string, params json.RawMessage) json.RawMessage {
+	merged := map[string]any{}
+	var pMap map[string]any
+	if p := cursorUnwrapJSON(params); len(p) > 0 && json.Unmarshal(p, &pMap) == nil {
+		for k, v := range pMap {
+			merged[k] = v
+		}
+	}
+	var rMap map[string]any
+	if trimmed := strings.TrimSpace(rawArgs); trimmed != "" {
+		r := cursorUnwrapJSON(json.RawMessage(trimmed))
+		if json.Unmarshal(r, &rMap) == nil {
+			for k, v := range rMap {
+				merged[k] = v
+			}
+		}
+	}
+	if len(merged) == 0 {
+		if trimmed := strings.TrimSpace(rawArgs); trimmed != "" && json.Valid([]byte(trimmed)) {
+			return json.RawMessage(trimmed)
+		}
+		return cursorUnwrapJSON(params)
+	}
+	b, _ := json.Marshal(merged)
+	return b
+}
+
 // cursorToolItem shows a shell call as a command and other tools by name with their main argument.
 func cursorToolItem(p cursorPart) *OItem {
+	rawArgs := cursorUnwrapJSON(p.Args)
 	var args map[string]any
-	_ = json.Unmarshal(p.Args, &args)
+	_ = json.Unmarshal(rawArgs, &args)
 	if cmd, _ := args["command"].(string); cmd != "" {
 		it := &OItem{Kind: "command", Status: "started", Text: p.ToolName, Command: cmd}
 		if cwd, _ := args["cwd"].(string); cwd != "" {
@@ -269,29 +313,52 @@ func cursorToolItem(p cursorPart) *OItem {
 		return it
 	}
 	detail := ""
-	for _, k := range []string{"target_file", "targetFile", "path", "file_path", "filePath", "target_directory", "targetDirectory",
-		"query", "pattern", "globPattern", "searchTerm", "url"} {
+	for _, k := range []string{"relativeWorkspacePath", "target_file", "targetFile", "path", "file_path", "filePath", "effectiveUri",
+		"target_directory", "targetDirectory", "query", "pattern", "globPattern", "searchTerm", "url"} {
 		if v, _ := args[k].(string); v != "" {
 			detail = v
 			break
 		}
 	}
-	text := p.ToolName
-	if detail != "" {
-		text += " " + detail
-	}
 	kind := cursorToolKind(p.ToolName)
-	it := &OItem{Kind: kind, Status: "started", Text: text}
 	if kind == "fileChange" {
-		if path := cursorEditPath(p.Args); path != "" {
+		if path := cursorEditPath(rawArgs); path != "" {
 			fk := "update"
 			if cursorIsDelete(p.ToolName) {
 				fk = "delete"
 			}
-			it.Files = []OFile{{Path: path, Kind: fk}}
+			return &OItem{Kind: "fileChange", Status: "started", Text: p.ToolName + " " + path, Files: []OFile{{Path: path, Kind: fk}}}
 		}
+		kind = "other"
 	}
-	return it
+	l := strings.ToLower(p.ToolName)
+	if strings.HasPrefix(l, "mcp-") || strings.HasPrefix(l, "mcp__") {
+		mcpName := p.ToolName
+		if strings.HasPrefix(l, "mcp-") {
+			rest := p.ToolName[4:]
+			if idx := strings.LastIndex(rest, "-"); idx > 0 {
+				mcpName = "mcp__" + rest[:idx] + "__" + rest[idx+1:]
+			}
+		}
+		return &OItem{Kind: "mcp", Status: "started", Command: mcpName, Text: firstOf(detail, mcpName)}
+	}
+	switch l {
+	case "read_file", "read_file_v2", "read":
+		return &OItem{Kind: "other", Status: "started", Command: "Read", Text: firstOf(detail, p.ToolName)}
+	case "ripgrep_raw_search", "grep_search", "grep", "codebase_search":
+		return &OItem{Kind: "other", Status: "started", Command: "Grep", Text: firstOf(detail, p.ToolName)}
+	case "glob_file_search", "file_search", "glob", "list_dir", "list_dir_v2":
+		return &OItem{Kind: "other", Status: "started", Command: "Glob", Text: firstOf(detail, p.ToolName)}
+	case "web_search", "web_fetch", "fetch_url":
+		return &OItem{Kind: "web", Status: "started", Command: p.ToolName, Text: firstOf(detail, p.ToolName)}
+	case "task", "subagent":
+		return &OItem{Kind: "other", Status: "started", Command: "Task", Text: firstOf(detail, p.ToolName)}
+	}
+	text := p.ToolName
+	if detail != "" {
+		text += " " + detail
+	}
+	return &OItem{Kind: kind, Status: "started", Text: text}
 }
 
 // cursorToolKind is the one classifier for CLI chats, desktop chats and agent transcripts.
@@ -313,6 +380,18 @@ func cursorIsDelete(name string) bool {
 }
 
 func cursorResultText(r json.RawMessage) string {
+	unwrapped := cursorUnwrapJSON(r)
+	var obj map[string]any
+	if json.Unmarshal(unwrapped, &obj) == nil {
+		for _, k := range []string{"output", "stdout", "result", "content"} {
+			if s, _ := obj[k].(string); s != "" {
+				return s
+			}
+		}
+		if s, _ := obj["stderr"].(string); s != "" {
+			return s
+		}
+	}
 	var s string
 	if json.Unmarshal(r, &s) == nil {
 		return s

@@ -293,12 +293,13 @@ func cursorBubbleItems(db *sql.DB, threadID, composerID string, heads []cursorBu
 		if json.Unmarshal(raw, &b) != nil {
 			continue
 		}
-		short := h.BubbleID
-		if len(short) > 13 {
-			short = short[:13]
+		// Keep full bubbleId: Glass Layout B prefixes every step in a turn with the same 36-char turn UUID.
+		bid := h.BubbleID
+		if bid == "" {
+			bid = fmt.Sprintf("b%d", i)
 		}
 		add := func(n string, it *OItem) {
-			it.ID, it.ThreadID, it.StartedAt = threadID+"@"+short+n, threadID, ts
+			it.ID, it.ThreadID, it.StartedAt = threadID+"@"+bid+n, threadID, ts
 			if run != nil {
 				it.RunID = run.ID
 			}
@@ -312,7 +313,7 @@ func cursorBubbleItems(db *sql.DB, threadID, composerID string, heads []cursorBu
 			if run != nil && run.Status == "running" {
 				run.Status, run.EndedAt = "completed", ts
 			}
-			run = &ORun{ID: threadID + "@" + short, ThreadID: threadID, Index: len(runs), Prompt: text, Status: "running", StartedAt: ts}
+			run = &ORun{ID: threadID + "@" + bid, ThreadID: threadID, Index: len(runs), Prompt: text, Status: "running", StartedAt: ts}
 			runs = append(runs, run)
 			add(".0", &OItem{Kind: "user", Status: "completed", Text: text, EndedAt: ts})
 			continue
@@ -321,10 +322,7 @@ func cursorBubbleItems(db *sql.DB, threadID, composerID string, heads []cursorBu
 			add(".r", &OItem{Kind: "reasoning", Status: "completed", Text: t})
 		}
 		if b.Tool != nil && b.Tool.Name != "" {
-			args := json.RawMessage(b.Tool.RawArgs)
-			if len(args) == 0 || !json.Valid(args) {
-				args = b.Tool.Params
-			}
+			args := cursorMergeToolArgs(b.Tool.RawArgs, b.Tool.Params)
 			it := cursorToolItem(cursorPart{ToolName: b.Tool.Name, Args: args})
 			if b.Tool.Status == "completed" || b.Tool.Status == "error" || b.Tool.Status == "cancelled" {
 				it.Status, it.EndedAt = "completed", ts

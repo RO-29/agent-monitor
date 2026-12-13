@@ -184,8 +184,9 @@ struct ChatItemView: View {
         case "fileChange":
             let fs = item.files ?? []
             let add = fs.reduce(0) { $0 + $1.add }, del = fs.reduce(0) { $0 + $1.del }
-            let what = fs.count == 1 ? (fs[0].path as NSString).lastPathComponent : "\(fs.count) files"
-            return ("±", Tok.need, item.status == "declined" ? "Edit declined" : "Edited", what, "+\(add) -\(del)")
+            let what = fs.count == 1 ? (fs[0].path as NSString).lastPathComponent : fs.isEmpty ? first : "\(fs.count) files"
+            let meta = fs.isEmpty && add == 0 && del == 0 ? "" : "+\(add) -\(del)"
+            return ("±", Tok.need, item.status == "declined" ? "Edit declined" : "Edited", what, meta)
         case "mcp":
             let parts = name.components(separatedBy: "__")
             let label = parts.count >= 3 && parts[0] == "mcp" ? "\(parts[1]) · \(parts[2...].joined(separator: "__"))" : (name.isEmpty ? "MCP" : name)
@@ -340,7 +341,11 @@ struct ChatItemView: View {
 
     // `.wthink`: a quiet left rule; the claude-coloured star; the text opens below.
     private var thinking: some View {
-        let first = item.text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").first ?? ""
+        let raw = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let first = (raw.components(separatedBy: "\n").first ?? "")
+            .replacingOccurrences(of: #"^#+\s*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "[*_`]+", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
         return VStack(alignment: .leading, spacing: 2) {
             Button(action: toggle) {
                 HStack(spacing: 8) {
@@ -362,10 +367,14 @@ struct ChatItemView: View {
             .buttonStyle(.plain)
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             if expanded {
-                Text(item.text.isEmpty ? "No text" : item.text)
-                    .font(.subheadline).foregroundStyle(Tok.fg2).lineSpacing(3)
-                    .textSelection(.enabled)
-                    .padding(.leading, 30).padding(.trailing, 12).padding(.bottom, 8)
+                Group {
+                    if raw.isEmpty {
+                        Text("No text").font(.subheadline).foregroundStyle(Tok.fg2)
+                    } else {
+                        Prose(text: raw, size: 14, color: Tok.fg2)
+                    }
+                }
+                .padding(.leading, 30).padding(.trailing, 12).padding(.bottom, 8)
             }
         }
         .overlay(alignment: .leading) { Rectangle().fill(Tok.line2).frame(width: 2) }

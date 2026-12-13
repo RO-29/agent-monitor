@@ -446,7 +446,7 @@ export function Composer(p: ComposerProps) {
   // Drop files anywhere on the conversation; the Mac app also dispatches a drop on the box itself.
   const add = p.attach?.add;
   useEffect(() => {
-    if (!add || p.disabled) return;
+    if (!add || p.disabled || p.attachOff) return;
     const own = box.current;
     const area = own?.closest(".wchat") || own;
     if (!area || !own) return;
@@ -486,7 +486,7 @@ export function Composer(p: ComposerProps) {
       area.removeEventListener("dragleave", leave);
       area.removeEventListener("drop", drop);
     };
-  }, [add, p.disabled]);
+  }, [add, p.disabled, p.attachOff]);
 
   const syncCaret = () => setCaret((ta.current?.selectionStart ?? shown.length) + (inBash ? 1 : 0));
   // Up and Down walk the ! history like a shell; Down past the newest restores what was typed.
@@ -591,7 +591,7 @@ export function Composer(p: ComposerProps) {
         onSelect={syncCaret}
         onClick={syncCaret}
         onPaste={(e) => {
-          if (!add || p.disabled) return;
+          if (!add || p.disabled || p.attachOff) return;
           const files = [...e.clipboardData.files];
           if (!files.length) return;
           if (!e.clipboardData.getData("text/plain")) e.preventDefault();

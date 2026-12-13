@@ -1,8 +1,10 @@
 // CursorAXBridge: signed Accessibility driver for Cursor desktop (Glass and Classic) over loopback.
 import ApplicationServices
 import Cocoa
+import SQLite3
 
 private let kCursorBundleID = "com.todesktop.230313mzl4w4u92"
+private let kWalkLimit = 15000
 
 private struct BridgePollReq: Encodable {
     let appId: String
@@ -23,10 +25,29 @@ private struct BridgePollResp: Decodable {
     let ops: [BridgeOp]?
 }
 
+private struct InspectWindow: Encodable {
+    let title: String
+    let hasComposer: Bool
+    let composerLabel: String?
+    let composerRole: String?
+    let composerSettable: Bool
+    let sendButton: String?
+    let sendEnabled: Bool
+    let webChildren: Int
+}
+
+private struct InspectData: Encodable {
+    let selectedGlassAgent: String?
+    let cursorPid: Int32
+    let windows: [InspectWindow]
+    let matchedChat: Bool
+}
+
 private struct BridgeResultReq: Encodable {
     let id: String
     let ok: Bool
     let error: String?
+    let data: InspectData?
 }
 
 final class CursorAXBridge {
@@ -40,6 +61,7 @@ final class CursorAXBridge {
     }()
     private var running = false
     private var activeTask: URLSessionDataTask?
+    private var warmedPID: pid_t = 0
 
     static var isTrusted: Bool { AXIsProcessTrusted() }
 
@@ -73,16 +95,34 @@ final class CursorAXBridge {
         NSRunningApplication.runningApplications(withBundleIdentifier: kCursorBundleID).first
     }
 
+    // Ask Chromium/Electron to build its AX tree once per Cursor PID so later ops do not hit an empty WebArea.
+    private func warmChromiumAX(app: NSRunningApplication) -> AXUIElement {
+        let pid = app.processIdentifier
+        let appEl = AXUIElementCreateApplication(pid)
+        AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        if warmedPID != pid {
+            warmedPID = pid
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        return appEl
+    }
+
     private func pollLoop() {
         guard running, let u = URL(string: kBase + "/api/desk/bridge/poll") else { return }
+        let trusted = AXIsProcessTrusted()
+        let app = cursorApp()
+        if trusted, let app, warmedPID != app.processIdentifier {
+            _ = warmChromiumAX(app: app)
+        }
         var req = URLRequest(url: u, timeoutInterval: 35)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         authorized(&req)
         let body = BridgePollReq(
             appId: appID,
-            axTrusted: AXIsProcessTrusted(),
-            cursorRunning: cursorApp() != nil,
+            axTrusted: trusted,
+            cursorRunning: app != nil,
             wait: 25
         )
         req.httpBody = try? JSONEncoder().encode(body)
@@ -109,9 +149,9 @@ final class CursorAXBridge {
     private func runBatch(_ ops: [BridgeOp], index: Int, done: @escaping () -> Void) {
         guard index < ops.count else { done(); return }
         let op = ops[index]
-        self.execute(op) { [weak self] ok, err in
+        self.execute(op) { [weak self] ok, err, inspect in
             guard let self else { return }
-            self.postResult(id: op.id, ok: ok, error: err) {
+            self.postResult(id: op.id, ok: ok, error: err, data: inspect) {
                 self.runBatch(ops, index: index + 1, done: done)
             }
         }
@@ -124,105 +164,175 @@ final class CursorAXBridge {
         }
     }
 
-    private func postResult(id: String, ok: Bool, error: String?, done: @escaping () -> Void) {
+    private func postResult(id: String, ok: Bool, error: String?, data: InspectData?, done: @escaping () -> Void) {
         guard let u = URL(string: kBase + "/api/desk/bridge/result") else { done(); return }
         var req = URLRequest(url: u, timeoutInterval: 8)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         authorized(&req)
-        req.httpBody = try? JSONEncoder().encode(BridgeResultReq(id: id, ok: ok, error: error))
+        req.httpBody = try? JSONEncoder().encode(BridgeResultReq(id: id, ok: ok, error: error, data: data))
         session.dataTask(with: req) { _, _, _ in done() }.resume()
     }
 
-    private func execute(_ op: BridgeOp, done: @escaping (Bool, String?) -> Void) {
+    private func execute(_ op: BridgeOp, done: @escaping (Bool, String?, InspectData?) -> Void) {
         queue.async {
             guard AXIsProcessTrusted() else {
-                done(false, "Accessibility permission is disabled for agent-monitor.app")
+                done(false, "Accessibility permission is disabled for agent-monitor.app", nil)
                 return
             }
             guard let app = self.cursorApp() else {
-                done(false, "Cursor desktop is not running")
+                done(false, "Cursor desktop is not running", nil)
                 return
             }
-            let appEl = AXUIElementCreateApplication(app.processIdentifier)
-            // Ask Chromium/Electron to expose its accessibility tree even when VoiceOver is off.
-            AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
-
+            let appEl = self.warmChromiumAX(app: app)
+            let composerID = (op.composerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let title = (op.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
             switch op.op {
+            case "inspect":
+                let info = self.performInspect(appEl: appEl, pid: app.processIdentifier, composerID: composerID, title: title)
+                done(true, nil, info)
             case "open":
                 app.activate(options: [])
-                if !title.isEmpty {
+                if !title.isEmpty && (composerID.isEmpty || self.selectedGlassAgentID() != composerID) {
                     _ = self.selectChat(appEl: appEl, title: title)
                 }
-                done(true, nil)
+                done(true, nil, nil)
             case "send":
                 let text = op.text ?? ""
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    done(false, "text required")
+                    done(false, "text required", nil)
                     return
                 }
-                if let err = self.performSend(appEl: appEl, pid: app.processIdentifier, title: title, text: text) {
-                    done(false, err)
+                if let err = self.performSend(app: app, appEl: appEl, composerID: composerID, title: title, text: text) {
+                    done(false, err, nil)
                 } else {
-                    done(true, nil)
+                    done(true, nil, nil)
                 }
             case "accept":
-                if let err = self.performApproval(appEl: appEl, title: title, accept: true) {
-                    done(false, err)
+                if let err = self.performApproval(appEl: appEl, composerID: composerID, title: title, accept: true) {
+                    done(false, err, nil)
                 } else {
-                    done(true, nil)
+                    done(true, nil, nil)
                 }
             case "reject":
-                if let err = self.performApproval(appEl: appEl, title: title, accept: false) {
-                    done(false, err)
+                if let err = self.performApproval(appEl: appEl, composerID: composerID, title: title, accept: false) {
+                    done(false, err, nil)
                 } else {
-                    done(true, nil)
+                    done(true, nil, nil)
                 }
             default:
-                done(false, "unknown Cursor bridge op: \(op.op)")
+                done(false, "unknown Cursor bridge op: \(op.op)", nil)
             }
         }
     }
 
     // MARK: Operations
 
-    private func performSend(appEl: AXUIElement, pid: pid_t, title: String, text: String) -> String? {
-        guard let win = resolveChatWindow(appEl: appEl, title: title) else {
-            return title.isEmpty
-                ? "could not find an open Cursor chat window"
-                : "could not verify active Cursor chat \"\(title)\""
+    private func performInspect(appEl: AXUIElement, pid: pid_t, composerID: String, title: String) -> InspectData {
+        let selected = selectedGlassAgentID()
+        let wins = ensureWebTreesLoaded(appEl: appEl)
+        let needle = normalize(title)
+        var rows: [InspectWindow] = []
+        var matched = !composerID.isEmpty && selected == composerID
+        for w in wins {
+            let wt = axString(w, kAXTitleAttribute)
+            let comp = findComposer(in: w)
+            let send = findSendButton(in: w, requireEnabled: false)
+            if !needle.isEmpty && windowShowsChat(w, needle: needle) { matched = true }
+            let compLabel: String? = comp.map {
+                normalize("\(axString($0, kAXTitleAttribute)) \(axString($0, kAXDescriptionAttribute)) \(axString($0, kAXPlaceholderValueAttribute))")
+            }
+            let sendLabel: String? = send.map {
+                normalize("\(axString($0, kAXTitleAttribute)) \(axString($0, kAXDescriptionAttribute)) \(axString($0, kAXHelpAttribute))")
+            }
+            rows.append(InspectWindow(
+                title: wt,
+                hasComposer: comp != nil,
+                composerLabel: compLabel,
+                composerRole: comp.map { axString($0, kAXRoleAttribute) },
+                composerSettable: comp.map { axSettable($0, kAXValueAttribute) } ?? false,
+                sendButton: sendLabel,
+                sendEnabled: send.map { axBool($0, kAXEnabledAttribute) } ?? false,
+                webChildren: webAreaChildCount(w)
+            ))
+        }
+        return InspectData(selectedGlassAgent: selected, cursorPid: pid, windows: rows, matchedChat: matched)
+    }
+
+    private func performSend(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String, text: String) -> String? {
+        let (win, err) = resolveChatWindow(appEl: appEl, composerID: composerID, title: title)
+        guard let win else {
+            return err ?? "could not verify active Cursor chat"
         }
         guard let composer = findComposer(in: win) else {
             return "could not find the Cursor composer input"
         }
-        AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        let setErr = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, text as CFTypeRef)
-        guard setErr == .success else {
-            return "Cursor refused Accessibility text input (code \(setErr.rawValue))"
+        let pid = app.processIdentifier
+        var populated = false
+
+        // Path 1: direct AXValue write without foregrounding or touching the clipboard.
+        if axSettable(composer, kAXValueAttribute) {
+            AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            if AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, text as CFTypeRef) == .success {
+                Thread.sleep(forTimeInterval: 0.14)
+                let readBack = axString(composer, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !readBack.isEmpty && findSendButton(in: win, requireEnabled: true) != nil {
+                    populated = true
+                }
+            }
         }
-        Thread.sleep(forTimeInterval: 0.12)
-        let readBack = axString(composer, kAXValueAttribute)
-        if readBack.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "Cursor composer stayed empty after setting text"
+
+        // Path 2: Chromium Lexical/contenteditable requires a real paste event to update React state.
+        if !populated {
+            guard pasteIntoComposer(app: app, pid: pid, composer: composer, text: text) else {
+                return "could not insert text into the Cursor composer"
+            }
+            Thread.sleep(forTimeInterval: 0.18)
         }
-        if let sendBtn = findSendButton(in: win) {
-            if axPress(sendBtn) { return nil }
-        }
-        // Fallback: send Return directly to Cursor's PID while the composer holds AX focus.
-        if axBool(composer, kAXFocusedAttribute) {
-            postReturnKey(pid: pid)
+
+        if let sendBtn = findSendButton(in: win, requireEnabled: true), axPress(sendBtn) {
             return nil
         }
-        return "could not press the Send button in Cursor"
+        if axBool(composer, kAXFocusedAttribute) {
+            postKey(pid: pid, keyCode: 36, flags: [])
+            return nil
+        }
+        // Final attempt: activate and press Return while composer holds focus.
+        app.activate(options: [])
+        Thread.sleep(forTimeInterval: 0.08)
+        AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        postKey(pid: pid, keyCode: 36, flags: [])
+        return nil
     }
 
-    private func performApproval(appEl: AXUIElement, title: String, accept: Bool) -> String? {
-        guard let win = resolveChatWindow(appEl: appEl, title: title) else {
-            return title.isEmpty
-                ? "could not find an open Cursor chat window"
-                : "could not verify active Cursor chat \"\(title)\""
+    private func pasteIntoComposer(app: NSRunningApplication, pid: pid_t, composer: AXUIElement, text: String) -> Bool {
+        let saved = savePasteboard()
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        guard pb.setString(text, forType: .string) else { return false }
+        let stamp = pb.changeCount
+
+        app.activate(options: [])
+        Thread.sleep(forTimeInterval: 0.12)
+        AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        if !axBool(composer, kAXFocusedAttribute) {
+            _ = axPress(composer)
+            if !axBool(composer, kAXFocusedAttribute), let frame = axFrame(composer) {
+                clickPoint(CGPoint(x: frame.midX, y: frame.midY))
+            }
+        }
+        Thread.sleep(forTimeInterval: 0.08)
+        postKey(pid: pid, keyCode: 9, flags: .maskCommand) // Cmd+V
+        Thread.sleep(forTimeInterval: 0.22)
+        restorePasteboard(saved, ifUnchangedFrom: stamp)
+        return true
+    }
+
+    private func performApproval(appEl: AXUIElement, composerID: String, title: String, accept: Bool) -> String? {
+        let (win, err) = resolveChatWindow(appEl: appEl, composerID: composerID, title: title)
+        guard let win else {
+            return err ?? "could not verify active Cursor chat"
         }
         guard let btn = findApprovalButton(in: win, accept: accept) else {
             return accept
@@ -234,23 +344,101 @@ final class CursorAXBridge {
 
     // MARK: Chat targeting (fail-closed)
 
-    private func resolveChatWindow(appEl: AXUIElement, title: String) -> AXUIElement? {
-        let wins = cursorWindows(appEl)
-        guard !wins.isEmpty else { return nil }
-        if title.isEmpty {
-            return wins.count == 1 ? wins[0] : nil
+    private func resolveChatWindow(appEl: AXUIElement, composerID: String, title: String) -> (AXUIElement?, String?) {
+        let wins = ensureWebTreesLoaded(appEl: appEl)
+        guard !wins.isEmpty else {
+            return (nil, "could not find an open Cursor window")
         }
         let needle = normalize(title)
-        for w in wins {
-            if windowShowsChat(w, needle: needle) { return w }
+        if let win = matchActiveWindow(wins: wins, composerID: composerID, needle: needle) {
+            return (win, nil)
         }
-        if selectChat(appEl: appEl, title: title) {
-            Thread.sleep(forTimeInterval: 0.25)
-            for w in cursorWindows(appEl) {
-                if windowShowsChat(w, needle: needle) { return w }
+        if !title.isEmpty && selectChat(appEl: appEl, title: title) {
+            for _ in 0..<6 {
+                Thread.sleep(forTimeInterval: 0.15)
+                let fresh = cursorWindows(appEl)
+                if let win = matchActiveWindow(wins: fresh, composerID: composerID, needle: needle) {
+                    return (win, nil)
+                }
             }
         }
-        return nil
+        if !composerID.isEmpty, let active = selectedGlassAgentID(), !active.isEmpty, active != composerID {
+            let label = title.isEmpty ? composerID : "\"\(title)\""
+            return (nil, "Cursor is showing another chat; switch to \(label) in Cursor and try again")
+        }
+        let msg = title.isEmpty
+            ? "could not find an open Cursor chat window"
+            : "could not verify active Cursor chat \"\(title)\""
+        return (nil, msg)
+    }
+
+    private func matchActiveWindow(wins: [AXUIElement], composerID: String, needle: String) -> AXUIElement? {
+        if !composerID.isEmpty, selectedGlassAgentID() == composerID {
+            if !needle.isEmpty {
+                for w in wins where windowShowsChat(w, needle: needle) && findComposer(in: w) != nil {
+                    return w
+                }
+            }
+            for w in wins where findComposer(in: w) != nil {
+                return w
+            }
+            return wins.first
+        }
+        if !needle.isEmpty {
+            for w in wins where windowShowsChat(w, needle: needle) {
+                return w
+            }
+            return nil
+        }
+        return wins.count == 1 ? wins[0] : nil
+    }
+
+    private func ensureWebTreesLoaded(appEl: AXUIElement) -> [AXUIElement] {
+        var wins = cursorWindows(appEl)
+        if wins.contains(where: { webAreaChildCount($0) > 0 }) {
+            return wins
+        }
+        AXUIElementSetAttributeValue(appEl, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        Thread.sleep(forTimeInterval: 0.30)
+        wins = cursorWindows(appEl)
+        return wins
+    }
+
+    private func webAreaChildCount(_ win: AXUIElement) -> Int {
+        var count = 0
+        axWalk(win, maxNodes: 80) { el, role, _, _ in
+            if role == "AXWebArea" {
+                count = axChildren(el).count
+                return false
+            }
+            return true
+        }
+        return count
+    }
+
+    // Authoritative active chat UUID written by Cursor Glass in globalStorage/state.vscdb.
+    private func selectedGlassAgentID() -> String? {
+        let path = (NSHomeDirectory() as NSString)
+            .appendingPathComponent("Library/Application Support/Cursor/User/globalStorage/state.vscdb")
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 1000)
+        var stmt: OpaquePointer?
+        let sql = "SELECT value FROM ItemTable WHERE key='cursor/glass.selectedAgent' LIMIT 1"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW, let cstr = sqlite3_column_text(stmt, 0) else {
+            return nil
+        }
+        let val = String(cString: cstr).trimmingCharacters(in: CharacterSet(charactersIn: "\" \n\r\t"))
+        return val.isEmpty ? nil : val
     }
 
     private func selectChat(appEl: AXUIElement, title: String) -> Bool {
@@ -276,18 +464,23 @@ final class CursorAXBridge {
     private func windowShowsChat(_ win: AXUIElement, needle: String) -> Bool {
         if matchesTitle(axString(win, kAXTitleAttribute), needle: needle) { return true }
         var matched = false
-        axWalk(win, maxNodes: 1500) { el, role, title, desc in
-            if role == "AXHeading" || role == "AXStaticText" || role == "AXTab" {
+        axWalk(win, maxNodes: kWalkLimit) { el, role, title, desc in
+            if role == "AXHeading" || role == "AXStaticText" || role == "AXTab" || role == "AXButton" {
                 let val = axString(el, kAXValueAttribute)
                 if matchesTitle(title, needle: needle) || matchesTitle(desc, needle: needle) || matchesTitle(val, needle: needle) {
-                    // Require selected state when matched inside a list/tab, or visible heading text.
                     if role == "AXHeading" || axBool(el, kAXSelectedAttribute) || axBool(el, "AXFocused") {
                         matched = true
                         return false
                     }
-                    if let parent = axParent(el), axBool(parent, kAXSelectedAttribute) {
-                        matched = true
-                        return false
+                    // Check up to 3 ancestors for selected tab/row state in nested Electron DOM groups.
+                    var p = axParent(el)
+                    for _ in 0..<3 {
+                        guard let cur = p else { break }
+                        if axBool(cur, kAXSelectedAttribute) {
+                            matched = true
+                            return false
+                        }
+                        p = axParent(cur)
                     }
                 }
             }
@@ -299,8 +492,8 @@ final class CursorAXBridge {
     private func clickSidebarMatch(in win: AXUIElement, needle: String) -> Bool {
         var exact: AXUIElement?
         var fuzzy: AXUIElement?
-        axWalk(win, maxNodes: 2000) { el, role, title, desc in
-            guard role == "AXButton" || role == "AXRow" || role == "AXCell" || role == "AXStaticText" || role == "AXGroup" else {
+        axWalk(win, maxNodes: kWalkLimit) { el, role, title, desc in
+            guard role == "AXButton" || role == "AXRow" || role == "AXCell" || role == "AXStaticText" || role == "AXGroup" || role == "AXLink" || role == "AXTab" else {
                 return true
             }
             let val = role == "AXStaticText" ? axString(el, kAXValueAttribute) : ""
@@ -323,7 +516,7 @@ final class CursorAXBridge {
 
     private func findAgentSearchInput(in win: AXUIElement) -> AXUIElement? {
         var found: AXUIElement?
-        axWalk(win, maxNodes: 1200) { el, role, title, desc in
+        axWalk(win, maxNodes: 6000) { el, role, title, desc in
             guard role == "AXTextField" else { return true }
             let ph = axString(el, kAXPlaceholderValueAttribute)
             let joined = normalize("\(title) \(desc) \(ph)")
@@ -341,48 +534,52 @@ final class CursorAXBridge {
     private func findComposer(in win: AXUIElement) -> AXUIElement? {
         var best: AXUIElement?
         var bestScore = -1
-        axWalk(win, maxNodes: 2500) { el, role, title, desc in
-            guard role == "AXTextArea" || role == "AXTextField" else { return true }
-            guard axSettable(el, kAXValueAttribute) else { return true }
+        axWalk(win, maxNodes: kWalkLimit) { el, role, title, desc in
+            let subrole = axString(el, kAXSubroleAttribute)
+            guard role == "AXTextArea" || role == "AXTextField" || subrole == "AXTextArea" else { return true }
             let ph = axString(el, kAXPlaceholderValueAttribute)
             let help = axString(el, kAXHelpAttribute)
             let label = normalize("\(title) \(desc) \(ph) \(help)")
-            if label.contains("search") || label.contains("find") || label.contains("filter") || label.contains("terminal") {
+            if label.contains("search") || label.contains("find") || label.contains("filter") || label.contains("terminal") || label.contains("rename") {
                 return true
             }
-            var score = role == "AXTextArea" ? 10 : 1
-            for kw in ["follow", "plan", "build", "ask", "anything", "message", "agent", "prompt", "chat", "type"] {
+            guard let frame = axFrame(el), frame.width >= 120, frame.height >= 18 else { return true }
+            var score = (role == "AXTextArea" || subrole == "AXTextArea") ? 12 : 2
+            for kw in ["follow-up", "follow", "plan", "build", "ask", "anything", "message", "agent", "prompt", "chat", "type", "continue locally", "skills", "context"] {
                 if label.contains(kw) { score += 20 }
             }
             // Prefer inputs lower in the window (composer sits at the bottom of the agent pane).
-            if let frame = axFrame(el) {
-                if frame.width < 120 || frame.height < 18 { return true }
-                score += Int(min(frame.origin.y / 100.0, 15.0))
-            }
+            score += Int(min(max(frame.origin.y, 0) / 80.0, 20.0))
             if score > bestScore {
                 bestScore = score
                 best = el
             }
             return true
         }
-        return bestScore >= 10 ? best : nil
+        return bestScore >= 12 ? best : nil
     }
 
-    private func findSendButton(in win: AXUIElement) -> AXUIElement? {
+    private func findSendButton(in win: AXUIElement, requireEnabled: Bool) -> AXUIElement? {
         var best: AXUIElement?
         var bestScore = -1
-        axWalk(win, maxNodes: 2500) { el, role, title, desc in
-            guard role == "AXButton", axBool(el, kAXEnabledAttribute) else { return true }
+        axWalk(win, maxNodes: kWalkLimit) { el, role, title, desc in
+            guard role == "AXButton" else { return true }
+            if requireEnabled && !axBool(el, kAXEnabledAttribute) { return true }
             let help = axString(el, kAXHelpAttribute)
             let label = normalize("\(title) \(desc) \(help)")
-            if label.isEmpty || label.contains("stop") || label.contains("cancel") || label.contains("voice") {
+            if label.isEmpty || label.contains("stop") || label.contains("cancel") || label.contains("voice") || label.contains("annotation") || label.contains("attach") {
                 return true
             }
             var score = -1
-            if label == "send" || label == "send now" || label == "submit" {
-                score = 30
-            } else if label.contains("send now") || label.contains("send message") || label.contains("queue message") || label.hasPrefix("send ") {
-                score = 20
+            if label == "send" || label == "submit" || label == "send message" {
+                score = 35
+            } else if label == "send now" || label == "queue message" {
+                score = 25
+            } else if label.hasPrefix("send ") || label.contains("send message") || label.contains("queue message") {
+                score = 18
+            }
+            if score > 0, let frame = axFrame(el) {
+                score += Int(min(max(frame.origin.y, 0) / 100.0, 10.0))
             }
             if score > bestScore {
                 bestScore = score
@@ -396,11 +593,11 @@ final class CursorAXBridge {
     private func findApprovalButton(in win: AXUIElement, accept: Bool) -> AXUIElement? {
         let allowExact: Set<String> = ["run", "run command", "approve", "allow", "accept", "confirm", "continue", "yes"]
         let rejectExact: Set<String> = ["reject", "skip", "deny", "cancel", "decline", "refuse", "no"]
-        let denyWords = ["all", "auto", "always", "allowlist", "search", "settings", "terminal", "file", "tab"]
+        let denyWords = ["all", "auto", "always", "allowlist", "search", "settings", "terminal", "file", "tab", "annotation"]
         let want = accept ? allowExact : rejectExact
 
         var match: AXUIElement?
-        axWalk(win, maxNodes: 2500) { el, role, title, desc in
+        axWalk(win, maxNodes: kWalkLimit) { el, role, title, desc in
             guard role == "AXButton", axBool(el, kAXEnabledAttribute) else { return true }
             let t = normalize(title)
             let d = normalize(desc)
@@ -416,7 +613,7 @@ final class CursorAXBridge {
         return match
     }
 
-    // MARK: AX primitives
+    // MARK: AX and input primitives
 
     private func cursorWindows(_ appEl: AXUIElement) -> [AXUIElement] {
         var out: [AXUIElement] = []
@@ -493,7 +690,7 @@ final class CursorAXBridge {
 
     private func pressSelfOrAncestor(_ el: AXUIElement) -> Bool {
         var cur: AXUIElement? = el
-        for _ in 0..<4 {
+        for _ in 0..<5 {
             guard let node = cur else { break }
             if axPress(node) { return true }
             cur = axParent(node)
@@ -501,12 +698,49 @@ final class CursorAXBridge {
         return false
     }
 
-    private func postReturnKey(pid: pid_t) {
+    private func postKey(pid: pid_t, keyCode: CGKeyCode, flags: CGEventFlags) {
         guard let src = CGEventSource(stateID: .hidSystemState),
-              let down = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: true),
-              let up = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: false) else { return }
+              let down = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: false) else { return }
+        if !flags.isEmpty {
+            down.flags = flags
+            up.flags = flags
+        }
         down.postToPid(pid)
         up.postToPid(pid)
+    }
+
+    private func clickPoint(_ pt: CGPoint) {
+        guard let src = CGEventSource(stateID: .hidSystemState),
+              let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left) else { return }
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+    }
+
+    private func savePasteboard() -> [[NSPasteboard.PasteboardType: Data]] {
+        let pb = NSPasteboard.general
+        guard let items = pb.pasteboardItems else { return [] }
+        return items.compactMap { item in
+            var dict: [NSPasteboard.PasteboardType: Data] = [:]
+            for t in item.types {
+                if let d = item.data(forType: t) { dict[t] = d }
+            }
+            return dict.isEmpty ? nil : dict
+        }
+    }
+
+    private func restorePasteboard(_ saved: [[NSPasteboard.PasteboardType: Data]], ifUnchangedFrom stamp: Int) {
+        let pb = NSPasteboard.general
+        guard pb.changeCount == stamp else { return }
+        pb.clearContents()
+        guard !saved.isEmpty else { return }
+        let items: [NSPasteboardItem] = saved.map { dict in
+            let it = NSPasteboardItem()
+            for (t, d) in dict { it.setData(d, forType: t) }
+            return it
+        }
+        pb.writeObjects(items)
     }
 
     private func normalize(_ s: String) -> String {

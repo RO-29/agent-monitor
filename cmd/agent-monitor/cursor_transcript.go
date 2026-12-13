@@ -171,8 +171,8 @@ func cursorTranscriptBuild(threadID string, sc *bufio.Scanner, fileAt int64) ([]
 
 func cursorEditPath(in json.RawMessage) string {
 	var a map[string]any
-	_ = json.Unmarshal(in, &a)
-	for _, k := range []string{"path", "file_path", "target_file", "targetFile", "filePath"} {
+	_ = json.Unmarshal(cursorUnwrapJSON(in), &a)
+	for _, k := range []string{"relativeWorkspacePath", "path", "file_path", "target_file", "targetFile", "filePath", "effectiveUri"} {
 		if v, _ := a[k].(string); v != "" {
 			return v
 		}

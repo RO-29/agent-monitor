@@ -27,8 +27,9 @@ type deskAXClient struct {
 }
 
 type deskAXResult struct {
-	ok  bool
-	err string
+	ok   bool
+	err  string
+	data json.RawMessage
 }
 
 var deskAX = struct {
@@ -66,7 +67,7 @@ func deskAXReady(now time.Time) bool {
 	return connected && axTrusted && cursorRunning
 }
 
-func deskAXRun(op, composerID, title, text string, wait time.Duration) error {
+func deskAXCall(op, composerID, title, text string, wait time.Duration) (json.RawMessage, error) {
 	id := "dax_" + newApprovalID()[3:]
 	ch := make(chan deskAXResult, 4)
 	now := time.Now()
@@ -82,7 +83,7 @@ func deskAXRun(op, composerID, title, text string, wait time.Duration) error {
 	}
 	if target == nil {
 		deskAX.Unlock()
-		return errors.New("AgentMonitor.app Accessibility bridge is not ready; open AgentMonitor.app and allow Accessibility in System Settings")
+		return nil, errors.New("AgentMonitor.app Accessibility bridge is not ready; open AgentMonitor.app and allow Accessibility in System Settings")
 	}
 	target.ops = append(target.ops, deskAXOp{ID: id, Op: op, ComposerID: composerID, Title: title, Text: text})
 	select {
@@ -103,12 +104,17 @@ func deskAXRun(op, composerID, title, text string, wait time.Duration) error {
 	select {
 	case r := <-ch:
 		if r.ok {
-			return nil
+			return r.data, nil
 		}
-		return errors.New(firstOf(r.err, "AgentMonitor.app could not drive Cursor"))
+		return nil, errors.New(firstOf(r.err, "AgentMonitor.app could not drive Cursor"))
 	case <-timer.C:
-		return errors.New("AgentMonitor.app did not answer in time")
+		return nil, errors.New("AgentMonitor.app did not answer in time")
 	}
+}
+
+func deskAXRun(op, composerID, title, text string, wait time.Duration) error {
+	_, err := deskAXCall(op, composerID, title, text, wait)
+	return err
 }
 
 func registerCursorDeskAXRoutes(mux *http.ServeMux) {
@@ -154,11 +160,12 @@ func registerCursorDeskAXRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("POST /api/desk/bridge/result", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			ID    string `json:"id"`
-			OK    bool   `json:"ok"`
-			Error string `json:"error"`
+			ID    string          `json:"id"`
+			OK    bool            `json:"ok"`
+			Error string          `json:"error"`
+			Data  json.RawMessage `json:"data,omitempty"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<18)).Decode(&in); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
 			return
 		}
@@ -167,7 +174,7 @@ func registerCursorDeskAXRoutes(mux *http.ServeMux) {
 		deskAX.Unlock()
 		if ch != nil {
 			select {
-			case ch <- deskAXResult{ok: in.OK, err: cleanTitle(in.Error)}:
+			case ch <- deskAXResult{ok: in.OK, err: cleanTitle(in.Error), data: in.Data}:
 			default:
 			}
 		}
@@ -176,5 +183,18 @@ func registerCursorDeskAXRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/desk/bridge/status", func(w http.ResponseWriter, r *http.Request) {
 		conn, ax, running := deskAXStatus(time.Now())
 		writeJSON(w, map[string]any{"connected": conn, "axTrusted": ax, "cursorRunning": running, "ready": conn && ax && running})
+	})
+	mux.HandleFunc("GET /api/desk/bridge/inspect", func(w http.ResponseWriter, r *http.Request) {
+		data, err := deskAXCall("inspect", r.URL.Query().Get("composerId"), r.URL.Query().Get("title"), "", 10*time.Second)
+		if err != nil {
+			writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		if len(data) == 0 {
+			writeJSON(w, map[string]any{"ok": true})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(data)
 	})
 }

@@ -135,19 +135,22 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
     const files = it.files || [];
     const add = files.reduce((n, f) => n + (f.add || 0), 0);
     const del = files.reduce((n, f) => n + (f.del || 0), 0);
+    const label = files.length === 1 ? <code>{files[0].path}</code> : files.length > 1 ? `${files.length} files` : it.text || "file";
     return (
       <div className={`witem ${it.status === "declined" || it.status === "failed" ? "fail" : ""}`}>
         <button className="wih" onClick={() => setOpen(!open)} aria-expanded={open}>
           <span className="wic ed">±</span>
           <span className="trunc">
-            {it.status === "declined" ? "Edit declined" : "Edited"} {files.length === 1 ? <code>{files[0].path}</code> : `${files.length} files`}
+            {it.status === "declined" ? "Edit declined" : "Edited"} {label}
           </span>
-          <span className="wim">
-            <span className="add">+{add}</span> <span className="del">−{del}</span>
-          </span>
-          <span className="wchev">{open ? "▾" : "▸"}</span>
+          {(files.length > 0 || add > 0 || del > 0) && (
+            <span className="wim">
+              <span className="add">+{add}</span> <span className="del">−{del}</span>
+            </span>
+          )}
+          {files.length > 0 && <span className="wchev">{open ? "▾" : "▸"}</span>}
         </button>
-        {open && (
+        {open && files.length > 0 && (
           <div className="wfiles">
             {files.map((f) => (
               <div key={f.path} className="f">
@@ -184,7 +187,8 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
       </div>
     );
   if (it.kind === "reasoning") {
-    const first = (it.text || "").trim().split("\n")[0];
+    const raw = (it.text || "").trim();
+    const first = (raw.split("\n")[0] || "").replace(/^#+\s*/, "").replace(/[*_`]+/g, "").trim();
     return (
       <div className={`wthink ${open ? "open" : ""}`}>
         <button className="wih" onClick={() => setOpen(!open)} aria-expanded={open}>
@@ -194,7 +198,7 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
           </span>
           <span className="wchev">{open ? "▾" : "▸"}</span>
         </button>
-        {open && <div className="wthink-b">{it.text || "No text"}</div>}
+        {open && <div className="wthink-b">{raw ? <Markdown text={raw} collapseAt={0} /> : "No text"}</div>}
       </div>
     );
   }
