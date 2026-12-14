@@ -23,8 +23,9 @@ const (
 	watchedPageTurns = 40
 	watchedPageItems = 1200 // a page also stops at this many items, so one long session does not send thousands at once
 	watchedTailMax   = 160  // trim the live tail back to watchedPageTurns*2 past this
-	watchedCacheMax  = 16
+	watchedCacheMax  = 64
 	watchedIdleTTL   = 5 * time.Minute
+	watchedIndexTTL  = 2 * time.Hour // keep tiny turn-offset indexes longer than parsed tails
 	codexDupWindowMs = 30_000
 	watchedHeadLen   = 4096
 )
@@ -210,17 +211,29 @@ func watchedSessionFor(ref watchedRef) *wSession {
 	return s
 }
 
-// evictIdleWatched drops watched sessions and subagent parses not read for watchedIdleTTL; a reader rebuilds them.
+// evictIdleWatched drops heavy tails after watchedIdleTTL, keeping tiny turn indexes until watchedIndexTTL.
 func evictIdleWatched(now time.Time) int {
 	n := 0
+	var trim []*wSession
 	watchedCache.mu.Lock()
 	for k, v := range watchedCache.m {
-		if now.Sub(v.lastUse) > watchedIdleTTL {
+		age := now.Sub(v.lastUse)
+		if age > watchedIndexTTL {
 			delete(watchedCache.m, k)
 			n++
+		} else if age > watchedIdleTTL {
+			trim = append(trim, v)
 		}
 	}
 	watchedCache.mu.Unlock()
+	for _, v := range trim {
+		v.mu.Lock()
+		if now.Sub(v.lastUse) > watchedIdleTTL && v.tail != nil {
+			v.tail = nil
+			n++
+		}
+		v.mu.Unlock()
+	}
 	subTranscripts.mu.Lock()
 	for k, v := range subTranscripts.m {
 		if now.Sub(v.lastUse) > watchedIdleTTL {
@@ -229,6 +242,14 @@ func evictIdleWatched(now time.Time) int {
 		}
 	}
 	subTranscripts.mu.Unlock()
+	watchedFilesCache.mu.Lock()
+	for k, v := range watchedFilesCache.m {
+		if now.Sub(v.lastUse) > watchedIndexTTL {
+			delete(watchedFilesCache.m, k)
+			n++
+		}
+	}
+	watchedFilesCache.mu.Unlock()
 	return n
 }
 
@@ -319,15 +340,17 @@ func watchedItemsFor(ref watchedRef, after, before int64) (*WatchedItems, error)
 	if len(starts) > 0 {
 		from = starts[first]
 	}
+	need := from
 	if after >= 0 {
-		// The turn holding the cursor must be materialised so its later changes are seen.
+		// Incremental polls only need the turn holding the cursor to stay materialised.
 		k := sort.Search(len(starts), func(i int) bool { return starts[i] > after })
+		need = 0
 		if k > 0 {
-			from = min(from, starts[k-1])
+			need = starts[k-1]
 		}
 	}
-	if s.tail == nil || s.tail.from > from {
-		s.tail = s.newParser(from)
+	if s.tail == nil || s.tail.from > need {
+		s.tail = s.newParser(min(from, need))
 	}
 	if err := s.tail.advance(f, s.ix.off); err != nil {
 		return nil, err
@@ -409,19 +432,49 @@ func forEachLine(f *os.File, from, to int64, fn func(off int64, line []byte)) (i
 
 func (ix *wIndex) scan(f *os.File, tool Tool, size int64) error {
 	end, err := forEachLine(f, ix.off, size, func(off int64, line []byte) {
-		if len(line) == 0 {
-			return
-		}
-		var text string
-		var ts int64
-		if tool == ToolClaude {
-			if bytes.Contains(line, bClaudeAsst) {
-				ix.cmd = false
-				if bytes.Contains(line, bEndTurn) {
+		ix.scanLine(tool, off, line)
+	})
+	ix.off = end
+	return err
+}
+
+// scanLine updates the turn index for one line and reports whether off opened a new turn.
+func (ix *wIndex) scanLine(tool Tool, off int64, line []byte) bool {
+	if len(line) == 0 {
+		return false
+	}
+	var text string
+	var ts int64
+	if tool == ToolClaude {
+		switch claudeRecordKind(line) {
+		case claudeKindAsst:
+			ix.cmd = false
+			if bytes.Contains(line, bEndTurn) {
+				ix.idle = true
+			}
+			return false
+		case claudeKindSys:
+			if bytes.Contains(line, bTurnDuration) {
+				ix.idle = true
+			}
+			return false
+		case claudeKindUser:
+			if bytes.Contains(line, bToolResult) {
+				if bytes.Contains(line, bInterrupted) && claudeInterruptLine(line) {
 					ix.idle = true
 				}
+				return false
 			}
-			if bytes.Contains(line, bTurnDuration) || bytes.Contains(line, bInterrupted) && claudeInterruptLine(line) {
+			if bytes.Contains(line, bIsMeta) {
+				if _, _, ok := claudeWakeupLine(line); ok {
+					ix.cmd = false
+					ix.starts = append(ix.starts, off)
+					ix.idle = false
+					return true
+				}
+				return false
+			}
+			if bytes.Contains(line, bInterrupted) && claudeInterruptLine(line) {
 				ix.idle = true
 			}
 			var raw string
@@ -441,30 +494,79 @@ func (ix *wIndex) scan(f *os.File, tool Tool, size int64) error {
 			case text != "" && ix.cmd:
 				ix.cmd, text = false, ""
 			}
-		} else {
-			text, ts = codexPromptLine(line)
-			if text == "" && len(ix.starts) == 0 {
-				if cmd, _, ok := codexUserShellLine(line); ok {
-					text = "!" + cmd
-				}
-			}
-			if text != "" {
-				key := dupKey(text)
-				if key == ix.lastKey && abs64(ts-ix.lastTs) < codexDupWindowMs {
-					return
-				}
-				ix.lastKey, ix.lastTs = key, ts
+		default:
+			return false
+		}
+	} else {
+		text, ts = codexPromptLine(line)
+		if text == "" && len(ix.starts) == 0 {
+			if cmd, _, ok := codexUserShellLine(line); ok {
+				text = "!" + cmd
 			}
 		}
 		if text != "" {
-			ix.starts = append(ix.starts, off)
-			if text != "!" {
-				ix.idle = false
+			key := dupKey(text)
+			if key == ix.lastKey && abs64(ts-ix.lastTs) < codexDupWindowMs {
+				return false
 			}
+			ix.lastKey, ix.lastTs = key, ts
 		}
-	})
-	ix.off = end
-	return err
+	}
+	if text != "" {
+		ix.starts = append(ix.starts, off)
+		if text != "!" {
+			ix.idle = false
+		}
+		return true
+	}
+	return false
+}
+
+const (
+	claudeKindOther uint8 = iota
+	claudeKindUser
+	claudeKindAsst
+	claudeKindSys
+)
+
+// claudeRecordKind classifies a Claude JSONL line by top-level type without decoding JSON.
+func claudeRecordKind(line []byte) uint8 {
+	if bytes.HasPrefix(line, bPrefixType) {
+		rest := line[len(bPrefixType):]
+		switch {
+		case bytes.HasPrefix(rest, bValUser):
+			return claudeKindUser
+		case bytes.HasPrefix(rest, bValAsst):
+			return claudeKindAsst
+		case bytes.HasPrefix(rest, bValSys):
+			return claudeKindSys
+		default:
+			return claudeKindOther
+		}
+	}
+	if len(line) <= 1024 {
+		return matchClaudeKind(line)
+	}
+	if k := matchClaudeKind(line[:512]); k != claudeKindOther {
+		return k
+	}
+	if k := matchClaudeKind(line[len(line)-512:]); k != claudeKindOther {
+		return k
+	}
+	return matchClaudeKind(line[480 : len(line)-480])
+}
+
+func matchClaudeKind(b []byte) uint8 {
+	switch {
+	case bytes.Contains(b, bClaudeUser):
+		return claudeKindUser
+	case bytes.Contains(b, bClaudeAsst):
+		return claudeKindAsst
+	case bytes.Contains(b, bClaudeSys):
+		return claudeKindSys
+	default:
+		return claudeKindOther
+	}
 }
 
 func dupKey(s string) string { return clipString(strings.Join(strings.Fields(s), " "), 200) }
@@ -472,6 +574,12 @@ func dupKey(s string) string { return clipString(strings.Join(strings.Fields(s),
 var (
 	bClaudeUser    = []byte(`"type":"user"`)
 	bClaudeAsst    = []byte(`"type":"assistant"`)
+	bClaudeSys     = []byte(`"type":"system"`)
+	bPrefixType    = []byte(`{"type":"`)
+	bValUser       = []byte(`user"`)
+	bValAsst       = []byte(`assistant"`)
+	bValSys        = []byte(`system"`)
+	bWakeupSource  = []byte(`"wakeupSource"`)
 	bToolResult    = []byte(`"type":"tool_result"`)
 	bIsMeta        = []byte(`"isMeta":true`)
 	bIsSidechain   = []byte(`"isSidechain":true`)
@@ -484,6 +592,28 @@ var (
 	bTurnDuration  = []byte(`"subtype":"turn_duration"`)
 	bInterrupted   = []byte(`[Request interrupted`)
 )
+
+// claudeWakeupLine returns the display prompt and timestamp for a scheduled-task or wakeup user line.
+func claudeWakeupLine(line []byte) (string, int64, bool) {
+	if !bytes.Contains(line, bWakeupSource) || !bytes.Contains(line, bClaudeUser) || !bytes.Contains(line, bIsMeta) || bytes.Contains(line, bIsSidechain) {
+		return "", 0, false
+	}
+	var j struct {
+		Type         string `json:"type"`
+		Timestamp    string `json:"timestamp"`
+		IsMeta       bool   `json:"isMeta"`
+		WakeupSource string `json:"wakeupSource"`
+		IsSidechain  bool   `json:"isSidechain"`
+		Message      *struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &j) != nil || j.Type != "user" || !j.IsMeta || j.IsSidechain || j.WakeupSource == "" || j.Message == nil {
+		return "", 0, false
+	}
+	text, _ := claudeUserText(j.Message.Content)
+	return wakeupLabel(j.WakeupSource, text), parseTimestamp(j.Timestamp), true
+}
 
 // claudeInterruptLine reports a user line with a text part that starts "[Request interrupted", as the parser reads it.
 func claudeInterruptLine(line []byte) bool {

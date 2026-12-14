@@ -325,6 +325,12 @@ func (p *wParser) claudeLine(off int64, b []byte, start bool) {
 		return
 	}
 	if start && j.Message != nil {
+		if j.IsMeta && j.WakeupSource != "" {
+			text, _ := claudeUserText(j.Message.Content)
+			p.startTurn(off, ts, wakeupLabel(j.WakeupSource, text))
+			p.cur.user.it.By = "schedule"
+			return
+		}
 		text, _ := claudeUserText(j.Message.Content)
 		if strings.HasPrefix(strings.TrimSpace(text), "<bash-input>") {
 			p.startBangTurn(off, ts, j.Message.Content)

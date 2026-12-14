@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -246,19 +245,11 @@ func (s *childScan) update(ref watchedRef) error {
 	if s.cwd == "" {
 		s.cwd = ref.Cwd
 	}
-	from := s.ix.off
-	if err := s.ix.scan(f, ref.Tool, st.Size()); err != nil {
-		return err
-	}
-	k := sort.Search(len(s.ix.starts), func(i int) bool { return s.ix.starts[i] >= from })
-	for _, off := range s.ix.starts[k:] {
-		s.prompts[off] = ""
-	}
-	end, err := forEachLine(f, s.off, s.ix.off, func(off int64, line []byte) {
+	end, err := forEachLine(f, s.off, st.Size(), func(off int64, line []byte) {
 		if len(line) == 0 {
 			return
 		}
-		if _, ok := s.prompts[off]; ok {
+		if s.ix.scanLine(ref.Tool, off, line) {
 			var ts int64
 			s.prompts[off], ts = turnPromptOf(ref.Tool, line)
 			if ts > 0 {
@@ -271,6 +262,7 @@ func (s *childScan) update(ref watchedRef) error {
 			s.codexLine(ref.ID, off, line)
 		}
 	})
+	s.ix.off = end
 	s.off = end
 	return err
 }
@@ -280,7 +272,9 @@ func turnPromptOf(tool Tool, line []byte) (string, int64) {
 	text, ts := "", int64(0)
 	if tool == ToolClaude {
 		if text, ts = claudePromptLine(line); text == "" {
-			if c, cts, ok := claudeSlashLine(line); ok {
+			if lbl, wts, ok := claudeWakeupLine(line); ok {
+				text, ts = lbl, wts
+			} else if c, cts, ok := claudeSlashLine(line); ok {
 				text, ts = c.line(), cts
 			}
 		}
@@ -352,14 +346,17 @@ func (s *childScan) add(c *childCall) {
 // ── claude parent ──
 
 func (s *childScan) claudeLine(thread string, off int64, line []byte) {
-	hasUse := bytes.Contains(line, bToolUseType) && (bytes.Contains(line, bNameAgent) || bytes.Contains(line, bNameTask) ||
+	kind := claudeRecordKind(line)
+	hasUse := kind == claudeKindAsst && bytes.Contains(line, bToolUseType) && (bytes.Contains(line, bNameAgent) || bytes.Contains(line, bNameTask) ||
 		bytes.Contains(line, bNameBash) || bytes.Contains(line, bTalkTool))
-	hasRes := bytes.Contains(line, bToolResult)
-	hasNote := bytes.Contains(line, bTaskNoteTag)
-	hasBang := bytes.Contains(line, []byte("bash-input")) || bytes.Contains(line, []byte("bash-stdout")) || bytes.Contains(line, []byte("bash-stderr"))
+	hasRes := kind == claudeKindUser && bytes.Contains(line, bToolResult)
+	hasNote := (kind == claudeKindOther || (kind == claudeKindUser && !hasRes)) && bytes.Contains(line, bTaskNoteTag)
+	hasBang := kind == claudeKindUser && !hasRes && (bytes.Contains(line, bBashInput) || bytes.Contains(line, bBashOut))
 	if !hasUse && !hasNote && !hasBang && !(hasRes && s.knownResult(line)) {
-		if cwd := quickCwd(line); cwd != "" {
-			s.cwd = cwd
+		if kind != claudeKindOther {
+			if cwd := quickCwdMeta(line); cwd != "" {
+				s.cwd = cwd
+			}
 		}
 		return
 	}
@@ -466,6 +463,17 @@ func (s *childScan) knownResult(line []byte) bool {
 			return true
 		}
 	}
+}
+
+// quickCwdMeta checks head and tail metadata slices first so long tool outputs are not scanned for cwd.
+func quickCwdMeta(line []byte) string {
+	if len(line) <= 1024 {
+		return quickCwd(line)
+	}
+	if cwd := quickCwd(line[:512]); cwd != "" {
+		return cwd
+	}
+	return quickCwd(line[len(line)-512:])
 }
 
 // quickCwd reads the first "cwd" string of a Claude line without decoding the line; top-level cwd comes before message.

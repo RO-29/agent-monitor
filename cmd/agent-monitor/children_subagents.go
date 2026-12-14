@@ -404,74 +404,182 @@ type subagentStats struct {
 	calls           map[string]*nestedCall
 }
 
+type subagentStatEntry struct {
+	mu              sync.Mutex
+	fi              os.FileInfo
+	off             int64
+	firstTs, lastTs int64
+	model           string
+	msgTok          map[string]TokenUsage
+	calls           map[string]*nestedCall
+	snap            *subagentStats
+}
+
 var subagentStatCache = struct {
 	mu sync.Mutex
-	m  map[string]*subagentStats
-}{m: map[string]*subagentStats{}}
+	m  map[string]*subagentStatEntry
+}{m: map[string]*subagentStatEntry{}}
 
-// subagentStatsFor sums a subagent transcript's usage, cached by size and mtime.
+var bTimestampKey = []byte(`"timestamp":"`)
+
+// quickTimestamp reads an ISO timestamp field without full JSON decoding.
+func quickTimestamp(line []byte) int64 {
+	if len(line) > 1024 {
+		if ts := quickTimestampIn(line[:512]); ts > 0 {
+			return ts
+		}
+		if ts := quickTimestampIn(line[len(line)-512:]); ts > 0 {
+			return ts
+		}
+		return quickTimestampIn(line[480 : len(line)-480])
+	}
+	return quickTimestampIn(line)
+}
+
+func quickTimestampIn(b []byte) int64 {
+	i := bytes.Index(b, bTimestampKey)
+	if i < 0 {
+		return 0
+	}
+	s := b[i+len(bTimestampKey):]
+	end := bytes.IndexByte(s, '"')
+	if end <= 0 || end > 40 {
+		return 0
+	}
+	return parseTimestamp(string(s[:end]))
+}
+
+// subagentStatsFor sums a subagent transcript's usage incrementally, returning an immutable snapshot.
 func subagentStatsFor(path string) *subagentStats {
 	st, err := os.Stat(path)
 	if err != nil {
 		return nil
 	}
 	subagentStatCache.mu.Lock()
-	c := subagentStatCache.m[path]
+	e := subagentStatCache.m[path]
+	if e == nil {
+		if len(subagentStatCache.m) > 512 {
+			subagentStatCache.m = map[string]*subagentStatEntry{}
+		}
+		e = &subagentStatEntry{}
+		subagentStatCache.m[path] = e
+	}
 	subagentStatCache.mu.Unlock()
-	if c != nil && c.size == st.Size() && c.mod == st.ModTime().UnixMilli() {
-		return c
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	mod := st.ModTime().UnixMilli()
+	if e.snap != nil && e.snap.size == st.Size() && e.snap.mod == mod {
+		return e.snap
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
-	c = &subagentStats{size: st.Size(), mod: st.ModTime().UnixMilli(), calls: map[string]*nestedCall{}}
-	msgTok := map[string]TokenUsage{}
-	_, _ = forEachLine(f, 0, st.Size(), func(_ int64, line []byte) {
-		var j wClaudeLine
-		if len(line) == 0 || json.Unmarshal(line, &j) != nil {
+	if e.fi == nil || !os.SameFile(e.fi, st) || st.Size() < e.off || st.ModTime().Before(e.fi.ModTime()) {
+		e.off, e.firstTs, e.lastTs, e.model = 0, 0, 0, ""
+		e.msgTok = map[string]TokenUsage{}
+		e.calls = map[string]*nestedCall{}
+	}
+	e.fi = st
+	type slimAsst struct {
+		Type      string `json:"type"`
+		Timestamp string `json:"timestamp"`
+		Message   *struct {
+			ID    string `json:"id"`
+			Model string `json:"model"`
+			Usage *struct {
+				Input       int64 `json:"input_tokens"`
+				Output      int64 `json:"output_tokens"`
+				CacheRead   int64 `json:"cache_read_input_tokens"`
+				CacheCreate int64 `json:"cache_creation_input_tokens"`
+			} `json:"usage"`
+		} `json:"message"`
+	}
+	end, _ := forEachLine(f, e.off, st.Size(), func(_ int64, line []byte) {
+		if len(line) == 0 {
 			return
 		}
-		if ts := parseTimestamp(j.Timestamp); ts > 0 {
-			if c.firstTs == 0 {
-				c.firstTs = ts
+		if claudeRecordKind(line) != claudeKindAsst {
+			if ts := quickTimestamp(line); ts > 0 {
+				if e.firstTs == 0 {
+					e.firstTs = ts
+				}
+				e.lastTs = max(e.lastTs, ts)
 			}
-			c.lastTs = max(c.lastTs, ts)
+			return
+		}
+		hasSpawn := bytes.Contains(line, bNameAgent) || bytes.Contains(line, bNameTask)
+		if !hasSpawn {
+			var j slimAsst
+			if json.Unmarshal(line, &j) != nil {
+				return
+			}
+			if ts := parseTimestamp(j.Timestamp); ts > 0 {
+				if e.firstTs == 0 {
+					e.firstTs = ts
+				}
+				e.lastTs = max(e.lastTs, ts)
+			}
+			m := j.Message
+			if m == nil || j.Type != "assistant" {
+				return
+			}
+			if m.Model != "" && m.Model != "<synthetic>" {
+				e.model = m.Model
+			}
+			if u := m.Usage; u != nil {
+				e.msgTok[firstOf(m.ID, strconv.Itoa(len(e.msgTok)))] = TokenUsage{Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheCreate: u.CacheCreate}
+			}
+			return
+		}
+		var j wClaudeLine
+		if json.Unmarshal(line, &j) != nil {
+			return
+		}
+		ts := parseTimestamp(j.Timestamp)
+		if ts > 0 {
+			if e.firstTs == 0 {
+				e.firstTs = ts
+			}
+			e.lastTs = max(e.lastTs, ts)
 		}
 		m := j.Message
 		if m == nil || j.Type != "assistant" {
 			return
 		}
 		if m.Model != "" && m.Model != "<synthetic>" {
-			c.model = m.Model
+			e.model = m.Model
 		}
 		if u := m.Usage; u != nil {
-			msgTok[firstOf(m.ID, strconv.Itoa(len(msgTok)))] = TokenUsage{Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheCreate: u.CacheCreate}
+			e.msgTok[firstOf(m.ID, strconv.Itoa(len(e.msgTok)))] = TokenUsage{Input: u.Input, Output: u.Output, CacheRead: u.CacheRead, CacheCreate: u.CacheCreate}
 		}
-		if bytes.Contains(line, []byte(`"name":"Agent"`)) || bytes.Contains(line, []byte(`"name":"Task"`)) {
-			var parts []wClaudePart
-			_ = json.Unmarshal(m.Content, &parts)
-			for _, p := range parts {
-				if p.Type == "tool_use" && (p.Name == "Agent" || p.Name == "Task") {
-					c.calls[p.ID] = &nestedCall{prompt: firstOf(claudeStr(p.Input, "prompt"), claudeStr(p.Input, "description")), ts: parseTimestamp(j.Timestamp), bg: p.Input["run_in_background"] == true}
-				}
+		var parts []wClaudePart
+		_ = json.Unmarshal(m.Content, &parts)
+		for _, p := range parts {
+			if p.Type == "tool_use" && (p.Name == "Agent" || p.Name == "Task") {
+				e.calls[p.ID] = &nestedCall{prompt: firstOf(claudeStr(p.Input, "prompt"), claudeStr(p.Input, "description")), ts: ts, bg: p.Input["run_in_background"] == true}
 			}
 		}
 	})
-	for _, u := range msgTok {
-		c.tok.Input += u.Input
-		c.tok.Output += u.Output
-		c.tok.CacheRead += u.CacheRead
-		c.tok.CacheCreate += u.CacheCreate
+	e.off = end
+	snap := &subagentStats{
+		size: st.Size(), mod: mod, firstTs: e.firstTs, lastTs: e.lastTs, model: e.model,
+		calls: make(map[string]*nestedCall, len(e.calls)),
 	}
-	subagentStatCache.mu.Lock()
-	if len(subagentStatCache.m) > 512 {
-		subagentStatCache.m = map[string]*subagentStats{}
+	for _, u := range e.msgTok {
+		snap.tok.Input += u.Input
+		snap.tok.Output += u.Output
+		snap.tok.CacheRead += u.CacheRead
+		snap.tok.CacheCreate += u.CacheCreate
 	}
-	subagentStatCache.m[path] = c
-	subagentStatCache.mu.Unlock()
-	return c
+	for k, v := range e.calls {
+		cp := *v
+		snap.calls[k] = &cp
+	}
+	e.snap = snap
+	return snap
 }
 
 // subItemsCap caps the items of one subagent transcript response; More says older ones were left out.

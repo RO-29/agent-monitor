@@ -36,3 +36,29 @@ func TestWatchedSessionFilesReadsTurnsBeyondThePage(t *testing.T) {
 		t.Fatalf("paths %v", got)
 	}
 }
+
+func TestWatchedSessionFilesExcludesFailedAndUpdatesIncrementally(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "files-inc.jsonl")
+	jsonl(t, path,
+		cUser(1, "Edit files"),
+		cAsst(2, "m1", "tool_use",
+			map[string]any{"type": "tool_use", "id": "t1", "name": "Edit", "input": map[string]any{"file_path": "/w/good.go", "old_string": "a", "new_string": "b"}},
+			map[string]any{"type": "tool_use", "id": "t2", "name": "Edit", "input": map[string]any{"file_path": "/w/bad.go", "old_string": "x", "new_string": "y"}},
+		),
+		cResult(3, "t1", "ok", false),
+		cResult(4, "t2", "not found", true),
+	)
+	ref := claudeRef(path)
+	got, err := watchedSessionFiles(ref)
+	if err != nil || !slices.Equal(got, []string{"/w/good.go"}) {
+		t.Fatalf("first read: %v %v", got, err)
+	}
+	appendJSONL(t, path,
+		cAsst(5, "m2", "tool_use", map[string]any{"type": "tool_use", "id": "t3", "name": "Write", "input": map[string]any{"file_path": "/w/added.go", "content": "ok"}}),
+		cResult(6, "t3", "ok", false),
+	)
+	got2, err := watchedSessionFiles(ref)
+	if err != nil || !slices.Equal(got2, []string{"/w/added.go", "/w/good.go"}) {
+		t.Fatalf("after append: %v %v", got2, err)
+	}
+}
