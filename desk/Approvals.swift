@@ -42,11 +42,67 @@ func daemonMicDecision(_ origin: WKSecurityOrigin, _ frame: WKFrameInfo, _ type:
 }
 
 // GET /api/needs-you: the one list every surface draws.
+struct PendingMCP: Decodable {
+    let id: String
+    let sessionId: String?
+    let toolName: String?
+    let summary: String?
+    let cwd: String?
+}
+
 struct NeedsYouList: Decodable { let items: [NeedsYouRow]; let count: Int? }
 struct NeedsYouRow: Decodable {
+    let kind: String?
     let key: String
     let sessionId: String?
+    let threadId: String?
+    let agent: String?
+    let cwd: String?
+    let title: String?
+    let at: Int64?
+    let answerable: Bool?
+    let why: String?
     let approval: PendingApproval?
+    let mcp: PendingMCP?
+    let message: String?
+    let promptKey: String?
+}
+
+struct CompactThreadsResponse: Decodable {
+    let threads: [CompactThreadRow]
+}
+
+struct CompactThreadRow: Decodable {
+    let id: String
+    let title: String?
+    let display: String?
+    let repo: String?
+    let cwd: String?
+    let tools: [String]?
+    let sessions: [String]?
+    let state: String?
+    let status: String?
+    let phase: String?
+    let kind: String?
+    let group: String?
+    let lastAt: Int64?
+    let approvals: Int?
+    let liveActivity: String?
+    let outcomeLine: String?
+    let drivenId: String?
+}
+
+private struct WSLightSession: Decodable {
+    let id: String
+    let state: String?
+    let phase: String?
+}
+
+private struct WSLightEvent: Decodable {
+    let kind: String
+    let sessions: [WSLightSession]?
+    let session: WSLightSession?
+    let id: String?
 }
 
 // ApprovalsWindow owns the panel, the hotkey and the watch on pending requests.
@@ -55,12 +111,19 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
     static let frameKey = "ApprovalsUserFrame"
     static let hideDelay: TimeInterval = 3
     static let blankAfter: TimeInterval = 300
+    private static let hotKeySig = OSType(0x414D_4150) // "AMAP"
+    private static let hotKeyID: UInt32 = 1
 
     let panel: ApprovalsPanel
     let web: WKWebView
+    var onNeedsYou: (([NeedsYouRow], Int) -> Void)?
+    var onRunningCount: ((Int) -> Void)?
     private let container = NSView()
+    private let backdrop = NSVisualEffectView()
     private let bar = DragStrip()
     private var hotKey: EventHotKeyRef?
+    private var hotKeyHandler: EventHandlerRef?
+    private var runningSessions: Set<String> = []
     private var loaded = false
     private var placing = false
     private var retry: Timer?
@@ -132,10 +195,21 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
 
     private func build() {
         container.wantsLayer = true
-        container.layer?.cornerRadius = 14
+        container.layer?.cornerRadius = 16
+        container.layer?.cornerCurve = .continuous
         container.layer?.masksToBounds = true
         container.layer?.borderWidth = 1
         panel.contentView = container
+
+        backdrop.translatesAutoresizingMaskIntoConstraints = false
+        backdrop.material = .hudWindow
+        backdrop.blendingMode = .behindWindow
+        backdrop.state = .active
+        backdrop.wantsLayer = true
+        backdrop.layer?.cornerRadius = 16
+        backdrop.layer?.cornerCurve = .continuous
+        backdrop.layer?.masksToBounds = true
+        container.addSubview(backdrop)
 
         bar.translatesAutoresizingMaskIntoConstraints = false
         bar.wantsLayer = true
@@ -161,10 +235,14 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
         if #available(macOS 13.3, *) { web.isInspectable = kDebug }
         container.addSubview(web)
         NSLayoutConstraint.activate([
+            backdrop.topAnchor.constraint(equalTo: container.topAnchor),
+            backdrop.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            backdrop.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            backdrop.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             bar.topAnchor.constraint(equalTo: container.topAnchor),
             bar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            bar.heightAnchor.constraint(equalToConstant: 18),
+            bar.heightAnchor.constraint(equalToConstant: 20),
             grip.centerXAnchor.constraint(equalTo: bar.centerXAnchor),
             grip.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
             grip.widthAnchor.constraint(equalToConstant: 44),
@@ -211,9 +289,13 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
                 guard let self, self.ws === t else { return }
                 switch res {
                 case .success(let m):
-                    if case .string(let s) = m, s.hasPrefix(#"{"kind":"needs-you""#) {
-                        self.pushed = true
-                        self.refreshSoon()
+                    if case .string(let s) = m {
+                        if s.hasPrefix(#"{"kind":"needs-you""#) {
+                            self.pushed = true
+                            self.refreshSoon()
+                        } else if s.hasPrefix(#"{"kind":"snapshot""#) || s.hasPrefix(#"{"kind":"upsert""#) || s.hasPrefix(#"{"kind":"remove""#) {
+                            self.handleSessionFrame(s)
+                        }
                     }
                     self.receive(t)
                 case .failure:
@@ -222,6 +304,41 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
                     DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.listen() }
                 }
             }
+        }
+    }
+
+    private func handleSessionFrame(_ s: String) {
+        guard let data = s.data(using: .utf8) else { return }
+        let applyEvent: (WSLightEvent) -> Void = { [weak self] ev in
+            guard let self else { return }
+            let before = self.runningSessions.count
+            switch ev.kind {
+            case "snapshot":
+                self.runningSessions = Set((ev.sessions ?? []).filter { $0.state == "running" || $0.phase == "working" }.map(\.id))
+            case "upsert":
+                if let sess = ev.session {
+                    if sess.state == "running" || sess.phase == "working" {
+                        self.runningSessions.insert(sess.id)
+                    } else {
+                        self.runningSessions.remove(sess.id)
+                    }
+                }
+            case "remove":
+                if let id = ev.id { self.runningSessions.remove(id) }
+            default:
+                return
+            }
+            if self.runningSessions.count != before || ev.kind == "snapshot" {
+                self.onRunningCount?(self.runningSessions.count)
+            }
+        }
+        if data.count > 4096 {
+            DispatchQueue.global(qos: .utility).async {
+                guard let ev = try? JSONDecoder().decode(WSLightEvent.self, from: data) else { return }
+                DispatchQueue.main.async { applyEvent(ev) }
+            }
+        } else if let ev = try? JSONDecoder().decode(WSLightEvent.self, from: data) {
+            applyEvent(ev)
         }
     }
 
@@ -253,9 +370,11 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
                 guard let self = self else { return }
                 self.inflight = false
                 if let l = l {
+                    let count = l.count ?? l.items.count
                     self.rows = Dictionary(l.items.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
                     self.apply(Set(self.rows.keys))
-                    AppDelegate.setBadge(l.count ?? l.items.count) // the Dock shows what this list shows
+                    AppDelegate.setBadge(count)
+                    self.onNeedsYou?(l.items, count)
                 }
                 if self.again { self.again = false; self.refresh() }
             }
@@ -501,10 +620,13 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
     }
 
     func setFrame(dark: Bool, bg: NSColor? = nil, strip: NSColor? = nil, line: NSColor? = nil) {
-        let fallback = dark ? NSColor(red: 0.07, green: 0.07, blue: 0.063, alpha: 1) : NSColor(red: 0.957, green: 0.953, blue: 0.937, alpha: 1)
-        container.layer?.backgroundColor = (bg ?? fallback).cgColor
-        bar.layer?.backgroundColor = (strip ?? bg ?? fallback).cgColor
-        container.layer?.borderColor = (line ?? NSColor(white: dark ? 1 : 0, alpha: 0.1)).cgColor
+        let fallbackBg = dark ? NSColor(srgbRed: 0.09, green: 0.095, blue: 0.11, alpha: 0.42) : NSColor(srgbRed: 0.96, green: 0.96, blue: 0.97, alpha: 0.42)
+        let bgRGB = (bg ?? fallbackBg).usingColorSpace(.sRGB) ?? fallbackBg
+        let stripRGB = (strip ?? bg ?? fallbackBg).usingColorSpace(.sRGB) ?? fallbackBg
+        // Cap tint alpha so the underlying .hudWindow NSVisualEffectView remains translucent.
+        container.layer?.backgroundColor = bgRGB.withAlphaComponent(min(bgRGB.alphaComponent, 0.42)).cgColor
+        bar.layer?.backgroundColor = stripRGB.withAlphaComponent(min(stripRGB.alphaComponent, 0.52)).cgColor
+        container.layer?.borderColor = (line ?? NSColor(white: dark ? 1 : 0, alpha: 0.12)).cgColor
         panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
     }
 
@@ -566,16 +688,29 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
 
     // MARK: hotkey
 
-    // Carbon hotkey: control + option + space toggles the window and needs no Accessibility permission.
+    // Carbon hotkey: control + option + space toggles the window and checks its EventHotKeyID.
     private func installHotKey() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, ud in
-            guard let ud = ud else { return noErr }
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, ud in
+            guard let event, let ud else { return OSStatus(eventNotHandledErr) }
+            var hk = EventHotKeyID()
+            let err = GetEventParameter(
+                event,
+                EventParamName(kEventParamDirectObject),
+                EventParamType(typeEventHotKeyID),
+                nil,
+                MemoryLayout<EventHotKeyID>.size,
+                nil,
+                &hk
+            )
+            guard err == noErr, hk.signature == ApprovalsWindow.hotKeySig, hk.id == ApprovalsWindow.hotKeyID else {
+                return OSStatus(eventNotHandledErr)
+            }
             let f = Unmanaged<ApprovalsWindow>.fromOpaque(ud).takeUnretainedValue()
             DispatchQueue.main.async { f.toggle(fromHotkey: true) }
             return noErr
-        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
-        let id = EventHotKeyID(signature: OSType(0x414D_4150), id: 1) // "AMAP"
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
+        let id = EventHotKeyID(signature: ApprovalsWindow.hotKeySig, id: ApprovalsWindow.hotKeyID)
         let st = RegisterEventHotKey(UInt32(kVK_Space), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &hotKey)
         if st != noErr { NSLog("agent-monitor: \(kApprovalsHotkeyLabel) is taken by another app (status \(st)); use Window > Approvals") }
     }

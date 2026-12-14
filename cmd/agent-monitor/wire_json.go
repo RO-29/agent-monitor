@@ -401,3 +401,32 @@ func pruneAfterRemove(b []byte, containerPath, created []string) ([]byte, error)
 	}
 	return b, nil
 }
+
+// findHookIndex returns the first element index in arr matching our hook script, or -1.
+func findHookIndex(b []byte, arr *jnode, name, script string) int {
+	if arr == nil || arr.kind != '[' {
+		return -1
+	}
+	for i, v := range arr.vals {
+		if nodeHasHook(b, v, name, script) {
+			return i
+		}
+	}
+	return -1
+}
+
+// elemLayout returns whether arr spans lines and the indentation of element idx.
+func elemLayout(b []byte, arr *jnode, idx int) (bool, string) {
+	multi, child := layout(b, arr)
+	if multi && idx >= 0 && idx < len(arr.vals) {
+		child = lineIndent(b, arr.vals[idx].start)
+	}
+	return multi, child
+}
+
+// replaceElem splices v in place of element idx in arr, preserving surrounding order and indent.
+func replaceElem(b []byte, arr *jnode, idx int, v any) []byte {
+	multi, indent := elemLayout(b, arr, idx)
+	elem := arr.vals[idx]
+	return splice(b, elem.start, elem.end, render(v, indent, multi))
+}

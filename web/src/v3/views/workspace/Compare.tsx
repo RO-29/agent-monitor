@@ -3,39 +3,43 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ApiError, useApi } from "../../api/client";
 import { loadCompare, type CompareRun } from "../../api/compare";
-import { agentCls, agentLabel, closeThread, gitApi } from "../../api/orch";
+import { agentLabel, closeThread, gitApi } from "../../api/orch";
 import { p7 } from "../../api/p7";
 import { showToast } from "../../../app/toast";
 import { useDocTitle } from "../../../lib/title";
 import { fmtDur } from "../../../lib/format";
+import { AgentIcon } from "../../components/AgentIcon";
 import { ConfirmInline } from "../../components/Confirm";
-import { DiffView } from "./Diff";
+import { DiffDrawer } from "./DiffDrawer";
 import { gitErrorToast, useDiffNav } from "./git";
 import "../../styles/compare.css";
 
 const ACTIVE = new Set(["starting", "running", "waiting"]);
 const stateText = (s: string) => (ACTIVE.has(s) ? "Running" : s === "idle" ? "Finished" : s === "error" ? "Failed" : s === "closed" ? "Closed" : s);
+const stateCls = (s: string) => (ACTIVE.has(s) ? " run" : s === "idle" ? " ok" : s === "error" ? " err" : "");
 
-function Column({ r, n, winner, busy, onPick, onPr, onView }: { r: CompareRun; n: number; winner: string; busy: boolean; onPick: () => void; onPr: () => void; onView: () => void }) {
+function Column({ r, n, winner, busy, onPick, onPr, onView }: { r: CompareRun; n: number; winner: string; busy: boolean; onPick: () => void; onPr: () => void; onView: (file?: string) => void }) {
   const active = ACTIVE.has(r.state);
-  const lost = !!winner && winner !== r.threadId;
+  const won = winner === r.threadId;
+  const lost = !!winner && !won;
   return (
-    <article className={`cmp-col ${winner === r.threadId ? "won" : ""} ${lost ? "out" : ""}`} aria-label={`Run ${n}`}>
+    <article className={`cmp-col ${won ? "won" : ""} ${lost ? "out" : ""}`} aria-label={`Run ${n}`}>
       <div className="cmp-top">
-        <span className={`wag ${agentCls(r.agent)}`} />
+        <AgentIcon agent={r.agent} size={16} />
         <b>
           {n}. {agentLabel(r.agent)}
           {r.model ? ` (${r.model})` : ""}
         </b>
-        <span className="muted sm">{stateText(r.state)}</span>
+        {won && <span className="hg-card-st ok">Winner</span>}
+        <span className={`hg-card-st${stateCls(r.state)}`}>{stateText(r.state)}</span>
       </div>
       <dl className="cmp-facts">
         <dt>Cost</dt>
-        <dd>{r.cost ? `$${r.cost.toFixed(2)}` : "none yet"}</dd>
+        <dd className="mono">{r.cost ? `$${r.cost.toFixed(2)}` : "none yet"}</dd>
         <dt>Time</dt>
-        <dd>{r.durationMs ? fmtDur(r.durationMs) : "none yet"}</dd>
+        <dd className="mono">{r.durationMs ? fmtDur(r.durationMs) : "none yet"}</dd>
         <dt>Changes</dt>
-        <dd>
+        <dd className="mono">
           {r.stat.files} {r.stat.files === 1 ? "file" : "files"} <span className="cmp-add">+{r.stat.add}</span> <span className="cmp-del">-{r.stat.del}</span>
         </dd>
         <dt>Tests</dt>
@@ -52,16 +56,24 @@ function Column({ r, n, winner, busy, onPick, onPr, onView }: { r: CompareRun; n
         <ul className="cmp-files" aria-label="Changed files">
           {r.diffStat.map((f) => (
             <li key={f.path}>
-              <span title={f.path}>{f.path}</span>
-              <span>
-                <span className="cmp-add">+{f.add}</span> <span className="cmp-del">-{f.del}</span>
-              </span>
+              <button
+                type="button"
+                className="hg-edit-frow"
+                onClick={() => onView(f.path)}
+                title={`Inspect ${f.path}`}
+              >
+                <span className="hg-edit-path">{f.path}</span>
+                <span className="hg-edit-stat">
+                  <span className="cmp-add">+{f.add}</span>
+                  <span className="cmp-del">-{f.del}</span>
+                </span>
+              </button>
             </li>
           ))}
         </ul>
       )}
       <div className="cmp-acts">
-        <button className="btn sm" disabled={!r.worktree} onClick={onView}>
+        <button className="btn sm" disabled={!r.worktree} onClick={() => onView()}>
           View diff
         </button>
         <Link className="btn sm ghost" to={`/w/${encodeURIComponent(r.threadId)}`}>
@@ -160,10 +172,22 @@ export default function Compare() {
       {won && closed && <div className="cmp-note">The other runs are closed. Their branches are kept.</div>}
       <div className="cmp-cols">
         {runs.map((r, i) => (
-          <Column key={r.threadId} r={r} n={i + 1} winner={won} busy={busy} onPick={() => void pick(r)} onPr={() => void pr(r)} onView={() => (setView(r.threadId), dn.open({ from: "base", to: "worktree", label: `Run ${i + 1}` }))} />
+          <Column
+            key={r.threadId}
+            r={r}
+            n={i + 1}
+            winner={won}
+            busy={busy}
+            onPick={() => void pick(r)}
+            onPr={() => void pr(r)}
+            onView={(file) => {
+              setView(r.threadId);
+              dn.open({ from: "base", to: "worktree", label: `Run ${i + 1}`, file });
+            }}
+          />
         ))}
       </div>
-      {dn.cur && view && <DiffView threadId={view} nav={dn.cur} onClose={dn.close} onFile={dn.setFile} />}
+      {dn.cur && view && <DiffDrawer threadId={view} nav={dn.cur} onClose={dn.close} onFile={dn.setFile} />}
     </section>
   );
 }

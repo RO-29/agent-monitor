@@ -22,9 +22,9 @@ struct PendingBubble: View {
                 Text(msg.text)
                     .font(.body).foregroundStyle(Tok.fg).lineSpacing(2)
                     .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(Tok.panel3.opacity(0.6), in: UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 14, bottomTrailingRadius: 4, topTrailingRadius: 14))
-                    .overlay(UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 14, bottomTrailingRadius: 4, topTrailingRadius: 14)
-                        .stroke(late ? Tok.err : Tok.line, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                    .background(Tok.bubbleUser.opacity(0.65), in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous)
+                        .stroke(late ? Tok.err : Tok.lineHair, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
                 Label(late ? "Not in the transcript yet. Check \(dest). Tap to hide." : msg.queued ? "Queued in \(dest)" : "Sent to \(dest)",
                       systemImage: late ? "exclamationmark.triangle" : msg.queued ? "tray.and.arrow.down" : "paperplane")
                     .font(.caption2).foregroundStyle(late ? Tok.err : Tok.muted)
@@ -111,8 +111,8 @@ struct ChatItemView: View {
                         .lineSpacing(2)
                         .textSelection(.enabled)
                         .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(Tok.panel3, in: UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 14, bottomTrailingRadius: 4, topTrailingRadius: 14))
-                        .overlay(UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 14, bottomTrailingRadius: 4, topTrailingRadius: 14).stroke(Tok.line, lineWidth: 0.5))
+                        .background(Tok.bubbleUser, in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous).stroke(Tok.lineHair, lineWidth: 0.75))
                         .contextMenu { CopyMenuItems(markdown: shown) }
                     if !selecting {
                         HStack(spacing: 4) {
@@ -341,29 +341,34 @@ struct ChatItemView: View {
         }
     }
 
-    // `.wthink`: a quiet left rule; the claude-coloured star; the text opens below.
+    // Collapsed reasoning pill; expands inline on tap.
     private var thinking: some View {
         let raw = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let first = (raw.components(separatedBy: "\n").first ?? "")
             .replacingOccurrences(of: #"^#+\s*"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "[*_`]+", with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 6) {
             Button(action: toggle) {
-                HStack(spacing: 8) {
-                    Text("✻").font(.footnote).foregroundStyle(running ? Tok.run : Tok.claude).frame(width: 16)
+                HStack(spacing: 7) {
+                    Text("✻").font(.footnote).foregroundStyle(running ? Tok.run : Tok.claude)
                         .accessibilityHidden(true)
                     (Text(running ? "Thinking " : "Thought ").foregroundStyle(Tok.muted)
                         + Text(expanded ? "" : first).foregroundStyle(Tok.fg2))
                         .font(.footnote).italic().lineLimit(1)
                     Spacer(minLength: 4)
+                    if !running, dur > 0 {
+                        Text(fmtDuration(dur)).font(.caption2.monospacedDigit()).foregroundStyle(Tok.muted)
+                    }
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Tok.muted.opacity(0.7))
+                        .foregroundStyle(Tok.muted.opacity(0.75))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-                .padding(.horizontal, 8)
-                .frame(minHeight: 34)
+                .padding(.horizontal, 11)
+                .frame(minHeight: 32)
+                .background(Tok.panel2, in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).stroke(Tok.lineHair, lineWidth: 0.75))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -376,10 +381,11 @@ struct ChatItemView: View {
                         Prose(text: raw, size: 14, color: Tok.fg2)
                     }
                 }
-                .padding(.leading, 30).padding(.trailing, 12).padding(.bottom, 8)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Tok.panel.opacity(0.75), in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).stroke(Tok.lineHair, lineWidth: 0.75))
             }
         }
-        .overlay(alignment: .leading) { Rectangle().fill(Tok.line2).frame(width: 2) }
     }
 
     // `.wtodo`: the TodoWrite checklist.

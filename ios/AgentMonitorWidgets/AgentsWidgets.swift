@@ -15,12 +15,28 @@ struct AgentsActivity: ActivityAttributes {
         var bgSince: Date?
         var approvalId: String? = nil
         var approvalTitle: String? = nil
+        var stopped: Int? = nil
+        var stoppedSessionId: String? = nil
+        var stoppedTitle: String? = nil
+        var liveStep: String? = nil
+        var activeAgent: String? = nil
+        var activeTargetId: String? = nil
+        var activeIsDriven: Bool? = nil
     }
     var machine: String
 }
 
-private let needColor = Color(red: 0.94, green: 0.68, blue: 0.29)
-private let runColor = Color(red: 0.30, green: 0.76, blue: 0.85)
+private let needColor = Color(red: 0.96, green: 0.65, blue: 0.24)
+private let runColor = Color(red: 0.22, green: 0.74, blue: 0.97)
+private let errColor = Color(red: 0.95, green: 0.34, blue: 0.36)
+
+private func agentSymbol(_ agent: String?) -> String {
+    let raw = (agent ?? "").lowercased()
+    if raw.contains("claude") { return "sparkle" }
+    if raw.contains("codex") { return "terminal" }
+    if raw.contains("cursor") { return "cursorarrow.rays" }
+    return "cpu"
+}
 
 struct GlanceEntry: TimelineEntry {
     let date: Date
@@ -30,7 +46,12 @@ struct GlanceEntry: TimelineEntry {
 
 struct GlanceProvider: TimelineProvider {
     func placeholder(in context: Context) -> GlanceEntry {
-        GlanceEntry(date: .now, state: .init(working: 2, waiting: 1, oldestName: "api-server", oldestSince: .now.addingTimeInterval(-240)), updated: .now)
+        GlanceEntry(
+            date: .now,
+            state: .init(working: 2, waiting: 1, oldestName: "api-server", oldestSince: .now.addingTimeInterval(-240),
+                         liveStep: "Running tests", activeAgent: "claude"),
+            updated: .now
+        )
     }
     func getSnapshot(in context: Context, completion: @escaping (GlanceEntry) -> Void) { completion(read()) }
     func getTimeline(in context: Context, completion: @escaping (Timeline<GlanceEntry>) -> Void) {
@@ -46,35 +67,55 @@ struct GlanceView: View {
     let e: GlanceEntry
     @Environment(\.widgetFamily) private var family
 
+    private var stoppedCount: Int { e.state.stopped ?? 0 }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 count(e.state.waiting, "wait", needColor)
                 count(e.state.working, "work", runColor)
+                if stoppedCount > 0 { count(stoppedCount, "stop", errColor) }
             }
-            if e.state.waiting > 0, let id = e.state.approvalId {
-                Text(e.state.approvalTitle ?? e.state.oldestName).font(.caption.weight(.semibold)).lineLimit(1)
-                answerButtons(id, compact: family == .systemSmall)
-            } else if e.state.waiting > 0, !e.state.oldestName.isEmpty {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(e.state.oldestName).font(.caption.weight(.semibold)).lineLimit(1)
-                    if let t = e.state.oldestSince { Text(t, style: .relative).font(.caption2).foregroundStyle(.secondary) }
-                }
-            } else if e.state.working == 0 {
-                Text("All agents idle").font(.caption).foregroundStyle(.secondary)
-            }
+            detailContent
             Spacer(minLength: 0)
             if let u = e.updated {
-                (Text("Updated ") + Text(u, style: .relative) + Text(" ago")).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                (Text("Updated ") + Text(u, style: .relative) + Text(" ago"))
+                    .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .widgetURL(URL(string: "agentmonitor://approvals"))
     }
 
+    @ViewBuilder private var detailContent: some View {
+        let compact = family == .systemSmall
+        if e.state.waiting > 0, let id = e.state.approvalId {
+            Text(e.state.approvalTitle ?? e.state.oldestName).font(.caption.weight(.semibold)).lineLimit(1)
+            answerButtons(id, compact: compact)
+        } else if stoppedCount > 0, let sid = e.state.stoppedSessionId {
+            Text(e.state.stoppedTitle ?? "Stopped session").font(.caption.weight(.semibold)).foregroundStyle(errColor).lineLimit(1)
+            resumeButton(sid, compact: compact)
+        } else if e.state.waiting > 0, !e.state.oldestName.isEmpty {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(e.state.oldestName).font(.caption.weight(.semibold)).lineLimit(1)
+                if let t = e.state.oldestSince { Text(t, style: .relative).font(.caption2).foregroundStyle(.secondary) }
+            }
+        } else if e.state.working > 0 {
+            HStack(spacing: 5) {
+                Image(systemName: agentSymbol(e.state.activeAgent)).font(.caption2).foregroundStyle(runColor)
+                Text(e.state.liveStep ?? "Working").font(.caption.weight(.medium)).lineLimit(1)
+            }
+            if let tid = e.state.activeTargetId {
+                stopButton(tid, isDriven: e.state.activeIsDriven ?? false, compact: compact)
+            }
+        } else {
+            Text("All agents idle").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     private func count(_ n: Int, _ label: String, _ c: Color) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("\(n)").font(.system(size: 30, weight: .bold, design: .rounded)).foregroundStyle(n > 0 ? c : .secondary)
+            Text("\(n)").font(.system(size: 28, weight: .bold, design: .rounded)).foregroundStyle(n > 0 ? c : .secondary)
             Text(label).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
         }
     }
@@ -86,7 +127,7 @@ struct AgentsWidget: Widget {
             GlanceView(e: e).containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Agents")
-        .description("How many agents wait for you and how many work.")
+        .description("How many agents wait, work, or stopped.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -94,51 +135,129 @@ struct AgentsWidget: Widget {
 struct AgentsLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: AgentsActivity.self) { ctx in
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 16) {
-                    label(ctx.state.waiting, "waiting", needColor)
-                    label(ctx.state.working, "working", runColor)
-                    Spacer()
-                    if ctx.state.waiting > 0, let t = ctx.state.oldestSince {
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text(ctx.state.oldestName).font(.caption.weight(.semibold)).lineLimit(1)
-                            Text(t, style: .relative).font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                if ctx.state.waiting > 0, let id = ctx.state.approvalId {
-                    HStack(spacing: 8) {
-                        Text(ctx.state.approvalTitle ?? ctx.state.oldestName).font(.caption).lineLimit(1)
-                        Spacer(minLength: 4)
-                        answerButtons(id, compact: false)
-                    }
-                }
-                bgRow(ctx.state)
-            }
-            .padding(14)
-            .widgetURL(URL(string: "agentmonitor://approvals"))
+            lockScreenView(ctx.state)
+                .padding(14)
+                .widgetURL(URL(string: "agentmonitor://approvals"))
         } dynamicIsland: { ctx in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { label(ctx.state.waiting, "waiting", needColor) }
-                DynamicIslandExpandedRegion(.trailing) { label(ctx.state.working, "working", runColor) }
-                DynamicIslandExpandedRegion(.bottom) {
-                    if ctx.state.waiting > 0, let id = ctx.state.approvalId {
-                        HStack(spacing: 8) {
-                            Text(ctx.state.approvalTitle ?? ctx.state.oldestName).font(.caption).lineLimit(1)
-                            Spacer(minLength: 4)
-                            answerButtons(id, compact: true)
+            let stopped = ctx.state.stopped ?? 0
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    if ctx.state.waiting > 0 || stopped == 0 {
+                        label(ctx.state.waiting, "waiting", needColor)
+                    } else {
+                        label(stopped, "stopped", errColor)
+                    }
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    HStack(spacing: 5) {
+                        if ctx.state.working > 0 {
+                            Image(systemName: agentSymbol(ctx.state.activeAgent))
+                                .font(.caption).foregroundStyle(runColor)
                         }
-                    } else if ctx.state.waiting > 0 { Text(ctx.state.oldestName).font(.caption).lineLimit(1) }
-                    bgRow(ctx.state)
+                        label(ctx.state.working, "working", runColor)
+                    }
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        islandActionRow(ctx.state)
+                        bgRow(ctx.state)
+                    }
                 }
             } compactLeading: {
-                Text("\(ctx.state.waiting)").foregroundStyle(ctx.state.waiting > 0 ? needColor : .secondary).bold()
+                if ctx.state.waiting > 0 {
+                    Text("\(ctx.state.waiting)").foregroundStyle(needColor).bold()
+                } else if stopped > 0 {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(errColor)
+                } else {
+                    Image(systemName: agentSymbol(ctx.state.activeAgent)).foregroundStyle(runColor)
+                }
             } compactTrailing: {
-                Text("\(ctx.state.working)").foregroundStyle(runColor)
+                if stopped > 0 && ctx.state.waiting > 0 {
+                    Text("\(stopped)").foregroundStyle(errColor).bold()
+                } else {
+                    Text("\(ctx.state.working)").foregroundStyle(runColor).bold()
+                }
             } minimal: {
-                Text("\(ctx.state.waiting > 0 ? ctx.state.waiting : ctx.state.working)").foregroundStyle(ctx.state.waiting > 0 ? needColor : runColor)
+                if ctx.state.waiting > 0 {
+                    Text("\(ctx.state.waiting)").foregroundStyle(needColor).bold()
+                } else if stopped > 0 {
+                    Text("\(stopped)").foregroundStyle(errColor).bold()
+                } else {
+                    Text("\(ctx.state.working)").foregroundStyle(runColor).bold()
+                }
             }
             .widgetURL(URL(string: "agentmonitor://approvals"))
+        }
+    }
+
+    @ViewBuilder private func lockScreenView(_ s: AgentsActivity.ContentState) -> some View {
+        let stopped = s.stopped ?? 0
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 14) {
+                label(s.waiting, "waiting", needColor)
+                label(s.working, "working", runColor)
+                if stopped > 0 { label(stopped, "stopped", errColor) }
+                Spacer()
+                if s.waiting > 0, let t = s.oldestSince {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(s.oldestName).font(.caption.weight(.semibold)).lineLimit(1)
+                        Text(t, style: .relative).font(.caption2).foregroundStyle(.secondary)
+                    }
+                } else if s.working > 0 {
+                    Image(systemName: agentSymbol(s.activeAgent)).font(.subheadline).foregroundStyle(runColor)
+                }
+            }
+            if s.waiting > 0, let id = s.approvalId {
+                HStack(spacing: 8) {
+                    Text(s.approvalTitle ?? s.oldestName).font(.caption).lineLimit(1)
+                    Spacer(minLength: 4)
+                    answerButtons(id, compact: false)
+                }
+            } else if stopped > 0, let sid = s.stoppedSessionId {
+                HStack(spacing: 8) {
+                    Text(s.stoppedTitle ?? "Stopped session").font(.caption.weight(.medium)).foregroundStyle(errColor).lineLimit(1)
+                    Spacer(minLength: 4)
+                    resumeButton(sid, compact: false)
+                }
+            } else if s.working > 0 {
+                HStack(spacing: 8) {
+                    Image(systemName: agentSymbol(s.activeAgent)).font(.caption).foregroundStyle(runColor)
+                    Text(s.liveStep ?? "Working").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let tid = s.activeTargetId {
+                        stopButton(tid, isDriven: s.activeIsDriven ?? false, compact: false)
+                    }
+                }
+            }
+            bgRow(s)
+        }
+    }
+
+    @ViewBuilder private func islandActionRow(_ s: AgentsActivity.ContentState) -> some View {
+        let stopped = s.stopped ?? 0
+        if s.waiting > 0, let id = s.approvalId {
+            HStack(spacing: 8) {
+                Text(s.approvalTitle ?? s.oldestName).font(.caption).lineLimit(1)
+                Spacer(minLength: 4)
+                answerButtons(id, compact: true)
+            }
+        } else if stopped > 0, let sid = s.stoppedSessionId {
+            HStack(spacing: 8) {
+                Text(s.stoppedTitle ?? "Stopped session").font(.caption.weight(.medium)).foregroundStyle(errColor).lineLimit(1)
+                Spacer(minLength: 4)
+                resumeButton(sid, compact: false)
+            }
+        } else if s.waiting > 0 {
+            Text(s.oldestName).font(.caption).lineLimit(1)
+        } else if s.working > 0 {
+            HStack(spacing: 6) {
+                Image(systemName: agentSymbol(s.activeAgent)).font(.caption).foregroundStyle(runColor)
+                Text(s.liveStep ?? "Working").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 4)
+                if let tid = s.activeTargetId {
+                    stopButton(tid, isDriven: s.activeIsDriven ?? false, compact: true)
+                }
+            }
         }
     }
 
@@ -209,6 +328,26 @@ struct GlanceSnapshot: Codable {
             if compact { Image(systemName: "xmark") } else { Label("Deny", systemImage: "xmark") }
         }.tint(.red)
     }
+    .buttonStyle(.borderedProminent)
+    .controlSize(.mini)
+    .font(.caption2.weight(.semibold))
+}
+
+@ViewBuilder private func resumeButton(_ sessionID: String, compact: Bool) -> some View {
+    Button(intent: ResumeSessionIntent(sessionID: sessionID)) {
+        if compact { Image(systemName: "play.fill") } else { Label("Resume", systemImage: "play.fill") }
+    }
+    .tint(.green)
+    .buttonStyle(.borderedProminent)
+    .controlSize(.mini)
+    .font(.caption2.weight(.semibold))
+}
+
+@ViewBuilder private func stopButton(_ targetID: String, isDriven: Bool, compact: Bool) -> some View {
+    Button(intent: StopRunIntent(targetID: targetID, isDriven: isDriven)) {
+        if compact { Image(systemName: "stop.fill") } else { Label("Stop", systemImage: "stop.fill") }
+    }
+    .tint(.red)
     .buttonStyle(.borderedProminent)
     .controlSize(.mini)
     .font(.caption2.weight(.semibold))

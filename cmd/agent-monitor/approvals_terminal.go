@@ -863,6 +863,9 @@ func promptOnScreen(a *Approval, screen string) bool {
 		}
 		return (cursorDecisionKey(screen, "yes") != "" || detectKeyedMenu(screen, "cursor") != nil || detectStartPrompt(screen, "cursor") != nil) && needleOnScreen(a, screen)
 	}
+	if isCLIAgentPromptTarget(a.Agent) {
+		return cliAgentPromptOpen(a.Agent, screen) && needleOnScreen(a, screen)
+	}
 	switch a.Kind {
 	case "question":
 		// The review tab is still the open form: the user has not submitted it.
@@ -889,6 +892,8 @@ func terminalKeySteps(a *Approval, d approvalDecision, screen string) ([]keyStep
 		return codexKeySteps(codexPermOptions(screen), d, msg)
 	case a.Agent == "cursor":
 		return cursorTermKeySteps(a, d, screen, msg)
+	case isCLIAgentPromptTarget(a.Agent):
+		return cliAgentKeySteps(a, d, screen)
 	case a.Agent != "claude":
 		return nil, http.StatusBadRequest, fmt.Errorf("%s prompts cannot be answered from a card", a.Agent)
 	case a.Kind == "question" && questionReviewTab(screen) && d.Behavior != "deny":
@@ -1227,4 +1232,464 @@ func answersToTerm(qs []tqQuestion, m map[string]string) ([]tqAnswer, error) {
 		}
 	}
 	return out, nil
+}
+
+// Hermes and Phase 6/7 CLI agent terminal prompt matchers.
+
+type hermesOption struct {
+	Key    string
+	Label  string
+	Cursor bool
+}
+
+var (
+	reHermesChoice = regexp.MustCompile(`^Choice\s*\[o/s(?:/a)?/D\]:$`)
+	reAiderPrompt  = regexp.MustCompile(`(?im)\(Y\)es/\(N\)o(?:/\((?:A\)ll|D\)on't ask again|S\)kip all))*[^\n]*(?:\[(?:Yes|No)\]:|:\s*$)`)
+	reKiroPrompt   = regexp.MustCompile(`(?im)(?:allow|trust|approve|run|execute)[^\n]*\[y/n/t\]:?\s*$`)
+	reGooseYN      = regexp.MustCompile(`(?i)\[y/n(?:/a)?\]`)
+)
+
+func isCLIAgentPromptTarget(agent string) bool {
+	switch strings.ToLower(agent) {
+	case "hermes", "aider", "gemini", "qwen", "kiro", "kiro-cli", "goose", "crush", "grok", "amp", "muse":
+		return true
+	}
+	return false
+}
+
+func cliAgentPromptOpen(agent, screen string) bool {
+	switch strings.ToLower(agent) {
+	case "hermes":
+		if len(hermesBoxOptions(screen)) > 0 {
+			return true
+		}
+		ok, _ := hermesFallbackPrompt(screen)
+		return ok
+	case "aider":
+		ok, _, _ := aiderPrompt(screen)
+		return ok
+	case "gemini", "qwen":
+		return len(geminiQwenPermOptions(screen)) > 0
+	case "kiro", "kiro-cli":
+		return kiroPrompt(screen)
+	case "goose":
+		kind, _ := goosePrompt(screen)
+		return kind != ""
+	case "crush":
+		return crushPrompt(screen)
+	case "grok":
+		return grokPrompt(screen)
+	case "amp":
+		return ampPrompt(screen)
+	case "muse":
+		return musePrompt(screen)
+	}
+	return false
+}
+
+func isHermesEmptyOrCursorLine(line string) bool {
+	t := strings.TrimSpace(line)
+	if t == "" {
+		return true
+	}
+	for _, r := range t {
+		switch r {
+		case '█', '▉', '▊', '▋', '▌', '▍', '▎', '▏', '░', '▒', '▓', '▔', '▁', '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isHermesBoxHint(trim, inner string) bool {
+	if !strings.HasPrefix(trim, "│") && !strings.HasPrefix(trim, "┃") && !strings.HasPrefix(trim, "|") {
+		return false
+	}
+	low := strings.ToLower(inner)
+	return strings.Contains(low, "navigate") || strings.Contains(low, "enter to") ||
+		strings.Contains(low, "esc") || strings.Contains(low, "↑") || strings.Contains(low, "↓")
+}
+
+// hermesBoxOptions parses Hermes v0.9.0 prompt_toolkit "Dangerous Command" dialog choices.
+func hermesBoxOptions(screen string) []hermesOption {
+	clean := reANSI.ReplaceAllString(screen, "")
+	idx := strings.LastIndex(clean, "Dangerous Command")
+	if idx < 0 {
+		return nil
+	}
+	lines := strings.Split(clean[idx:], "\n")[1:]
+	var opts []hermesOption
+	hasOnce, hasDeny, hasCursor := false, false, false
+	lastOptIdx, boxCloseIdx := -1, -1
+	for i, raw := range lines {
+		trim := strings.TrimSpace(raw)
+		if (strings.HasPrefix(trim, "╰") || strings.HasPrefix(trim, "└")) && len(opts) > 0 {
+			boxCloseIdx = i
+			break
+		}
+		if strings.Trim(trim, "─━═│┃|├┤┼ ") == "" {
+			continue
+		}
+		inner := strings.TrimSpace(strings.Trim(trim, "│┃|"))
+		if inner == "" {
+			continue
+		}
+		cursor := false
+		for _, mark := range []string{"❯", "›", ">"} {
+			if strings.HasPrefix(inner, mark) {
+				cursor = true
+				inner = strings.TrimSpace(strings.TrimPrefix(inner, mark))
+				break
+			}
+		}
+		low := strings.ToLower(inner)
+		key := ""
+		switch {
+		case strings.HasPrefix(low, "allow once"):
+			key, hasOnce = "once", true
+		case strings.HasPrefix(low, "allow for this session"):
+			key = "session"
+		case strings.HasPrefix(low, "add to permanent allowlist"):
+			key = "always"
+		case low == "deny" || strings.HasPrefix(low, "deny ") || strings.HasPrefix(low, "deny("):
+			key, hasDeny = "deny", true
+		case strings.HasPrefix(low, "show full command"):
+			key = "view"
+		}
+		if key != "" {
+			opts = append(opts, hermesOption{Key: key, Label: inner, Cursor: cursor})
+			lastOptIdx = i
+			if cursor {
+				hasCursor = true
+			}
+		} else if len(opts) > 0 && !isHermesBoxHint(trim, inner) {
+			return nil
+		}
+	}
+	if !hasOnce || !hasDeny || !hasCursor || len(opts) < 2 {
+		return nil
+	}
+	tailStart := lastOptIdx + 1
+	if boxCloseIdx >= 0 {
+		tailStart = boxCloseIdx + 1
+	}
+	for _, trailing := range lines[tailStart:] {
+		if !isHermesEmptyOrCursorLine(trailing) {
+			return nil
+		}
+	}
+	return opts
+}
+
+// hermesFallbackPrompt detects Hermes non-TUI "Choice [o/s/a/D]:" prompts at the active bottom line.
+func hermesFallbackPrompt(screen string) (ok bool, allowAlways bool) {
+	clean := reANSI.ReplaceAllString(screen, "")
+	lines := strings.Split(clean, "\n")
+	end := len(lines) - 1
+	for end >= 0 && isHermesEmptyOrCursorLine(lines[end]) {
+		end--
+	}
+	if end < 0 {
+		return false, false
+	}
+	bottom := strings.TrimSpace(lines[end])
+	if !reHermesChoice.MatchString(bottom) {
+		return false, false
+	}
+	return true, strings.Contains(bottom, "/a/")
+}
+
+func hermesBoxKeySteps(opts []hermesOption, d approvalDecision) ([]keyStep, int, error) {
+	if d.Behavior == "deny" {
+		return []keyStep{{Keys: []string{"C-c"}}}, 0, nil
+	}
+	cur := 0
+	for i, o := range opts {
+		if o.Cursor {
+			cur = i
+			break
+		}
+	}
+	findKey := func(k string) int {
+		for i, o := range opts {
+			if o.Key == k {
+				return i
+			}
+		}
+		return -1
+	}
+	tgt := -1
+	switch strings.ToLower(strings.TrimSpace(d.OptionID)) {
+	case "once", "session", "always", "deny":
+		tgt = findKey(strings.ToLower(strings.TrimSpace(d.OptionID)))
+	default:
+		if d.Always {
+			if tgt = findKey("always"); tgt < 0 {
+				tgt = findKey("session")
+			}
+		} else {
+			tgt = findKey("once")
+		}
+	}
+	if tgt < 0 {
+		return nil, http.StatusConflict, errors.New("the Hermes prompt does not offer the requested choice")
+	}
+	var steps []keyStep
+	for i := cur; i < tgt; i++ {
+		steps = append(steps, keyStep{Keys: []string{"Down"}})
+	}
+	for i := cur; i > tgt; i-- {
+		steps = append(steps, keyStep{Keys: []string{"Up"}})
+	}
+	return append(steps, keyStep{Keys: []string{"Enter"}}), 0, nil
+}
+
+// hermesFallbackKeySteps sends explicit o/s/a/d + Enter; bare Enter defaults to Deny.
+func hermesFallbackKeySteps(allowAlways bool, d approvalDecision) ([]keyStep, int, error) {
+	key := "o"
+	if d.Behavior == "deny" {
+		key = "d"
+	} else {
+		switch strings.ToLower(strings.TrimSpace(d.OptionID)) {
+		case "session":
+			key = "s"
+		case "always":
+			if !allowAlways {
+				return nil, http.StatusConflict, errors.New("the Hermes prompt does not offer permanent allow")
+			}
+			key = "a"
+		case "once":
+			key = "o"
+		default:
+			if d.Always {
+				if allowAlways {
+					key = "a"
+				} else {
+					key = "s"
+				}
+			}
+		}
+	}
+	return []keyStep{{Keys: []string{key}}, {Keys: []string{"Enter"}}}, 0, nil
+}
+
+func aiderPrompt(screen string) (ok, hasAll, hasSkip bool) {
+	tail := lastLines(screen, 8)
+	if !reAiderPrompt.MatchString(tail) {
+		return false, false, false
+	}
+	low := strings.ToLower(tail)
+	return true, strings.Contains(low, "(a)ll"), strings.Contains(low, "(s)kip")
+}
+
+func geminiQwenPermOptions(screen string) []promptOption {
+	tail := lastLines(screen, 18)
+	low := strings.ToLower(tail)
+	if !strings.Contains(low, "yes, allow once") {
+		return nil
+	}
+	if !strings.Contains(low, "no (esc)") && !strings.Contains(low, "cancel (esc)") && !strings.Contains(low, "yes, allow always") {
+		return nil
+	}
+	var out []promptOption
+	for _, ln := range strings.Split(tail, "\n") {
+		if m := rePromptOption.FindStringSubmatch(ln); m != nil {
+			n, _ := strconv.Atoi(m[2])
+			out = append(out, promptOption{N: n, Label: m[3], Cursor: m[1] != ""})
+			continue
+		}
+		t := strings.TrimSpace(ln)
+		cur := false
+		for _, mark := range []string{"❯", "›", ">"} {
+			if strings.HasPrefix(t, mark) {
+				cur = true
+				t = strings.TrimSpace(strings.TrimPrefix(t, mark))
+				break
+			}
+		}
+		tl := strings.ToLower(t)
+		if strings.HasPrefix(tl, "yes, allow") || strings.HasPrefix(tl, "no (esc)") || strings.HasPrefix(tl, "cancel (esc)") {
+			out = append(out, promptOption{N: len(out) + 1, Label: t, Cursor: cur})
+		}
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return out
+}
+
+func kiroPrompt(screen string) bool {
+	return reKiroPrompt.MatchString(lastLines(screen, 8))
+}
+
+func goosePrompt(screen string) (string, []promptOption) {
+	tail := lastLines(screen, 18)
+	low := strings.ToLower(tail)
+	if !strings.Contains(low, "goose would like to call") && !(strings.Contains(low, "allow once") && strings.Contains(low, "always allow") && strings.Contains(low, "deny")) {
+		return "", nil
+	}
+	var opts []promptOption
+	for _, ln := range strings.Split(tail, "\n") {
+		if m := rePromptOption.FindStringSubmatch(ln); m != nil {
+			n, _ := strconv.Atoi(m[2])
+			opts = append(opts, promptOption{N: n, Label: m[3], Cursor: m[1] != ""})
+			continue
+		}
+		t := strings.TrimSpace(ln)
+		cur := false
+		for _, mark := range []string{"❯", "›", ">"} {
+			if strings.HasPrefix(t, mark) {
+				cur = true
+				t = strings.TrimSpace(strings.TrimPrefix(t, mark))
+				break
+			}
+		}
+		tl := strings.ToLower(t)
+		if tl == "allow once" || tl == "always allow" || tl == "deny" {
+			opts = append(opts, promptOption{N: len(opts) + 1, Label: t, Cursor: cur})
+		}
+	}
+	if len(opts) >= 2 {
+		return "menu", opts
+	}
+	if strings.Contains(low, "goose would like to call") && reGooseYN.MatchString(tail) {
+		return "yn", nil
+	}
+	return "", nil
+}
+
+func crushPrompt(screen string) bool {
+	low := strings.ToLower(lastLines(screen, 18))
+	return strings.Contains(low, "permission required") && strings.Contains(low, "allow for this session") && strings.Contains(low, "deny")
+}
+
+func grokPrompt(screen string) bool {
+	low := strings.ToLower(lastLines(screen, 12))
+	hdr := strings.Contains(low, "approve tool") || strings.Contains(low, "grok wants to") || strings.Contains(low, "allow execution")
+	return hdr && (strings.Contains(low, "allow once") || strings.Contains(low, "[y/n/a]") || strings.Contains(low, "(y/n/a)"))
+}
+
+func ampPrompt(screen string) bool {
+	low := strings.ToLower(lastLines(screen, 12))
+	hdr := strings.Contains(low, "allow tool") || strings.Contains(low, "approve tool") || strings.Contains(low, "amp wants to")
+	return hdr && strings.Contains(low, "allow once") && (strings.Contains(low, "reject") || strings.Contains(low, "deny"))
+}
+
+func musePrompt(screen string) bool {
+	low := strings.ToLower(lastLines(screen, 12))
+	hdr := strings.Contains(low, "muse") || strings.Contains(low, "allow action")
+	return hdr && (strings.Contains(low, "[y/n/a]") || (strings.Contains(low, "allow once") && strings.Contains(low, "deny")))
+}
+
+func arrowSteps(opts []promptOption, targetIdx int) []keyStep {
+	cur := 0
+	for i, o := range opts {
+		if o.Cursor {
+			cur = i
+			break
+		}
+	}
+	var steps []keyStep
+	for i := cur; i < targetIdx; i++ {
+		steps = append(steps, keyStep{Keys: []string{"Down"}})
+	}
+	for i := cur; i > targetIdx; i-- {
+		steps = append(steps, keyStep{Keys: []string{"Up"}})
+	}
+	return append(steps, keyStep{Keys: []string{"Enter"}})
+}
+
+func cliAgentKeySteps(a *Approval, d approvalDecision, screen string) ([]keyStep, int, error) {
+	switch strings.ToLower(a.Agent) {
+	case "hermes":
+		if opts := hermesBoxOptions(screen); len(opts) > 0 {
+			return hermesBoxKeySteps(opts, d)
+		}
+		if ok, allowAlways := hermesFallbackPrompt(screen); ok {
+			return hermesFallbackKeySteps(allowAlways, d)
+		}
+		return nil, http.StatusConflict, errNotOnScreen
+	case "aider":
+		ok, hasAll, hasSkip := aiderPrompt(screen)
+		if !ok {
+			return nil, http.StatusConflict, errNotOnScreen
+		}
+		key := "y"
+		if d.Behavior == "deny" {
+			key = "n"
+			if strings.EqualFold(d.OptionID, "skip") && hasSkip {
+				key = "s"
+			}
+		} else if (d.Always || strings.EqualFold(d.OptionID, "all")) && hasAll {
+			key = "a"
+		}
+		return []keyStep{{Keys: []string{key}}, {Keys: []string{"Enter"}}}, 0, nil
+	case "gemini", "qwen":
+		opts := geminiQwenPermOptions(screen)
+		if len(opts) == 0 {
+			return nil, http.StatusConflict, errNotOnScreen
+		}
+		if d.Behavior == "deny" {
+			return []keyStep{{Keys: []string{"Escape"}}}, 0, nil
+		}
+		want := "yes, allow once"
+		if d.Always {
+			want = "yes, allow always"
+		}
+		for i, o := range opts {
+			if strings.Contains(strings.ToLower(o.Label), want) {
+				return arrowSteps(opts, i), 0, nil
+			}
+		}
+		return arrowSteps(opts, 0), 0, nil
+	case "kiro", "kiro-cli":
+		key := "y"
+		if d.Behavior == "deny" {
+			key = "n"
+		} else if d.Always {
+			key = "t"
+		}
+		return []keyStep{{Keys: []string{key}}, {Keys: []string{"Enter"}}}, 0, nil
+	case "goose":
+		kind, opts := goosePrompt(screen)
+		if kind == "menu" {
+			want := "allow once"
+			if d.Behavior == "deny" {
+				want = "deny"
+			} else if d.Always {
+				want = "always allow"
+			}
+			for i, o := range opts {
+				if strings.Contains(strings.ToLower(o.Label), want) {
+					return arrowSteps(opts, i), 0, nil
+				}
+			}
+			return arrowSteps(opts, 0), 0, nil
+		}
+		key := "y"
+		if d.Behavior == "deny" {
+			key = "n"
+		} else if d.Always && strings.Contains(strings.ToLower(screen), "/a]") {
+			key = "a"
+		}
+		return []keyStep{{Keys: []string{key}}, {Keys: []string{"Enter"}}}, 0, nil
+	case "crush":
+		if d.Behavior == "deny" {
+			return []keyStep{{Keys: []string{"d"}}}, 0, nil
+		}
+		if d.Always {
+			return []keyStep{{Keys: []string{"s"}}}, 0, nil
+		}
+		return []keyStep{{Keys: []string{"a"}}}, 0, nil
+	case "grok", "amp", "muse":
+		key := "y"
+		if d.Behavior == "deny" {
+			key = "n"
+		} else if d.Always {
+			key = "a"
+		}
+		return []keyStep{{Keys: []string{key}}, {Keys: []string{"Enter"}}}, 0, nil
+	}
+	return nil, http.StatusBadRequest, fmt.Errorf("%s prompts cannot be answered from a card", a.Agent)
 }

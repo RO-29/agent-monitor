@@ -219,7 +219,7 @@ struct ThreadChatView: View {
                 }
             }
         }
-        .background(Tok.panel)
+        .background(Tok.canvas)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(selecting)
@@ -245,7 +245,7 @@ struct ThreadChatView: View {
                 }
             }
         }
-        .toolbarBackground(Tok.panel, for: .navigationBar)
+        .toolbarBackground(Tok.canvas, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(fullscreen ? .hidden : .visible, for: .navigationBar)
         .statusBarHidden(fullscreen)
@@ -812,6 +812,7 @@ struct ThreadChatView: View {
                          closed: driven?.status == "closed",
                          drivenStatus: driven?.status,
                          drivenMode: driven.map { $0.agent == "codex" ? ($0.sandbox ?? "read-only") : ($0.permissionMode ?? "manual") },
+                         drivenEffort: driven?.effort,
                          onSpendBlock: { spendBlock = $0 },
                          onHistory: canTerminalTools && sessionID != nil ? { showHistory = true } : nil,
                          draftID: threadID, api: api)
@@ -854,19 +855,21 @@ struct ThreadChatView: View {
         Group {
             if !atBottom && loaded {
                 Button {
-                    withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                    withAnimation(.snappy) { proxy.scrollTo("bottom", anchor: .bottom) }
                 } label: {
-                    Image(systemName: "arrow.down")
-                        .font(.body.weight(.semibold))
+                    Label("Jump to latest", systemImage: "arrow.down")
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(Tok.fg)
-                        .frame(width: 44, height: 44)
-                        .background(.regularMaterial, in: Circle())
-                        .overlay(Circle().stroke(Tok.line, lineWidth: 0.5))
-                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().stroke(Tok.lineHair, lineWidth: 0.75))
+                        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
                 }
-                .padding(.trailing, 16).padding(.bottom, 12)
-                .transition(.scale.combined(with: .opacity))
-                .accessibilityLabel("Scroll to the latest message")
+                .buttonStyle(.plain)
+                .padding(.bottom, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .accessibilityLabel("Jump to latest message")
             }
         }
         .animation(.snappy, value: atBottom)
@@ -914,7 +917,7 @@ struct ThreadChatView: View {
                 }
                 .environment(\.canFillComposer, true)
                 .overlay(alignment: .topTrailing) { scrollTopButton(proxy) }
-                .overlay(alignment: .bottomTrailing) { scrollBottomButton(proxy) }
+                .overlay(alignment: .bottom) { scrollBottomButton(proxy) }
                 .task(id: jump) { if let jump { await jumpTo(jump, target, proxy) } }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     chatBottomInset(target, proxy: proxy)

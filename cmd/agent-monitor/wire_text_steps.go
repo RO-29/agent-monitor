@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -204,4 +205,97 @@ func (c *wireCtx) manualMCPStep(agent, file, snippet string) wireResult {
 	res := c.res(agent, "mcp", filepath.Join(c.home, file))
 	res.Action, res.Detail, res.Unverified = "manual", snippet, true
 	return res
+}
+
+// Goose stores stdio MCP servers under extensions.<name> in ~/.config/goose/config.yaml.
+var gooseYAMLTopRe = regexp.MustCompile(`(?m)^extensions[ \t]*:`)
+
+func gooseYAMLBlock(cmd string, args []string) string {
+	return "extensions:\n  " + wireName + ":\n    name: " + wireName + "\n    type: stdio\n    cmd: " + string(jsonText(cmd)) + "\n    args: " + string(jsonText(args)) + "\n    enabled: true\n"
+}
+
+// gooseYAMLEntry reads cmd and args under extensions.agent-monitor in plain YAML.
+func gooseYAMLEntry(src string) (found bool, cmd string, args []string, ok bool) {
+	lines := strings.Split(src, "\n")
+	top := false
+	for i := 0; i < len(lines); i++ {
+		l := lines[i]
+		if strings.HasPrefix(l, "extensions") && gooseYAMLTopRe.MatchString(l) {
+			top = true
+			continue
+		}
+		if top && l != "" && l[0] != ' ' && l[0] != '\t' && l[0] != '#' {
+			top = false
+		}
+		t := strings.TrimSpace(l)
+		if !top || (t != wireName+":" && t != `"`+wireName+`":`) {
+			continue
+		}
+		ind := len(l) - len(strings.TrimLeft(l, " "))
+		found = true
+		for j := i + 1; j < len(lines); j++ {
+			m := lines[j]
+			mt := strings.TrimSpace(m)
+			if mt == "" || mt[0] == '#' {
+				continue
+			}
+			if len(m)-len(strings.TrimLeft(m, " ")) <= ind {
+				break
+			}
+			k, v, has := strings.Cut(mt, ":")
+			if !has {
+				continue
+			}
+			v = stripYAMLComment(strings.TrimSpace(v))
+			switch strings.TrimSpace(k) {
+			case "cmd", "command":
+				cmd = yamlScalar(v)
+			case "args":
+				if v == "" {
+					for _, a := range lines[j+1:] {
+						at := strings.TrimSpace(a)
+						if at == "" || at[0] == '#' {
+							continue
+						}
+						if !strings.HasPrefix(at, "- ") {
+							break
+						}
+						args = append(args, yamlScalar(stripYAMLComment(strings.TrimSpace(at[2:]))))
+					}
+				} else if strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
+					inner := strings.TrimSpace(v[1 : len(v)-1])
+					if inner != "" {
+						for _, p := range strings.Split(inner, ",") {
+							args = append(args, yamlScalar(strings.TrimSpace(p)))
+						}
+					}
+				} else {
+					return true, "", nil, false
+				}
+			}
+		}
+		return true, cmd, args, cmd != ""
+	}
+	return found, cmd, args, false
+}
+
+func stripYAMLComment(v string) string {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(v); i++ {
+		switch v[i] {
+		case '\'':
+			if !inDouble {
+				inSingle = !inSingle
+			}
+		case '"':
+			if !inSingle && (i == 0 || v[i-1] != '\\') {
+				inDouble = !inDouble
+			}
+		case '#':
+			if !inSingle && !inDouble && (i == 0 || v[i-1] == ' ' || v[i-1] == '\t') {
+				return strings.TrimSpace(v[:i])
+			}
+		}
+	}
+	return v
 }

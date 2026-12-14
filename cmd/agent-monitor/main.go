@@ -189,6 +189,7 @@ func runServer() {
 	mux := http.NewServeMux()
 	registerTraceRoutes(mux)
 	registerV3Routes(mux)
+	registerPiExtRoutes(mux)
 	startWiring()
 	mux.HandleFunc("/api/session-title", handleSessionTitle)
 	mux.HandleFunc("/api/sessions", func(w http.ResponseWriter, r *http.Request) {
@@ -396,6 +397,10 @@ func runServer() {
 			return
 		}
 		if drivenSessionAction(w, id, "send", body.Text) {
+			return
+		}
+		if via, ok := deliverWatchedPrompt(id, body.Text, body.Enter); ok {
+			writeJSON(w, map[string]any{"ok": true, "via": via})
 			return
 		}
 		rt, code, err := withTerminal(id, func(t string) error { return targetText(t, body.Text, body.Enter) })
@@ -714,6 +719,9 @@ func runServer() {
 			}
 		}
 		if toReg == nil {
+			toReg = piExt.ResolveRecipient(body.ToAgent)
+		}
+		if toReg == nil {
 			writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "recipient not found among tmux panes and session hosts"})
 			return
 		}
@@ -790,6 +798,11 @@ func runServer() {
 			// allow: deliver to recipient pane. Registry-only — no need for the
 			// session to be live in the store; the pane is the real thing.
 			delivery := FormatPaneDelivery(t.FromLabel, t.Message)
+			if via, ok := deliverWatchedPrompt(t.ToAgent, delivery, true); ok {
+				_, _ = talkStore.Respond(id, "delivered", "")
+				writeJSON(w, map[string]any{"ok": true, "status": "delivered", "via": via})
+				return
+			}
 			rt, code, err := withTerminal(t.ToAgent, func(tg string) error { return targetText(tg, delivery, true) })
 			if err != nil {
 				if rt == nil {
@@ -967,7 +980,11 @@ func loadSessionSources(s *Store) (flush func()) {
 	}()
 	seeds.begin()
 	var wg sync.WaitGroup
-	for _, adapter := range []func(*Store){startClaudeAdapter, startCodexAdapter, startOpencodeAdapter, startPiAdapter, startCursorAdapter, startCursorAgentAdapter, startCursorDesktopWatcher} {
+	for _, adapter := range []func(*Store){
+		startClaudeAdapter, startCodexAdapter, startOpencodeAdapter, startPiAdapter,
+		startCursorAdapter, startCursorAgentAdapter, startCursorDesktopWatcher,
+		startHermesAdapter, startExtraAdapters,
+	} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

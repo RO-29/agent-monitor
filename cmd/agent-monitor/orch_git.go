@@ -607,16 +607,17 @@ func pruneRefs(id string, dirs []string) error {
 // ── diff ──
 
 type orchDiffFile struct {
-	Path      string `json:"path"`
-	OldPath   string `json:"oldPath,omitempty"`
-	Status    string `json:"status"`
-	Add       int    `json:"add"`
-	Del       int    `json:"del"`
-	Binary    bool   `json:"binary"`
-	Patch     string `json:"patch"`
-	Truncated bool   `json:"truncated,omitempty"`
-	Hash      string `json:"hash,omitempty"` // work tree content, for a hunk revert
-	mode      string
+	Path        string `json:"path"`
+	OldPath     string `json:"oldPath,omitempty"`
+	Status      string `json:"status"`
+	Add         int    `json:"add"`
+	Del         int    `json:"del"`
+	Binary      bool   `json:"binary"`
+	Patch       string `json:"patch"`
+	Truncated   bool   `json:"truncated,omitempty"`
+	Hash        string `json:"hash,omitempty"`        // work tree content, for a hunk revert
+	Fingerprint string `json:"fingerprint,omitempty"` // index + worktree state, for whole-file revert
+	mode        string
 }
 
 type orchDiff struct {

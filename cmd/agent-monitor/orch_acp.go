@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -65,10 +67,11 @@ func (t *acpTool) merge(u *acpToolCall) {
 		t.content = u.Content
 	}
 	if u.Locations != nil {
-		t.locations = t.locations[:0]
+		locs := make([]string, 0, len(u.Locations))
 		for _, l := range u.Locations {
-			t.locations = append(t.locations, l.Path)
+			locs = append(locs, l.Path)
 		}
+		t.locations = locs
 	}
 	if len(u.RawInput) > 0 && string(u.RawInput) != "null" {
 		var m map[string]any
@@ -77,8 +80,25 @@ func (t *acpTool) merge(u *acpToolCall) {
 		}
 	}
 	if len(u.RawOutput) > 0 && string(u.RawOutput) != "null" {
-		t.rawOutput = u.RawOutput
+		t.rawOutput = slices.Clone(u.RawOutput)
 	}
+}
+
+// clone returns an immutable snapshot so callers outside d.mu never share mutable slices.
+func (t *acpTool) clone() acpTool {
+	cp := *t
+	cp.locations = slices.Clone(t.locations)
+	if t.content != nil {
+		cp.content = make([]json.RawMessage, len(t.content))
+		for i, c := range t.content {
+			cp.content[i] = slices.Clone(c)
+		}
+	}
+	if t.rawInput != nil {
+		cp.rawInput = maps.Clone(t.rawInput)
+	}
+	cp.rawOutput = slices.Clone(t.rawOutput)
+	return cp
 }
 
 type acpTodo struct {
@@ -93,11 +113,28 @@ type acpCommand struct {
 }
 
 type acpConfigOption struct {
-	ID           string `json:"id"`
-	Name         string `json:"name,omitempty"`
-	Category     string `json:"category,omitempty"`
-	CurrentValue string `json:"currentValue,omitempty"`
-	Value        string `json:"value,omitempty"`
+	ID           string          `json:"id"`
+	Name         string          `json:"name,omitempty"`
+	Category     string          `json:"category,omitempty"`
+	CurrentValue string          `json:"currentValue,omitempty"`
+	Value        string          `json:"value,omitempty"`
+	Options      json.RawMessage `json:"options,omitempty"`
+}
+
+type acpSubagent struct {
+	sessionID       string
+	parentSessionID string
+	toolCallID      string
+	agentID         string
+	name            string
+	task            string
+	model           string
+	state           string
+	itemID          string
+	parentItemID    string
+	tools           map[string]*acpTool
+	text            strings.Builder
+	thought         strings.Builder
 }
 
 type acpDriver struct {
@@ -113,6 +150,7 @@ type acpDriver struct {
 	stopPrompt    context.CancelFunc
 	cancelTimer   *time.Timer
 	tools         map[string]*acpTool
+	subagents     map[string]*acpSubagent
 	chunkID       string // open agent or reasoning item
 	chunkKind     string
 	chunkN        int
@@ -128,6 +166,7 @@ type acpDriver struct {
 	lastActive    time.Time
 	modeIDs       []string // modes the live session offers
 	wantMode      string   // mode chosen at runtime, applied again after a restart
+	wantConfig    map[string]string
 	todos         []acpTodo
 	commands      []acpCommand
 	configOptions []acpConfigOption
@@ -135,7 +174,8 @@ type acpDriver struct {
 
 func newACPDriver(base orchBase, th *OThread) *acpDriver {
 	return &acpDriver{orchBase: base, sessionID: th.NativeID, closing: th.Status == "closed",
-		tools: map[string]*acpTool{}, waits: map[string]*orchWait{}}
+		tools: map[string]*acpTool{}, subagents: map[string]*acpSubagent{}, waits: map[string]*orchWait{},
+		wantConfig: map[string]string{}}
 }
 
 // acpThreadOptions validates the create fields an ACP thread uses.
@@ -227,6 +267,7 @@ func (d *acpDriver) send(text string, imgs []orchImage) (string, error) {
 	d.runID, d.chunkID, d.chunkKind, d.planItem, d.sawOutput = runID, "", "", "", false
 	d.msgChunks, d.msgText, d.sawNonText = 0, "", false
 	d.tools = map[string]*acpTool{}
+	d.subagents = map[string]*acpSubagent{}
 	d.todos = nil
 	d.costBase = d.costLast
 	d.mu.Unlock()
@@ -482,6 +523,7 @@ type acpSessionResult struct {
 			ID string `json:"id"`
 		} `json:"availableModes"`
 	} `json:"modes"`
+	ConfigOptions []acpConfigOption `json:"configOptions"`
 }
 
 // ensureProcess spawns the agent, runs initialize and loads, resumes or creates the session.
@@ -529,6 +571,7 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 	closing := d.closing
 	if !closing {
 		d.conn = conn
+		d.subagents = map[string]*acpSubagent{}
 	}
 	d.mu.Unlock()
 	fail := func(err error) (*codexConn, string, error) {
@@ -549,8 +592,7 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 	}
 	ctx, cancel := d.ctx()
 	defer cancel()
-	// Omit subagents until child-session lifecycle routing exists so Cursor keeps task events on the parent session.
-	meta := map[string]any{"parameterizedModelPicker": true}
+	meta := map[string]any{"parameterizedModelPicker": true, "subagents": true}
 	res, err := conn.call(ctx, "initialize", map[string]any{
 		"protocolVersion": acpProtocolVersion,
 		"clientCapabilities": map[string]any{
@@ -705,7 +747,22 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 	if len(modeIDs) > 0 {
 		d.modeIDs = modeIDs
 	}
+	if len(sr.ConfigOptions) > 0 {
+		d.configOptions = append([]acpConfigOption(nil), sr.ConfigOptions...)
+	}
+	pendingCfg := make(map[string]string, len(d.wantConfig))
+	for k, v := range d.wantConfig {
+		pendingCfg[k] = v
+	}
 	d.mu.Unlock()
+	for k, v := range pendingCfg {
+		wireID := d.resolveConfigID(k)
+		if _, err := conn.call(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": wireID, "value": v}); err != nil {
+			d.note(runID, "Config "+wireID+" not set: "+acpErrText(err))
+		} else {
+			d.storeConfigValue(wireID, k, v)
+		}
+	}
 	d.m.setNative(d.id, sid)
 	_ = d.m.store.write(func(t *orchTx) error {
 		th, err := t.thread(d.id)
@@ -820,6 +877,7 @@ func (d *acpDriver) onExit(c *codexConn) {
 	}
 	defer d.m.noteProcEnd(d.id)
 	d.conn = nil
+	d.subagents = map[string]*acpSubagent{}
 	closing, runID := d.closing, d.runID
 	d.runID = ""
 	if d.cancelTimer != nil {

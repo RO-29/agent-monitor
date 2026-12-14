@@ -899,11 +899,20 @@ func TestNeedsYouNeverEmitsTerminalPromptForCursorDesktop(t *testing.T) {
 }
 
 func TestCursorPendingBubbleAllTypesAndToolCallDedup(t *testing.T) {
+	t.Setenv("AGENT_MONITOR_HOME", t.TempDir())
+	promptAnswerMu.Lock()
+	clear(promptAnswered)
+	promptAnsweredLoad = false
+	promptAnswerMu.Unlock()
 	_, db := makeTempCursorDesktopDB(t)
 	prevStore, prevAppr := store, approvalStore
 	t.Cleanup(func() {
 		store, approvalStore = prevStore, prevAppr
 		clearCursorWaitCache()
+		promptAnswerMu.Lock()
+		clear(promptAnswered)
+		promptAnsweredLoad = false
+		promptAnswerMu.Unlock()
 	})
 	store = NewStore()
 	now := time.Now().UnixMilli()

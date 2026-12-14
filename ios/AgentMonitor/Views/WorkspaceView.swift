@@ -6,6 +6,7 @@ struct WorkspaceView: View {
     @State private var query = ""
     @State private var settledLimit = 100
     @State private var peerBg: [PeerBgItem] = []
+    @State private var swipeHaptic = 0
     @Environment(\.horizontalSizeClass) private var sizeClass
     @SceneStorage("workspace.threadID") private var savedThread = ""
     @ScaledMetric(relativeTo: .body) private var bottomClearance: CGFloat = 150
@@ -197,7 +198,8 @@ struct WorkspaceView: View {
             }
 
             .searchable(text: $query, prompt: "Search threads")
-            .navigationTitle("Agent Monitor")
+            .navigationTitle(sizeClass == .regular ? "Agent Monitor" : "Threads")
+            .sensoryFeedback(.impact(weight: .medium), trigger: swipeHaptic)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { ConnectionChip(onlyWhenDown: true) }
                 if store.manyMachines {
@@ -212,17 +214,19 @@ struct WorkspaceView: View {
                     }
                     .accessibilityLabel(store.reviewTasks > 0 ? "Tasks, \(store.reviewTasks) to review" : "Tasks")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { store.showAlerts = true } label: {
-                        Image(systemName: store.alertsUnread > 0 ? "bell.badge" : "bell")
+                if sizeClass == .regular {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { store.showAlerts = true } label: {
+                            Image(systemName: store.alertsUnread > 0 ? "bell.badge" : "bell")
+                        }
+                        .accessibilityLabel(store.alertsUnread > 0 ? "Alerts, \(store.alertsUnread) unread" : "Alerts")
                     }
-                    .accessibilityLabel(store.alertsUnread > 0 ? "Alerts, \(store.alertsUnread) unread" : "Alerts")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { store.showSettings = true } label: {
-                        Image(systemName: store.pendingTalks.isEmpty ? "gearshape" : "gearshape.fill")
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { store.showSettings = true } label: {
+                            Image(systemName: store.pendingTalks.isEmpty ? "gearshape" : "gearshape.fill")
+                        }
+                        .accessibilityLabel("Settings")
                     }
-                    .accessibilityLabel("Settings")
                 }
             }
             .refreshable {
@@ -337,6 +341,23 @@ struct WorkspaceView: View {
             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 16))
             .swipeActions(edge: .trailing) {
                 if t.machine == nil {
+                    if g == .working {
+                        Button(role: .destructive) {
+                            swipeHaptic += 1
+                            Task { await stopThread(t) }
+                        } label: {
+                            Label("Stop", systemImage: "stop.fill")
+                        }
+                        .tint(Tok.err)
+                    } else if let stopped = stoppedCursorItem(for: t) {
+                        Button {
+                            swipeHaptic += 1
+                            Task { await resumeCursorThread(stopped) }
+                        } label: {
+                            Label("Resume", systemImage: "play.fill")
+                        }
+                        .tint(Tok.ok)
+                    }
                     let settled = g == .settled && t.activeSnoozeUntil == nil && (t.isDriven || t.isMarkedSettled)
                     Button { Task { await toggleSettle(t, settle: !settled) } } label: {
                         Label(settled ? "Unsettle" : "Settle", systemImage: settled ? "arrow.uturn.backward" : "checkmark.circle")
@@ -405,6 +426,47 @@ struct WorkspaceView: View {
 
     private func drivenKey(_ t: V3Thread) -> String {
         (t.drivenId?.isEmpty == false ? t.drivenId! : nil) ?? t.id
+    }
+
+    private func stoppedCursorItem(for t: V3Thread) -> NeedsYouItem? {
+        let sids = Set(t.sessionIDs)
+        return store.needsYouItems.first { it in
+            it.kind == "error" && it.answerable && it.promptKey?.hasPrefix("cursor-resume:") == true
+                && ((it.sessionId.map { sids.contains($0) } ?? false) || it.threadId == t.id)
+        }
+    }
+
+    private func stopThread(_ t: V3Thread) async {
+        do {
+            if t.isDriven {
+                try await APIClient.shared.drivenInterrupt(drivenKey(t), cascade: true)
+            } else if let sid = t.latestSession {
+                let s = store.sessionsByID[sid]
+                if sid.hasPrefix("cursor:"), !store.hasPane(sid), !(s?.transcriptPath?.isEmpty == false && !(s?.transcriptPath?.hasPrefix("cursordb:") ?? true)) {
+                    try await APIClient.shared.cursorStop(sid)
+                } else if s?.entrypoint == "claude-desktop" || s?.entrypoint == "local-agent" {
+                    try await APIClient.shared.claudeDeskStop(sid)
+                } else {
+                    try await APIClient.shared.cancel(sid)
+                }
+            }
+            ToastCenter.shared.show("Stop sent", icon: "stop.circle")
+            await store.loadThreads()
+        } catch {
+            ToastCenter.shared.show("Could not stop: \(error.localizedDescription)", icon: "xmark.octagon")
+        }
+    }
+
+    private func resumeCursorThread(_ it: NeedsYouItem) async {
+        guard let sid = it.sessionId ?? it.threadId, !sid.isEmpty else { return }
+        do {
+            _ = try await APIClient.shared.cursorResume(sid)
+            store.dropNeedsYou(key: it.key, promptKey: it.promptKey)
+            ToastCenter.shared.show("Resumed in Cursor", icon: "play.circle.fill")
+            await store.loadNeedsYou()
+        } catch {
+            ToastCenter.shared.show("Could not resume: \(error.localizedDescription)", icon: "xmark.octagon")
+        }
     }
 
     private func togglePin(_ t: V3Thread) async {

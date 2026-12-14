@@ -47,6 +47,7 @@ var (
 )
 
 func startOpencodeAdapter(s *Store) {
+	startOpencodeHTTPAdapter(s)
 	if startOpencodeDBAdapter(s) {
 		return
 	}

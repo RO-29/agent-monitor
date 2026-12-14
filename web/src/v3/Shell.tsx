@@ -19,7 +19,7 @@ import { Switch } from "./views/settings/Tabs";
 import { PageFallback } from "./components/PageFallback";
 import { OfflineBanner } from "./components/OfflineBanner";
 import { setDrivenThreads, startV3Live, useV3 } from "./live";
-import { SHORT } from "./layout";
+import { SHORT, SPLIT_SHORT } from "./layout";
 import { useOrch } from "./api/orch";
 import { setNotifyNav, useNotify } from "./api/notify";
 import { drivenRows, drivenSig } from "./driven";
@@ -222,8 +222,8 @@ export default function V3Shell() {
   useEffect(() => setNeedCount(need || 0), [need]);
   const back = backOf(path);
   const cur = routeFor(path);
-  const placeOn = (p: "work" | "needs" | "settings") =>
-    p === "needs" ? cur?.path === "/needs" || cur?.path === "/rules" : p === "work" ? cur?.path === "/w" || cur?.path === "/t" || path === "/" : inSettings(path);
+  const placeOn = (p: "now" | "work" | "needs" | "settings") =>
+    p === "now" ? cur?.path === "/now" : p === "needs" ? cur?.path === "/needs" || cur?.path === "/rules" : p === "work" ? cur?.path === "/w" || cur?.path === "/t" || path === "/" : inSettings(path);
   const toggleNotify = notifyToggle(notifyOn, setNotify);
   const menuBody = <MenuBody path={path} theme={theme} onTheme={toggleTheme} notifyOn={notifyOn} onNotify={toggleNotify} />;
 
@@ -233,6 +233,10 @@ export default function V3Shell() {
         <div className="shell desk">
           <nav className="drail" aria-label="Places">
             <Link to="/w" className="logo" aria-label="agent-monitor home" title="agent-monitor" />
+            <Link to="/now" className={`rb ${placeOn("now") ? "on" : ""}`} title="Now (g o)">
+              <NavIcon name="now" />
+              Now
+            </Link>
             <Link to="/w" className={`rb ${placeOn("work") ? "on" : ""}`} title={`Threads (g h)${need ? ` · ${need} need you` : ""}`}>
               <NavIcon name="threads" />
               Threads
@@ -297,6 +301,9 @@ export default function V3Shell() {
           </div>
         </div>
         <nav className="tabbar" aria-label="Places">
+          <Link to="/now" className={placeOn("now") ? "on" : ""}>
+            <span className="ti"><NavIcon name="now" /></span>Now
+          </Link>
           <Link to="/w" className={placeOn("work") ? "on" : ""}>
             <span className="ti"><NavIcon name="threads" /></span>Threads
           </Link>
@@ -351,6 +358,7 @@ export default function V3Shell() {
                 <dt><Kbd>{SHORT.left}</Kbd></dt><dd>Hide or show the thread list</dd>
                 <dt><Kbd>{SHORT.right}</Kbd></dt><dd>Hide or show the details panel</dd>
                 <dt><Kbd>{SHORT.top}</Kbd></dt><dd>Hide or show the thread top bar (focus mode)</dd>
+                <dt><Kbd>{SPLIT_SHORT}</Kbd></dt><dd>Open or close split view</dd>
               </dl>
               <label className="row" style={{ marginTop: 12, fontSize: 12.5 }}>
                 <input type="checkbox" checked={approveKeys} onChange={(e) => setApproveKeys(e.target.checked)} />

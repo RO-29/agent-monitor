@@ -628,6 +628,9 @@ func TestAdoptionNeedsNoCardAndAddNeedsConfirmation(t *testing.T) {
 	pend := wireState.Pending
 	wireState.Unlock()
 	for _, p := range pend {
+		if p.Kind != "mcp" {
+			continue
+		}
 		for _, it := range p.Items {
 			if it.Agent == "pi" {
 				t.Fatalf("an adopted entry opened a card: %+v", it)
@@ -865,5 +868,265 @@ func TestHookCmdIsExpandsHome(t *testing.T) {
 	}
 	if hookCmdIs("/usr/bin/other.sh", "codex-hook.sh", filepath.Join(e.inst, "bin", "codex-hook.sh")) {
 		t.Fatal("a foreign script matched")
+	}
+}
+
+func TestCursorPreToolUseReconcilesMatcherInPlaceAndUnwires(t *testing.T) {
+	e := newWenv(t)
+	oldMatcher := "Read|Write|Edit|Delete|Grep|Glob|LS"
+	script := filepath.Join(e.inst, "bin", "cursor-hook.sh")
+
+	// Case 1: previously added entry drifts from 7-tool matcher to 15-tool matcher.
+	e.write(".cursor/hooks.json", "{\n  \"version\": 1,\n  \"hooks\": {\n    \"preToolUse\": [\n      {\"command\": \"/usr/local/bin/other.sh\"}\n    ]\n  }\n}\n", 0o644)
+	wantAction(t, e.one("cursor-agent", "hook"), "added")
+	wired := e.read(".cursor/hooks.json")
+	stale := strings.Replace(wired, cursorPreToolMatcher, oldMatcher, 1)
+	if stale == wired {
+		t.Fatal("fixture did not contain cursorPreToolMatcher")
+	}
+	e.write(".cursor/hooks.json", stale, 0o644)
+
+	oldSessions := wireSessionsOlder
+	wireSessionsOlder = func(string, int64) bool { return true }
+	t.Cleanup(func() { wireSessionsOlder = oldSessions })
+
+	r := e.one("cursor-agent", "hook")
+	wantAction(t, r, "updated")
+	if !r.RestartNeeded {
+		t.Fatal("updated hook must set RestartNeeded when older sessions exist")
+	}
+	foundUpdated := false
+	for _, en := range r.Entries {
+		if en == "preToolUse: updated" {
+			foundUpdated = true
+		}
+	}
+	if !foundUpdated {
+		t.Fatalf("entries = %v, want preToolUse: updated", r.Entries)
+	}
+	got := e.read(".cursor/hooks.json")
+	if !json.Valid([]byte(got)) || strings.Contains(got, oldMatcher) || !strings.Contains(got, cursorPreToolMatcher) {
+		t.Fatalf("reconciled hooks.json invalid or stale:\n%s", got)
+	}
+	if n := strings.Count(got, "cursor-hook.sh"); n != len(cursorHookEventList) {
+		t.Fatalf("duplicate hook entries: got %d, want %d:\n%s", n, len(cursorHookEventList), got)
+	}
+	if strings.Index(got, "/usr/local/bin/other.sh") > strings.Index(got, cursorPreToolMatcher) {
+		t.Fatalf("array order was not preserved:\n%s", got)
+	}
+	wantAction(t, e.one("cursor-agent", "hook"), "unchanged")
+	e.unwire("cursor-agent")
+	afterUnwire := e.read(".cursor/hooks.json")
+	if strings.Contains(afterUnwire, "cursor-hook.sh") || !strings.Contains(afterUnwire, "/usr/local/bin/other.sh") {
+		t.Fatalf("unwire failed to remove reconciled added entry:\n%s", afterUnwire)
+	}
+
+	// Case 2: pre-existing entry targeting current script is updated and restored byte-for-byte on unwire.
+	e2 := newWenv(t)
+	script2 := filepath.Join(e2.inst, "bin", "cursor-hook.sh")
+	adoptedDoc := "{\n  \"version\": 1,\n  \"hooks\": {\n    \"preToolUse\": [\n      {\"command\": \"" + script2 + "\", \"timeout\": 180, \"matcher\": \"" + oldMatcher + "\"}\n    ]\n  }\n}\n"
+	e2.write(".cursor/hooks.json", adoptedDoc, 0o644)
+	r2 := e2.one("cursor-agent", "hook")
+	if r2.Action != "added" && r2.Action != "updated" {
+		t.Fatalf("adopted reconcile action = %q, want added or updated", r2.Action)
+	}
+	got2 := e2.read(".cursor/hooks.json")
+	if !strings.Contains(got2, cursorPreToolMatcher) || strings.Contains(got2, oldMatcher) {
+		t.Fatalf("adopted preToolUse was not updated:\n%s", got2)
+	}
+	e2.unwire("cursor-agent")
+	restored := e2.read(".cursor/hooks.json")
+	if restored != adoptedDoc {
+		t.Fatalf("unwire did not restore adopted preToolUse:\ngot:\n%s\nwant:\n%s", restored, adoptedDoc)
+	}
+	_ = script
+}
+
+func TestHookUpdateSkipsConcurrentCustomPathEdit(t *testing.T) {
+	oldMatcher := "Read|Write|Edit|Delete|Grep|Glob|LS"
+
+	// Case 1: update-only plan sees a concurrent custom-path edit with the same basename.
+	e := newWenv(t)
+	script := filepath.Join(e.inst, "bin", "cursor-hook.sh")
+	p := filepath.Join(e.home, ".cursor/hooks.json")
+	e.write(".cursor/hooks.json", "{\n  \"version\": 1,\n  \"hooks\": {}\n}\n", 0o644)
+	wantAction(t, e.one("cursor-agent", "hook"), "added")
+	wired := e.read(".cursor/hooks.json")
+	stale := strings.Replace(wired, cursorPreToolMatcher, oldMatcher, 1)
+	if stale == wired {
+		t.Fatal("fixture did not contain cursorPreToolMatcher")
+	}
+	e.write(".cursor/hooks.json", stale, 0o644)
+	beforeEnt := loadLedger().find("cursor-agent", "~/.cursor/hooks.json", "preToolUse")
+	if beforeEnt == nil {
+		t.Fatal("missing ledger entry for preToolUse")
+	}
+	beforeWritten := beforeEnt.Written
+	customDoc := strings.ReplaceAll(stale, script, "/custom/bin/cursor-hook.sh")
+
+	n := 0
+	wireBeforeRename = func() {
+		n++
+		if n == 1 {
+			_ = os.WriteFile(p, []byte(customDoc), 0o644)
+			future := time.Now().Add(time.Hour)
+			_ = os.Chtimes(p, future, future)
+		}
+	}
+	r := e.one("cursor-agent", "hook")
+	wantAction(t, r, "skipped: changed during write")
+	if e.read(".cursor/hooks.json") != customDoc {
+		t.Fatalf("concurrent custom-path edit was overwritten:\n%s", e.read(".cursor/hooks.json"))
+	}
+	afterEnt := loadLedger().find("cursor-agent", "~/.cursor/hooks.json", "preToolUse")
+	if afterEnt == nil || afterEnt.Written != beforeWritten || afterEnt.Via != "splice" {
+		t.Fatalf("ledger was corrupted after skipped concurrent update: %+v", afterEnt)
+	}
+
+	// Case 2: mixed add+update plan preserves the concurrent custom-path edit and skips its ledger entry.
+	e2 := newWenv(t)
+	script2 := filepath.Join(e2.inst, "bin", "cursor-hook.sh")
+	p2 := filepath.Join(e2.home, ".cursor/hooks.json")
+	initDoc := "{\n  \"version\": 1,\n  \"hooks\": {\n    \"preToolUse\": [\n      {\"command\": \"" + script2 + "\", \"timeout\": 180, \"matcher\": \"" + oldMatcher + "\"}\n    ]\n  }\n}\n"
+	customDoc2 := strings.Replace(initDoc, script2, "/custom/bin/cursor-hook.sh", 1)
+	e2.write(".cursor/hooks.json", initDoc, 0o644)
+	n2 := 0
+	wireBeforeRename = func() {
+		n2++
+		if n2 == 1 {
+			_ = os.WriteFile(p2, []byte(customDoc2), 0o644)
+			future := time.Now().Add(time.Hour)
+			_ = os.Chtimes(p2, future, future)
+		}
+	}
+	r2 := e2.one("cursor-agent", "hook")
+	wantAction(t, r2, "added")
+	got2 := e2.read(".cursor/hooks.json")
+	if !json.Valid([]byte(got2)) || !strings.Contains(got2, "/custom/bin/cursor-hook.sh") {
+		t.Fatalf("concurrent custom-path hook lost during mixed update:\n%s", got2)
+	}
+	if ent := loadLedger().find("cursor-agent", "~/.cursor/hooks.json", "preToolUse"); ent != nil {
+		t.Fatalf("skipped update must not create a ledger entry: %+v", ent)
+	}
+	e2.unwire("cursor-agent")
+	if e2.read(".cursor/hooks.json") != customDoc2 {
+		t.Fatalf("unwire altered concurrent custom-path hook:\ngot:\n%s\nwant:\n%s", e2.read(".cursor/hooks.json"), customDoc2)
+	}
+}
+
+func TestClaudeCustomScriptAndCodexHooksNeverRewritten(t *testing.T) {
+	e := newWenv(t)
+	// Claude entry with a custom script path must stay byte-identical.
+	claudeDoc := "{\n  \"hooks\": {\n    \"Stop\": [\n      {\"matcher\": \"\", \"hooks\": [{\"type\": \"command\", \"command\": \"/custom/bin/claude-hook.sh\", \"timeout\": 99}]}\n    ]\n  }\n}\n"
+	e.write(".claude/settings.json", claudeDoc, 0o644)
+	wantAction(t, e.one("claude", "hook"), "added")
+	gotClaude := e.read(".claude/settings.json")
+	if !strings.Contains(gotClaude, `"/custom/bin/claude-hook.sh", "timeout": 99`) {
+		t.Fatalf("custom-path Claude hook was modified:\n%s", gotClaude)
+	}
+	e.unwire("claude")
+	if e.read(".claude/settings.json") != claudeDoc {
+		t.Fatalf("Claude unwire did not restore custom hook bytes:\n%s", e.read(".claude/settings.json"))
+	}
+
+	// Codex hooks.json must never be rewritten even when timeout differs on current script.
+	codexScript := filepath.Join(e.inst, "bin", "codex-hook.sh")
+	codexDoc := "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\"matcher\": \"\", \"hooks\": [{\"type\": \"command\", \"command\": \"" + codexScript + "\", \"timeout\": 42}]}\n    ]\n  }\n}\n"
+	e.write(".codex/hooks.json", codexDoc, 0o644)
+	wantAction(t, e.one("codex", "hook"), "needs trust in Codex")
+	gotCodex := e.read(".codex/hooks.json")
+	if !strings.Contains(gotCodex, `"timeout": 42`) {
+		t.Fatalf("Codex hook was rewritten despite codex invariant:\n%s", gotCodex)
+	}
+	e.unwire("codex")
+	if e.read(".codex/hooks.json") != codexDoc {
+		t.Fatalf("Codex unwire did not restore original bytes:\n%s", e.read(".codex/hooks.json"))
+	}
+}
+
+func TestPiExtensionStepAskWriteIdempotentAndUnwire(t *testing.T) {
+	e := newWenv(t)
+	e.write(".pi/agent/mcp.json", piFixture, 0o600)
+	wireTick()
+	if e.read(".pi/agent/extensions/agent-monitor.ts") != "<missing>" {
+		t.Fatal("extension file was written while autoWire.extension is ask")
+	}
+	wireState.Lock()
+	pend := wireState.Pending
+	wireState.Unlock()
+	hasExtCard := false
+	for _, p := range pend {
+		if p.Kind == "extension" {
+			for _, it := range p.Items {
+				if it.Agent == "pi" && it.Action == "added" {
+					hasExtCard = true
+				}
+			}
+		}
+	}
+	if !hasExtCard {
+		t.Fatalf("expected pending extension card for pi, got %+v", pend)
+	}
+	if err := setWireMode("extension", "on"); err != nil {
+		t.Fatal(err)
+	}
+	wireTick()
+	src := e.read(".pi/agent/extensions/agent-monitor.ts")
+	for _, want := range []string{"session_start", "session_shutdown", "tool_call", "/api/pi/ext/check", "/api/pi/ext/poll", "registerMcpServer", "sendUserMessage"} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("pi extension missing %q", want)
+		}
+	}
+	wantAction(t, e.one("pi", "extension"), "unchanged")
+	e.unwire("pi")
+	if e.read(".pi/agent/extensions/agent-monitor.ts") != "<missing>" {
+		t.Fatal("unwire did not remove unmodified pi extension")
+	}
+
+	// Re-install via force, then simulate user edit: both re-wire and unwire must respect user edits.
+	rs := e.steps("pi", "extension", nil, true)
+	if len(rs) != 1 || rs[0].Action != "added" {
+		t.Fatalf("force re-add = %+v", rs)
+	}
+	edited := src + "\n// user edit\n"
+	e.write(".pi/agent/extensions/agent-monitor.ts", edited, 0o644)
+	wantAction(t, e.one("pi", "extension"), "skipped: user-edited")
+	e.unwire("pi")
+	if e.read(".pi/agent/extensions/agent-monitor.ts") != edited {
+		t.Fatal("unwire deleted a user-edited extension file")
+	}
+}
+
+func TestGooseYAMLAndGrokMuseMCP(t *testing.T) {
+	e := newWenv(t)
+	e.write(".local/bin/goose", "#!/bin/sh\n", 0o755)
+	doc := "# user settings\nGOOSE_PROVIDER: anthropic\n"
+	e.write(".config/goose/config.yaml", doc, 0o644)
+	wantAction(t, e.one("goose", "mcp"), "added")
+	got := e.read(".config/goose/config.yaml")
+	if !strings.HasPrefix(got, doc) || !strings.Contains(got, "extensions:\n  agent-monitor:\n") {
+		t.Fatalf("goose yaml:\n%s", got)
+	}
+	wantAction(t, e.one("goose", "mcp"), "unchanged")
+	e.unwire("goose")
+	if e.read(".config/goose/config.yaml") != doc {
+		t.Fatalf("goose unwire did not restore doc:\n%s", e.read(".config/goose/config.yaml"))
+	}
+	e.write(".config/goose/config.yaml", doc+"extensions:\n  other:\n    type: stdio\n", 0o644)
+	wantAction(t, e.one("goose", "mcp"), "manual")
+
+	e.write(".local/bin/grok", "#!/bin/sh\n", 0o755)
+	e.write(".local/bin/muse", "#!/bin/sh\n", 0o755)
+	e.write(".grok/settings.json", "{}\n", 0o644)
+	e.write(".muse/settings.json", "{}\n", 0o644)
+	wantAction(t, e.one("grok", "mcp"), "added")
+	wantAction(t, e.one("muse", "mcp"), "added")
+	if !strings.Contains(e.read(".grok/settings.json"), "agent-monitor") || !strings.Contains(e.read(".muse/settings.json"), "agent-monitor") {
+		t.Fatal("grok or muse MCP not written")
+	}
+	e.unwire("grok")
+	e.unwire("muse")
+	if e.read(".grok/settings.json") != "{}\n" || e.read(".muse/settings.json") != "{}\n" {
+		t.Fatalf("grok/muse unwire failed: %q / %q", e.read(".grok/settings.json"), e.read(".muse/settings.json"))
 	}
 }

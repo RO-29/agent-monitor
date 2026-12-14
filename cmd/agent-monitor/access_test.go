@@ -40,6 +40,7 @@ func TestRouteLevel(t *testing.T) {
 		{"GET", "/api/session/claude:x/pane", LevelAdmin},
 		{"GET", "/api/search", LevelAdmin},
 		{"GET", "/api/orch/threads/ot_1/diff", LevelAdmin},
+		{"POST", "/api/orch/threads/ot_1/fork", LevelAdmin},
 		{"POST", "/api/approvals/rules", LevelAdmin},
 		{"POST", "/api/settings", LevelAdmin},
 		{"POST", "/api/push/bark", LevelAdmin},
@@ -110,8 +111,10 @@ func TestAccessLevelsFromAnotherMachine(t *testing.T) {
 		{"driver", "POST", "/api/session/prompt/claude:x", 200},
 		{"driver", "GET", "/api/term", 403},
 		{"driver", "POST", "/api/approvals/rules", 403},
+		{"driver", "POST", "/api/orch/threads/ot_1/fork", 403},
 		{"phone", "GET", "/api/term", 200},
 		{"phone", "POST", "/api/approvals/rules", 200},
+		{"phone", "POST", "/api/orch/threads/ot_1/fork", 200},
 		{"phone", "POST", "/events/claude", 403}, // hooks come from this Mac only, whatever the level
 		{"phone", "POST", "/api/approvals/hook/claude-permission", 403},
 	}

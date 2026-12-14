@@ -9,6 +9,16 @@ const (
 	ToolPi          Tool = "pi"
 	ToolCursor      Tool = "cursor"
 	ToolCursorAgent Tool = "cursor-agent"
+	ToolHermes      Tool = "hermes"
+	ToolGemini      Tool = "gemini"
+	ToolAmp         Tool = "amp"
+	ToolGoose       Tool = "goose"
+	ToolQwen        Tool = "qwen"
+	ToolKiro        Tool = "kiro"
+	ToolCrush       Tool = "crush"
+	ToolGrok        Tool = "grok"
+	ToolAider       Tool = "aider"
+	ToolMuse        Tool = "muse"
 )
 
 type State string

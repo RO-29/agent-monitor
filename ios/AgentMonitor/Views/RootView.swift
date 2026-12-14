@@ -6,7 +6,27 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var store = store
-        WorkspaceView()
+        Group {
+            if sizeClass == .regular {
+                WorkspaceView()
+            } else {
+                TabView(selection: $store.tab) {
+                    NowTabView()
+                        .tabItem { Label("Now", systemImage: "bolt.circle") }
+                        .tag(AppTab.now)
+                    WorkspaceView()
+                        .tabItem { Label("Threads", systemImage: "bubble.left.and.text.bubble.right") }
+                        .tag(AppTab.threads)
+                    NeedsTabView()
+                        .tabItem { Label("Needs you", systemImage: "bell.badge") }
+                        .badge(store.needsYouCount)
+                        .tag(AppTab.approvals)
+                    SettingsView()
+                        .tabItem { Label("Settings", systemImage: "gearshape") }
+                        .tag(AppTab.settings)
+                }
+            }
+        }
         .background { shortcuts }
         .sheet(isPresented: $store.showSettings) {
             SettingsView().amFormSheet()
@@ -20,14 +40,15 @@ struct RootView: View {
         .sheet(isPresented: $store.showAlerts) {
             AlertsSheet().presentationDetents([.medium, .large]).amFormSheet()
         }
-        // Old routes still set a tab; on the one screen each becomes a sheet or the top of the feed.
+        // On iPad split view, map tab route changes to sheets or inspector.
         .onChange(of: store.tab) { _, t in
+            guard sizeClass == .regular else { return }
             switch t {
             case .settings: store.showSettings = true
-            case .search: store.showSearch = true
             case .approvals:
-                store.workspacePath = []
                 if store.needsRecent { store.showAlerts = true; store.needsRecent = false }
+                else { store.showNeedsInspector = true }
+            case .now: store.workspacePath = []
             case .threads: return
             }
             store.tab = .threads
@@ -55,8 +76,12 @@ extension RootView {
         Group {
             Button("New Thread") { store.newThread() }.keyboardShortcut("n", modifiers: .command)
             Button("Search") { store.showSearch = true }.keyboardShortcut("f", modifiers: .command)
-            Button("Threads") { store.workspacePath = []; store.showTasks = false; store.showAlerts = false }.keyboardShortcut("1", modifiers: .command)
-            Button("Needs you") { if sizeClass == .regular { store.showNeedsInspector.toggle() } else { store.workspacePath = []; store.needsScrollTick += 1 } }.keyboardShortcut("2", modifiers: .command)
+            Button("Now") { store.tab = .now }.keyboardShortcut("0", modifiers: .command)
+            Button("Threads") { store.tab = .threads; store.workspacePath = []; store.showTasks = false; store.showAlerts = false }.keyboardShortcut("1", modifiers: .command)
+            Button("Needs you") {
+                if sizeClass == .regular { store.showNeedsInspector.toggle() }
+                else { store.needsRecent = false; store.tab = .approvals }
+            }.keyboardShortcut("2", modifiers: .command)
             Button("Tasks") { store.showTasks = true }.keyboardShortcut("3", modifiers: .command)
         }
         .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
@@ -118,6 +143,8 @@ enum DebugRoute {
         let parts = s.split(separator: ":", maxSplits: 1).map(String.init)
         let arg = parts.count > 1 ? parts[1] : ""
         switch parts[0] {
+        case "now":
+            store.tab = .now
         case "approvals":
             store.tab = .approvals
             if arg == "sample-ny" || arg == "sample-empty" || arg == "sample-prompt" {

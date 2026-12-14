@@ -118,6 +118,9 @@
 /* Mac app (data-shell=mac): its toolbar segments replace the rail's place links and the phone tab bar */
 :root[data-shell="mac"] .v3 .tabbar{display:none}
 :root[data-shell="mac"] .v3 .main{padding-bottom:0}
+:root[data-shell="mac"] .v3 .ws .wlist-col,:root[data-shell="mac"] .v3 .ws .wsb,:root[data-shell="mac"] .v3 .ws .sb-grp{background:transparent}
+:root[data-shell="mac"] .v3 .ws .sb-top{padding-top:calc(12px + var(--mac-titlebar-h, 0px))}
+:root[data-shell="mac"] .v3 .ws .wbar{padding-top:calc(6px + var(--mac-titlebar-h, 0px))}
 /* Mac app: View > Appearance and the Go menu replace the rail entirely */
 @media (min-width:761px){
   :root[data-shell="mac"] .v3 .shell.desk{grid-template-columns:minmax(0,1fr)}

@@ -95,6 +95,47 @@ func (c *wireCtx) unwireOne(e ledgerEntry) error {
 			}
 			return res, nil
 		})
+	case "replace-hook":
+		return c.modify(path, func(old []byte, ex bool) ([]byte, error) {
+			if !ex {
+				return nil, errors.New("file is gone")
+			}
+			root, err := parseJSONSpans(old)
+			if err != nil {
+				return nil, err
+			}
+			arr := root.at(e.Path)
+			if arr == nil || arr.kind != '[' {
+				return nil, errors.New("event list not found")
+			}
+			idx := -1
+			for i, v := range arr.vals {
+				if compactJSON(old[v.start:v.end]) == compactJSON([]byte(e.Written)) {
+					idx = i
+				}
+			}
+			if idx < 0 {
+				return nil, errors.New("the hook entry was changed; restore it by hand")
+			}
+			res := splice(old, arr.vals[idx].start, arr.vals[idx].end, e.Prev)
+			if !json.Valid(res) {
+				return nil, errors.New("restore left invalid JSON")
+			}
+			return res, nil
+		})
+	case "file":
+		raw, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if e.Written != "" && sha256Hex(raw) != e.Written {
+			return errors.New("the file was changed; remove " + e.File + " by hand")
+		}
+		c.backupOnce(path, raw, modeOf(path))
+		return os.Remove(path)
 	case "splice":
 		return c.modify(path, func(old []byte, ex bool) ([]byte, error) {
 			if !ex {
@@ -152,7 +193,7 @@ func (c *wireCtx) unwireOne(e ledgerEntry) error {
 func (c *wireCtx) finishFresh(removed []ledgerEntry) {
 	done := map[string]bool{}
 	for _, e := range removed {
-		if e.Fresh == "" || done[e.File] {
+		if e.Fresh == "" || e.Via == "file" || done[e.File] {
 			continue
 		}
 		done[e.File] = true

@@ -1,9 +1,9 @@
 /* Workspace (/w): orchestrator layout from agent-monitor-redesign/orchestrator-sketch.html tab 1, Desk tokens only. */
-.v3 .ws{--wcol:clamp(1040px,80%,1720px);flex:1;min-height:0;display:grid;grid-template-columns:288px minmax(0,1fr) 300px;background:var(--panel)}
-.v3 .ws.no-side{grid-template-columns:288px minmax(0,1fr)}
+.v3 .ws{--wcol:760px;flex:1;min-height:0;display:grid;grid-template-columns:264px minmax(0,1fr) 300px;background:var(--canvas)}
+.v3 .ws.no-side{grid-template-columns:264px minmax(0,1fr)}
 
 /* list */
-.v3 .ws .wlist-col{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:var(--panel-2)}
+.v3 .ws .wlist-col{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:var(--sidebar)}
 .v3 .ws .searchbar{background:var(--panel);white-space:nowrap;overflow:hidden}
 .v3 .ws .wnone{padding:16px 8px;font-size:12.5px;color:var(--muted)}
 .v3 .ws .wth{display:grid;grid-template-columns:12px minmax(0,1fr) auto;column-gap:6px;row-gap:1px;align-items:center;border-radius:8px;padding:6px 8px;color:inherit;text-decoration:none}
@@ -31,9 +31,9 @@
 .v3 .ws .wmissing.err b{color:var(--err)}
 
 /* chat */
-.v3 .ws .wchat{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--panel)}
+.v3 .ws .wchat{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--canvas)}
 .v3 .ws .wempty{justify-content:center}
-.v3 .ws .wbar{display:flex;align-items:center;gap:12px;padding:8px 18px;border-bottom:1px solid var(--line);min-height:50px;flex:none}
+.v3 .ws .wbar{display:flex;align-items:center;gap:10px;padding:6px 16px;border-bottom:1px solid var(--line);min-height:44px;flex:none;background:var(--chrome);-webkit-backdrop-filter:blur(18px) saturate(150%);backdrop-filter:blur(18px) saturate(150%)}
 .v3 .ws .wcrumb{display:flex;align-items:baseline;gap:10px;min-width:0;font-size:13.5px}
 .v3 .ws .wcrumb .rp{color:var(--muted);white-space:nowrap;font-size:12.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;flex:0 8 auto}
 .v3 .ws .wcrumb b{font-weight:600;font-size:14px;flex:0 1 auto}
@@ -42,7 +42,7 @@
 .v3 .ws .wfeed{flex:1;overflow:auto;padding:26px 28px 14px;display:flex;flex-direction:column;gap:16px;min-height:0}
 .v3 .ws .wfeed > *{max-width:var(--wcol);width:100%;margin-left:auto;margin-right:auto;flex:none}
 .v3 .ws .wu-wrap{position:relative;display:flex;justify-content:flex-end}
-.v3 .ws .wu{max-width:min(560px,88%);background:var(--panel-3);border-radius:8px 8px 4px 8px;padding:10px 14px;white-space:pre-wrap;word-break:break-word}
+.v3 .ws .wu{max-width:min(580px,88%);background:var(--bubble-user);border-radius:16px 16px 6px 16px;padding:10px 15px;white-space:pre-wrap;word-break:break-word}
 .v3 .ws .worked{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12.5px;border:0;padding:0;background:none;width:100%;text-align:left;cursor:pointer}
 .v3 .ws .worked.static{cursor:default}
 .v3 .ws .worked:hover:not(.static){color:var(--fg-2)}
@@ -87,10 +87,10 @@
 .v3 .wask .wprompt-cmd{border-left:3px solid var(--fg-2)}
 
 /* phase 2: Claude items, questions, plans, continue here */
-.v3 .ws .wthink{border-left:2px solid var(--line-2);border-radius:0}
-.v3 .ws .wthink .wih{padding:3px 10px;color:var(--fg-2)}
-.v3 .ws .wthink .wic{color:var(--claude);font-weight:400}
-.v3 .ws .wthink-b{padding:2px 12px 8px 32px;font-size:12.5px;line-height:1.55;color:var(--fg-2);word-break:break-word;max-height:360px;overflow:auto}
+.v3 .ws .wthink{border-left:0;border-radius:10px}
+.v3 .ws .wthink .wih{display:inline-flex;width:auto;padding:3px 10px;border-radius:999px;background:color-mix(in srgb,var(--fg) 4%,transparent);color:var(--muted);font-size:12px}
+.v3 .ws .wthink .wic{color:var(--muted);font-weight:400}
+.v3 .ws .wthink-b{padding:6px 12px 8px 14px;margin:4px 0 4px 6px;border-left:2px solid var(--line-2);font-size:12.5px;line-height:1.55;color:var(--fg-2);word-break:break-word;max-height:360px;overflow:auto}
 .v3 .ws .wthink-b .md p{margin:0 0 6px}
 .v3 .ws .wthink-b .md p:last-child{margin-bottom:0}
 .v3 .ws .wic.mcp{color:var(--accent)} .v3 .ws .wic.web{color:var(--run)} .v3 .ws .wic.sub{color:var(--claude)}
@@ -129,8 +129,8 @@
 .v3 .ws .wfhint{font-size:12px;color:var(--muted);margin-top:-4px;line-height:1.4}
 
 /* composer */
-.v3 .ws .wcomp{margin:8px 28px 18px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel);box-shadow:none;flex:none}
-.v3 .ws .wcomp:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.v3 .ws .wcomp{margin:8px 28px 18px;border:1px solid var(--line-2);border-radius:18px;background:var(--panel-float);-webkit-backdrop-filter:blur(20px) saturate(160%);backdrop-filter:blur(20px) saturate(160%);box-shadow:var(--shadow-float);flex:none}
+.v3 .ws .wcomp:focus-within{border-color:var(--accent);box-shadow:var(--shadow-float),0 0 0 3px var(--accent-soft)}
 .v3 .ws .wchat > .wcomp{width:calc(100% - 56px);max-width:var(--wcol);align-self:center}
 .v3 .ws .wcomp.off{opacity:.75;box-shadow:none}
 .v3 .ws .wcomp textarea{display:block;width:100%;border:0;background:none;resize:none;font:14px/1.5 var(--f-ui);color:var(--fg);padding:12px 14px 4px;outline:none;min-height:46px}
@@ -699,8 +699,8 @@
   .v3 .ws > .wside{transition:visibility 0s}
   .v3 .ws.lay-r > .wside{visibility:hidden;overflow:hidden;min-width:0;border-left-color:transparent;transition:visibility 0s linear .16s}
   .v3 .ws.lay-l{grid-template-columns:0 minmax(0,1fr) 300px}
-  .v3 .ws.lay-r{grid-template-columns:288px minmax(0,1fr) 0}
-  .v3 .ws.lay-r.no-side{grid-template-columns:288px minmax(0,1fr)}
+  .v3 .ws.lay-r{grid-template-columns:264px minmax(0,1fr) 0}
+  .v3 .ws.lay-r.no-side{grid-template-columns:264px minmax(0,1fr)}
   .v3 .ws.lay-l.lay-r{grid-template-columns:0 minmax(0,1fr) 0}
   .v3 .ws.lay-l.lay-r.no-side{grid-template-columns:0 minmax(0,1fr)}
   .v3 .ws:not(.no-side) .wlay-edge.r{display:grid;right:0}
@@ -828,7 +828,7 @@
 
 /* Two chats side by side: /w/<id>?beside=<id2>, only above 1100 px. */
 @media (min-width:1101px){
-  .v3 .ws.split{grid-template-columns:280px minmax(0,1fr) minmax(0,1fr);--wcol:760px}
+  .v3 .ws.split{grid-template-columns:264px minmax(0,1fr) minmax(0,1fr);--wcol:760px}
   .v3 .ws.split.lay-l{grid-template-columns:0 minmax(0,1fr) minmax(0,1fr)}
 }
 .v3 .ws .wbeside{display:flex;flex-direction:column;min-width:0;min-height:0;border-left:1px solid var(--line);background:var(--panel)}

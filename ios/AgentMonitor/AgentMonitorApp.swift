@@ -10,6 +10,8 @@ struct AgentMonitorApp: App {
         Notifier.shared.installDelegate()
         SigningWatch.register()
         AnswerHook.run = { id, allow in await AnswerCore.answer(id: id, allow: allow) }
+        ResumeHook.run = { sid in await AnswerCore.resume(sessionID: sid) }
+        StopHook.run = { id, isDriven in await AnswerCore.stop(targetID: id, isDriven: isDriven) }
     }
 
     var body: some Scene {

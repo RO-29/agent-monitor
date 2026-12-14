@@ -76,8 +76,21 @@ final class CursorAXBridge {
     private var running = false
     private var activeTask: URLSessionDataTask?
     private var warmedPID: pid_t = 0
+    private let statusLock = NSLock()
+    private var loopActive = false
+    private var lastPollOK = false
 
     static var isTrusted: Bool { AXIsProcessTrusted() }
+
+    var isPolling: Bool {
+        statusLock.lock(); defer { statusLock.unlock() }
+        return loopActive
+    }
+    var isConnected: Bool {
+        statusLock.lock(); defer { statusLock.unlock() }
+        return loopActive && lastPollOK
+    }
+    var isAppRunning: Bool { cursorApp() != nil }
 
     static func promptAccessibility() {
         if AXIsProcessTrusted() {
@@ -110,6 +123,7 @@ final class CursorAXBridge {
         queue.async {
             guard !self.running else { return }
             self.running = true
+            self.statusLock.lock(); self.loopActive = true; self.statusLock.unlock()
             self.pollLoop()
         }
     }
@@ -117,6 +131,7 @@ final class CursorAXBridge {
     func stop() {
         queue.async {
             self.running = false
+            self.statusLock.lock(); self.loopActive = false; self.lastPollOK = false; self.statusLock.unlock()
             self.activeTask?.cancel()
             self.activeTask = nil
         }
@@ -163,6 +178,7 @@ final class CursorAXBridge {
         let task = session.dataTask(with: req) { [weak self] data, resp, _ in
             guard let self else { return }
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            self.statusLock.lock(); self.lastPollOK = (200..<300).contains(code); self.statusLock.unlock()
             if (200..<300).contains(code),
                let data,
                let out = try? JSONDecoder().decode(BridgePollResp.self, from: data),

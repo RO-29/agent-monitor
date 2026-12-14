@@ -534,6 +534,162 @@ func (m *OrchManager) gitRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, map[string]any{"ok": true, "thread": th})
 	})
+	mux.HandleFunc("POST /api/orch/threads/{id}/fork", func(w http.ResponseWriter, r *http.Request) {
+		var in orchForkIn
+		if !decodeOptional(w, r, &in) {
+			return
+		}
+		th, dir, branch, err := m.Fork(r.PathValue("id"), in)
+		if err != nil {
+			gitWriteErr(w, gitFailOr(err))
+			return
+		}
+		writeJSON(w, map[string]any{"thread": th, "path": dir, "branch": branch})
+	})
+}
+
+type orchForkIn struct {
+	Checkpoint string `json:"checkpoint"`
+	Strategy   string `json:"strategy"`
+	Name       string `json:"name"`
+}
+
+func resolveForkCommit(ctx context.Context, root, threadID, checkpoint string) (string, error) {
+	cp := strings.TrimSpace(checkpoint)
+	if cp == "" {
+		sha := headSha(ctx, root)
+		if sha == "" {
+			return "", orchConflict("repository has no commits")
+		}
+		return sha, nil
+	}
+	if strings.HasPrefix(cp, "-") {
+		return "", orchBadRequest("invalid checkpoint ref")
+	}
+	for _, cand := range []string{cpPrefix(threadID) + cp, cp} {
+		if sha, err := git(ctx, root, "rev-parse", "--verify", "-q", "--end-of-options", cand+"^{commit}"); err == nil && sha != "" {
+			return sha, nil
+		}
+	}
+	return "", orchBadRequest("unknown checkpoint or ref: " + cp)
+}
+
+func forkBranchName(ctx context.Context, root, name, parentTitle, childID string) string {
+	suffix := childID[len(childID)-6:]
+	base := strings.TrimSpace(name)
+	var cand string
+	if base != "" {
+		cand = "am/" + orchSlug(base)
+		if _, err := git(ctx, root, "rev-parse", "--verify", "-q", "refs/heads/"+cand); err == nil {
+			cand += "-" + suffix
+		}
+		return cand
+	}
+	return "am/fork-" + orchSlug(parentTitle) + "-" + suffix
+}
+
+// Fork creates a new driven thread on a new worktree or branch from a checkpoint or HEAD.
+func (m *OrchManager) Fork(id string, in orchForkIn) (*OThread, string, string, error) {
+	strategy := strings.TrimSpace(in.Strategy)
+	if strategy == "" {
+		strategy = "worktree"
+	}
+	if strategy != "worktree" && strategy != "branch" {
+		return nil, "", "", orchBadRequest("strategy must be worktree or branch")
+	}
+	parent, root, err := m.gitThread(id, false)
+	if err != nil {
+		return nil, "", "", err
+	}
+	unlock := m.git.lockRepo(root)
+	defer unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), orchGitLongTimeout)
+	defer cancel()
+	commitSha, err := resolveForkCommit(ctx, root, parent.ID, in.Checkpoint)
+	if err != nil {
+		return nil, "", "", err
+	}
+	childID := orchID("ot_")
+	branch := forkBranchName(ctx, root, in.Name, parent.Title, childID)
+	originBranch, _ := git(ctx, root, "symbolic-ref", "--short", "-q", "HEAD")
+
+	var wt *OWorktree
+	dir := parent.Cwd
+	workspace := parent.Workspace
+	switch strategy {
+	case "worktree":
+		wtPath := filepath.Join(m.stateDir, "wt", childID)
+		if err := os.MkdirAll(filepath.Dir(wtPath), 0o755); err != nil {
+			return nil, "", "", err
+		}
+		created := false
+		look := m.git.look
+		if look == nil {
+			look = func(name string) (string, error) { return resolveBinary(name), nil }
+		}
+		if p, lerr := look("git-cow-worktree"); lerr == nil && p != "" {
+			if _, _, cerr := (gitRun{ctx: ctx, dir: root, timeout: orchGitLongTimeout}).run("cow-worktree", wtPath, "-b", branch, commitSha); cerr == nil {
+				created = true
+			} else {
+				_, _, _ = (gitRun{ctx: ctx, dir: root, timeout: orchGitTimeout}).run("worktree", "remove", "--force", wtPath)
+				_ = os.RemoveAll(wtPath)
+				_, _, _ = (gitRun{ctx: ctx, dir: root, timeout: orchGitTimeout}).run("branch", "-D", branch)
+			}
+		}
+		if !created {
+			if _, _, err := (gitRun{ctx: ctx, dir: root, timeout: orchGitLongTimeout}).run("worktree", "add", "-b", branch, wtPath, commitSha); err != nil {
+				return nil, "", "", gitFail(422, "git worktree add failed", err)
+			}
+		}
+		dir = wtPath
+		real, _ := filepath.EvalSymlinks(parent.Cwd)
+		if rel, err := filepath.Rel(root, firstOf(real, parent.Cwd)); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+			if st, err := os.Stat(filepath.Join(wtPath, rel)); err == nil && st.IsDir() {
+				dir = filepath.Join(wtPath, rel)
+			}
+		}
+		wt = &OWorktree{Path: wtPath, Branch: branch, Origin: root, OriginBranch: originBranch}
+		workspace = "worktree"
+	case "branch":
+		if busy := m.repoBusy(root); busy != "" {
+			return nil, "", "", busyErr(busy)
+		}
+		if _, _, err := (gitRun{ctx: ctx, dir: root, timeout: orchGitTimeout}).run("checkout", "-b", branch, commitSha); err != nil {
+			return nil, "", "", gitFail(422, "git checkout -b failed", err)
+		}
+	}
+
+	now := time.Now().UnixMilli()
+	title := orchTitle(firstOf(strings.TrimSpace(in.Name), "Fork: "+parent.Title))
+	repo, br := gitInfo(dir)
+	if br == "" {
+		br = branch
+	}
+	child := &OThread{
+		ID:             childID,
+		ParentID:       parent.ID,
+		Depth:          parent.Depth + 1,
+		Title:          title,
+		Agent:          parent.Agent,
+		Cwd:            dir,
+		Repo:           repo,
+		Branch:         br,
+		Workspace:      workspace,
+		Worktree:       wt,
+		Model:          parent.Model,
+		Sandbox:        parent.Sandbox,
+		ApprovalPolicy: parent.ApprovalPolicy,
+		PermissionMode: parent.PermissionMode,
+		Profile:        parent.Profile,
+		Status:         "idle",
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if err := m.insertOrDrop(child); err != nil {
+		return nil, "", "", err
+	}
+	return child, dir, branch, nil
 }
 
 // gitFailOr turns a bare git error into a 422 with its output; other errors pass through.

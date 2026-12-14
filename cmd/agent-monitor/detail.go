@@ -41,6 +41,12 @@ func buildSessionDetail(sess *Session) *SessionDetail {
 		if items, _, err := cursorRefItems(watchedRef{ID: sess.ID, Path: sess.TranscriptPath}); err == nil {
 			det.Messages = cursorDetailMessages(items)
 		}
+	case ToolHermes:
+		buildHermesDetail(sess, det)
+	default:
+		if isExtraTool(sess.Tool) {
+			buildExtraAgentDetail(sess, det)
+		}
 	}
 	return det
 }

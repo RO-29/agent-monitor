@@ -173,6 +173,14 @@ func serveWatchedItems(w http.ResponseWriter, r *http.Request, id string) {
 		serveOpencodeItems(w, ref, after)
 		return
 	}
+	if ref.Tool == ToolHermes {
+		serveHermesItems(w, ref, after)
+		return
+	}
+	if isExtraTool(ref.Tool) {
+		serveExtraAgentItems(w, ref, after)
+		return
+	}
 	if ref.Tool != ToolClaude && ref.Tool != ToolCodex {
 		writeJSONStatus(w, http.StatusNotImplemented, map[string]any{"error": "chat items are not read for " + string(ref.Tool) + " yet"})
 		return

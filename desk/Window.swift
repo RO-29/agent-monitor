@@ -1,4 +1,4 @@
-// WebWindow: one Workspace window with a native unified toolbar around a WKWebView.
+// WebWindow: one Workspace window with a native unified toolbar and vibrancy around a WKWebView.
 import Cocoa
 import WebKit
 
@@ -19,8 +19,12 @@ let kDropScript = """
 })();
 """
 
-// Marks the page as running in the Mac app, so the web hides its own left rail behind the toolbar segments.
-let kShellScript = "document.documentElement.dataset.shell = 'mac';"
+// Marks the page as running in the Mac app and exposes titlebar inset for vibrancy alignment.
+let kShellScript = """
+document.documentElement.dataset.shell = 'mac';
+document.documentElement.style.setProperty('--mac-titlebar-h', '38px');
+window.__amShell = { kind: 'mac', titlebarHeight: 38, vibrancy: true };
+"""
 
 private let kAttachProbe = """
 const b = document.querySelector('button[aria-label*="Attach"], [role="button"][aria-label*="Attach"], input[type="file"][aria-label*="Attach"]');
@@ -35,13 +39,22 @@ extension NSToolbarItem.Identifier {
 }
 
 // Toolbar sections in order; the index is the segment.
-let kSections: [(title: String, path: String)] = [("Threads", "/w"), ("Needs you", "/needs"), ("Search", "/w/search"), ("Settings", "/settings")]
+let kSections: [(title: String, path: String)] = [
+    ("Now", "/now"),
+    ("Threads", "/w"),
+    ("Needs you", "/needs"),
+    ("Search", "/w/search"),
+    ("Settings", "/settings"),
+]
 
 func sectionIndex(_ path: String) -> Int {
-    if path.hasPrefix("/needs") || path.hasPrefix("/notifications") { return 1 }
-    if path == "/w/search" { return 2 }
-    if path.hasPrefix("/settings") || path == "/more" || path.hasPrefix("/rules") { return 3 }
-    if path == "/" || path == "/w" || path.hasPrefix("/w/") { return path == "/w/new" ? -1 : 0 }
+    if path == "/now" || path.hasPrefix("/now/") || path.hasPrefix("/now?") { return 0 }
+    if path.hasPrefix("/needs") || path.hasPrefix("/notifications") { return 2 }
+    if path == "/w/search" || path.hasPrefix("/w/search?") { return 3 }
+    if path.hasPrefix("/settings") || path == "/more" || path.hasPrefix("/rules") { return 4 }
+    if path == "/" || path == "/w" || path.hasPrefix("/w/") || path.hasPrefix("/w?") {
+        return (path == "/w/new" || path.hasPrefix("/w/new?")) ? -1 : 1
+    }
     return -1
 }
 
@@ -49,6 +62,7 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
     let web: WKWebView
     var onClose: ((WebWindow) -> Void)?
     var onChange: (() -> Void)?
+    private let vibrancy = NSVisualEffectView()
     private var watches: [NSKeyValueObservation] = []
     private let segments = NSSegmentedControl(labels: kSections.map { $0.title }, trackingMode: .selectOne, target: nil, action: nil)
     // Back and forward as one momentary segmented control, like Safari's.
@@ -70,20 +84,37 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
     init(path: String, config: WKWebViewConfiguration, autosave: String?) {
         web = WKWebView(frame: .zero, configuration: config)
         let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 860),
-                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                            backing: .buffered, defer: false)
         win.minSize = NSSize(width: 520, height: 480)
         win.title = "agent-monitor"
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
         win.tabbingMode = .preferred
-        win.toolbarStyle = .unified
+        win.toolbarStyle = .unifiedCompact
         super.init(window: win)
         win.delegate = self
+
+        vibrancy.material = .sidebar
+        vibrancy.blendingMode = .behindWindow
+        vibrancy.state = .followsWindowActiveState
+        vibrancy.autoresizingMask = [.width, .height]
+        win.contentView = vibrancy
+
+        web.translatesAutoresizingMaskIntoConstraints = false
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = true
         web.allowsMagnification = true
+        web.setValue(false, forKey: "drawsBackground")
         if #available(macOS 13.3, *) { web.isInspectable = kDebug }
-        win.contentView = web
+        vibrancy.addSubview(web)
+        NSLayoutConstraint.activate([
+            web.topAnchor.constraint(equalTo: vibrancy.topAnchor),
+            web.leadingAnchor.constraint(equalTo: vibrancy.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: vibrancy.trailingAnchor),
+            web.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor),
+        ])
 
         segments.target = self
         segments.action = #selector(pickSection(_:))
@@ -129,6 +160,22 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         web.load(r)
     }
 
+    func setNeedsCount(_ n: Int) {
+        let label = n > 0 ? "Needs you (\(n))" : "Needs you"
+        guard segments.segmentCount > 2, segments.label(forSegment: 2) != label else { return }
+        segments.setLabel(label, forSegment: 2)
+        segments.sizeToFit()
+    }
+
+    // Keeps --mac-titlebar-h synced with the actual titlebar and toolbar height.
+    private func syncTitlebarInset() {
+        guard let win = window else { return }
+        let raw = Int(round(win.frame.height - win.contentLayoutRect.height))
+        let h = raw > 0 ? raw : (win.styleMask.contains(.fullScreen) ? 0 : 38)
+        let js = "document.documentElement.style.setProperty('--mac-titlebar-h','\(h)px');if(window.__amShell){window.__amShell.titlebarHeight=\(h);}"
+        web.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     private func urlChanged() {
         segments.selectedSegment = path.map(sectionIndex) ?? -1
         let ws = path.map { $0 == "/" || $0.hasPrefix("/w") } ?? false
@@ -136,6 +183,10 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         rightButton?.isEnabled = ws
         onChange?()
     }
+
+    func windowDidResize(_ n: Notification) { syncTitlebarInset() }
+    func windowDidEnterFullScreen(_ n: Notification) { syncTitlebarInset() }
+    func windowDidExitFullScreen(_ n: Notification) { syncTitlebarInset() }
 
     func windowWillClose(_ n: Notification) {
         watches.removeAll()
@@ -306,6 +357,7 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
 
     // After each load, read the page's appearance and approval-key settings so the menus show them.
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
+        syncTitlebarInset()
         w.evaluateJavaScript("[window.__amTheme ? window.__amTheme() : '', window.__amApproveKeys ? window.__amApproveKeys() : null, window.__amLayout ? window.__amLayout() : null]") { r, _ in
             guard let a = r as? [Any], let d = NSApp.delegate as? AppDelegate else { return }
             if let t = a.first as? String, !t.isEmpty { d.appearanceRead(t) }
@@ -327,7 +379,7 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         let failed = esc(((e as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.absoluteString ?? kBase + "/w")
         let why = esc(e.localizedDescription)
         offlineShown = true
-        let html = "<title>agent-monitor</title><meta name='color-scheme' content='light dark'><meta http-equiv='refresh' content='10;url=\(failed)'><body style='font:15px -apple-system;padding:48px'><h2 style='font-family:\"New York\",serif'>The daemon is not reachable</h2><p>\(kBase) did not answer: \(why)</p><p>This page tries again every 10 seconds. <a href='\(failed)'>Try now</a></p></body>"
+        let html = "<title>agent-monitor</title><meta name='color-scheme' content='light dark'><meta http-equiv='refresh' content='10;url=\(failed)'><body style='margin:0;min-height:100vh;background:Canvas;color:CanvasText;font:15px -apple-system;padding:64px 48px;box-sizing:border-box'><h2 style='font-family:\"New York\",serif'>The daemon is not reachable</h2><p>\(kBase) did not answer: \(why)</p><p>This page tries again every 10 seconds. <a href='\(failed)'>Try now</a></p></body>"
         web.loadHTMLString(html, baseURL: URL(string: kBase))
     }
 

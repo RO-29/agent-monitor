@@ -14,6 +14,7 @@ import { type DiffNav } from "./git";
 import { HitCtx } from "./hit";
 import { CmdCopy, MsgCopy, OutCopy, SelectBox, useSelectCtx } from "./MsgActions";
 import { cmdLabel, WORKSPACE_LABEL, workspaceOf } from "./rows";
+import { InlineEditCard } from "./InlineEditCard";
 import { isAsk, StepTrail, TrailBar, trailSegments } from "./StepTrail";
 
 export const isReviewItem = (it: OItem) => it.kind === "review" || (it.kind === "other" && it.command === "review");
@@ -132,40 +133,7 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
     );
   }
   if (it.kind === "fileChange") {
-    const files = it.files || [];
-    const add = files.reduce((n, f) => n + (f.add || 0), 0);
-    const del = files.reduce((n, f) => n + (f.del || 0), 0);
-    const label = files.length === 1 ? <code>{files[0].path}</code> : files.length > 1 ? `${files.length} files` : it.text || "file";
-    return (
-      <div className={`witem ${it.status === "declined" || it.status === "failed" ? "fail" : ""}`}>
-        <button className="wih" onClick={() => setOpen(!open)} aria-expanded={open}>
-          <span className="wic ed">±</span>
-          <span className="trunc">
-            {it.status === "declined" ? "Edit declined" : "Edited"} {label}
-          </span>
-          {(files.length > 0 || add > 0 || del > 0) && (
-            <span className="wim">
-              <span className="add">+{add}</span> <span className="del">−{del}</span>
-            </span>
-          )}
-          {files.length > 0 && <span className="wchev">{open ? "▾" : "▸"}</span>}
-        </button>
-        {open && files.length > 0 && (
-          <div className="wfiles">
-            {files.map((f) => (
-              <div key={f.path} className="f">
-                <span className="p">{f.path}</span>
-                <span className="n">
-                  {f.kind === "add" && <span className="muted">new </span>}
-                  {f.kind === "delete" && <span className="muted">deleted </span>}
-                  <span className="add">+{f.add || 0}</span> <span className="del">−{f.del || 0}</span>
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    );
+    return <InlineEditCard it={it} />;
   }
   if (it.kind === "agent")
     return (

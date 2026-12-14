@@ -127,7 +127,22 @@ var reCursorPrompt = regexp.MustCompile(`(?i)(\(y/n\)|\[y/n\]|run (this )?comman
 	`switch to .+ mode\?|ready to build\?|\bbuild locally\b|clarifying questions|question\s+\d+\s+of\s+\d+|` +
 	`reproduction steps|ready to proceed\?|command execution|network access configuration|workspace trust required|mcp server approval required)`)
 
-var otherAgentNames = map[Tool]string{ToolCursor: "Cursor", ToolCursorAgent: "Cursor", ToolOpencode: "OpenCode", ToolPi: "Pi"}
+var otherAgentNames = map[Tool]string{
+	ToolCursor:      "Cursor",
+	ToolCursorAgent: "Cursor",
+	ToolOpencode:    "OpenCode",
+	ToolPi:          "Pi",
+	ToolHermes:      "Hermes",
+	ToolGemini:      "Gemini",
+	ToolAmp:         "Amp",
+	ToolGoose:       "Goose",
+	ToolQwen:        "Qwen",
+	ToolKiro:        "Kiro",
+	ToolCrush:       "Crush",
+	ToolGrok:        "Grok",
+	ToolAider:       "Aider",
+	ToolMuse:        "Muse",
+}
 
 func paneAgentName(t Tool) string {
 	switch t {
@@ -172,10 +187,11 @@ func applyCursorPaneScreen(s *Store, sess *Session, content string) {
 }
 
 func applyOtherPaneScreen(s *Store, sess *Session, content string) {
-	open := reOtherPrompt.MatchString(lastLines(content, 12))
+	tail := lastLines(content, 18)
+	open := cliAgentPromptOpen(string(sess.Tool), content) || reOtherPrompt.MatchString(lastLines(content, 12))
 	switch {
 	case open && sess.State != StateAwaitingPermission:
-		s.SetState(sess.Tool, sess.SessionID, StateAwaitingPermission, promptSummaryAs(lastLines(content, 12), firstOf(otherAgentNames[sess.Tool], "The agent")))
+		s.SetState(sess.Tool, sess.SessionID, StateAwaitingPermission, promptSummaryAs(tail, firstOf(otherAgentNames[sess.Tool], "The agent")))
 	case !open && sess.State == StateAwaitingPermission:
 		next := StateRunning
 		if sessionEnded(sess.ID) {

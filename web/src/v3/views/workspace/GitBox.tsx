@@ -6,6 +6,7 @@ import { ApiError } from "../../api/client";
 import { gitApi, rememberThread, toMs, type OCheckpoint, type ODetail, type OGit, type OOpenTarget } from "../../api/orch";
 import type { V3Thread } from "../../api/types";
 import { statusInfo } from "./Diff";
+import { HandoffModal } from "./HandoffModal";
 import { FoldBox } from "../../components/fold";
 import { p7, type OMergeRefusal, type OMergeStrategy } from "../../api/p7";
 import { commitSubject, gitErrorToast, prBody, isLoopback, pushBlocked, refreshGit, runActive, shortSha, useGit, useGitPoll, type DiffNav, type GitEntry } from "./git";
@@ -392,6 +393,7 @@ export function Checkpoints({ detail, git, onDiff }: { detail: ODetail; git: Git
   const [confirm, setConfirm] = useState<string | null>(null);
   const [pick, setPick] = useState<string>("");
   const [busy, setBusy] = useState(false);
+  const [forkTarget, setForkTarget] = useState<{ ref: string; label: string } | null>(null);
   const cps = git.data?.checkpoints || [];
   const turns = useMemo(() => {
     const m = new Map<number, Turn>();
@@ -461,17 +463,26 @@ export function Checkpoints({ detail, git, onDiff }: { detail: ODetail; git: Git
                   </button>
                 )}
                 {restorable.length > 0 && (
-                  <button
-                    className="wlink"
-                    disabled={active}
-                    title={active ? "Restore is off while a run is active" : "Put the files back to this turn"}
-                    onClick={() => {
-                      setPick(restorable[0].ref);
-                      setConfirm(confirm === key ? null : key);
-                    }}
-                  >
-                    Restore
-                  </button>
+                  <>
+                    <button
+                      className="wlink"
+                      disabled={active}
+                      title={active ? "Restore is off while a run is active" : "Put the files back to this turn"}
+                      onClick={() => {
+                        setPick(restorable[0].ref);
+                        setConfirm(confirm === key ? null : key);
+                      }}
+                    >
+                      Restore
+                    </button>
+                    <button
+                      className="wlink"
+                      title="Fork a new thread from this checkpoint"
+                      onClick={() => setForkTarget({ ref: restorable[0].ref, label: `Turn ${tr.runIndex} (${shortSha(last?.sha || "") || restorable[0].label})` })}
+                    >
+                      Fork
+                    </button>
+                  </>
                 )}
               </div>
               {confirm === key && (
@@ -501,6 +512,16 @@ export function Checkpoints({ detail, git, onDiff }: { detail: ODetail; git: Git
         })
       )}
       {active && turns.length > 0 && <div className="wgit-why">Restore is off while a run is active.</div>}
+      <HandoffModal
+        open={!!forkTarget}
+        mode="fork"
+        onClose={() => setForkTarget(null)}
+        threadId={t.id}
+        cwd={t.cwd}
+        currentAgent={t.agent}
+        checkpoint={forkTarget?.ref}
+        checkpointLabel={forkTarget?.label}
+      />
     </FoldBox>
   );
 }

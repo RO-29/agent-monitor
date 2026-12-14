@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -35,7 +37,7 @@ func (c *wireCtx) res(agent, kind, file string) wireResult {
 }
 
 func (c *wireCtx) restartFlag(r *wireResult) {
-	if !c.dry && wireSessionsOlder != nil && (r.Action == "added" || r.Action == "needs trust in Codex") {
+	if !c.dry && wireSessionsOlder != nil && (r.Action == "added" || r.Action == "updated" || r.Action == "needs trust in Codex") {
 		r.RestartNeeded = wireSessionsOlder(r.Agent, c.now.UnixMilli())
 	}
 }
@@ -266,6 +268,38 @@ func nodeHasHook(b []byte, n *jnode, script, own string) bool {
 	return false
 }
 
+// nodeTargetsScript is true when every command field in n points directly at script.
+func (c *wireCtx) nodeTargetsScript(b []byte, n *jnode, script string) bool {
+	seen, ok := false, true
+	var walk func(x *jnode)
+	walk = func(x *jnode) {
+		if !ok || x == nil {
+			return
+		}
+		switch x.kind {
+		case '{':
+			for i, k := range x.keys {
+				if k == "command" {
+					s, isStr := x.vals[i].str(b)
+					if !isStr || !c.samePath(s, script) {
+						ok = false
+						return
+					}
+					seen = true
+				} else {
+					walk(x.vals[i])
+				}
+			}
+		case '[':
+			for _, v := range x.vals {
+				walk(v)
+			}
+		}
+	}
+	walk(n)
+	return seen && ok
+}
+
 func (c *wireCtx) hookStep(s hookJSON) wireResult {
 	path := s.file // absolute for a config dir outside the usual place
 	if !filepath.IsAbs(path) {
@@ -298,8 +332,9 @@ func (c *wireCtx) hookStep(s hookJSON) wireResult {
 		return res
 	}
 	type plan struct {
-		ev, act string
-		prev    *ledgerEntry
+		ev, act     string
+		prev        *ledgerEntry
+		expectedRaw string
 	}
 	var plans []plan
 	root, _ := parseJSONSpans(base)
@@ -314,31 +349,53 @@ func (c *wireCtx) hookStep(s hookJSON) wireResult {
 			res.Action, res.Detail = "manual", snippet
 			return res
 		}
+		idx := findHookIndex(base, arr, s.script, script)
 		switch {
-		case arr != nil && nodeHasHook(base, arr, s.script, script):
-			plans = append(plans, plan{ev, "adopt", prev})
+		case idx >= 0:
+			// Never rewrite Codex hooks (trusted_hash) or unwired replacement tombstones.
+			if !s.codex && !(prev != nil && prev.Removed && prev.Via == "replace-hook") {
+				elem := arr.vals[idx]
+				cur := compactJSON(base[elem.start:elem.end])
+				want := compactJSON(jsonText(s.elem(ev, script)))
+				sameTarget := c.nodeTargetsScript(base, elem, script)
+				oursPrev := prev != nil && prev.Action == "added" && !prev.Removed &&
+					(sameTarget || (prev.Written != "" && cur == compactJSON([]byte(prev.Written))))
+				if (sameTarget || oursPrev) && cur != want {
+					plans = append(plans, plan{ev: ev, act: "update", prev: prev, expectedRaw: cur})
+					continue
+				}
+			}
+			plans = append(plans, plan{ev: ev, act: "adopt", prev: prev})
 		case prev != nil:
-			plans = append(plans, plan{ev, "tombstone", prev})
+			plans = append(plans, plan{ev: ev, act: "tombstone", prev: prev})
 		default:
-			plans = append(plans, plan{ev, "add", nil})
+			plans = append(plans, plan{ev: ev, act: "add"})
 		}
 	}
-	adds := 0
+	adds, updates := 0, 0
 	for _, p := range plans {
 		if p.act == "add" {
 			adds++
+		} else if p.act == "update" {
+			updates++
 		}
 	}
-	held := adds > 0 && !c.allow("hook")
+	held := (adds+updates) > 0 && !c.allow("hook")
 	created := map[string][]string{}
-	if adds > 0 && !held {
+	origElems := map[string]string{}
+	skippedUpdates := map[string]bool{}
+	if (adds+updates) > 0 && !held {
 		err := c.modify(path, func(old []byte, ex bool) ([]byte, error) {
+			created = map[string][]string{}
+			origElems = map[string]string{}
+			skippedUpdates = map[string]bool{}
+			changed := false
 			b := old
 			if !ex || emptyDoc(old) {
 				b = []byte(s.fresh)
 			}
 			for _, p := range plans {
-				if p.act != "add" {
+				if p.act != "add" && p.act != "update" {
 					continue
 				}
 				r, err := parseJSONSpans(b)
@@ -346,6 +403,28 @@ func (c *wireCtx) hookStep(s hookJSON) wireResult {
 					return nil, err
 				}
 				elem := s.elem(p.ev, script)
+				if p.act == "update" {
+					arr := r.at([]string{"hooks", p.ev})
+					idx := findHookIndex(b, arr, s.script, script)
+					if idx < 0 {
+						skippedUpdates[p.ev] = true
+						continue
+					}
+					v := arr.vals[idx]
+					cur := compactJSON(b[v.start:v.end])
+					sameTarget := c.nodeTargetsScript(b, v, script)
+					oursPrev := p.prev != nil && p.prev.Action == "added" && !p.prev.Removed &&
+						(sameTarget || (p.prev.Written != "" && cur == compactJSON([]byte(p.prev.Written))))
+					// Skip update when the matched element changed concurrently or lost ownership.
+					if cur != p.expectedRaw || !(sameTarget || oursPrev) {
+						skippedUpdates[p.ev] = true
+						continue
+					}
+					origElems[p.ev] = string(b[v.start:v.end])
+					b = replaceElem(b, arr, idx, elem)
+					changed = true
+					continue
+				}
 				if arr := r.at([]string{"hooks", p.ev}); arr != nil {
 					b = insertElem(b, arr, elem)
 					created[p.ev] = nil
@@ -356,6 +435,13 @@ func (c *wireCtx) hookStep(s hookJSON) wireResult {
 					}
 					created[p.ev] = cr
 				}
+				changed = true
+			}
+			if !changed {
+				if !ex {
+					return nil, errChanged
+				}
+				return old, nil
 			}
 			if !json.Valid(b) {
 				return nil, errors.New("result is not valid JSON")
@@ -366,7 +452,7 @@ func (c *wireCtx) hookStep(s hookJSON) wireResult {
 			return c.failed(res, err, snippet)
 		}
 	}
-	added, adopted, removed, marked := 0, 0, 0, false
+	added, updated, skippedConcurrent, adopted, removed, marked := 0, 0, 0, 0, 0, false
 	for _, p := range plans {
 		switch p.act {
 		case "add":
@@ -384,8 +470,35 @@ func (c *wireCtx) hookStep(s hookJSON) wireResult {
 				}
 				c.setLedger(e)
 			}
+		case "update":
+			if held {
+				res.Entries = append(res.Entries, p.ev+": waiting for your confirmation")
+				continue
+			}
+			if skippedUpdates[p.ev] {
+				skippedConcurrent++
+				res.Entries = append(res.Entries, p.ev+": changed during write")
+				continue
+			}
+			updated++
+			res.Entries = append(res.Entries, p.ev+": updated")
+			if !c.dry {
+				written := string(jsonText(s.elem(p.ev, script)))
+				if p.prev != nil && p.prev.Action == "added" && !p.prev.Removed {
+					e := *p.prev
+					e.Written = written
+					c.setLedger(e)
+				} else {
+					e := ledgerEntry{Agent: s.agent, Kind: "hook", File: res.File, ID: p.ev, Action: "added",
+						Via: "replace-hook", Path: []string{"hooks", p.ev}, Written: written, Prev: origElems[p.ev]}
+					c.setLedger(e)
+				}
+			}
 		case "adopt":
 			if p.prev != nil && !p.prev.Removed {
+				continue
+			}
+			if p.prev != nil && p.prev.Removed && p.prev.Via == "replace-hook" {
 				continue
 			}
 			adopted++
@@ -405,6 +518,9 @@ func (c *wireCtx) hookStep(s hookJSON) wireResult {
 	switch {
 	case held:
 		res.Action = "added"
+		if adds == 0 {
+			res.Action = "updated"
+		}
 		return c.held(res)
 	case added > 0:
 		res.Action = "added"
@@ -413,6 +529,10 @@ func (c *wireCtx) hookStep(s hookJSON) wireResult {
 		} else if s.codex {
 			res.Detail = "needs trust in Codex once added"
 		}
+	case updated > 0:
+		res.Action = "updated"
+	case skippedConcurrent > 0:
+		return skipped(res, "changed during write")
 	case removed > 0:
 		res.Action = "removed by user"
 	case adopted > 0:
@@ -438,4 +558,78 @@ func (c *wireCtx) adoptHook(res wireResult, prev *ledgerEntry, ev string) {
 		}
 	}
 	c.setLedger(e)
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// extFile describes a standalone extension or policy file owned by agent-monitor.
+type extFile struct {
+	agent      string
+	kind       string // defaults to "extension"
+	file       string // under home
+	id         string
+	unverified bool
+	content    func(bin string) string
+}
+
+func (c *wireCtx) extensionStep(s extFile) wireResult {
+	kind := s.kind
+	if kind == "" {
+		kind = "extension"
+	}
+	path := filepath.Join(c.home, s.file)
+	res := c.res(s.agent, kind, path)
+	res.Unverified = s.unverified
+	want := s.content(c.bin())
+	wantHash := sha256Hex([]byte(want))
+	snippet := "write " + c.rel(path)
+	raw, err := os.ReadFile(path)
+	exists := err == nil
+	prev := c.led.find(s.agent, res.File, s.id)
+	if c.force[s.agent] && prev != nil && prev.Removed {
+		c.dropLedger(s.agent, res.File, s.id)
+		prev = nil
+	}
+	if exists {
+		gotHash := sha256Hex(raw)
+		if gotHash == wantHash {
+			return c.adopt(res, prev, s.id, kind)
+		}
+		if prev != nil && prev.Action == "added" && !prev.Removed && prev.Written != "" && gotHash == prev.Written {
+			res.Action = "updated"
+			if !c.allow(kind) {
+				return c.held(res)
+			}
+			if err := c.modify(path, func([]byte, bool) ([]byte, error) { return []byte(want), nil }); err != nil {
+				return c.failed(res, err, snippet)
+			}
+			if !c.dry {
+				e := *prev
+				e.Written = wantHash
+				c.setLedger(e)
+			}
+			c.restartFlag(&res)
+			return res
+		}
+		return skipped(res, "user-edited")
+	}
+	if prev != nil {
+		return c.tombstone(res, prev)
+	}
+	res.Action = "added"
+	if !c.allow(kind) {
+		return c.held(res)
+	}
+	if err := c.modify(path, func([]byte, bool) ([]byte, error) { return []byte(want), nil }); err != nil {
+		return c.failed(res, err, snippet)
+	}
+	if !c.dry {
+		c.setLedger(ledgerEntry{Agent: s.agent, Kind: kind, File: res.File, ID: s.id,
+			Action: "added", Via: "file", Written: wantHash, Fresh: "absent"})
+	}
+	c.restartFlag(&res)
+	return res
 }

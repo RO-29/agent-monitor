@@ -9,8 +9,9 @@ import { useDocTitle } from "../../../lib/title";
 import { useViewing } from "../../../lib/viewing";
 import { useLive } from "../../../lib/ws";
 import { ApiError } from "../../api/client";
+import { useThreadCapabilities } from "../../api/capabilities";
 import { drivenNeedIds, useNeedsYou } from "../../api/needsYou";
-import { agentCls, agentLabel, allowOnce, closeThread, continueInParent, interruptThread, modelsOf, pinThread, renameThread, sendMessage, setThreadMode, setThreadModel, settleThread, spendBlockOf, toMs, useAgents, useClaudeProfiles, useOrch, type ODetail, type OItem, type ORun, type OThread, type SpendBlock } from "../../api/orch";
+import { agentLabel, allowOnce, closeThread, continueInParent, interruptThread, modelsOf, pinThread, renameThread, sendMessage, setEffort, setThreadMode, setThreadModel, settleThread, spendBlockOf, toMs, useAgents, useClaudeProfiles, useOrch, type ODetail, type OItem, type ORun, type OThread, type SpendBlock } from "../../api/orch";
 import { fireDoneAlert, takeDoneWatch, useDoneWatch } from "../../api/notify";
 import { queueApi, useQueue } from "../../api/queue";
 import { Boundary } from "../../components/Boundary";
@@ -24,29 +25,35 @@ import { agentName, useV3 } from "../../live";
 import { DetailsBtn, ListShowBtn, TopBarItem, TopReveal } from "./barToggles";
 import { blocksOf, ChatAgentCtx, FoldItem, isReviewItem, kidState, RunBlock, SubagentCard, useTick } from "./ChatBlocks";
 import { Composer, useAttachments, type PickCommand } from "./Composer";
-import { DiffView } from "./Diff";
+import { DiffDrawer } from "./DiffDrawer";
 import { gitKey, isLoopback, runDiff, useDiffNav, useGit } from "./git";
 import { openIn } from "./GitBox";
+import { HandoffModal } from "./HandoffModal";
 import { handoverOf, nativeSid, serverDrivenRow, terminalTarget } from "./handover";
 import { HitCtx, useHitFocus, type HitReq } from "./hit";
+import { DiffOpenCtx } from "./InlineEditCard";
 import { LinkedChip, LinkedPage, type LinkedEntry } from "./linked";
 import { ResumeChip, SelectBar, SelectCtx, useSelection } from "./MsgActions";
 import { claudeModelList, NewThreadBtn } from "./NewThread";
 import { QueueList, type QueueListHandle } from "./QueueList";
 import { ReviewCard, ReviewStart } from "./Review";
-import { childMap, descendants, drivenLabel, drivenThreads, PERM_MODES, permModeLabel, WORKSPACE_LABEL, workspaceOf } from "./rows";
+import { childMap, descendants, drivenLabel, drivenThreads, PERM_MODES, WORKSPACE_LABEL, workspaceOf } from "./rows";
 import { ScrollJump, useKeepPlace, useStickBottom } from "./ScrollJump";
 import { NewLine, PendingBubbles, sinceText, useNewMark, usePendingSends } from "./sendMarks";
 import { drivenTerm, TermDock, toggleTerm, useTermOpen } from "./TermDock";
+import { ComposerPills, ContextRing, DegradedBanner, requestMacAccessibility, type ControlPillSpec } from "./UnifiedComposer";
 import { useWatchedFeed } from "./watched";
 import { askFromApproval, askFromRequest, AskAnnouncer, WsApproval, type AskInfo } from "./WsApproval";
+import { SPLIT_SHORT } from "../../layout";
 
 export { blocksOf, ChatAgentCtx, FoldItem, isReviewItem, ItemRow, KID_DOT, kidState, MsgMeta, parseTodos, RunBlock, setFoldPref, SubagentCard, useCmdPref, useFoldPref, useTick } from "./ChatBlocks";
 
-export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail: ODetail; onBack?: () => void; onSide?: () => void; hit?: HitReq | null; linkedPage?: boolean }) {
+export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, isSplit }: { detail: ODetail; onBack?: () => void; onSide?: () => void; hit?: HitReq | null; linkedPage?: boolean; onSplit?: () => void; isSplit?: boolean }) {
   const v = useV3();
   const git = useGit(detail.thread.id, gitKey(detail));
   const dnav = useDiffNav();
+  const caps = useThreadCapabilities(detail.thread.id, true);
+  const [handoff, setHandoff] = useState<null | "continue" | "fork">(null);
   const local = isLoopback();
   const termOpen = useTermOpen();
   const cps = git.data?.checkpoints || [];
@@ -108,20 +115,43 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
   const modelChoices = useMemo(() => {
     const base = t.agent === "claude" ? claudeModelList(modelsOf(agentRow), claudeModels) : modelsOf(agentRow);
     const list = base.slice();
-    if (t.model && !list.some((m) => m.id === t.model)) list.unshift({ id: t.model, name: t.model });
+    for (const id of caps.data?.controls.model.options || []) {
+      if (id && !list.some((m) => m.id === id)) list.push({ id, name: id });
+    }
+    if (t.agent === "codex" && !list.length) {
+      for (const id of ["gpt-5.4", "gpt-5.3-codex", "o3"]) list.push({ id, name: id });
+    }
+    const curModel = caps.data?.controls.model.current || t.model;
+    if (curModel && !list.some((m) => m.id === curModel)) list.unshift({ id: curModel, name: curModel });
     return list;
-  }, [t.agent, t.model, agentRow, claudeModels]);
+  }, [t.agent, t.model, agentRow, claudeModels, caps.data]);
   const modeChoices = useMemo(() => {
+    const capOpts = caps.data?.controls.mode.options;
+    if (capOpts?.length) {
+      return capOpts.map((id) => ({
+        id,
+        label: PERM_MODES.find((p) => p.key === id)?.label || (id === "read-only" ? "Read only" : id === "workspace-write" ? "Workspace write" : id),
+      }));
+    }
     if (t.agent === "codex") return [{ id: "read-only", label: "Read only" }, { id: "workspace-write", label: "Workspace write" }];
     if (t.agent === "cursor" || t.agent === "cursor-agent") return [{ id: "agent", label: "Agent" }, { id: "plan", label: "Plan" }, { id: "ask", label: "Ask" }];
     return PERM_MODES.map((m) => ({ id: m.key, label: m.label }));
-  }, [t.agent]);
-  const currentMode = t.agent === "codex" ? t.sandbox || "read-only" : t.agent === "cursor" || t.agent === "cursor-agent" ? (t.permissionMode === "plan" ? "plan" : t.permissionMode === "manual" ? "ask" : "agent") : t.permissionMode || "manual";
+  }, [t.agent, caps.data]);
+  const currentMode = caps.data?.controls.mode.current || (t.agent === "codex" ? t.sandbox || "read-only" : t.agent === "cursor" || t.agent === "cursor-agent" ? (t.permissionMode === "plan" ? "plan" : t.permissionMode === "manual" ? "ask" : "agent") : t.permissionMode || "manual");
+  const currentModel = caps.data?.controls.model.current || t.model || "";
+  const effortCtrl = caps.data?.controls.effort;
+  const effortOptions = useMemo(() => {
+    if (effortCtrl?.options?.length) return effortCtrl.options;
+    if (t.agent === "codex" || t.agent === "claude") return ["low", "medium", "high", "max"];
+    return [];
+  }, [effortCtrl, t.agent]);
+  const currentEffort = effortCtrl?.current || t.effort || (effortOptions.includes("medium") ? "medium" : effortOptions[0] || "");
   const pickModel = async (val: string) => {
-    if (!val || val === t.model || pickBusy) return;
+    if (!val || val === currentModel || pickBusy) return;
     setPickBusy(true);
     try {
       await setThreadModel(t.id, val);
+      caps.reload();
     } catch (e) {
       showToast("Could not change model", (e as Error).message, { kind: "alert" });
     } finally {
@@ -133,12 +163,29 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
     setPickBusy(true);
     try {
       await setThreadMode(t.id, val);
+      caps.reload();
     } catch (e) {
       showToast("Could not change mode", (e as Error).message, { kind: "alert" });
     } finally {
       setPickBusy(false);
     }
   };
+  const pickEffort = async (val: string) => {
+    if (!val || val === currentEffort || pickBusy) return;
+    setPickBusy(true);
+    try {
+      await setEffort(t.id, val);
+      caps.reload();
+    } catch (e) {
+      showToast("Could not change effort", (e as Error).message, { kind: "alert" });
+    } finally {
+      setPickBusy(false);
+    }
+  };
+  const gitTotals = useMemo(() => {
+    const fs = git.data?.files || [];
+    return { count: fs.length, add: fs.reduce((n, f) => n + (f.add || 0), 0), del: fs.reduce((n, f) => n + (f.del || 0), 0) };
+  }, [git.data]);
   const workingNow = running || bashRun || t.status === "waiting" || waitingOn.length > 0;
   const [doneBellOn, toggleDoneBell] = useDoneWatch(t.id);
   const wasWorking = useRef(false);
@@ -261,6 +308,46 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
   const [reviewing, setReviewing] = useState(false);
   useEffect(() => setReviewing(false), [t.id]);
   const nav = useNavigate();
+  const [degradedBusy, setDegradedBusy] = useState(false);
+  const handleDegradedAction = (action: string) => {
+    if (action === "retry") {
+      const usable = (p?: string) => !!p?.trim() && !p.trim().startsWith("!") && !p.trim().startsWith("/side ");
+      const last =
+        [...detail.runs].sort((a, b) => b.index - a.index).find((r) => usable(r.prompt))?.prompt ||
+        [...detail.items].reverse().find((i) => i.kind === "user" && usable(i.text))?.text ||
+        "";
+      if (!last) {
+        showToast("Send a message to retry this thread");
+        caps.reload();
+        return;
+      }
+      setDegradedBusy(true);
+      void sendMessage(t.id, last)
+        .catch((e) => showToast("Retry failed", (e as Error).message, { kind: "alert" }))
+        .finally(() => setDegradedBusy(false));
+      return;
+    }
+    if (action === "enable-ax" || action === "open-accessibility") {
+      if (requestMacAccessibility()) {
+        showToast("Accessibility prompt opened", "Enable agent-monitor.app in System Settings, then return here.");
+        caps.reload();
+      } else {
+        showToast("Grant Accessibility on your Mac", "Open System Settings -> Privacy & Security -> Accessibility and enable agent-monitor.app.");
+        nav("/settings");
+      }
+      return;
+    }
+    if (action === "open-settings" || action === "open-desk" || action === "open-app") {
+      if (action === "open-desk") showToast("Open agent-monitor.app on your Mac so desktop bridges stay online.");
+      nav("/settings");
+      return;
+    }
+    if (action === "continue") {
+      setHandoff("continue");
+      return;
+    }
+    caps.reload();
+  };
   const pane = useContext(PaneCtx);
   const canReview = !closed && !noGit && t.review?.state !== "running";
   const commands: PickCommand[] = [
@@ -310,11 +397,33 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
 
   const fillBox = (raw: string, lang: string) => {
     setText((cur: string) => insertFor(raw, lang, false, cur));
-    // The open diff is a modal: keep the focus in it, or its keys type into the hidden box.
-    if (!document.querySelector(".wdiff")) requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".wchat textarea")?.focus());
+    if (!document.querySelector(".hg-drawer")) requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".wchat textarea")?.focus());
   };
+  const modelPill: ControlPillSpec = {
+    supported: caps.data ? caps.data.controls.model.supported : modelChoices.length > 0 || !!currentModel,
+    editable: !closed && (caps.data ? caps.data.controls.model.editable : modelChoices.length > 0),
+    current: currentModel,
+    options: [
+      ...(!currentModel ? [{ value: "", label: "Default" }] : []),
+      ...modelChoices.map((m) => ({ value: m.id, label: m.name || m.id })),
+    ],
+  };
+  const modePill: ControlPillSpec = {
+    supported: caps.data ? caps.data.controls.mode.supported : modeChoices.length > 0,
+    editable: !closed && (caps.data ? caps.data.controls.mode.editable : modeChoices.length > 0),
+    current: currentMode,
+    options: modeChoices.map((m) => ({ value: m.id, label: m.label })),
+  };
+  const effortPill: ControlPillSpec = {
+    supported: effortCtrl ? effortCtrl.supported : effortOptions.length > 0,
+    editable: !closed && (effortCtrl ? effortCtrl.editable : effortOptions.length > 0),
+    current: currentEffort,
+    options: effortOptions.map((e) => ({ value: e, label: e.charAt(0).toUpperCase() + e.slice(1) })),
+  };
+  const openDiffFor = (file?: string) => dnav.open({ from: "base", to: "worktree", label: "Thread", file });
   return (
     <FillCtx.Provider value={fillBox}>
+    <DiffOpenCtx.Provider value={noGit ? null : openDiffFor}>
     <section className="wchat" aria-label="Thread">
       <TopReveal />
       <div className="wbar">
@@ -337,21 +446,60 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
         <CostBadge cost={detail.runs.reduce((n, r) => n + (r.usage?.costUsd || 0), 0)} />
         <span className="sp" />
         <div className="wbar-a">
-          {nativeSid(t) && (
-            <button className="btn sm ghost" onClick={() => shell.openPalette({ thread: nativeSid(t), label: t.title, scope: undefined })} title="Search only this thread" aria-label="Search this thread">
-              ⌕ Find
+          {caps.data?.context && <ContextRing percent={caps.data.context.percent} used={caps.data.context.used} window={caps.data.context.window} source={caps.data.context.source} />}
+          {!noGit && (
+            <button
+              type="button"
+              className="hg-bar-pill"
+              title="Open diff review drawer"
+              onClick={() => openDiffFor()}
+            >
+              <span>Diff</span>
+              {(gitTotals.add > 0 || gitTotals.del > 0) && (
+                <>
+                  {gitTotals.add > 0 && <span className="hg-bar-add">+{gitTotals.add}</span>}
+                  {gitTotals.del > 0 && <span className="hg-bar-del">-{gitTotals.del}</span>}
+                </>
+              )}
             </button>
           )}
-          <button className="btn sm ghost wbar-diff" disabled={noGit} title={noGit ? (git.status === "missing" ? "This daemon has no git routes yet" : "Not a git repository") : "Everything this thread changed, from its start to the working tree"} onClick={() => dnav.open({ from: "base", to: "worktree", label: "Thread" })}>
-            Diff
-          </button>
+          {onSplit && (
+            <button
+              type="button"
+              className={`hg-bar-pill hidephone${isSplit ? " on" : ""}`}
+              onClick={onSplit}
+              title={`Split view (${SPLIT_SHORT})`}
+              aria-label="Toggle split view"
+            >
+              Split
+            </button>
+          )}
           <NewThreadBtn />
           <BarMenu>
             <TopBarItem />
             <NarrowBarItems status={stCls !== "ok" || closed ? { cls: closed ? "mute" : stCls, l: label } : null} onSide={onSide} />
-            <button role="menuitem" className="wmenu-narrow" disabled={noGit} onClick={() => dnav.open({ from: "base", to: "worktree", label: "Thread" })}>
+            {nativeSid(t) && (
+              <button role="menuitem" onClick={() => shell.openPalette({ thread: nativeSid(t), label: t.title, scope: undefined })}>
+                Find in thread
+              </button>
+            )}
+            <button role="menuitem" className="wmenu-narrow" disabled={noGit} onClick={() => openDiffFor()}>
               Diff
             </button>
+            {onSplit && (
+              <button role="menuitem" onClick={onSplit}>
+                {isSplit ? "Close split view" : "Split view"}
+                <kbd className="wkbd hidephone">{SPLIT_SHORT}</kbd>
+              </button>
+            )}
+            <button role="menuitem" onClick={() => setHandoff("continue")}>
+              Continue in...
+            </button>
+            {!noGit && (
+              <button role="menuitem" onClick={() => setHandoff("fork")}>
+                Fork thread...
+              </button>
+            )}
             <button role="menuitem" onClick={toggleTerm}>
               {termOpen ? "Hide terminal" : "Terminal"}
               <kbd className="wkbd hidephone">ctrl+`</kbd>
@@ -493,6 +641,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
         pausedNote={q.paused === "terminal" && q.items.length ? "Paused: a terminal uses this session. Queued messages wait until you send one now." : undefined}
         onEdit={(body) => setText((cur) => (cur.trim() ? `${cur}\n${body}` : body))}
       />
+      <DegradedBanner degraded={caps.data?.degraded} onAction={handleDegradedAction} busy={degradedBusy} />
       <Composer
         value={text}
         onChange={setText}
@@ -523,47 +672,18 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
           </>
         }
       >
-          <span className="wchip">
-            <span className={`wag ${agentCls(t.agent)}`} />
-            {agentLabel(t.agent)}
-            {!closed && t.agent !== "codex" && modelChoices.length > 0 ? (
-              <select
-                className="wcd-pick"
-                aria-label="Model"
-                disabled={pickBusy}
-                value={t.model || ""}
-                onChange={(e) => void pickModel(e.target.value)}
-              >
-                {!t.model && <option value="">Default</option>}
-                {modelChoices.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name || m.id}
-                  </option>
-                ))}
-              </select>
-            ) : t.model ? (
-              ` · ${t.model}`
-            ) : (
-              ""
-            )}
-          </span>
-          {!closed && t.agent !== "codex" ? (
-            <select
-              className="wchip wcd-pick"
-              aria-label="Mode"
-              disabled={pickBusy}
-              value={currentMode}
-              onChange={(e) => void pickMode(e.target.value)}
-            >
-              {modeChoices.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="wchip">{t.agent === "codex" ? t.sandbox || "read-only" : permModeLabel(t.permissionMode || "manual")}</span>
-          )}
+          <ComposerPills
+            agent={t.agent}
+            agentLabel={agentLabel(t.agent)}
+            model={modelPill}
+            mode={modePill}
+            effort={effortPill}
+            context={caps.data?.context}
+            disabled={pickBusy || closed}
+            onModel={(v) => void pickModel(v)}
+            onMode={(v) => void pickMode(v)}
+            onEffort={(v) => void pickEffort(v)}
+          />
           <ResumeChip tool={t.agent} sessionId={t.nativeId} cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd} profile={t.profile} />
           {workingNow && !closed && (
             <button
@@ -589,8 +709,18 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
       </>
       )}
       <TermDock target={drivenTerm(t.id, t.cwd)} />
-      {dnav.cur && <DiffView threadId={t.id} nav={dnav.cur} onClose={dnav.close} onFile={dnav.setFile} />}
+      {dnav.cur && <DiffDrawer threadId={t.id} nav={dnav.cur} onClose={dnav.close} onFile={dnav.setFile} detail={detail} git={git} />}
+      <HandoffModal
+        open={handoff !== null}
+        mode={handoff || "continue"}
+        onClose={() => setHandoff(null)}
+        threadId={t.id}
+        cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd}
+        currentAgent={t.agent}
+        canContinueIn={caps.data?.canContinueIn}
+      />
     </section>
+    </DiffOpenCtx.Provider>
     </FillCtx.Provider>
   );
 }

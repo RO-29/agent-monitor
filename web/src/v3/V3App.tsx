@@ -6,7 +6,9 @@ import { useV3 } from "./live";
 import { PageFallback } from "./components/PageFallback";
 import V3Shell, { MorePage } from "./Shell";
 import Workspace from "./views/workspace/Workspace";
+import "./styles/hybrid-glass.css";
 
+const Now = lazy(() => import("./views/Now"));
 const ThreadPage = lazy(() => import("./views/thread/ThreadView"));
 const ReplayPage = lazy(() => import("./views/Replay"));
 const Compare = lazy(() => import("./views/workspace/Compare"));
@@ -128,6 +130,7 @@ export default function V3App() {
       <Route path="/learnings" element={<ToWorkspace />} />
       <Route element={<V3Shell />}>
         <Route path="/" element={<Navigate to="/w" replace />} />
+        <Route path="/now" element={<Suspense fallback={<PageFallback />}><Now /></Suspense>} />
         {/* Removed layouts: old links open Threads. */}
         {["/desk", "/threads", "/control", "/messages", "/messages/:threadId", "/inbox/:list", "/board", "/timeline"].map((p) => (
           <Route key={p} path={p} element={<Legacy to="/w" />} />

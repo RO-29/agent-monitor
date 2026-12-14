@@ -37,6 +37,7 @@ export interface OThread {
   model: string;
   sandbox: string;
   permissionMode?: OPermissionMode;
+  effort?: string;
   /** Claude config dir name the thread runs under; unset is the default login. */
   profile?: string;
   status: OThreadStatus;
@@ -329,6 +330,7 @@ export interface ODiffFile {
   patch: string;
   truncated?: boolean;
   hash?: string;
+  fingerprint?: string;
 }
 export interface ODiff {
   from: string;
@@ -355,6 +357,7 @@ export interface GitApi {
   open: (id: string, target: OOpenTarget) => Promise<{ ok: boolean }>;
   removeWorktree: (id: string, force?: boolean) => Promise<{ ok: boolean; thread?: OThread }>;
   revertHunk: (b: { thread?: string; cwd?: string; path: string; hunk: string; hash: string }) => Promise<{ ok: boolean; hash?: string }>;
+  revertFile: (b: { threadId?: string; cwd?: string; path: string; fingerprint: string }) => Promise<{ ok: boolean }>;
 }
 
 // Epoch ms per the v3 convention; tolerate RFC3339 strings in case the Go side sends time.Time.
@@ -397,9 +400,12 @@ export const orchApi = {
   rename: (id: string, title: string) => req<{ thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/rename`, { title }),
   setMode: (id: string, mode: string) => req<{ ok?: boolean; thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/mode`, { mode, value: mode }),
   setModel: (id: string, model: string) => req<{ ok?: boolean; thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/model`, { model, value: model }),
+  setEffort: (id: string, effort: string) => req<{ ok: boolean; effort: string; thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/effort`, { effort }),
+  fork: (id: string, b?: { checkpoint?: string; strategy?: "worktree" | "branch"; name?: string }) => req<{ thread: OThread; path: string; branch: string }>("POST", `/api/orch/threads/${enc(id)}/fork`, b || {}),
   children: (id: string) => req<OThreadDetail>("GET", `/api/orch/threads/${enc(id)}`).then((r) => r.children || []),
   close: (id: string) => req<unknown>("POST", `/api/orch/threads/${enc(id)}/close`),
   continue: (sessionId: string, prompt?: string) => req<{ thread?: OThread; terminal?: { session: string } }>("POST", "/api/orch/continue", { sessionId, prompt: prompt || undefined }),
+  continueIn: (b: ContinueInBody) => req<{ thread?: OThread; terminal?: { session: string } }>("POST", "/api/orch/continue", b),
   streamUrl: (after: number) => `/api/orch/stream?after=${after}`,
   agents: () => req<OAgentInfo[] | { agents: OAgentInfo[] }>("GET", "/api/orch/agents").then((r) => (Array.isArray(r) ? r : r.agents || [])),
   // phase 6
@@ -529,6 +535,7 @@ export const realGitApi: GitApi = {
   open: (id, target) => req("POST", `${gitBase(id)}/open`, { target }),
   removeWorktree: (id, force) => req("POST", `${gitBase(id)}/worktree/remove`, force ? { force: true } : {}),
   revertHunk: (b) => req("POST", "/api/orch/git/revert-hunk", b),
+  revertFile: (b) => req("POST", "/api/orch/git/revert-file", b),
 };
 export let mockGitApi: GitApi | null = null;
 export function setMockGitApi(g: GitApi) {
@@ -536,7 +543,7 @@ export function setMockGitApi(g: GitApi) {
 }
 /** The live git API, or the dev mock under ?mock=1 (never posts to the daemon then). */
 const notReady = () => Promise.reject(new ApiError(503, "sample data is still loading"));
-const mockPending: GitApi = { git: notReady, diff: notReady, cwdGit: notReady, cwdDiff: notReady, restore: notReady, commit: notReady, push: notReady, pr: notReady, open: notReady, removeWorktree: notReady, revertHunk: notReady };
+const mockPending: GitApi = { git: notReady, diff: notReady, cwdGit: notReady, cwdDiff: notReady, restore: notReady, commit: notReady, push: notReady, pr: notReady, open: notReady, removeWorktree: notReady, revertHunk: notReady, revertFile: notReady };
 export const gitApi = (): GitApi => (s.mock ? mockGitApi || mockPending : realGitApi);
 
 // ---- store ----
@@ -1027,6 +1034,113 @@ export async function continueSession(sessionId: string, prompt?: string): Promi
   }
   try {
     const r = await orchApi.continue(sessionId, p);
+    if (!r.thread) return null;
+    rememberThread(r.thread);
+    return r.thread;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409) throw new ApiError(409, "The terminal still owns this session. Exit it there first, then try again.", e.body);
+    throw e;
+  }
+}
+
+export interface ContinueInBody {
+  sessionId?: string;
+  threadId?: string;
+  cwd?: string;
+  targetAgent?: string;
+  model?: string;
+  mode?: string;
+  prompt?: string;
+  followUp?: string;
+}
+
+export interface ForkThreadBody {
+  checkpoint?: string;
+  strategy?: "worktree" | "branch";
+  name?: string;
+}
+
+export async function setEffort(id: string, effort: string): Promise<{ ok: boolean; effort: string }> {
+  const prev = patchThread(id, { effort });
+  if (s.mock) return { ok: true, effort };
+  try {
+    const r = await orchApi.setEffort(id, effort);
+    if (r.thread?.id === id) rememberThread(r.thread);
+    return { ok: r.ok !== false, effort: r.effort || effort };
+  } catch (e) {
+    if (prev) patchThread(id, { effort: prev.effort });
+    throw e;
+  }
+}
+
+export async function forkThread(id: string, body?: ForkThreadBody): Promise<{ thread: OThread; path: string; branch: string }> {
+  if (s.mock) {
+    const base = s.threads.get(id) || s.details.get(id)?.thread;
+    const now = Date.now();
+    const branch = body?.name || `fork-${String(now).slice(-4)}`;
+    const t: OThread = {
+      id: `mock-fork-${now}`,
+      kind: "driven",
+      agent: base?.agent || "claude",
+      title: body?.name || `${base?.title || "Thread"} (fork)`,
+      cwd: base?.cwd || "/Users/dev/agent-monitor",
+      repo: base?.repo || "agent-monitor",
+      branch,
+      model: base?.model || "",
+      sandbox: base?.sandbox || "workspace-write",
+      permissionMode: base?.permissionMode,
+      status: "idle",
+      nativeId: "",
+      createdAt: now,
+      updatedAt: now,
+    };
+    s.details = new Map(s.details).set(t.id, { thread: t, runs: [], items: [], requests: [], seq: s.seq, status: "ok" });
+    rememberThread(t);
+    return { thread: t, path: t.cwd, branch };
+  }
+  const r = await orchApi.fork(id, body);
+  rememberThread(r.thread);
+  return r;
+}
+
+export function revertFile(b: { threadId?: string; cwd?: string; path: string; fingerprint: string }): Promise<{ ok: boolean }> {
+  return gitApi().revertFile(b);
+}
+
+export async function continueIn(b: ContinueInBody): Promise<OThread | null> {
+  const follow = b.followUp?.trim() || b.prompt?.trim() || undefined;
+  const payload: ContinueInBody = {
+    ...b,
+    sessionId: b.sessionId || b.threadId,
+    prompt: b.prompt?.trim() || follow,
+    followUp: follow,
+  };
+  if (s.mock) {
+    const now = Date.now();
+    const agent: OAgent = (payload.targetAgent || "claude") as OAgent;
+    const t: OThread = {
+      id: `mock-cont-${now}`,
+      kind: "driven",
+      agent,
+      title: follow ? follow.split("\n")[0].slice(0, 80) : `Continued in ${agent}`,
+      cwd: payload.cwd || "/Users/dev/agent-monitor",
+      repo: (payload.cwd || "/Users/dev/agent-monitor").split("/").pop() || "repo",
+      branch: "main",
+      model: payload.model || "",
+      sandbox: agent === "codex" ? payload.mode || "workspace-write" : "",
+      permissionMode: agent === "claude" ? (payload.mode as OPermissionMode) || "manual" : undefined,
+      status: follow ? "running" : "idle",
+      nativeId: "",
+      createdAt: now,
+      updatedAt: now,
+    };
+    const items: OItem[] = follow ? [{ id: `${t.id}-u`, threadId: t.id, runId: `${t.id}-r1`, kind: "user", status: "completed", text: follow, startedAt: now }] : [];
+    s.details = new Map(s.details).set(t.id, { thread: t, runs: [], items, requests: [], seq: s.seq, status: "ok" });
+    rememberThread(t);
+    return t;
+  }
+  try {
+    const r = await orchApi.continueIn(payload);
     if (!r.thread) return null;
     rememberThread(r.thread);
     return r.thread;

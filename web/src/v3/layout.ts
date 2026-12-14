@@ -5,13 +5,17 @@ export type Bar = "left" | "right" | "top";
 export type Layout = Record<Bar, boolean>;
 
 const LK = "am-ws-layout";
-const none: Layout = { left: false, right: false, top: false };
+const defaultRightHidden = () => typeof window !== "undefined" && window.innerWidth < 1440;
 const read = (): Layout => {
   try {
     const o = JSON.parse(localStorage.getItem(LK) || "{}") as Partial<Layout>;
-    return { left: o.left === true, right: o.right === true, top: o.top === true };
+    return {
+      left: o.left === true,
+      right: typeof o.right === "boolean" ? o.right : defaultRightHidden(),
+      top: o.top === true,
+    };
   } catch {
-    return none;
+    return { left: false, right: defaultRightHidden(), top: false };
   }
 };
 let cur = read();
@@ -49,6 +53,14 @@ export function toggleBar(b: Bar) {
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const modKey = isMac ? "⌘" : "Ctrl+";
 export const SHORT: Record<Bar, string> = { left: `${modKey}\\`, right: isMac ? "⌥⌘\\" : "Ctrl+Alt+\\", top: isMac ? "⇧⌘\\" : "Ctrl+Shift+\\" };
+export const SPLIT_SHORT = isMac ? "⇧⌘D" : "Ctrl+Shift+D";
+
+/** Split view shortcut: Shift+Cmd+D on Mac, Ctrl+Shift+D elsewhere. */
+export function isSplitKey(e: KeyboardEvent): boolean {
+  if (e.repeat || e.altKey || !e.shiftKey) return false;
+  if (e.code !== "KeyD") return false;
+  return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+}
 
 /** The bar a key event toggles: mod+\ left, mod+alt+\ right, mod+shift+\ top. */
 export function barForKey(e: KeyboardEvent): Bar | null {

@@ -1049,3 +1049,64 @@ func cursorThinking(raw json.RawMessage) string {
 	_ = json.Unmarshal(raw, &o)
 	return strings.TrimSpace(o.Text)
 }
+
+type cursorComposerMeta struct {
+	Model         string
+	Mode          string
+	ContextUsed   int
+	ContextWindow int
+	ContextPct    float64
+	HasContext    bool
+}
+
+// parseCursorComposerMeta extracts model, mode, and context usage from composerData JSON.
+func parseCursorComposerMeta(data []byte) cursorComposerMeta {
+	var m cursorComposerMeta
+	if len(data) == 0 {
+		return m
+	}
+	var raw struct {
+		ContextUsagePercent *float64 `json:"contextUsagePercent"`
+		ContextTokensUsed   int      `json:"contextTokensUsed"`
+		ContextTokenLimit   int      `json:"contextTokenLimit"`
+		UnifiedMode         string   `json:"unifiedMode"`
+		ForceMode           string   `json:"forceMode"`
+		ModelConfig         *struct {
+			ModelName string `json:"modelName"`
+		} `json:"modelConfig"`
+	}
+	if json.Unmarshal(data, &raw) != nil {
+		return m
+	}
+	if raw.ModelConfig != nil {
+		m.Model = strings.TrimSpace(raw.ModelConfig.ModelName)
+	}
+	m.Mode = strings.TrimSpace(firstOf(raw.UnifiedMode, raw.ForceMode))
+	m.ContextUsed = max(0, raw.ContextTokensUsed)
+	m.ContextWindow = max(0, raw.ContextTokenLimit)
+	if raw.ContextUsagePercent != nil {
+		m.ContextPct = *raw.ContextUsagePercent
+		m.HasContext = true
+	} else if m.ContextUsed > 0 && m.ContextWindow > 0 {
+		m.ContextPct = float64(m.ContextUsed) * 100 / float64(m.ContextWindow)
+		m.HasContext = true
+	}
+	return m
+}
+
+// cursorDesktopComposerMeta reads composerData:<raw> from Cursor's state.vscdb with safe empty fallback.
+func cursorDesktopComposerMeta(raw string) cursorComposerMeta {
+	if strings.TrimSpace(raw) == "" {
+		return cursorComposerMeta{}
+	}
+	db, err := openCursorDesktop()
+	if err != nil {
+		return cursorComposerMeta{}
+	}
+	defer db.Close()
+	var val []byte
+	if err := db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key=? LIMIT 1`, "composerData:"+raw).Scan(&val); err != nil {
+		return cursorComposerMeta{}
+	}
+	return parseCursorComposerMeta(val)
+}

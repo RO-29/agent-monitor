@@ -36,6 +36,26 @@ func toolFromAgentName(name string) Tool {
 		return ToolOpencode
 	case "pi":
 		return ToolPi
+	case "hermes", "hermes-agent":
+		return ToolHermes
+	case "gemini":
+		return ToolGemini
+	case "amp":
+		return ToolAmp
+	case "goose":
+		return ToolGoose
+	case "qwen":
+		return ToolQwen
+	case "kiro", "kiro-cli":
+		return ToolKiro
+	case "crush":
+		return ToolCrush
+	case "grok":
+		return ToolGrok
+	case "aider":
+		return ToolAider
+	case "muse":
+		return ToolMuse
 	default:
 		return Tool(name)
 	}

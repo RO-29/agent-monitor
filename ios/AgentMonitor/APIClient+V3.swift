@@ -102,6 +102,16 @@ extension APIClient {
         try await get("/api/needs-you", as: NeedsYouResponse.self)
     }
 
+    // MARK: Capabilities and Now overview
+
+    func threadCapabilities(_ id: String) async throws -> ThreadCapabilities {
+        try await get("/api/thread/\(enc(id))/capabilities", as: ThreadCapabilities.self)
+    }
+
+    func now() async throws -> NowResponse {
+        try await get("/api/v3/now", as: NowResponse.self)
+    }
+
     // MARK: Terminal question
 
     func termQuestion(_ sessionID: String) async throws -> TermQuestion {

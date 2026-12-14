@@ -264,18 +264,22 @@ extension ButtonStyle where Self == AMButton {
 // MARK: - Surfaces
 
 extension View {
-    /// `.card` / `.wbox`: panel, hairline border, 11 pt radius.
-    func amCard(padding: CGFloat = 12, radius: CGFloat = Radius.card, border: Color = Tok.line) -> some View {
-        self.padding(padding)
-            .background(Tok.panel, in: RoundedRectangle(cornerRadius: radius))
-            .overlay(RoundedRectangle(cornerRadius: radius).stroke(border, lineWidth: 1))
+    /// Card surface with continuous squircle corners and hairline stroke.
+    func amCard(padding: CGFloat = 12, radius: CGFloat = Radius.card, border: Color = Tok.lineHair) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return self.padding(padding)
+            .background(Tok.panelFloat, in: shape)
+            .overlay(shape.strokeBorder(border, lineWidth: 0.75))
+            .shadow(color: .black.opacity(0.04), radius: 6, x: 0, y: 2)
     }
 
-    /// `.wask`: the card for approvals, questions and plans; plain panel, a need-coloured hairline.
+    /// Approval, question, and stopped-session card with semantic border.
     func askCard(_ color: Color = Tok.need) -> some View {
-        self.padding(Tok.s4)
-            .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(color.opacity(0.45), lineWidth: 1))
+        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+        return self.padding(Tok.s4)
+            .background(Tok.panelFloat, in: shape)
+            .overlay(shape.strokeBorder(color.opacity(0.38), lineWidth: 1))
+            .shadow(color: .black.opacity(0.06), radius: 8, x: 0, y: 3)
     }
 
     /// `.inp`: input field on panel-2 with a hairline that turns accent on focus.
@@ -669,7 +673,7 @@ struct FoldedProse: View {
                     .clipped()
                     .overlay(alignment: .bottom) {
                         if !open {
-                            LinearGradient(colors: [Tok.panel.opacity(0), Tok.panel], startPoint: .top, endPoint: .bottom)
+                            LinearGradient(colors: [Tok.canvas.opacity(0), Tok.canvas], startPoint: .top, endPoint: .bottom)
                                 .frame(height: 70).allowsHitTesting(false)
                         }
                     }

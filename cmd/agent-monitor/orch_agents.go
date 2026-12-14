@@ -51,6 +51,12 @@ var acpBuiltins = []acpAgent{
 	{ID: "gemini", Name: "Gemini CLI", Command: "gemini", Args: []string{"--experimental-acp"}},
 	{ID: "cursor", Name: "Cursor Agent", Command: "cursor-agent", Args: []string{"acp"}},
 	{ID: "pi", Name: "Pi", Command: "pi", Args: []string{"--mode", "rpc"}},
+	{ID: "hermes", Name: "Hermes", Command: "hermes", Args: []string{"acp"}},
+	{ID: "goose", Name: "Goose", Command: "goose", Args: []string{"acp"}},
+	{ID: "kiro", Name: "Kiro", Command: "kiro-cli", Args: []string{"acp"}},
+	{ID: "grok", Name: "Grok", Command: "grok", Args: []string{"agent", "stdio"}},
+	{ID: "qwen", Name: "Qwen Code", Command: "qwen", Args: []string{"--experimental-acp"}},
+	{ID: "crush", Name: "Crush", Command: "crush", Args: []string{"acp"}},
 }
 
 var acpIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
@@ -314,15 +320,23 @@ func (m *OrchManager) agentRoutes(mux *http.ServeMux) {
 		writeJSON(w, m.Agents())
 	})
 	for _, field := range []string{"model", "mode"} {
+		field := field
 		mux.HandleFunc("POST /api/orch/threads/{id}/"+field, func(w http.ResponseWriter, r *http.Request) {
 			var in struct {
 				Value string `json:"value"`
+				Model string `json:"model"`
+				Mode  string `json:"mode"`
 			}
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil || strings.TrimSpace(in.Value) == "" {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
 				orchWriteErr(w, orchBadRequest("value is required"))
 				return
 			}
-			if err := m.setAcpSetting(r.PathValue("id"), field, strings.TrimSpace(in.Value)); err != nil {
+			val := strings.TrimSpace(firstOf(in.Value, in.Model, in.Mode))
+			if val == "" {
+				orchWriteErr(w, orchBadRequest("value is required"))
+				return
+			}
+			if err := m.setAcpSetting(r.PathValue("id"), field, val); err != nil {
 				orchWriteErr(w, err)
 				return
 			}
@@ -330,6 +344,27 @@ func (m *OrchManager) agentRoutes(mux *http.ServeMux) {
 			writeJSON(w, map[string]any{"ok": true, "thread": th})
 		})
 	}
+	mux.HandleFunc("POST /api/orch/threads/{id}/effort", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Effort string `json:"effort"`
+			Value  string `json:"value"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
+			orchWriteErr(w, orchBadRequest("effort is required"))
+			return
+		}
+		val := strings.TrimSpace(firstOf(in.Effort, in.Value))
+		if val == "" {
+			orchWriteErr(w, orchBadRequest("effort is required"))
+			return
+		}
+		if err := m.setThreadEffort(r.PathValue("id"), val); err != nil {
+			orchWriteErr(w, err)
+			return
+		}
+		th, _ := m.store.Thread(r.PathValue("id"))
+		writeJSON(w, map[string]any{"ok": true, "effort": val, "thread": th})
+	})
 }
 
 func acpCommandFor(a acpAgent) (*exec.Cmd, error) {
@@ -342,7 +377,24 @@ func acpCommandFor(a acpAgent) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-// setAcpSetting changes the model or mode of a live Claude or ACP driven thread.
+var threadEffortState = struct {
+	mu sync.Mutex
+	m  map[string]string
+}{m: map[string]string{}}
+
+func setStoredThreadEffort(id, val string) {
+	threadEffortState.mu.Lock()
+	threadEffortState.m[id] = val
+	threadEffortState.mu.Unlock()
+}
+
+func getStoredThreadEffort(id string) string {
+	threadEffortState.mu.Lock()
+	defer threadEffortState.mu.Unlock()
+	return threadEffortState.m[id]
+}
+
+// setAcpSetting changes the model or mode of a driven Claude, Codex, or ACP thread.
 func (m *OrchManager) setAcpSetting(id, field, value string) error {
 	d, err := m.driver(id)
 	if err != nil {
@@ -359,7 +411,42 @@ func (m *OrchManager) setAcpSetting(id, field, value string) error {
 			return drv.setMode(value)
 		}
 		return drv.setModel(value)
+	case *codexDriver:
+		if field == "mode" {
+			return drv.setMode(value)
+		}
+		return drv.setModel(value)
 	default:
 		return orchBadRequest("this agent does not support switching " + field + " while the thread lives")
+	}
+}
+
+// setThreadEffort changes the reasoning effort of a driven Claude, Codex, or ACP thread.
+func (m *OrchManager) setThreadEffort(id, value string) error {
+	d, err := m.driver(id)
+	if err != nil {
+		return err
+	}
+	switch drv := d.(type) {
+	case *claudeDriver:
+		if err := drv.SetEffort(value); err != nil {
+			return err
+		}
+		setStoredThreadEffort(id, strings.ToLower(strings.TrimSpace(value)))
+		return nil
+	case *acpDriver:
+		if err := drv.SetConfigOption("effort", value); err != nil {
+			return err
+		}
+		setStoredThreadEffort(id, value)
+		return nil
+	case *codexDriver:
+		if err := drv.setEffort(value); err != nil {
+			return err
+		}
+		setStoredThreadEffort(id, strings.ToLower(strings.TrimSpace(value)))
+		return nil
+	default:
+		return orchBadRequest("this agent does not support switching effort while the thread lives")
 	}
 }

@@ -15,6 +15,7 @@ struct Composer: View {
     var closed = false
     var drivenStatus: String? = nil
     var drivenMode: String? = nil
+    var drivenEffort: String? = nil
     var onSpendBlock: ((SpendBlock) -> Void)? = nil
     /// Opens the command history sheet (Claude terminal threads).
     var onHistory: (() -> Void)? = nil
@@ -62,7 +63,13 @@ struct Composer: View {
     @State private var editingQueueText = ""
     @State private var pickedModel: String? = nil
     @State private var pickedMode: String? = nil
+    @State private var pickedEffort: String? = nil
+    @State private var capabilities: ThreadCapabilities? = nil
+    @State private var stopHaptic = 0
+    @State private var resumeHaptic = 0
     @State private var queueExpanded = false
+
+    private var capabilityID: String? { draftID ?? drivenID ?? sessionID }
 
     private var sessionID: String? { if case .watched(let s) = target { return s } else { return nil } }
     private var drivenID: String? { if case .driven(let d) = target { return d } else { return nil } }
@@ -210,15 +217,114 @@ struct Composer: View {
         if let qKey = drivenID ?? draftID, (!daemonQueue.isEmpty || queuePaused == "terminal") {
             daemonQueueBox(qKey)
         }
-        if !reachable && error == nil && status == nil {
-            Label(closed ? "This thread is closed." : "This session runs in a terminal agent-monitor cannot reach.",
-                  systemImage: closed ? "lock" : "terminal")
-                .font(.footnote).foregroundStyle(Tok.muted).padding(.horizontal, 6)
+    }
+
+    @ViewBuilder
+    private var composerDegradedBanner: some View {
+        if let d = capabilities?.degraded, let msg = d.message, !msg.isEmpty {
+            degradedRow(icon: "exclamationmark.triangle.fill", color: Tok.need, text: msg, actionLabel: d.actionLabel, action: d.action)
+        } else if !reachable {
+            degradedRow(
+                icon: closed ? "lock" : "terminal",
+                color: Tok.muted,
+                text: closed ? "This thread is closed." : "Terminal not reachable from phone.",
+                actionLabel: nil, action: nil
+            )
+        } else if cursorSendBlocked, let c = cursorChat {
+            let b = cursorBlockedBanner(c)
+            degradedRow(icon: "exclamationmark.triangle.fill", color: Tok.need, text: b.0, actionLabel: b.1, action: b.2)
+        } else if claudeDeskSendBlocked, let cd = claudeDesk {
+            let b = claudeBlockedBanner(cd)
+            degradedRow(icon: "exclamationmark.triangle.fill", color: Tok.need, text: b.0, actionLabel: b.1, action: b.2)
+        }
+    }
+
+    private func cursorBlockedBanner(_ c: CursorChatState) -> (String, String?, String?) {
+        if c.cursorRunning == false {
+            return ("Cursor desktop is not running on your Mac.", "Open in Cursor", "open-app")
+        }
+        if c.deskConnected && !c.deskAxTrusted {
+            return ("Enable Accessibility for agent-monitor on your Mac to send directly.", "Grant Accessibility", "enable-ax")
+        }
+        if c.canContinueAcp {
+            return ("Chat is idle in Cursor. Open in Cursor or continue in background.", "Continue in background", "continue-acp")
+        }
+        return ("Chat is idle in Cursor. Open in Cursor or continue in background.", "Open in Cursor", "open-app")
+    }
+
+    private func claudeBlockedBanner(_ cd: ClaudeDeskChatState) -> (String, String?, String?) {
+        if !cd.appRunning {
+            return ("Claude Desktop is not running on your Mac.", "Open Claude Desktop", "open-app")
+        }
+        if cd.deskConnected && !cd.axTrusted {
+            return ("Enable Accessibility for agent-monitor on your Mac to send.", "Grant Accessibility", "enable-ax")
+        }
+        return ("Cannot send to Claude Desktop right now.", nil, nil)
+    }
+
+    private func degradedRow(icon: String, color: Color, text: String, actionLabel: String?, action: String?) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon).font(.caption).foregroundStyle(color)
+            Text(text).font(.caption).foregroundStyle(Tok.fg2).lineLimit(2)
+            Spacer(minLength: 4)
+            if let label = actionLabel, !label.isEmpty {
+                Button(label) {
+                    Task { await runDegradedAction(action ?? "") }
+                }
+                .buttonStyle(.am(.ghost))
+                .disabled(acting)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).stroke(color.opacity(0.28), lineWidth: 0.75))
+        .padding(.horizontal, 4)
+    }
+
+    private func runDegradedAction(_ action: String) async {
+        switch action {
+        case "continue-acp", "continue_acp", "continue_background", "cursor-acp":
+            await continueInBackground()
+        case "open-app":
+            if isClaudeDesktopSession || claudeDesktop || capabilities?.kind == "claude-desktop" {
+                await openInClaudeDesktop()
+            } else if isCursorDesktopSession || cursorDesktop || capabilities?.kind == "cursor-desktop" {
+                await openInCursor()
+            } else {
+                store.tab = .settings
+            }
+        case "open_cursor", "cursor-open":
+            await openInCursor()
+        case "open_claude_desktop", "cd-open":
+            await openInClaudeDesktop()
+        case "enable-ax", "open-accessibility":
+            error = nil
+            status = "On your Mac, open System Settings -> Privacy & Security -> Accessibility and enable agent-monitor.app."
+            ToastCenter.shared.show("Grant Accessibility to agent-monitor.app on your Mac", icon: "hand.raised")
+            store.tab = .settings
+        case "open-settings", "open-desk":
+            store.tab = .settings
+        case "resume":
+            if let sid = sessionID {
+                acting = true
+                defer { acting = false }
+                do {
+                    let already = try await api.cursorResume(sid)
+                    error = nil
+                    status = already ? "Cursor is already running." : "Resumed in Cursor on the Mac."
+                    await loadCapabilities()
+                } catch {
+                    self.error = error.localizedDescription
+                }
+            }
+        default:
+            await loadCapabilities()
         }
     }
 
     @ViewBuilder
     private var composerDesktopAndControls: some View {
+        composerDegradedBanner
         if cursorDesktop, let c = cursorChat { cursorBar(c) }
         if claudeDesktop, let cd = claudeDesk { claudeDeskBar(cd) }
         if cursorDesktop, (cursorIdleActive || cursorSendBlocked) {
@@ -238,7 +344,7 @@ struct Composer: View {
             }
             .padding(.horizontal, 6)
         }
-        if let d = drivenID, !closed, agentKey(agent) != "codex" {
+        if let d = drivenID, !closed {
             drivenPickerBar(d)
         } else if let sid = sessionID, !isCursorDesktopSession, !isClaudeDesktopSession, reachable {
             watchedControlBar(sid)
@@ -376,9 +482,9 @@ struct Composer: View {
                     .disabled(!reachable)
                     .padding(.trailing, 2).padding(.bottom, 2)
             }
-            .background(bashMode ? Tok.needSoft : Tok.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(bashMode ? Tok.need : focused ? Tok.accent : Tok.line2, lineWidth: 1))
+            .background(bashMode ? Tok.needSoft : Tok.panel2.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.box, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.box, style: .continuous)
+                .stroke(bashMode ? Tok.need : focused ? Tok.accent : Tok.lineHair, lineWidth: 1))
             if canStopNow { stopActionButton }
             primaryActionButton
         }
@@ -394,12 +500,14 @@ struct Composer: View {
             composerInputRow
         }
         .padding(.horizontal, 10)
-        .padding(.top, 8).padding(.bottom, 6)
-        .background {
-            Rectangle().fill(.bar).overlay(alignment: .top) { Rectangle().fill(Tok.line).frame(height: 0.5) }
-                .ignoresSafeArea(edges: .bottom)
-        }
+        .padding(.top, 10).padding(.bottom, 8)
+        .glassSurface(cornerRadius: Radius.composer)
+        .padding(.horizontal, 8)
+        .padding(.bottom, 6)
+        .background(Tok.canvas.opacity(0.001).ignoresSafeArea(edges: .bottom))
         .sensoryFeedback(.impact(weight: .medium), trigger: sentCount)
+        .sensoryFeedback(.impact(weight: .medium), trigger: stopHaptic)
+        .sensoryFeedback(.success, trigger: resumeHaptic)
         .sensoryFeedback(.selection, trigger: bashMode)
     }
 
@@ -486,6 +594,8 @@ struct Composer: View {
         queuePaused = nil
         pickedModel = nil
         pickedMode = nil
+        pickedEffort = nil
+        capabilities = nil
         tray.threadID = drivenID
         #if DEBUG
         if DebugRoute.sample {
@@ -528,6 +638,12 @@ struct Composer: View {
                     if claudeDeskNotFound { return }
                     try? await Task.sleep(nanoseconds: 15_000_000_000)
                 }
+            }
+            .task(id: "\(capabilityID ?? "")|\(busyCLI)") {
+                #if DEBUG
+                if DebugRoute.sample { return }
+                #endif
+                await loadCapabilities()
             }
             .task(id: "\(sessionID ?? "")|\(cursorCliChat)|\(api.via ?? "")") {
                 guard api.via == nil, let sid = sessionID, sid.hasPrefix("cursor:"), !cursorCliChat else { return }
@@ -588,6 +704,7 @@ struct Composer: View {
 
     private var stopActionButton: some View {
         Button {
+            stopHaptic += 1
             Task {
                 if let d = drivenID { await stopDriven(d) }
                 else if cursorDesktop, let sid = sessionID { await stopCursor(sid) }
@@ -728,6 +845,7 @@ struct Composer: View {
                     if c.canResume {
                         Button("Resume") {
                             guard let sid = sessionID else { return }
+                            resumeHaptic += 1
                             Task {
                                 acting = true
                                 defer { acting = false }
@@ -874,36 +992,17 @@ struct Composer: View {
                     }
                 }
             }
-            if !c.listening {
-                if c.deliveryMode == "official-bridge" {
-                    Text("Direct send via Cursor desktop bridge")
-                        .font(.caption).foregroundStyle(Tok.muted)
-                } else if c.deliveryMode == "desk-ax" || (c.canSend && c.deskAx) {
-                    Text("Direct send via agent-monitor on your Mac")
-                        .font(.caption).foregroundStyle(Tok.muted)
-                } else if c.canSend && (c.deliveryMode == "running-queue" || cursorActive) {
-                    Text(c.subagentRunning || hasRunningSubagents
-                         ? "Subagent running · messages queue for the next turn"
-                         : "Turn running · messages queue for the next turn")
-                        .font(.caption).foregroundStyle(Tok.muted)
-                } else if !c.canSend {
-                    Text(c.cursorRunning == false
-                         ? "Cursor desktop is not running on your Mac."
-                         : c.deskConnected && !c.deskAxTrusted
-                         ? "This chat is idle. Enable Accessibility for agent-monitor on your Mac to send directly."
-                         : "This chat is idle. Open agent-monitor on your Mac with Accessibility enabled, or continue in background.")
-                        .font(.caption).foregroundStyle(Tok.muted)
-                }
+            if !c.listening && c.canSend && !cursorDirectReady && (c.deliveryMode == "running-queue" || cursorActive) {
+                Text(c.subagentRunning || hasRunningSubagents
+                     ? "Subagent running · messages queue for the next turn"
+                     : "Turn running · messages queue for the next turn")
+                    .font(.caption).foregroundStyle(Tok.muted)
             }
-            if c.approvalMode == "hook-gate" {
-                Text("Approvals: automatic from Cursor")
-                    .font(.caption).foregroundStyle(Tok.muted)
-            } else if c.approvalMode == "desk-ax" {
-                Text("Approvals: ready via agent-monitor on your Mac")
-                    .font(.caption).foregroundStyle(Tok.muted)
-            } else if !c.bridge {
-                Text("Approvals: turn on Run Everything in Cursor, or enable Accessibility for agent-monitor on your Mac.")
-                    .font(.caption).foregroundStyle(Tok.muted)
+            if let pct = contextPercent {
+                HStack(spacing: 6) {
+                    contextBadgeView(pct)
+                    Spacer(minLength: 0)
+                }
             }
         }
         .padding(.horizontal, 6)
@@ -924,34 +1023,9 @@ struct Composer: View {
     }
 
     private func claudeDeskBar(_ cd: ClaudeDeskChatState) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                StatusDot(color: cd.bridgeReady ? Tok.ok : cd.appRunning ? Tok.need : Tok.muted, size: 7)
-                Text(cd.bridgeReady ? "Claude Desktop bridge ready"
-                     : !cd.appRunning ? "Claude Desktop is not running on your Mac"
-                     : cd.deskConnected && !cd.axTrusted ? "Enable Accessibility for agent-monitor on your Mac"
-                     : "Claude Desktop connected")
-                    .font(.caption).foregroundStyle(Tok.fg2).lineLimit(1)
-                Spacer(minLength: 4)
-                Button {
-                    guard let sid = sessionID else { return }
-                    let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    Task {
-                        acting = true
-                        defer { acting = false }
-                        do {
-                            try await api.claudeDeskOpen(sid, text: body)
-                            error = nil
-                            status = "Opened in Claude Desktop on the Mac."
-                        } catch { self.error = error.localizedDescription }
-                    }
-                } label: {
-                    Label("Open", systemImage: "macwindow")
-                }
-                .buttonStyle(.am(.ghost)).disabled(acting)
-            }
-            let chips = [cd.model, cd.effort, cd.mode].filter { !$0.isEmpty }
-            if !chips.isEmpty {
+        let chips = [cd.model, cd.effort, cd.mode].filter { !$0.isEmpty }
+        return VStack(alignment: .leading, spacing: 6) {
+            if !chips.isEmpty || contextPercent != nil || claudeDeskSendBlocked {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(chips, id: \.self) { chip in
@@ -960,6 +1034,23 @@ struct Composer: View {
                                 .padding(.horizontal, 8).padding(.vertical, 3)
                                 .background(Tok.panel2, in: Capsule())
                         }
+                        if let pct = contextPercent { contextBadgeView(pct) }
+                        Button {
+                            guard let sid = sessionID else { return }
+                            let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            Task {
+                                acting = true
+                                defer { acting = false }
+                                do {
+                                    try await api.claudeDeskOpen(sid, text: body)
+                                    error = nil
+                                    status = "Opened in Claude Desktop on the Mac."
+                                } catch { self.error = error.localizedDescription }
+                            }
+                        } label: {
+                            Label("Open", systemImage: "macwindow")
+                        }
+                        .buttonStyle(.am(.ghost)).disabled(acting)
                     }
                 }
             }
@@ -1077,78 +1168,157 @@ struct Composer: View {
         if let d = drivenID { await loadDrivenQueue(d) } else if let sid = sessionID { await loadQueue(sid) }
     }
 
+    private var contextPercent: Int? {
+        guard let pct = capabilities?.context?.percent, pct > 0 else { return nil }
+        return Int(pct.rounded())
+    }
+
+    private func contextBadgeView(_ pct: Int) -> some View {
+        let tint: Color = pct >= 85 ? Tok.err : pct >= 70 ? Tok.need : Tok.fg2
+        return HStack(spacing: 4) {
+            Image(systemName: "gauge.with.needle").font(.caption2)
+            Text("ctx \(pct)%").monospacedDigit()
+        }
+        .font(Typo.xs.weight(.medium))
+        .foregroundStyle(tint)
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(pct >= 85 ? Tok.errSoft : pct >= 70 ? Tok.needSoft : Tok.panel2, in: Capsule())
+        .overlay(Capsule().stroke(tint.opacity(0.28), lineWidth: 0.75))
+    }
+
+    private func loadCapabilities() async {
+        guard let id = capabilityID, !id.isEmpty else { return }
+        if let cap = try? await api.threadCapabilities(id), id == capabilityID {
+            capabilities = cap
+        }
+    }
+
     private var drivenModelChoices: [ModelOption] {
         let key = agentKey(agent)
         var base: [ModelOption] = []
-        if key == "claude", let login = store.claudeLogins.first(where: { (profile ?? "").isEmpty ? $0.isDefault : $0.name == profile }), !login.models.isEmpty {
+        if let capOpts = capabilities?.controls?.model?.options, !capOpts.isEmpty {
+            base = capOpts.map { ModelOption(id: $0, label: $0) }
+        } else if key == "claude", let login = store.claudeLogins.first(where: { (profile ?? "").isEmpty ? $0.isDefault : $0.name == profile }), !login.models.isEmpty {
             base = login.models
         } else if let info = store.orchAgents?.first(where: { $0.id == agent || agentKey($0.id) == key }), let rows = info.modelRows {
             base = rows
         }
-        let cur = pickedModel ?? model ?? ""
+        let cur = pickedModel ?? capabilities?.controls?.model?.current ?? model ?? ""
         if !cur.isEmpty && !base.contains(where: { $0.id == cur }) {
             base.insert(ModelOption(id: cur, label: cur), at: 0)
         }
         return base
     }
 
+    private func modeDisplayLabel(_ id: String) -> String {
+        switch id {
+        case "read-only": return "Read only"
+        case "workspace-write": return "Workspace write"
+        case "danger-full-access": return "Full access"
+        case "agent": return "Agent"
+        case "plan": return agentKey(agent) == "cursor" ? "Plan" : "Plan first"
+        case "ask": return "Ask"
+        case "manual": return "Ask each time"
+        case "acceptEdits": return "Accept edits"
+        case "auto": return "Auto"
+        default: return id
+        }
+    }
+
     private var drivenModeChoices: [(id: String, label: String)] {
+        if let capOpts = capabilities?.controls?.mode?.options, !capOpts.isEmpty {
+            return capOpts.map { ($0, modeDisplayLabel($0)) }
+        }
         let key = agentKey(agent)
         if key == "codex" { return [("read-only", "Read only"), ("workspace-write", "Workspace write")] }
         if key == "cursor" { return [("agent", "Agent"), ("plan", "Plan"), ("ask", "Ask")] }
         return [("manual", "Ask each time"), ("acceptEdits", "Accept edits"), ("plan", "Plan first"), ("auto", "Auto")]
     }
 
+    private var drivenEffortChoices: [String] {
+        if let cap = capabilities?.controls?.effort {
+            if cap.supported == false { return [] }
+            if !cap.options.isEmpty { return cap.options }
+        }
+        let key = agentKey(agent)
+        if key == "claude" { return ["low", "medium", "high", "xhigh", "max"] }
+        if key == "codex" { return ["low", "medium", "high", "xhigh"] }
+        return []
+    }
+
     private func drivenPickerBar(_ d: String) -> some View {
-        let curModel = pickedModel ?? model ?? ""
-        let curMode = pickedMode ?? drivenMode ?? (agentKey(agent) == "codex" ? "read-only" : agentKey(agent) == "cursor" ? "agent" : "manual")
-        let modeLabel = drivenModeChoices.first(where: { $0.id == curMode })?.label ?? curMode
-        let modelLabel = drivenModelChoices.first(where: { $0.id == curModel })?.shown ?? (curModel.isEmpty ? "Default model" : curModel)
-        return ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                if !drivenModelChoices.isEmpty {
-                    Menu {
-                        ForEach(drivenModelChoices, id: \.id) { m in
-                            Button {
-                                Task { await setDrivenModel(d, model: m.id) }
-                            } label: {
-                                if m.id == curModel { Label(m.shown, systemImage: "checkmark") } else { Text(m.shown) }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(modelLabel).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.caption2)
-                        }
-                        .font(Typo.xs.weight(.medium)).foregroundStyle(Tok.fg2)
-                        .padding(.horizontal, 9).padding(.vertical, 5)
-                        .background(Tok.panel2, in: Capsule())
-                        .overlay(Capsule().stroke(Tok.line, lineWidth: 0.75))
-                    }
-                    .disabled(acting)
-                }
-                Menu {
-                    ForEach(drivenModeChoices, id: \.id) { m in
-                        Button {
-                            Task { await setDrivenMode(d, mode: m.id) }
-                        } label: {
-                            if m.id == curMode { Label(m.label, systemImage: "checkmark") } else { Text(m.label) }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(modeLabel).lineLimit(1)
-                        Image(systemName: "chevron.down").font(.caption2)
-                    }
-                    .font(Typo.xs.weight(.medium)).foregroundStyle(Tok.fg2)
-                    .padding(.horizontal, 9).padding(.vertical, 5)
-                    .background(Tok.panel2, in: Capsule())
-                    .overlay(Capsule().stroke(Tok.line, lineWidth: 0.75))
-                }
-                .disabled(acting)
+                if !drivenModelChoices.isEmpty { modelMenuChip(d) }
+                modeMenuChip(d)
+                if !drivenEffortChoices.isEmpty { effortMenuChip(d) }
+                if let pct = contextPercent { contextBadgeView(pct) }
             }
             .padding(.horizontal, 6)
         }
+    }
+
+    private func pickerChipLabel(_ text: String, icon: String? = nil) -> some View {
+        HStack(spacing: 4) {
+            if let icon { Image(systemName: icon).font(.caption2) }
+            Text(text).lineLimit(1)
+            Image(systemName: "chevron.down").font(.caption2)
+        }
+        .font(Typo.xs.weight(.medium)).foregroundStyle(Tok.fg2)
+        .padding(.horizontal, 9).padding(.vertical, 5)
+        .background(Tok.panel2, in: Capsule())
+        .overlay(Capsule().stroke(Tok.lineHair, lineWidth: 0.75))
+    }
+
+    private func modelMenuChip(_ d: String) -> some View {
+        let curModel = pickedModel ?? capabilities?.controls?.model?.current ?? model ?? ""
+        let modelLabel = drivenModelChoices.first(where: { $0.id == curModel })?.shown ?? (curModel.isEmpty ? "Default model" : curModel)
+        return Menu {
+            ForEach(drivenModelChoices, id: \.id) { m in
+                Button {
+                    Task { await setDrivenModel(d, model: m.id) }
+                } label: {
+                    if m.id == curModel { Label(m.shown, systemImage: "checkmark") } else { Text(m.shown) }
+                }
+            }
+        } label: {
+            pickerChipLabel(modelLabel)
+        }
+        .disabled(acting || capabilities?.controls?.model?.editable == false)
+    }
+
+    private func modeMenuChip(_ d: String) -> some View {
+        let curMode = pickedMode ?? capabilities?.controls?.mode?.current ?? drivenMode ?? (agentKey(agent) == "codex" ? "read-only" : agentKey(agent) == "cursor" ? "agent" : "manual")
+        let modeLabel = drivenModeChoices.first(where: { $0.id == curMode })?.label ?? modeDisplayLabel(curMode)
+        return Menu {
+            ForEach(drivenModeChoices, id: \.id) { m in
+                Button {
+                    Task { await setDrivenMode(d, mode: m.id) }
+                } label: {
+                    if m.id == curMode { Label(m.label, systemImage: "checkmark") } else { Text(m.label) }
+                }
+            }
+        } label: {
+            pickerChipLabel(modeLabel)
+        }
+        .disabled(acting || capabilities?.controls?.mode?.editable == false)
+    }
+
+    private func effortMenuChip(_ d: String) -> some View {
+        let curEffort = pickedEffort ?? capabilities?.controls?.effort?.current ?? drivenEffort ?? ""
+        let label = curEffort.isEmpty ? "Effort" : curEffort.capitalized
+        return Menu {
+            ForEach(drivenEffortChoices, id: \.self) { level in
+                Button {
+                    Task { await setDrivenEffort(d, effort: level) }
+                } label: {
+                    if level == curEffort { Label(level.capitalized, systemImage: "checkmark") } else { Text(level.capitalized) }
+                }
+            }
+        } label: {
+            pickerChipLabel(label, icon: "dial.medium")
+        }
+        .disabled(acting || capabilities?.controls?.effort?.editable == false)
     }
 
     private func setDrivenModel(_ d: String, model m: String) async {
@@ -1181,9 +1351,24 @@ struct Composer: View {
         }
     }
 
+    private func setDrivenEffort(_ d: String, effort level: String) async {
+        acting = true
+        defer { acting = false }
+        let prev = pickedEffort
+        pickedEffort = level
+        do {
+            try await api.drivenEffort(d, effort: level)
+            error = nil
+            status = "Effort set to \(level)."
+        } catch {
+            pickedEffort = prev
+            self.error = error.localizedDescription
+        }
+    }
+
     @ViewBuilder private func watchedControlBar(_ sid: String) -> some View {
         let mode = agentKey(agent) == "claude" ? (session?.mode ?? "") : ""
-        if !mode.isEmpty || busyCLI {
+        if !mode.isEmpty || busyCLI || contextPercent != nil {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     if !mode.isEmpty {
@@ -1205,11 +1390,12 @@ struct Composer: View {
                             .font(Typo.xs.weight(.medium)).foregroundStyle(Tok.fg2)
                             .padding(.horizontal, 9).padding(.vertical, 5)
                             .background(Tok.panel2, in: Capsule())
-                            .overlay(Capsule().stroke(Tok.line, lineWidth: 0.75))
+                            .overlay(Capsule().stroke(Tok.lineHair, lineWidth: 0.75))
                         }
                         .buttonStyle(.plain).disabled(acting)
                         .accessibilityLabel("Cycle Claude permission mode")
                     }
+                    if let pct = contextPercent { contextBadgeView(pct) }
                     if busyCLI {
                         Button("Ctrl+C") {
                             Task {
@@ -1290,6 +1476,20 @@ struct Composer: View {
             status = !body.isEmpty && !plain
                 ? "Opened in Cursor on the Mac. Your text is on the Mac clipboard."
                 : "Opened in Cursor on the Mac."
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func openInClaudeDesktop() async {
+        guard let sid = sessionID else { return }
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        acting = true
+        defer { acting = false }
+        do {
+            try await api.claudeDeskOpen(sid, text: body)
+            error = nil
+            status = "Opened in Claude Desktop on the Mac."
         } catch {
             self.error = error.localizedDescription
         }

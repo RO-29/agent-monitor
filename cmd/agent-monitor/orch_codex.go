@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 )
 
@@ -32,9 +33,16 @@ type codexDriver struct {
 	fileChanges map[string][]codexFileChange
 	closing     bool
 	lastTotal   *OUsage
-	runBase     *OUsage
-	runErr      bool
-	waits       map[string]*orchWait
+	runBase        *OUsage
+	runErr         bool
+	waits          map[string]*orchWait
+	effort         string
+	pendingModel   string
+	pendingEffort  string
+	pendingMode    bool
+	pendingAppr    string
+	pendingSandbox string
+	pendingCollab  string
 }
 
 func (d *codexDriver) ctx() (context.Context, context.CancelFunc) {
@@ -104,15 +112,38 @@ func (d *codexDriver) runTurn(runID, text string, imgs []orchImage) {
 		d.failRun(runID, err.Error(), true)
 		return
 	}
+	th, _ := d.m.store.Thread(d.id)
 	d.mu.Lock()
 	mine := d.runID == runID && !d.closing
+	turnParams := map[string]any{"threadId": native, "input": codexInput(text, imgs)}
+	if d.pendingModel != "" {
+		turnParams["model"] = d.pendingModel
+	}
+	if d.pendingEffort != "" {
+		turnParams["effort"] = d.pendingEffort
+	}
+	if d.pendingMode {
+		cwd, curModel := "", ""
+		if th != nil {
+			cwd, curModel = th.Cwd, th.Model
+		}
+		if d.pendingAppr != "" {
+			turnParams["approvalPolicy"] = d.pendingAppr
+		}
+		if sp := codexSandboxPolicyValue(d.pendingSandbox, cwd); sp != nil {
+			turnParams["sandboxPolicy"] = sp
+		}
+		if cm := codexBuildCollabMode(d.pendingCollab, firstOf(d.pendingModel, curModel), firstOf(d.pendingEffort, d.effort)); cm != nil {
+			turnParams["collaborationMode"] = cm
+		}
+	}
 	d.mu.Unlock()
 	if !mine {
 		return // closed or ended while the process started: never send the prompt
 	}
 	ctx, cancel := context.WithTimeout(startCtx, d.m.rpcTimeout)
 	defer cancel()
-	res, err := conn.call(ctx, "turn/start", map[string]any{"threadId": native, "input": codexInput(text, imgs)})
+	res, err := conn.call(ctx, "turn/start", turnParams)
 	if startCtx.Err() != nil {
 		return
 	}
@@ -229,6 +260,12 @@ func (d *codexDriver) ensureProcess(parentCtx context.Context) (*codexConn, stri
 	params := map[string]any{"cwd": th.Cwd, "sandbox": th.Sandbox, "approvalPolicy": firstOf(th.ApprovalPolicy, "on-request")}
 	if th.Model != "" {
 		params["model"] = th.Model
+	}
+	d.mu.Lock()
+	eff := d.effort
+	d.mu.Unlock()
+	if eff != "" {
+		params["effort"] = eff
 	}
 	method := "thread/start"
 	if th.NativeID != "" {
@@ -436,4 +473,252 @@ func (d *codexDriver) runFor(turnID string) string {
 		}
 	}
 	return d.runID
+}
+
+func codexMethodNotFound(err error) bool {
+	var re *rpcError
+	return errors.As(err, &re) && re.Code == -32601
+}
+
+func codexModeSettings(mode string) (approvalPolicy, sandbox, collabMode, permMode string, err error) {
+	switch strings.TrimSpace(mode) {
+	case "plan":
+		return "on-request", "read-only", "plan", "plan", nil
+	case "manual", "default", "untrusted":
+		return "untrusted", "workspace-write", "default", "manual", nil
+	case "acceptEdits", "on-request", "workspace-write", "agent":
+		return "on-request", "workspace-write", "default", "acceptEdits", nil
+	case "auto", "never", "full-auto":
+		return "never", "workspace-write", "default", "auto", nil
+	case "read-only":
+		return "on-request", "read-only", "default", "plan", nil
+	default:
+		return "", "", "", "", orchBadRequest("unsupported codex mode: " + mode)
+	}
+}
+
+func codexNormalizeEffort(effort string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "off", "none":
+		return "none", nil
+	case "minimal":
+		return "minimal", nil
+	case "low":
+		return "low", nil
+	case "medium":
+		return "medium", nil
+	case "high":
+		return "high", nil
+	case "xhigh":
+		return "xhigh", nil
+	case "max":
+		return "max", nil
+	default:
+		return "", orchBadRequest("effort must be none, minimal, low, medium, high, xhigh or max")
+	}
+}
+
+// setModel updates the Codex thread model live or queues it for the next turn/start.
+func (d *codexDriver) setModel(model string) error {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return orchBadRequest("model is required")
+	}
+	d.mu.Lock()
+	conn, native := d.conn, d.nativeID
+	d.mu.Unlock()
+	pending := true
+	if conn != nil && conn.alive() && native != "" {
+		ctx, cancel := d.ctx()
+		defer cancel()
+		_, err := conn.call(ctx, "thread/settings/update", map[string]any{"threadId": native, "model": model})
+		if err == nil {
+			pending = false
+		} else if !codexMethodNotFound(err) {
+			return orchConflict("model not set: " + err.Error())
+		}
+	}
+	d.mu.Lock()
+	if pending {
+		d.pendingModel = model
+	} else {
+		d.pendingModel = ""
+	}
+	d.mu.Unlock()
+	return d.m.store.write(func(t *orchTx) error {
+		th, err := t.thread(d.id)
+		if err != nil {
+			return err
+		}
+		th.Model = model
+		d.putThreadTx(t, th)
+		return nil
+	})
+}
+
+type codexReadOnlyPolicy struct {
+	Type          string `json:"type"`
+	NetworkAccess bool   `json:"networkAccess"`
+}
+
+type codexWorkspaceWritePolicy struct {
+	Type                string   `json:"type"`
+	WritableRoots       []string `json:"writableRoots"`
+	ExcludeSlashTmp     bool     `json:"excludeSlashTmp"`
+	ExcludeTmpdirEnvVar bool     `json:"excludeTmpdirEnvVar"`
+	NetworkAccess       bool     `json:"networkAccess"`
+}
+
+type codexDangerFullAccessPolicy struct {
+	Type string `json:"type"`
+}
+
+type codexCollabSettings struct {
+	Model                 string  `json:"model"`
+	ReasoningEffort       *string `json:"reasoning_effort"`
+	DeveloperInstructions *string `json:"developer_instructions"`
+}
+
+type codexCollaborationMode struct {
+	Mode     string              `json:"mode"`
+	Settings codexCollabSettings `json:"settings"`
+}
+
+// codexSandboxPolicyValue builds the tagged SandboxPolicy JSON object required by Codex app-server.
+func codexSandboxPolicyValue(sb, cwd string) any {
+	switch strings.TrimSpace(sb) {
+	case "read-only", "readOnly":
+		return codexReadOnlyPolicy{Type: "readOnly", NetworkAccess: false}
+	case "workspace-write", "workspaceWrite":
+		roots := []string{}
+		if strings.TrimSpace(cwd) != "" {
+			roots = []string{cwd}
+		}
+		return codexWorkspaceWritePolicy{
+			Type:                "workspaceWrite",
+			WritableRoots:       roots,
+			ExcludeSlashTmp:     false,
+			ExcludeTmpdirEnvVar: false,
+			NetworkAccess:       false,
+		}
+	case "danger-full-access", "dangerFullAccess":
+		return codexDangerFullAccessPolicy{Type: "dangerFullAccess"}
+	default:
+		return nil
+	}
+}
+
+func codexBuildCollabMode(mode, model, effort string) *codexCollaborationMode {
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		return nil
+	}
+	var effPtr *string
+	if eff := strings.TrimSpace(effort); eff != "" {
+		effPtr = &eff
+	}
+	return &codexCollaborationMode{
+		Mode: mode,
+		Settings: codexCollabSettings{
+			Model:                 strings.TrimSpace(model),
+			ReasoningEffort:       effPtr,
+			DeveloperInstructions: nil,
+		},
+	}
+}
+
+// setMode updates approval, sandbox, and collaboration mode live or queues them for the next turn/start.
+func (d *codexDriver) setMode(mode string) error {
+	ap, sb, collab, permMode, err := codexModeSettings(mode)
+	if err != nil {
+		return err
+	}
+	th, err := d.m.store.Thread(d.id)
+	if err != nil {
+		return err
+	}
+	if threadReadOnly(th) && sb != "read-only" {
+		return orchBadRequest("read-only thread cannot switch to a writable mode")
+	}
+	d.mu.Lock()
+	conn, native, curEffort, pendModel, pendEffort := d.conn, d.nativeID, d.effort, d.pendingModel, d.pendingEffort
+	d.mu.Unlock()
+	pending := true
+	if conn != nil && conn.alive() && native != "" {
+		ctx, cancel := d.ctx()
+		defer cancel()
+		params := map[string]any{
+			"threadId":       native,
+			"approvalPolicy": ap,
+		}
+		if sp := codexSandboxPolicyValue(sb, th.Cwd); sp != nil {
+			params["sandboxPolicy"] = sp
+		}
+		if cm := codexBuildCollabMode(collab, firstOf(pendModel, th.Model), firstOf(pendEffort, curEffort)); cm != nil {
+			params["collaborationMode"] = cm
+		}
+		_, err := conn.call(ctx, "thread/settings/update", params)
+		if err == nil {
+			pending = false
+		} else if !codexMethodNotFound(err) {
+			return orchConflict("mode not set: " + err.Error())
+		}
+	}
+	d.mu.Lock()
+	d.pendingMode = pending
+	if pending {
+		d.pendingAppr, d.pendingSandbox, d.pendingCollab = ap, sb, collab
+	} else {
+		d.pendingAppr, d.pendingSandbox, d.pendingCollab = "", "", ""
+	}
+	d.mu.Unlock()
+	return d.m.store.write(func(t *orchTx) error {
+		cur, err := t.thread(d.id)
+		if err != nil {
+			return err
+		}
+		cur.ApprovalPolicy = ap
+		cur.Sandbox = sb
+		cur.PermissionMode = permMode
+		d.putThreadTx(t, cur)
+		return nil
+	})
+}
+
+// setEffort updates the Codex reasoning effort live or queues it for the next turn/start.
+func (d *codexDriver) setEffort(effort string) error {
+	eff, err := codexNormalizeEffort(effort)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	conn, native := d.conn, d.nativeID
+	d.mu.Unlock()
+	pending := true
+	if conn != nil && conn.alive() && native != "" {
+		ctx, cancel := d.ctx()
+		defer cancel()
+		_, err := conn.call(ctx, "thread/settings/update", map[string]any{"threadId": native, "effort": eff})
+		if err == nil {
+			pending = false
+		} else if !codexMethodNotFound(err) {
+			return orchConflict("effort not set: " + err.Error())
+		}
+	}
+	d.mu.Lock()
+	d.effort = eff
+	if pending {
+		d.pendingEffort = eff
+	} else {
+		d.pendingEffort = ""
+	}
+	d.mu.Unlock()
+	return d.m.store.write(func(t *orchTx) error {
+		th, err := t.thread(d.id)
+		if err != nil {
+			return err
+		}
+		d.putThreadTx(t, th)
+		return nil
+	})
 }

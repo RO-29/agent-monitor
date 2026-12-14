@@ -1,30 +1,36 @@
 /* agent-monitor v3: tokens and components from agent-monitor-redesign/directions.html. Tokens live on .v3 so the classic UI keeps its own. */
 /* agent-monitor v4 Desk: warm paper light theme and a matching dark one (agent-monitor-redesign/directions-v4.html tab a). */
 .v3 {
-  --bg:#0f0f11; --panel:#161618; --panel-2:#1b1b1e; --panel-3:#242428; --line:#2a2a2e; --line-2:#3a3a3f;
-  --fg:#ececee; --fg-2:#a6a6ad; --muted:#85858d;
-  --accent:#7c9cff; --accent-soft:rgba(124,156,255,.12);
-  --need:#f0ae4a; --need-soft:rgba(240,174,74,0.085);
-  --run:#4cc3d8; --run-soft:rgba(76,195,216,0.078);
-  --ok:#5dc48a; --ok-soft:rgba(93,196,138,0.078);
-  --err:#f07068; --err-soft:rgba(240,112,104,0.078);
-  --claude:#e08562; --codex:#4cbf9c; --sub:#a88cf0; --sub-soft:rgba(168,140,240,0.091);
+  --canvas:#111214; --sidebar:#141518; --bg:#0f1013; --panel:#16171b; --panel-2:#1b1d22; --panel-3:#23262d;
+  --panel-float:rgba(24,25,30,.86); --chrome:rgba(22,23,28,.78); --bubble-user:#22242a;
+  --line:rgba(255,255,255,.08); --line-2:rgba(255,255,255,.15);
+  --fg:#eceef2; --fg-2:#a3a7b3; --muted:#787d8b;
+  --accent:#7c9cff; --accent-soft:rgba(124,156,255,.14);
+  --need:#f0ae4a; --need-soft:rgba(240,174,74,.10);
+  --run:#4cc3d8; --run-soft:rgba(76,195,216,.09);
+  --ok:#5dc48a; --ok-soft:rgba(93,196,138,.09);
+  --err:#f07068; --err-soft:rgba(240,112,104,.09);
+  --claude:#e08562; --codex:#4cbf9c; --sub:#a88cf0; --sub-soft:rgba(168,140,240,.091);
   --opencode:#e57aa8; --gemini:#a9cc5c; --cursor:#b9bfca;
   --idle:#46464c; --shadow:0 1px 2px rgba(0,0,0,.35),0 4px 14px rgba(0,0,0,.25);
+  --shadow-float:0 10px 30px rgba(0,0,0,.36),0 1px 2px rgba(0,0,0,.28);
   --read:#86a3ff; --on-ok:#0d2316;
   color-scheme:dark;
 }
 :root[data-theme="light"] .v3 {
-  --bg:#f5f5f6; --panel:#ffffff; --panel-2:#fafafb; --panel-3:#f0f0f2; --line:#e5e5e8; --line-2:#d4d4d9;
-  --fg:#18181b; --fg-2:#52525b; --muted:#6e6e78;
-  --accent:#2b5fd9; --accent-soft:rgba(43,95,217,.08);
-  --need:#9a5a08; --need-soft:rgba(196,120,20,0.072);
-  --run:#0d7f95; --run-soft:rgba(13,127,149,0.065);
-  --ok:#2c7d4f; --ok-soft:rgba(44,125,79,0.065);
-  --err:#c23b33; --err-soft:rgba(194,59,51,0.058);
-  --claude:#b3552f; --codex:#1f7f68; --sub:#7a58c4; --sub-soft:rgba(122,88,196,0.065);
+  --canvas:#ffffff; --sidebar:#f6f6f8; --bg:#f5f5f7; --panel:#ffffff; --panel-2:#f9f9fb; --panel-3:#efeff3;
+  --panel-float:rgba(255,255,255,.88); --chrome:rgba(246,246,248,.82); --bubble-user:#f1f2f5;
+  --line:rgba(15,18,28,.09); --line-2:rgba(15,18,28,.16);
+  --fg:#141518; --fg-2:#4b4e57; --muted:#727683;
+  --accent:#2b5fd9; --accent-soft:rgba(43,95,217,.09);
+  --need:#9a5a08; --need-soft:rgba(196,120,20,.09);
+  --run:#0d7f95; --run-soft:rgba(13,127,149,.08);
+  --ok:#2c7d4f; --ok-soft:rgba(44,125,79,.08);
+  --err:#c23b33; --err-soft:rgba(194,59,51,.07);
+  --claude:#b3552f; --codex:#1f7f68; --sub:#7a58c4; --sub-soft:rgba(122,88,196,.065);
   --opencode:#b3447a; --gemini:#5d7f1c; --cursor:#4b5260;
   --idle:#cdcdd3; --shadow:0 1px 2px rgba(16,16,24,.05),0 4px 12px rgba(16,16,24,.05);
+  --shadow-float:0 10px 30px rgba(16,18,28,.09),0 1px 2px rgba(16,18,28,.05);
   --read:#4f7fd6; --on-ok:#fff;
   color-scheme:light;
 }

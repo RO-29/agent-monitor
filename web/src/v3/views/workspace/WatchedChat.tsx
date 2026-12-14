@@ -17,13 +17,19 @@ import { PromptCard } from "../../components/ApprovalCard";
 import { sessionKey, useNeedsYou } from "../../api/needsYou";
 import { hostTitle } from "./rows";
 import { useLive } from "../../../lib/ws";
-import { agentCls, continueSession, sendMessage, useOrch } from "../../api/orch";
+import { continueSession, sendMessage, useOrch } from "../../api/orch";
+import { useThreadCapabilities, type CapabilityDegraded } from "../../api/capabilities";
+import { AgentIcon } from "../../components/AgentIcon";
+import { SPLIT_SHORT } from "../../layout";
 import { useShell } from "../../ctx";
 import { agentName, approvalsByThread, useV3 } from "../../live";
 import type { Row } from "../../model";
 import { watchedThreadStatus } from "./threadStatus";
 import { BarMenu, blocksOf, ChatAgentCtx, FoldItem, NarrowBarItems, RunBlock, useTick } from "./DrivenChat";
-import { DiffView } from "./Diff";
+import { DiffDrawer } from "./DiffDrawer";
+import { HandoffModal } from "./HandoffModal";
+import { DiffOpenCtx } from "./InlineEditCard";
+import { ComposerPills, ContextRing, DegradedBanner, requestMacAccessibility, type ControlPillSpec } from "./UnifiedComposer";
 import { filesOf, useDiffNav } from "./git";
 import { agentTerm, cwdTerm, TermDock, toggleTerm, useTermOpen } from "./TermDock";
 import type { WatchedFeedState } from "./watched";
@@ -217,7 +223,7 @@ function cursorTransportDetails(c: CursorChat): string {
   return parts.join(" · ");
 }
 
-export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, linkedPage }: { row: Row; feed: WatchedFeedState; onBack?: () => void; onSide?: () => void; tab?: string; onTab?: (id: string) => void; hit?: HitReq | null; kids?: SessionChildren | null; linkedPage?: boolean }) {
+export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, linkedPage, onSplit, isSplit }: { row: Row; feed: WatchedFeedState; onBack?: () => void; onSide?: () => void; tab?: string; onTab?: (id: string) => void; hit?: HitReq | null; kids?: SessionChildren | null; linkedPage?: boolean; onSplit?: () => void; isSplit?: boolean }) {
   const v = useV3();
   const lv = useLive();
   const orch = useOrch();
@@ -229,11 +235,18 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const shell = useShell();
   const paneOf = useContext(PaneCtx);
   const dnav = useDiffNav();
+  const caps = useThreadCapabilities(row.id, true);
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
+  const editedFiles = useMemo(() => filesOf(feed.feed?.items || []), [feed.feed?.items]);
+  const editedTotals = useMemo(
+    () => ({ add: editedFiles.reduce((n, x) => n + (x.add || 0), 0), del: editedFiles.reduce((n, x) => n + (x.del || 0), 0) }),
+    [editedFiles],
+  );
   // The header Diff shows what this session changed, even after a commit; Uncommitted stays in the Git box.
-  const openSessionDiff = async () => {
+  const openSessionDiff = async (focusFile?: string) => {
     const start = row.thread?.startedAt || 0;
-    let paths = filesOf(feed.feed?.items || []).map((x) => x.path);
+    let paths = editedFiles.map((x) => x.path);
     let all = !feed.loadEarlier;
     try {
       paths = (await p7.sessionFiles(latestSession(row))).paths;
@@ -242,8 +255,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       // older daemons have no /files route: keep the loaded turns
     }
     // No start or no edited file: a repo-wide range would show other people's commits.
-    if (!start || !paths.length) return dnav.open({ from: "head", to: "worktree", label: "Uncommitted" });
-    dnav.open({ from: `since:${start}:${latestSession(row)}`, to: "worktree", label: all ? "Files this session edited" : "Files edited in the loaded turns", paths });
+    if (!start || !paths.length) return dnav.open({ from: "head", to: "worktree", label: "Uncommitted", file: focusFile });
+    dnav.open({ from: `since:${start}:${latestSession(row)}`, to: "worktree", label: all ? "Files this session edited" : "Files edited in the loaded turns", paths, file: focusFile });
   };
   const t = row.thread;
   const sid = latestSession(row);
@@ -392,11 +405,9 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const [dismissStopBusy, setDismissStopBusy] = useState(false);
   const [nqBusy, setNqBusy] = useState("");
   const [cdBusy, setCdBusy] = useState("");
-  const [cursorDetails, setCursorDetails] = useState(false);
   useEffect(() => {
     setOptQueued(null);
     setOptListening(null);
-    setCursorDetails(false);
   }, [sid]);
   useEffect(() => {
     setOptQueued(null);
@@ -753,11 +764,117 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
 
   const fillBox = (raw: string, lang: string) => {
     setText((cur: string) => insertFor(raw, lang, bashOk, cur));
-    // The open diff is a modal: keep the focus in it, or its keys type into the hidden box.
-    if (!document.querySelector(".wdiff")) requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".wchat textarea")?.focus());
+    if (!document.querySelector(".hg-drawer")) requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".wchat textarea")?.focus());
   };
+
+  // Degraded status only appears when transport or bridge is unavailable or blocked.
+  const degraded: CapabilityDegraded | null = (() => {
+    if (caps.data?.degraded) return caps.data.degraded;
+    if (mode === "cursor" && cur.status === "error" && !cur.chat) {
+      return { code: "cursor-error", message: "Could not read Cursor chat status.", actionLabel: "Retry", action: "cursor-retry" };
+    }
+    if (mode === "cursor" && cur.chat) {
+      const c = cur.chat;
+      if (c.cursorRunning === false) {
+        return { code: "cursor-offline", message: "Cursor is not running.", actionLabel: text.trim() ? "Copy draft & open Cursor" : "Open in Cursor", action: "cursor-open" };
+      }
+      if (cursorIdleBlocked) {
+        return {
+          code: "cursor-idle",
+          message: c.deskConnected && !c.deskAxTrusted
+            ? "Chat is idle. Grant Accessibility to agent-monitor.app, open in Cursor, or continue in background."
+            : "Chat is idle. Open in Cursor or continue in background.",
+          actionLabel: c.canContinueAcp ? "Continue in background" : "Open in Cursor",
+          action: c.canContinueAcp ? "cursor-acp" : "cursor-open",
+        };
+      }
+      const needsSetup = (!c.approvalMode || c.approvalMode === "manual") && !c.bridge;
+      if (needsSetup) {
+        return { code: "cursor-setup", message: "Remote approvals need Run Everything in Cursor or Accessibility for agent-monitor.app.", actionLabel: "Open in Cursor", action: "cursor-open" };
+      }
+    }
+    if (mode === "claude-desktop" && cd.status === "error" && !cd.chat) {
+      return { code: "cd-error", message: "Could not read Claude Desktop status.", actionLabel: "Retry", action: "cd-retry" };
+    }
+    if (mode === "claude-desktop" && cd.chat && (!cd.chat.bridgeReady || !cd.chat.canSend)) {
+      return {
+        code: "cd-offline",
+        message: cd.chat.appRunning ? "Claude Desktop bridge is offline." : "Claude Desktop is not running.",
+        actionLabel: "Open in Claude Desktop",
+        action: "cd-open",
+      };
+    }
+    return null;
+  })();
+
+  const handleDegradedAction = (action: string) => {
+    if (action === "enable-ax" || action === "open-accessibility") {
+      if (requestMacAccessibility()) {
+        showToast("Accessibility prompt opened", "Enable agent-monitor.app in System Settings, then return here.");
+        caps.reload();
+      } else {
+        showToast("Grant Accessibility on your Mac", "Open System Settings -> Privacy & Security -> Accessibility and enable agent-monitor.app.");
+        nav("/settings");
+      }
+    } else if (action === "open-app") {
+      if (mode === "claude-desktop" || caps.data?.kind === "claude-desktop") void runClaudeDeskAct("open");
+      else if (mode === "cursor" || caps.data?.kind === "cursor-desktop") void openInCursor(text.trim());
+      else nav("/settings");
+    } else if (action === "continue-acp" || action === "cursor-acp") {
+      void continueInBackground(text.trim());
+    } else if (action === "open-settings") {
+      nav("/settings");
+    } else if (action === "open-desk") {
+      showToast("Open agent-monitor.app on your Mac so desktop bridges stay online.");
+      nav("/settings");
+    } else if (action === "cursor-retry") cur.reload();
+    else if (action === "cursor-open") void openInCursor(text.trim());
+    else if (action === "cd-retry") cd.reload();
+    else if (action === "cd-open") void runClaudeDeskAct("open");
+    else if (action === "resume") void resumeCursor();
+    else if (action === "continue") setHandoffOpen(true);
+    else caps.reload();
+  };
+
+  const modelPill: ControlPillSpec | undefined = (() => {
+    if (caps.data?.controls.model.supported) {
+      const m = caps.data.controls.model;
+      return { supported: true, editable: m.editable, current: modelShort(m.current) || m.current, options: m.options.map((o) => ({ value: o, label: modelShort(o) || o })) };
+    }
+    const raw = mode === "claude-desktop" ? cd.chat?.model : t?.model;
+    const lbl = modelShort(raw) || raw || "";
+    if (!lbl) return undefined;
+    return { supported: true, editable: false, current: lbl, options: [] };
+  })();
+
+  const modePill: ControlPillSpec | undefined = (() => {
+    if (mode === "tmux" && row.agent === "claude") {
+      return { supported: true, editable: true, current: session?.mode || "Mode", options: [], cycleOnly: true, title: "Cycle Claude Code permission mode (Shift+Tab)" };
+    }
+    if (caps.data?.controls.mode.supported) {
+      const m = caps.data.controls.mode;
+      return { supported: true, editable: m.editable, current: m.current, options: m.options.map((o) => ({ value: o, label: o })) };
+    }
+    if (mode === "claude-desktop" && cd.chat?.mode) {
+      return { supported: true, editable: false, current: cd.chat.mode, options: [] };
+    }
+    return undefined;
+  })();
+
+  const effortPill: ControlPillSpec | undefined = (() => {
+    if (caps.data?.controls.effort.supported) {
+      const ef = caps.data.controls.effort;
+      return { supported: true, editable: ef.editable, current: ef.current, options: ef.options.map((o) => ({ value: o, label: o })) };
+    }
+    if (mode === "claude-desktop" && cd.chat?.effort) {
+      return { supported: true, editable: false, current: cd.chat.effort, options: [] };
+    }
+    return undefined;
+  })();
+
   return (
     <FillCtx.Provider value={fillBox}>
+    <DiffOpenCtx.Provider value={row.cwd ? (file) => void openSessionDiff(file) : null}>
     <section className="wchat" aria-label="Thread">
       <TopReveal />
       <div className="wbar">
@@ -767,8 +884,10 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           </button>
         )}
         <ListShowBtn />
+        <AgentIcon agent={row.agent} size={15} />
         <div className="wcrumb">
           {renameId ? <EditTitle title={title} save={(v) => v3.renameSession(renameId, v)} /> : <b className="trunc" title={title}>{title}</b>}
+          {t?.repo && <span className="rp hidephone">{t.repo}</span>}
         </div>
         {status && (quietMin >= 2 && session && owned && !cursorNoPane ? (
           <button className={`wstat ${status.cls} wstat-btn`} onClick={() => shell.openPane(session)} title={`No output since ${new Date(session.lastActivityAt).toLocaleTimeString()}. Open the pane to look.`}>
@@ -781,18 +900,41 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         <CostBadge cost={row.thread?.costUsd} est={row.thread?.costEstimated} tokens={row.thread?.tokens} />
         <span className="sp" />
         <div className="wbar-a">
-          <button className="btn sm ghost" onClick={() => shell.openPalette({ thread: row.id, scope: undefined })} title="Search only this thread (all its sessions)" aria-label="Search this thread">
-            ⌕ Find
-          </button>
+          {caps.data?.context && <ContextRing percent={caps.data.context.percent} used={caps.data.context.used} window={caps.data.context.window} source={caps.data.context.source} />}
           {row.cwd && (
-            <button className="btn sm ghost wbar-diff" onClick={() => void openSessionDiff()} title="Changes to the files this session edited, since it started (committed or not)">
-              Diff
+            <button
+              type="button"
+              className="hg-bar-pill"
+              onClick={() => void openSessionDiff()}
+              title="Open diff review drawer"
+            >
+              <span>Diff</span>
+              {(editedTotals.add > 0 || editedTotals.del > 0) && (
+                <>
+                  {editedTotals.add > 0 && <span className="hg-bar-add">+{editedTotals.add}</span>}
+                  {editedTotals.del > 0 && <span className="hg-bar-del">-{editedTotals.del}</span>}
+                </>
+              )}
+            </button>
+          )}
+          {onSplit && (
+            <button
+              type="button"
+              className={`hg-bar-pill hidephone${isSplit ? " on" : ""}`}
+              onClick={onSplit}
+              title={`Split view (${SPLIT_SHORT})`}
+              aria-label="Toggle split view"
+            >
+              Split
             </button>
           )}
           <NewThreadBtn />
           <BarMenu>
             <TopBarItem />
             <NarrowBarItems status={status} onSide={onSide} />
+            <button role="menuitem" onClick={() => shell.openPalette({ thread: row.id, scope: undefined })}>
+              Find in thread
+            </button>
             {renameId && (
               <button role="menuitem" onClick={() => startRename(paneOf)}>
                 Rename
@@ -801,6 +943,25 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             {row.cwd && (
               <button role="menuitem" className="wmenu-narrow" onClick={() => void openSessionDiff()}>
                 Diff
+              </button>
+            )}
+            {onSplit && (
+              <button role="menuitem" onClick={onSplit}>
+                {isSplit ? "Close split view" : "Split view"}
+                <kbd className="wkbd hidephone">{SPLIT_SHORT}</kbd>
+              </button>
+            )}
+            <button role="menuitem" onClick={() => setHandoffOpen(true)}>
+              Continue in...
+            </button>
+            {row.cwd && (
+              <button role="menuitem" onClick={() => newThreadHere(text.trim())}>
+                New thread in folder
+              </button>
+            )}
+            {mode === "claude-desktop" && (
+              <button role="menuitem" disabled={!!cdBusy} onClick={() => void runClaudeDeskAct("open")}>
+                Open in Claude Desktop
               </button>
             )}
             {session && owned && !cursorNoPane && (
@@ -988,89 +1149,50 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           {[...(q.statusLine || []), ...(credits ? [credits] : [])].slice(0, statusOpen ? undefined : 1).join("\n")}
         </pre>
       )}
-      {mode === "cursor" && cur.status === "error" && !cur.chat && (
-        <div className="wcur wcur-warn" role="status">
-          <div className="wcur-row">
-            <span>Could not read Cursor chat status</span>
-            <button type="button" className="btn sm ghost" onClick={() => cur.reload()}>Retry</button>
-          </div>
-        </div>
-      )}
+      <DegradedBanner degraded={degraded} onAction={handleDegradedAction} busy={openBusy || contBusy || !!cdBusy} />
       {mode === "cursor" && cur.chat && (() => {
         const c = cur.chat;
         const isStopped = !!c.stopped && !effectiveListening;
-        const needsSetup = c.cursorRunning !== false && (!c.approvalMode || c.approvalMode === "manual") && !c.bridge;
-        const hasWarn = isStopped || cursorIdleBlocked || c.cursorRunning === false || needsSetup;
         const hasQueue = effectiveQueued.length > 0 || cursorNativeQueued.length > 0;
-        const hasRow = effectiveListening || hasWarn;
-        if (!hasRow && !hasQueue) return null;
-        const openLbl = text.trim() ? "Copy draft & open Cursor" : "Open in Cursor";
-        const transport = cursorTransportDetails(c);
+        if (!effectiveListening && !isStopped && !hasQueue) return null;
         return (
-          <div className={`wcur ${hasWarn ? "wcur-warn" : ""}`} role="status" title={transport}>
-            {hasRow && (
-              <div className="wcur-row">
-                {effectiveListening && (
-                  <span className="wcur-item">
-                    <span className="wcur-pill wait">Waiting for your reply</span>
-                    <button type="button" className="btn sm ghost" disabled={endBusy} onClick={() => void endTurn()}>
-                      {endBusy ? "Ending…" : "Done waiting"}
-                    </button>
-                  </span>
-                )}
-                {isStopped && (
-                  <span className="wcur-msg">
-                    <span className={`wcur-pill ${c.stopStatus === "error" ? "err" : ""}`}>
-                      {c.stopReason || (c.stopStatus === "error" ? "Agent stopped retrying" : "Turn stopped")}
-                    </span>
-                    {c.canResume ? (
-                      <button type="button" className="btn sm pri" disabled={resumeCurBusy} onClick={() => void resumeCursor()}>
-                        {resumeCurBusy ? "Resuming…" : "Resume"}
-                      </button>
-                    ) : (
-                      <button type="button" className="btn sm ghost" disabled={openBusy} onClick={() => void openInCursor(text.trim())}>
-                        {openBusy ? "Opening…" : "Open in Cursor"}
-                      </button>
-                    )}
-                    <button type="button" className="btn sm ghost" disabled={dismissStopBusy} onClick={() => void dismissCursorStop()}>
-                      {dismissStopBusy ? "Dismissing…" : "Dismiss"}
-                    </button>
-                  </span>
-                )}
-                {c.cursorRunning === false ? (
-                  <span className="wcur-msg">
-                    Cursor is not running
-                    <button type="button" className="btn sm ghost" disabled={openBusy} onClick={() => void openInCursor(text.trim())}>
-                      {openBusy ? "Opening…" : openLbl}
-                    </button>
-                  </span>
-                ) : cursorIdleBlocked ? (
-                  <span className="wcur-msg">
-                    {c.deskConnected && !c.deskAxTrusted
-                      ? "Chat is idle: enable Accessibility for agent-monitor.app, open in Cursor, or continue in background"
-                      : "Chat is idle: open in Cursor or continue in background"}
-                    <button type="button" className="btn sm ghost" disabled={openBusy} onClick={() => void openInCursor(text.trim())}>
-                      {openBusy ? "Opening…" : openLbl}
-                    </button>
-                    <button type="button" className="btn sm ghost" onClick={() => newThreadHere(text.trim())}>
-                      New thread
-                    </button>
-                  </span>
-                ) : needsSetup ? (
-                  <span className="wcur-msg">
-                    Setup needed for remote approvals
-                    <button type="button" className="btn sm ghost" onClick={() => setCursorDetails((d) => !d)} aria-expanded={cursorDetails}>
-                      {cursorDetails ? "Hide details" : "Details"}
-                    </button>
-                  </span>
-                ) : null}
+          <div className="hg-tray" role="status">
+            {effectiveListening && (
+              <div className="hg-tray-row">
+                <span className="wcur-pill wait">Waiting for your reply</span>
+                <span className="sp" />
+                <button type="button" className="btn sm ghost" disabled={endBusy} onClick={() => void endTurn()}>
+                  {endBusy ? "Ending..." : "Done waiting"}
+                </button>
               </div>
             )}
-            {isStopped && (c.stopDetail || c.stopReqId) && (
-              <div className="wcur-det">
-                {c.stopDetail}
-                {c.stopReqId ? `${c.stopDetail ? " " : ""}Request ID: ${c.stopReqId}` : ""}
-              </div>
+            {isStopped && (
+              <>
+                <div className="hg-tray-row">
+                  <span className={`wcur-pill ${c.stopStatus === "error" ? "err" : ""}`}>
+                    {c.stopReason || (c.stopStatus === "error" ? "Agent stopped retrying" : "Turn stopped")}
+                  </span>
+                  <span className="sp" />
+                  {c.canResume ? (
+                    <button type="button" className="btn sm pri" disabled={resumeCurBusy} onClick={() => void resumeCursor()}>
+                      {resumeCurBusy ? "Resuming..." : "Resume"}
+                    </button>
+                  ) : (
+                    <button type="button" className="btn sm ghost" disabled={openBusy} onClick={() => void openInCursor(text.trim())}>
+                      {openBusy ? "Opening..." : "Open in Cursor"}
+                    </button>
+                  )}
+                  <button type="button" className="btn sm ghost" disabled={dismissStopBusy} onClick={() => void dismissCursorStop()}>
+                    {dismissStopBusy ? "Dismissing..." : "Dismiss"}
+                  </button>
+                </div>
+                {(c.stopDetail || c.stopReqId) && (
+                  <div className="hg-tray-sub">
+                    {c.stopDetail}
+                    {c.stopReqId ? `${c.stopDetail ? " " : ""}Request ID: ${c.stopReqId}` : ""}
+                  </div>
+                )}
+              </>
             )}
             {cursorNativeQueued.length > 0 && (
               <div className="wcur-q" aria-label="Queued in Cursor">
@@ -1088,13 +1210,13 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                     )}
                     <span className="wcur-qa">
                       <button type="button" className="btn sm ghost" disabled={!!nqBusy} onClick={() => void runNativeQueue("steer", i)}>
-                        {nqBusy === `steer:${i}` ? "Steering…" : "Steer"}
+                        {nqBusy === `steer:${i}` ? "Steering..." : "Steer"}
                       </button>
                       <button type="button" className="btn sm ghost" disabled={!!nqBusy} onClick={() => void runNativeQueue("send_now", i)}>
-                        {nqBusy === `send_now:${i}` ? "Sending…" : "Send now"}
+                        {nqBusy === `send_now:${i}` ? "Sending..." : "Send now"}
                       </button>
                       <button type="button" className="btn sm ghost" disabled={!!nqBusy} onClick={() => void runNativeQueue("remove", i)}>
-                        {nqBusy === `remove:${i}` ? "Removing…" : "Remove"}
+                        {nqBusy === `remove:${i}` ? "Removing..." : "Remove"}
                       </button>
                     </span>
                   </div>
@@ -1106,7 +1228,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                 <div className="wcur-qh">
                   <span>Queued in agent-monitor · {effectiveQueued.length}</span>
                   <button type="button" className="btn sm ghost" disabled={clearBusy} onClick={() => void clearCursorQueue()}>
-                    {clearBusy ? "Clearing…" : "Clear all"}
+                    {clearBusy ? "Clearing..." : "Clear all"}
                   </button>
                 </div>
                 {effectiveQueued.map((body, i) => (
@@ -1125,53 +1247,25 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                 ))}
               </div>
             )}
-            {cursorDetails && needsSetup && (
-              <div className="wcur-det">
-                Enable Run Everything in Cursor Settings, or grant Accessibility access to agent-monitor.app on your Mac. ({transport})
-              </div>
-            )}
           </div>
         );
       })()}
-      {mode === "claude-desktop" && cd.status === "error" && !cd.chat && (
-        <div className="wcur wcur-warn" role="status">
-          <div className="wcur-row">
-            <span>Could not read Claude Desktop status</span>
-            <button type="button" className="btn sm ghost" onClick={() => cd.reload()}>Retry</button>
-          </div>
-        </div>
-      )}
-      {mode === "claude-desktop" && cd.chat && (
-        <div className={`wcur ${!cd.chat.bridgeReady || !cd.chat.canSend ? "wcur-warn" : ""}`} role="status">
-          <div className="wcur-row">
-            <span className="wcur-item">
-              <span className="wcur-pill">{cd.chat.bridgeReady ? "Claude Desktop connected" : cd.chat.appRunning ? "Claude Desktop bridge offline" : "Claude Desktop not running"}</span>
-              {cd.chat.model && <span className="wcur-pill">{modelShort(cd.chat.model) || cd.chat.model}</span>}
-              {cd.chat.effort && <span className="wcur-pill">{cd.chat.effort}</span>}
-              {cd.chat.mode && <span className="wcur-pill">{cd.chat.mode}</span>}
-            </span>
-            <span className="wcur-item">
-              <button type="button" className="btn sm ghost" disabled={!!cdBusy} onClick={() => void runClaudeDeskAct("open")}>
-                {cdBusy === "open" ? "Opening…" : "Open in Claude Desktop"}
+      {mode === "claude-desktop" && cd.chat && cd.chat.queued.length > 0 && (
+        <div className="hg-tray" role="status" aria-label="Queued for Claude Desktop">
+          <div className="wcur-q">
+            <div className="wcur-qh">
+              <span>Queued for Claude Desktop · {cd.chat.queued.length}</span>
+              <button type="button" className="btn sm ghost" disabled={!!cdBusy} onClick={() => void runClaudeDeskAct("clear")}>
+                {cdBusy === "clear" ? "Clearing..." : "Clear all"}
               </button>
-            </span>
-          </div>
-          {cd.chat.queued.length > 0 && (
-            <div className="wcur-q" aria-label="Queued for Claude Desktop">
-              <div className="wcur-qh">
-                <span>Queued · {cd.chat.queued.length}</span>
-                <button type="button" className="btn sm ghost" disabled={!!cdBusy} onClick={() => void runClaudeDeskAct("clear")}>
-                  {cdBusy === "clear" ? "Clearing…" : "Clear all"}
-                </button>
-              </div>
-              {cd.chat.queued.map((body, i) => (
-                <div key={`cdq-${i}`} className="wcur-qi">
-                  <span className="wcur-pos tab-num">{i === 0 ? "next" : `#${i + 1}`}</span>
-                  <span className="wcur-qt">{body}</span>
-                </div>
-              ))}
             </div>
-          )}
+            {cd.chat.queued.map((body, i) => (
+              <div key={`cdq-${i}`} className="wcur-qi">
+                <span className="wcur-pos tab-num">{i === 0 ? "next" : `#${i + 1}`}</span>
+                <span className="wcur-qt">{body}</span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
       <Composer
@@ -1217,24 +1311,16 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         attach={mode === "off" ? undefined : att}
         attachOff={mode === "cursor" || mode === "claude-desktop" ? "Attachments are not supported for desktop bridge chats" : undefined}
       >
-          <span className="wchip" title={mode === "cursor" && cur.chat ? `${agentName(row.agent)} · ${cursorTransportDetails(cur.chat)}` : agentName(row.agent)}>
-            <span className={`wag ${agentCls(row.agent)}`} />
-            <span className="wagname">
-              {agentName(row.agent)}
-              {modelShort(t?.model) && !q.statusLine?.length ? ` · ${modelShort(t?.model)}` : ""}
-            </span>
-          </span>
-          {mode === "tmux" && row.agent === "claude" && (
-            <button
-              type="button"
-              className="wchip wcd-mode"
-              disabled={!!keyBusy}
-              onClick={() => void sendTermKey("mode")}
-              title="Cycle Claude Code permission mode (Shift+Tab)"
-            >
-              {session?.mode || "Mode"} ↻
-            </button>
-          )}
+          <ComposerPills
+            agent={row.agent}
+            agentLabel={agentName(row.agent)}
+            model={modelPill}
+            mode={modePill}
+            effort={effortPill}
+            context={caps.data?.context}
+            disabled={!!keyBusy}
+            onMode={mode === "tmux" && row.agent === "claude" ? () => void sendTermKey("mode") : undefined}
+          />
           <ResumeChip tool={session?.tool || row.agent} sessionId={session?.sessionId || sid.slice(sid.indexOf(":") + 1)} cwd={session?.cwd || row.cwd} profile={session?.profile || row.thread?.profile} transcriptPath={session?.transcriptPath} />
           {threadSt === "working" && (
             <button
@@ -1325,8 +1411,19 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       </>
       )}
       <TermDock target={mode === "tmux" && pane.target ? agentTerm(sid, row.cwd) : cwdTerm(row.cwd)} />
-      {dnav.cur && row.cwd && <DiffView threadId={`cwd:${row.cwd}`} nav={dnav.cur} onClose={dnav.close} onFile={dnav.setFile} />}
+      {dnav.cur && row.cwd && <DiffDrawer threadId={`cwd:${row.cwd}`} nav={dnav.cur} onClose={dnav.close} onFile={dnav.setFile} />}
+      <HandoffModal
+        open={handoffOpen}
+        mode="continue"
+        onClose={() => setHandoffOpen(false)}
+        sessionId={sid}
+        threadId={row.id}
+        cwd={row.cwd}
+        currentAgent={row.agent}
+        canContinueIn={caps.data?.canContinueIn}
+      />
     </section>
+    </DiffOpenCtx.Provider>
     </FillCtx.Provider>
   );
 }

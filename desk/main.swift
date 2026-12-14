@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     var layout: [String: Bool] = [:]
     var layoutItems: [String: NSMenuItem] = [:]
     var accessibilityItem: NSMenuItem?
+    var latestBadgeCount = 0
     // One configuration for every window: one process pool, one data store, one drop script.
     let config: WKWebViewConfiguration = {
         let c = WKWebViewConfiguration()
@@ -77,6 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         return c
     }()
     lazy var approvals = ApprovalsWindow(config: config)
+    lazy var menuBar = MenuBarController(cursorAX: cursorAX, claudeAX: claudeAX)
+    lazy var quickSwitcher = QuickSwitcher()
 
     private func activateSelf() {
         if #available(macOS 14.0, *) {
@@ -90,7 +93,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         buildMenu()
         // The page posts its layout on every change, so the toolbar side buttons follow keyboard shortcuts too.
         config.userContentController.add(self, name: "layout")
+        config.userContentController.add(self, name: "amAccessibility")
         restoreSession()
+        approvals.onNeedsYou = { [weak self] items, count in
+            self?.menuBar.updateNeedsYou(items: items, count: count)
+        }
+        approvals.onRunningCount = { [weak self] count in
+            self?.menuBar.updateRunningCount(count)
+        }
+        menuBar.onOpen = { [weak self] path in self?.open(path) }
+        menuBar.onOpenMain = { [weak self] in self?.openMainWindow() }
+        menuBar.onQuickSwitcher = { [weak self] in self?.quickSwitcher.toggle() }
+        menuBar.onRefresh = { [weak self] in self?.approvals.refreshSoon() }
+        menuBar.start()
+        quickSwitcher.onOpen = { [weak self] path in self?.open(path) }
+        quickSwitcher.onToggleApprovals = { [weak self] in self?.approvals.toggle(fromHotkey: false) }
+        quickSwitcher.onDidAct = { [weak self] in self?.approvals.refreshSoon() }
+        quickSwitcher.start()
         approvals.start()
         cursorAX.start()
         claudeAX.start()
@@ -99,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         notifier.currentPath = { [weak self] in self?.front?.path }
         notifier.changed = { [weak self] in
             self?.approvals.refreshSoon()
+            self?.menuBar.refreshIfOpen()
         }
         notifier.start()
     }
@@ -137,15 +157,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func applicationWillTerminate(_ n: Notification) {
         saveSession()
         quitting = true
+        quickSwitcher.stop()
+        menuBar.stop()
         claudeAX.stop()
         cursorAX.stop()
         notifier.stop()
+    }
+
+    func openMainWindow() {
+        _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: !windows.isEmpty)
     }
 
     @discardableResult
     func newWindow(path: String, tabOf: NSWindow?, autosave: String? = nil) -> WebWindow {
         let w = WebWindow(path: path, config: config, autosave: autosave)
         w.applyAppearance(appearance)
+        w.setNeedsCount(latestBadgeCount)
         w.onClose = { [weak self] c in
             guard let self = self else { return }
             self.windows.removeAll { $0 === c }
@@ -207,9 +234,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     // MARK: badge
 
-    /// The Dock badge is the needs-you count, as the iPhone's Approvals badge; unread alerts have their own page.
+    /// Syncs Dock badge, menu bar badge, and window toolbar badge from one path.
     static func setBadge(_ n: Int) {
-        NSApp.dockTile.badgeLabel = n > 0 ? String(n) : nil
+        let clamped = max(0, n)
+        NSApp.dockTile.badgeLabel = clamped > 0 ? String(clamped) : nil
+        guard let d = NSApp.delegate as? AppDelegate else { return }
+        d.latestBadgeCount = clamped
+        d.menuBar.updateBadge(clamped)
+        d.windows.forEach { $0.setNeedsCount(clamped) }
     }
 
     // MARK: actions
@@ -223,20 +255,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func zoomIn() { if let w = front { w.web.pageZoom = min(2, w.web.pageZoom + 0.1) } }
     @objc func zoomOut() { if let w = front { w.web.pageZoom = max(0.6, w.web.pageZoom - 0.1) } }
     @objc func zoomReset() { front?.web.pageZoom = 1 }
-    @objc func goThreads() { front?.go("/w") }
-    @objc func goSearch() { front?.go("/w/search") }
+    @objc func goNow() { open("/now") }
+    @objc func goThreads() { open("/w") }
+    @objc func goSearch() { open("/w/search") }
     @objc func findInToolbar() { front?.focusSearch() }
-    @objc func goNew() { front?.go("/w/new") }
-    @objc func goAlerts() { front?.go("/needs") }
-    @objc func goSettings() { front?.go("/settings") }
+    @objc func goNew() { open("/w/new") }
+    @objc func goAlerts() { open("/needs") }
+    @objc func goSettings() { open("/settings") }
+    @objc func toggleQuickSwitcher() { quickSwitcher.toggle() }
     @objc func attach() { if let w = front { w.attach() } else { NSSound.beep() } }
     @objc func toggleNotifications() { notifier.enabled.toggle() }
-    @objc func goPath(_ i: NSMenuItem) { if let p = i.representedObject as? String { front?.go(p) } }
+    @objc func goPath(_ i: NSMenuItem) { if let p = i.representedObject as? String { open(p) } }
     @objc func pickAppearance(_ i: NSMenuItem) {
         guard let m = i.representedObject as? String else { return }
         appearance = m
         windows.forEach { $0.setTheme(m) }
         approvals.setTheme(m)
+        menuBar.applyAppearance(m)
+        quickSwitcher.applyAppearance(m)
     }
     @objc func toggleApprovals() { approvals.toggle(fromHotkey: false) }
     @objc func toggleApprovalsAuto() { approvals.autoShow.toggle() }
@@ -259,6 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         if m.name == "layout" { layoutRead(m.body) }
+        else if m.name == "amAccessibility" { DispatchQueue.main.async { CursorAXBridge.promptAccessibility() } }
     }
     func barTitle(_ k: String) -> String {
         let name = k == "left" ? "Thread List" : k == "right" ? "Details" : "Top Bar"
@@ -267,6 +304,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func appearanceRead(_ m: String) {
         appearance = m
         windows.forEach { $0.applyAppearance(m) }
+        menuBar.applyAppearance(m)
+        quickSwitcher.applyAppearance(m)
     }
 
     // Fresh items each call: a menu item can live in one menu only.
@@ -334,6 +373,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return true
         case #selector(toggleApprovals):
             item.state = approvals.isShown ? .on : .off
+            return true
+        case #selector(toggleQuickSwitcher):
+            item.state = quickSwitcher.isShown ? .on : .off
             return true
         case #selector(toggleTouchID):
             item.state = TouchIDGate.enabled ? .on : .off
@@ -448,10 +490,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             mine("Back", #selector(back), "["),
             mine("Forward", #selector(forward), "]"),
             .separator(),
-            mine("Threads", #selector(goThreads), "1"),
-            mine("Needs you", #selector(goAlerts), "2"),
-            mine("Search", #selector(goSearch), "3"),
-            mine("Settings", #selector(goSettings), "4"),
+            mine("Now", #selector(goNow), "1"),
+            mine("Threads", #selector(goThreads), "2"),
+            mine("Needs you", #selector(goAlerts), "3"),
+            mine("Search", #selector(goSearch), "4"),
+            mine("Settings", #selector(goSettings), "5"),
             .separator(),
         ] + menuItems(.more))
         NSApp.windowsMenu = menu("Window", [
@@ -461,6 +504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             std("Show Previous Tab", "selectPreviousTab:", "{"),
             std("Show Next Tab", "selectNextTab:", "}"),
             .separator(),
+            mine("Quick Switcher", #selector(toggleQuickSwitcher), "k", [.control, .option]),
             mine("Approvals", #selector(toggleApprovals), " ", [.control, .option]),
         ])
         NSApp.mainMenu = main

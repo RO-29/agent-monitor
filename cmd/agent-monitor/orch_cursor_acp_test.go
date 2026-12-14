@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -344,7 +346,7 @@ func TestOrchACPInitializeMetaAndModes(t *testing.T) {
 		t.Fatalf("initialize request not logged:\n%s", e.fakeLog())
 	}
 	for label, meta := range map[string]map[string]any{"params._meta": initParams.Meta, "clientCapabilities._meta": initParams.Caps.Meta} {
-		if meta["parameterizedModelPicker"] != true || meta["subagents"] != nil {
+		if meta["parameterizedModelPicker"] != true || meta["subagents"] != true {
 			t.Fatalf("%s flags mismatch: %+v", label, meta)
 		}
 	}
@@ -782,4 +784,389 @@ func TestOrchACPQueuesFollowUpWithImages(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("queued image turn never completed: %d runs", len(e.runs(th.ID)))
+}
+
+func seedACPSubagentDriver(t *testing.T, e *orchEnv) (*acpDriver, *codexConn, <-chan string) {
+	t.Helper()
+	now := time.Now().UnixMilli()
+	thID := orchID("ot_")
+	runID := orchID("or_")
+	if err := e.store.write(func(tx *orchTx) error {
+		if err := tx.putThread(&OThread{
+			ID: thID, Kind: "driven", Agent: "cursor", Title: "subagent-test",
+			Cwd: e.cwd, PermissionMode: "manual", Status: "running", NativeID: "ses_parent",
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+		return tx.putRun(&ORun{ID: runID, ThreadID: thID, Index: 1, Prompt: "run subagents", Status: "running", StartedAt: now})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d := newACPDriver(orchBase{m: e.m, id: thID}, &OThread{ID: thID, NativeID: "ses_parent", Status: "running"})
+	d.runID = runID
+	r, w := io.Pipe()
+	conn := &codexConn{stdin: w, done: make(chan struct{}), pending: map[int64]chan rpcMsg{}, rpc2: true}
+	d.conn = conn
+	replies := make(chan string, 16)
+	go func() {
+		sc := bufio.NewScanner(r)
+		for sc.Scan() {
+			replies <- sc.Text()
+		}
+		close(replies)
+	}()
+	t.Cleanup(func() {
+		close(conn.done)
+		_ = w.Close()
+		_ = r.Close()
+	})
+	return d, conn, replies
+}
+
+func TestOrchACPSubagentLifecycleAndIsolation(t *testing.T) {
+	e := newOrchEnv(t)
+	d, conn, replies := seedACPSubagentDriver(t, e)
+	runID := d.runID
+
+	notify := func(sessionID string, update map[string]any) {
+		b, _ := json.Marshal(map[string]any{"sessionId": sessionID, "update": update})
+		d.onNotify(conn, "session/update", b)
+	}
+
+	// Start a parent message chunk and parent tool before spawning a subagent.
+	notify("ses_parent", map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "parent intro"}})
+	notify("ses_parent", map[string]any{"sessionUpdate": "tool_call", "toolCallId": "ptc1", "title": "Read file", "kind": "read", "status": "in_progress"})
+	notify("ses_parent", map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "after tool"}})
+	d.mu.Lock()
+	parentChunkBefore := d.chunkID
+	parentMsgChunksBefore := d.msgChunks
+	d.mu.Unlock()
+	if parentChunkBefore == "" {
+		t.Fatal("expected parent chunkID to be open before child spawn")
+	}
+
+	// Spawn outer subagent with toolCallId metadata.
+	notify("ses_parent", map[string]any{
+		"sessionUpdate":     "subagent_spawned",
+		"subagentSessionId": "ses_child_1",
+		"name":              "Explorer",
+		"task":              "Inspect auth middleware",
+		"_meta": map[string]any{
+			"cursor": map[string]any{
+				"toolCallId": "tc_sub_1",
+				"agentId":    "ag_1",
+				"model":      "sonnet",
+			},
+		},
+	})
+	// Re-open a parent chunk to verify child updates never disturb it.
+	notify("ses_parent", map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "parent running"}})
+	d.mu.Lock()
+	parentChunkOpen := d.chunkID
+	parentMsgChunksAfter := d.msgChunks
+	parentToolsLen := len(d.tools)
+	d.mu.Unlock()
+
+	// Route child updates: thought, message, and tool call must stay isolated from parent state.
+	notify("ses_child_1", map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "child thinking"}})
+	notify("ses_child_1", map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "found 3 files"}})
+	notify("ses_child_1", map[string]any{"sessionUpdate": "tool_call", "toolCallId": "ctc1", "title": "grep auth", "kind": "execute", "status": "in_progress", "rawInput": map[string]any{"command": "rg auth"}})
+	notify("ses_child_1", map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "ctc1", "status": "completed", "rawOutput": map[string]any{"output": "auth.go"}})
+
+	d.mu.Lock()
+	if d.chunkID != parentChunkOpen {
+		t.Fatalf("child updates mutated parent chunkID: got %q want %q", d.chunkID, parentChunkOpen)
+	}
+	if d.msgChunks != parentMsgChunksAfter {
+		t.Fatalf("child updates mutated parent msgChunks: got %d want %d", d.msgChunks, parentMsgChunksAfter)
+	}
+	if len(d.tools) != parentToolsLen || d.tools["ctc1"] != nil {
+		t.Fatalf("child tool leaked into parent d.tools: %+v", d.tools)
+	}
+	sub1 := d.subagents["ses_child_1"]
+	if sub1 == nil || sub1.tools["ctc1"] == nil || sub1.thought.String() != "child thinking" || sub1.text.String() != "found 3 files" {
+		t.Fatalf("child state mismatch: %+v", sub1)
+	}
+	d.mu.Unlock()
+	if parentMsgChunksAfter <= parentMsgChunksBefore {
+		t.Fatalf("expected parent msgChunks to advance")
+	}
+
+	// Spawn nested grandchild subagent without toolCallId (uses fallback .sub.<id>).
+	notify("ses_child_1", map[string]any{
+		"sessionUpdate":     "subagent_spawned",
+		"subagentSessionId": "ses_grandchild_1",
+		"name":              "DeepSearch",
+		"task":              "Check token parser",
+	})
+	d.mu.Lock()
+	if d.chunkID != parentChunkOpen {
+		t.Fatalf("nested subagent spawn mutated parent chunkID: got %q want %q", d.chunkID, parentChunkOpen)
+	}
+	grand := d.subagents["ses_grandchild_1"]
+	d.mu.Unlock()
+	if grand == nil || grand.parentSessionID != "ses_child_1" || grand.itemID != runID+".sub.ses_grandchild_1" || grand.parentItemID != runID+".task.tc_sub_1" {
+		t.Fatalf("grandchild registration mismatch: %+v", grand)
+	}
+
+	// Child session/request_permission tracks tool in child.tools and attaches subagent metadata.
+	permParams, _ := json.Marshal(map[string]any{
+		"sessionId": "ses_child_1",
+		"toolCall": map[string]any{
+			"toolCallId": "ctc_perm",
+			"title":      "Run tests",
+			"kind":       "execute",
+			"status":     "pending",
+			"rawInput":   map[string]any{"command": "go test ./..."},
+		},
+		"options": []map[string]any{
+			{"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
+			{"optionId": "reject_once", "name": "Deny", "kind": "reject_once"},
+		},
+	})
+	go d.handlePermission(conn, json.RawMessage(`41`), permParams)
+	a := waitPendingParityApproval(t, e.appr)
+	if a.Input["subagentName"] != "Explorer" || a.Input["subagentTask"] != "Inspect auth middleware" || a.Input["subagentSessionId"] != "ses_child_1" {
+		t.Fatalf("subagent approval metadata missing: %+v", a.Input)
+	}
+	d.mu.Lock()
+	if d.tools["ctc_perm"] != nil || sub1.tools["ctc_perm"] == nil {
+		t.Fatalf("child permission tool not isolated: parent=%v child=%v", d.tools["ctc_perm"], sub1.tools["ctc_perm"])
+	}
+	d.mu.Unlock()
+	if _, _, err := e.appr.decide(a.ID, approvalDecision{Behavior: "allow"}); err != nil {
+		t.Fatalf("failed to decide child approval: %v", err)
+	}
+	reply := readParityReply(t, replies)
+	out, _ := reply["outcome"].(map[string]any)
+	if out["optionId"] != "allow_once" {
+		t.Fatalf("unexpected child permission reply: %+v", reply)
+	}
+
+	// Object subagentType in cursor/task decodes cleanly and merges completion into matching subagent item.
+	taskParams, _ := json.Marshal(map[string]any{
+		"toolCallId":   "tc_sub_1",
+		"description":  "Inspect auth middleware",
+		"subagentType": map[string]any{"custom": "my-agent"},
+		"status":       "completed",
+		"result":       "All auth checks passed",
+	})
+	d.handleTask(conn, json.RawMessage(`42`), taskParams)
+	taskReply := readParityReply(t, replies)
+	if taskReply == nil {
+		t.Fatal("expected valid cursor/task reply for object subagentType")
+	}
+
+	// Finalize grandchild with cancelled state and verify item status is failed.
+	notify("ses_child_1", map[string]any{
+		"sessionUpdate":     "subagent_state_update",
+		"subagentSessionId": "ses_grandchild_1",
+		"state":             "cancelled",
+	})
+
+	det, err := e.store.ThreadDetail(d.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := map[string]OItem{}
+	for _, it := range det.Items {
+		items[it.ID] = it
+	}
+	itSub1, ok := items[runID+".task.tc_sub_1"]
+	if !ok || itSub1.Kind != "task" || itSub1.Status != "completed" || !strings.Contains(itSub1.Text, "my-agent") || itSub1.Output != "All auth checks passed" {
+		t.Fatalf("subagent 1 item mismatch: %+v", itSub1)
+	}
+	itChildTool, ok := items[runID+".task.tc_sub_1.t.ctc1"]
+	if !ok || itChildTool.ParentID != runID+".task.tc_sub_1" || itChildTool.Status != "completed" {
+		t.Fatalf("child tool item mismatch: %+v", itChildTool)
+	}
+	itGrand, ok := items[runID+".sub.ses_grandchild_1"]
+	if !ok || itGrand.Kind != "task" || itGrand.ParentID != runID+".task.tc_sub_1" || itGrand.Status != "failed" {
+		t.Fatalf("grandchild item mismatch: %+v", itGrand)
+	}
+
+	// Also verify subagent_state_update finalizes disconnected / failed / completed cleanly.
+	notify("ses_parent", map[string]any{
+		"sessionUpdate":     "subagent_spawned",
+		"subagentSessionId": "ses_child_2",
+		"name":              "Verifier",
+		"task":              "Run lint",
+	})
+	notify("ses_child_2", map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "lint ok"}})
+	notify("ses_parent", map[string]any{
+		"sessionUpdate":     "subagent_state_update",
+		"subagentSessionId": "ses_child_2",
+		"state":             "completed",
+	})
+	det2, err := e.store.ThreadDetail(d.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found2 := false
+	for _, it := range det2.Items {
+		if it.ID == runID+".sub.ses_child_2" {
+			found2 = true
+			if it.Status != "completed" || !strings.Contains(it.Output, "lint ok") {
+				t.Fatalf("subagent 2 completion mismatch: %+v", it)
+			}
+		}
+	}
+	if !found2 {
+		t.Fatal("subagent 2 item not found")
+	}
+}
+
+func TestACPSubagentToolCallIDCollisionAndLocationRace(t *testing.T) {
+	e := newOrchEnv(t)
+	now := time.Now().UnixMilli()
+	thID := orchID("ot_")
+	runID := orchID("or_")
+	if err := e.store.write(func(tx *orchTx) error {
+		if err := tx.putThread(&OThread{
+			ID: thID, Kind: "driven", Agent: "cursor", Title: "acp-nested",
+			Cwd: e.cwd, Status: "running", NativeID: "ses_root",
+			CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+		return tx.putRun(&ORun{ID: runID, ThreadID: thID, Index: 1, Prompt: "nested", Status: "running", StartedAt: now})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	r, w := io.Pipe()
+	conn := &codexConn{stdin: w, done: make(chan struct{}), pending: map[int64]chan rpcMsg{}, rpc2: true}
+	d := newACPDriver(orchBase{m: e.m, id: thID}, &OThread{ID: thID, NativeID: "ses_root", Status: "running"})
+	d.conn = conn
+	d.runID = runID
+	replies := make(chan string, 16)
+	go func() {
+		sc := bufio.NewScanner(r)
+		for sc.Scan() {
+			replies <- sc.Text()
+		}
+		close(replies)
+	}()
+	t.Cleanup(func() { close(conn.done); _ = w.Close(); _ = r.Close() })
+
+	notify := func(sessionID string, update map[string]any) {
+		raw, _ := json.Marshal(map[string]any{"sessionId": sessionID, "update": update})
+		d.onNotify(conn, "session/update", raw)
+	}
+
+	// Parent and child both reuse toolCallId "call_001".
+	notify("ses_root", map[string]any{
+		"sessionUpdate":     "subagent_spawned",
+		"subagentSessionId": "ses_child_a",
+		"name":              "ParentWorker",
+		"task":              "Top task",
+		"_meta":             map[string]any{"cursor": map[string]any{"toolCallId": "call_001"}},
+	})
+	notify("ses_child_a", map[string]any{
+		"sessionUpdate":     "subagent_spawned",
+		"subagentSessionId": "ses_grand_a",
+		"name":              "NestedWorker",
+		"task":              "Nested task",
+		"_meta":             map[string]any{"cursor": map[string]any{"toolCallId": "call_001"}},
+	})
+
+	d.mu.Lock()
+	childSub := d.subagents["ses_child_a"]
+	grandSub := d.subagents["ses_grand_a"]
+	d.mu.Unlock()
+	if childSub == nil || grandSub == nil {
+		t.Fatalf("missing subagents: child=%v grand=%v", childSub, grandSub)
+	}
+	wantChildID := runID + ".task.call_001"
+	wantGrandID := runID + ".task.ses_child_a.call_001"
+	if childSub.itemID != wantChildID || childSub.parentItemID != "" {
+		t.Fatalf("child subagent mismatch: %+v", childSub)
+	}
+	if grandSub.itemID != wantGrandID || grandSub.parentItemID != wantChildID || grandSub.itemID == grandSub.parentItemID {
+		t.Fatalf("grandchild subagent mismatch: %+v", grandSub)
+	}
+
+	// cursor/task from child session updates ONLY grandchild and never collides with parent task.
+	childTaskParams, _ := json.Marshal(map[string]any{
+		"sessionId":   "ses_child_a",
+		"toolCallId":  "call_001",
+		"description": "Nested task",
+		"status":      "completed",
+		"result":      "grandchild done",
+	})
+	d.handleTask(conn, json.RawMessage(`51`), childTaskParams)
+	_ = readParityReply(t, replies)
+
+	detMid, err := e.store.ThreadDetail(d.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	midItems := map[string]OItem{}
+	for _, it := range detMid.Items {
+		midItems[it.ID] = it
+	}
+	if it := midItems[wantGrandID]; it.Status != "completed" || it.Output != "grandchild done" || it.ParentID != wantChildID || it.ParentID == it.ID {
+		t.Fatalf("grandchild item mismatch after child cursor/task: %+v", it)
+	}
+	if it := midItems[wantChildID]; it.Status != "started" || it.Output != "" || it.ParentID != "" {
+		t.Fatalf("parent task was clobbered by child cursor/task: %+v", it)
+	}
+
+	// cursor/task from parent session updates ONLY parent task.
+	parentTaskParams, _ := json.Marshal(map[string]any{
+		"sessionId":   "ses_root",
+		"toolCallId":  "call_001",
+		"description": "Top task",
+		"status":      "completed",
+		"result":      "parent child done",
+	})
+	d.handleTask(conn, json.RawMessage(`52`), parentTaskParams)
+	_ = readParityReply(t, replies)
+
+	detEnd, err := e.store.ThreadDetail(d.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endItems := map[string]OItem{}
+	for _, it := range detEnd.Items {
+		endItems[it.ID] = it
+	}
+	if it := endItems[wantChildID]; it.Status != "completed" || it.Output != "parent child done" || it.ParentID != "" {
+		t.Fatalf("parent task item mismatch: %+v", it)
+	}
+	if it := endItems[wantGrandID]; it.Output != "grandchild done" || it.ParentID != wantChildID {
+		t.Fatalf("grandchild item modified by parent cursor/task: %+v", it)
+	}
+
+	// Concurrent snapshot + location merges on both parent and child tools must be race-free.
+	kind := "read"
+	status := "in_progress"
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				title := fmt.Sprintf("read-%d-%d", worker, i)
+				tc := &acpToolCall{
+					ToolCallID: "shared_loc_tc",
+					Title:      &title,
+					Kind:       &kind,
+					Status:     &status,
+					Locations: []struct {
+						Path string `json:"path"`
+					}{
+						{Path: fmt.Sprintf("file_%d_%d.go", worker, i)},
+						{Path: fmt.Sprintf("other_%d.go", i)},
+					},
+				}
+				pSnap := d.toolUpdate(runID, tc)
+				_ = acpToolItem(pSnap, d.id, runID, e.cwd)
+				cSnap := d.childToolUpdate(childSub, runID, tc)
+				_ = acpToolItem(cSnap, d.id, runID, e.cwd)
+			}
+		}(g)
+	}
+	wg.Wait()
 }

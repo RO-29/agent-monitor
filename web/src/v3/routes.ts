@@ -20,6 +20,7 @@ export interface RouteDef {
 
 export const ROUTES: RouteDef[] = [
   { path: "/", title: "Threads", group: "page", exact: true },
+  { path: "/now", title: "Now", group: "place", icon: "now", key: "o" },
   { path: "/w", title: "Threads", group: "place", icon: "threads", key: "h" },
   { path: "/w/search", title: "Search", group: "place", icon: "search" },
   { path: "/needs", title: "Needs you", group: "place", icon: "needs", key: "a", also: ["/notifications", "/rules"] },

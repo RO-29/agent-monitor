@@ -883,6 +883,7 @@ struct ODriven: Decodable, Hashable {
     var nativeId: String?
     var createdAt: Int64?
     var model: String? = nil
+    var effort: String? = nil
     var permissionMode: String? = nil
     var sandbox: String? = nil
     var profile: String? = nil
@@ -1029,4 +1030,154 @@ extension AgentUsage {
         default: return nil
         }
     }
+}
+
+// MARK: - Thread capabilities (GET /api/thread/{id}/capabilities)
+
+struct ControlCapability: Decodable, Hashable {
+    var supported: Bool = false
+    var editable: Bool = false
+    var current: String? = nil
+    var options: [String] = []
+
+    private enum K: String, CodingKey { case supported, editable, current, options }
+
+    init(supported: Bool = false, editable: Bool = false, current: String? = nil, options: [String] = []) {
+        self.supported = supported
+        self.editable = editable
+        self.current = current
+        self.options = options
+    }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        supported = (try? c.decodeIfPresent(Bool.self, forKey: .supported)) ?? false
+        editable = (try? c.decodeIfPresent(Bool.self, forKey: .editable)) ?? false
+        current = try? c.decodeIfPresent(String.self, forKey: .current)
+        if let strs = try? c.decodeIfPresent([String].self, forKey: .options) {
+            options = strs
+        } else if let objs = try? c.decodeIfPresent([ModelOption].self, forKey: .options) {
+            options = objs.map(\.id)
+        } else {
+            options = []
+        }
+    }
+}
+
+struct ThreadControlsCapability: Decodable, Hashable {
+    var model: ControlCapability? = nil
+    var mode: ControlCapability? = nil
+    var effort: ControlCapability? = nil
+}
+
+struct ThreadContextCapability: Decodable, Hashable {
+    var used: Int64? = nil
+    var window: Int64? = nil
+    var percent: Double? = nil
+    var source: String? = nil
+
+    private enum K: String, CodingKey { case used, window, percent, usedPct, source }
+
+    init(used: Int64? = nil, window: Int64? = nil, percent: Double? = nil, source: String? = nil) {
+        self.used = used
+        self.window = window
+        self.percent = percent
+        self.source = source
+    }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        used = try? c.decodeIfPresent(Int64.self, forKey: .used)
+        window = try? c.decodeIfPresent(Int64.self, forKey: .window)
+        percent = (try? c.decodeIfPresent(Double.self, forKey: .percent))
+            ?? (try? c.decodeIfPresent(Double.self, forKey: .usedPct))
+        source = try? c.decodeIfPresent(String.self, forKey: .source)
+    }
+}
+
+struct ThreadUsageCapability: Decodable, Hashable {
+    var fiveHourPct: Double? = nil
+    var sevenDayPct: Double? = nil
+    var profile: String? = nil
+}
+
+struct ThreadDegradedCapability: Decodable, Hashable {
+    var code: String? = nil
+    var message: String? = nil
+    var actionLabel: String? = nil
+    var action: String? = nil
+}
+
+struct ThreadCapabilities: Decodable, Hashable {
+    var threadId: String? = nil
+    var kind: String? = nil
+    var agent: String? = nil
+    var canSend: Bool? = nil
+    var canStop: Bool? = nil
+    var canResume: Bool? = nil
+    var canQueue: Bool? = nil
+    var canSteer: Bool? = nil
+    var canFork: Bool? = nil
+    var canContinueIn: [String]? = nil
+    var controls: ThreadControlsCapability? = nil
+    var context: ThreadContextCapability? = nil
+    var usage: ThreadUsageCapability? = nil
+    var degraded: ThreadDegradedCapability? = nil
+
+    private enum K: String, CodingKey {
+        case threadId, kind, agent, canSend, canStop, canResume, canQueue, canSteer, canFork, canContinueIn
+        case controls, context, usage, degraded
+    }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        threadId = try? c.decodeIfPresent(String.self, forKey: .threadId)
+        kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+        agent = try? c.decodeIfPresent(String.self, forKey: .agent)
+        canSend = try? c.decodeIfPresent(Bool.self, forKey: .canSend)
+        canStop = try? c.decodeIfPresent(Bool.self, forKey: .canStop)
+        canResume = try? c.decodeIfPresent(Bool.self, forKey: .canResume)
+        canQueue = try? c.decodeIfPresent(Bool.self, forKey: .canQueue)
+        canSteer = try? c.decodeIfPresent(Bool.self, forKey: .canSteer)
+        canFork = try? c.decodeIfPresent(Bool.self, forKey: .canFork)
+        if let arr = try? c.decodeIfPresent([String].self, forKey: .canContinueIn) {
+            canContinueIn = arr
+        } else if let ok = try? c.decodeIfPresent(Bool.self, forKey: .canContinueIn), ok {
+            canContinueIn = ["acp"]
+        } else {
+            canContinueIn = nil
+        }
+        controls = try? c.decodeIfPresent(ThreadControlsCapability.self, forKey: .controls)
+        context = try? c.decodeIfPresent(ThreadContextCapability.self, forKey: .context)
+        usage = try? c.decodeIfPresent(ThreadUsageCapability.self, forKey: .usage)
+        degraded = try? c.decodeIfPresent(ThreadDegradedCapability.self, forKey: .degraded)
+    }
+}
+
+// MARK: - Now overview (GET /api/v3/now)
+
+struct NowBar: Decodable, Hashable {
+    var from: Int64
+    var to: Int64
+    var kind: String
+}
+
+struct NowLane: Decodable, Hashable, Identifiable {
+    var threadId: String
+    var drivenId: String? = nil
+    var display: String
+    var agent: String
+    var bars: [NowBar]? = nil
+    var id: String { threadId }
+}
+
+struct NowResponse: Decodable {
+    var needsYou: Int? = nil
+    var running: Int? = nil
+    var doneToday: Int? = nil
+    var spendToday: Double? = nil
+    var errorsPerHour: Int? = nil
+    var lanes: [NowLane]? = nil
+    var from: Int64? = nil
+    var to: Int64? = nil
 }

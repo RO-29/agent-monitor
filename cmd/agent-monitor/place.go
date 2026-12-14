@@ -64,8 +64,20 @@ func placeNow(id string, s *Session) (kind, label, detail string) {
 	}
 	if paneRegistry != nil {
 		if reg := paneRegistry.Get(id); reg != nil && reg.PaneID != "" {
-			return "tmux", "Terminal (tmux)", "tmux pane " + reg.PaneID + " · full control"
+			detail := "tmux pane " + reg.PaneID + " · full control"
+			if piExt.Active(id) {
+				detail = "tmux pane " + reg.PaneID + " · Pi extension · full control"
+			} else if opencodeHTTP.Active(id) {
+				detail = "tmux pane " + reg.PaneID + " · OpenCode HTTP · full control"
+			}
+			return "tmux", "Terminal (tmux)", detail
 		}
+	}
+	if piExt.Active(id) {
+		return "extension", "Pi (agent-monitor extension)", "connected via Pi extension · full control"
+	}
+	if opencodeHTTP.Active(id) {
+		return "http", "OpenCode (HTTP server)", "connected via OpenCode HTTP · full control"
 	}
 	live := s != nil && sessionLive(s, id)
 	if orchMgr != nil && s != nil && orchMgr.DrivenID(s.SessionID) != "" && (live || s.Entrypoint == "sdk-cli") {

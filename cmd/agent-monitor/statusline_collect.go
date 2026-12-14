@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -157,11 +158,16 @@ func runStatuslineCollect(args []string, stdin io.Reader, stdout io.Writer, now 
 	}
 	payload, _ := io.ReadAll(io.LimitReader(stdin, 4<<20))
 	in, display, ok := parseStatuslineInput(payload)
-	if ok && len(in.RateLimits) > 0 {
-		dir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if ok {
 		in.UpdatedAt = float64(now.UnixMilli()) / 1000
-		in.ConfigDir = dir
-		_ = writeStatuslineFile(statuslineFile(stateDir(), homeDir(), dir), in)
+		if in.SessionID != "" {
+			recordStatuslineSession(stateDir(), in)
+		}
+		if len(in.RateLimits) > 0 {
+			dir := os.Getenv("CLAUDE_CONFIG_DIR")
+			in.ConfigDir = dir
+			_ = writeStatuslineFile(statuslineFile(stateDir(), homeDir(), dir), in)
+		}
 	}
 	if chain != "" {
 		if out := runStatuslineChain(chain, payload); len(out) > 0 {
@@ -222,4 +228,89 @@ func newestStatus(rs ...*statusReading) *statusReading {
 		}
 	}
 	return best
+}
+
+type statuslineSessionReading struct {
+	SessionID      string   `json:"session_id,omitempty"`
+	ContextUsedPct *float64 `json:"context_used_percentage,omitempty"`
+	Model          string   `json:"model,omitempty"`
+	UpdatedAt      float64  `json:"updated_at,omitempty"`
+}
+
+var statuslineSessions = struct {
+	mu sync.Mutex
+	m  map[string]statuslineSessionReading
+}{m: map[string]statuslineSessionReading{}}
+
+func statuslineSessionKey(sessionID string) string {
+	sum := sha1.Sum([]byte(sessionID))
+	return hex.EncodeToString(sum[:12])
+}
+
+func statuslineSessionFile(stateRoot, sessionID string) string {
+	return filepath.Join(stateRoot, statuslineSubdir, "sessions", statuslineSessionKey(sessionID)+".json")
+}
+
+// recordStatuslineSession caches per-session context and model even when rate_limits is empty.
+func recordStatuslineSession(stateRoot string, in slSaved) {
+	sid := strings.TrimSpace(in.SessionID)
+	if sid == "" || (in.ContextUsed == nil && strings.TrimSpace(in.Model) == "") {
+		return
+	}
+	rec := statuslineSessionReading{
+		SessionID: sid,
+		Model:     strings.TrimSpace(in.Model),
+		UpdatedAt: in.UpdatedAt,
+	}
+	if in.ContextUsed != nil {
+		v := *in.ContextUsed
+		rec.ContextUsedPct = &v
+	}
+	statuslineSessions.mu.Lock()
+	if len(statuslineSessions.m) >= 512 {
+		var oldestK string
+		var oldestAt float64
+		for k, v := range statuslineSessions.m {
+			if oldestK == "" || v.UpdatedAt < oldestAt {
+				oldestK, oldestAt = k, v.UpdatedAt
+			}
+		}
+		if oldestK != "" {
+			delete(statuslineSessions.m, oldestK)
+		}
+	}
+	statuslineSessions.m[sid] = rec
+	statuslineSessions.mu.Unlock()
+	if stateRoot != "" {
+		if b, err := json.Marshal(rec); err == nil {
+			path := statuslineSessionFile(stateRoot, sid)
+			if os.MkdirAll(filepath.Dir(path), 0o700) == nil {
+				_ = os.WriteFile(path, b, 0o600)
+			}
+		}
+	}
+}
+
+func lookupStatuslineSession(sessionID string) (statuslineSessionReading, bool) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return statuslineSessionReading{}, false
+	}
+	statuslineSessions.mu.Lock()
+	mem, hasMem := statuslineSessions.m[sid]
+	statuslineSessions.mu.Unlock()
+	var disk statuslineSessionReading
+	hasDisk := false
+	if b, err := os.ReadFile(statuslineSessionFile(stateDir(), sid)); err == nil {
+		if json.Unmarshal(b, &disk) == nil && disk.SessionID == sid {
+			hasDisk = true
+		}
+	}
+	if hasMem && (!hasDisk || mem.UpdatedAt >= disk.UpdatedAt) {
+		return mem, true
+	}
+	if hasDisk {
+		return disk, true
+	}
+	return statuslineSessionReading{}, false
 }

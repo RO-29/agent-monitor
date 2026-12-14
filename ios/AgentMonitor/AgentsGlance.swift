@@ -15,6 +15,13 @@ struct AgentsActivity: ActivityAttributes {
         var bgSince: Date?
         var approvalId: String? = nil
         var approvalTitle: String? = nil
+        var stopped: Int? = nil
+        var stoppedSessionId: String? = nil
+        var stoppedTitle: String? = nil
+        var liveStep: String? = nil
+        var activeAgent: String? = nil
+        var activeTargetId: String? = nil
+        var activeIsDriven: Bool? = nil
     }
     var machine: String
 }
@@ -36,12 +43,12 @@ enum AgentsGlance {
         Task { await live(s) }
     }
 
-    /// One Live Activity while any agent works, waits or runs a background task; it ends when all are idle.
+    /// One Live Activity while any agent works, waits, stopped, or runs a background task.
     @MainActor static func live(_ s: AgentsActivity.ContentState) async {
         let on = UserDefaults.standard.object(forKey: liveKey) as? Bool ?? true
         let current = Activity<AgentsActivity>.activities
         let content = ActivityContent(state: s, staleDate: Date().addingTimeInterval(15 * 60))
-        if !on || (s.working == 0 && s.waiting == 0 && (s.background ?? 0) == 0) {
+        if !on || (s.working == 0 && s.waiting == 0 && (s.background ?? 0) == 0 && (s.stopped ?? 0) == 0) {
             for a in current { await a.end(content, dismissalPolicy: .immediate) }
             return
         }
@@ -56,17 +63,42 @@ enum AgentsGlance {
 
 extension AppStore {
     func glance() -> AgentsActivity.ContentState {
+        let workingList = threads(in: .working)
         let oldest = needsYouItems.min { $0.at < $1.at }
         let name = oldest.map { $0.title ?? (($0.cwd ?? "") as NSString).lastPathComponent } ?? ""
         let bg = sessionsByID.values.filter { $0.state != .completed && $0.state != .abandoned }.flatMap { $0.bgRunning ?? [] }
         let firstApproval = needsYouItems.filter { $0.kind == "approval" && $0.approval != nil }.min { $0.at < $1.at }
+        let stoppedAll = needsYouItems.filter { $0.kind == "error" }
+        let resumable = stoppedAll
+            .filter { $0.answerable && $0.promptKey?.hasPrefix("cursor-resume:") == true }
+            .min { $0.at < $1.at }
+        let firstStopped = resumable ?? stoppedAll.min { $0.at < $1.at }
         let longest = bg.min { $0.startedAt < $1.startedAt }
-        return .init(working: threads(in: .working).count, waiting: needsYouThreadCount, oldestName: name,
-                     oldestSince: oldest.map { Date(timeIntervalSince1970: TimeInterval($0.at) / 1000) },
-                     background: bg.isEmpty ? nil : bg.count, bgName: longest.map { $0.label.isEmpty ? $0.tool : $0.label },
-                     bgSince: longest.map { Date(timeIntervalSince1970: TimeInterval($0.startedAt) / 1000) },
-                     approvalId: firstApproval?.approval?.id,
-                     approvalTitle: firstApproval.map { $0.title ?? (($0.approval?.summary).flatMap { $0.isEmpty ? nil : $0 } ?? name) })
+        let active = workingList.first { $0.machine == nil } ?? workingList.first
+        let activeTarget: String? = active.flatMap { t in
+            guard t.machine == nil else { return nil }
+            if t.isDriven { return (t.drivenId?.isEmpty == false ? t.drivenId : nil) ?? t.id }
+            return t.latestSession
+        }
+        let step = active.map { ($0.liveActivity?.isEmpty == false ? $0.liveActivity! : $0.name) }
+        return .init(
+            working: workingList.count,
+            waiting: needsYouThreadCount,
+            oldestName: name,
+            oldestSince: oldest.map { Date(timeIntervalSince1970: TimeInterval($0.at) / 1000) },
+            background: bg.isEmpty ? nil : bg.count,
+            bgName: longest.map { $0.label.isEmpty ? $0.tool : $0.label },
+            bgSince: longest.map { Date(timeIntervalSince1970: TimeInterval($0.startedAt) / 1000) },
+            approvalId: firstApproval?.approval?.id,
+            approvalTitle: firstApproval.map { $0.title ?? (($0.approval?.summary).flatMap { $0.isEmpty ? nil : $0 } ?? name) },
+            stopped: stoppedAll.isEmpty ? nil : stoppedAll.count,
+            stoppedSessionId: resumable.flatMap { $0.sessionId ?? $0.threadId },
+            stoppedTitle: firstStopped?.displayTitle,
+            liveStep: step,
+            activeAgent: active?.agent,
+            activeTargetId: activeTarget,
+            activeIsDriven: active?.machine == nil ? active?.isDriven : nil
+        )
     }
 }
 

@@ -39,6 +39,14 @@ func manualStep(agent, file, snippet string) wireStep {
 	return wireStep{"mcp", func(c *wireCtx) wireResult { return c.manualMCPStep(agent, file, snippet) }}
 }
 
+func extStep(s extFile) wireStep {
+	kind := s.kind
+	if kind == "" {
+		kind = "extension"
+	}
+	return wireStep{kind, func(c *wireCtx) wireResult { return c.extensionStep(s) }}
+}
+
 func bucketElem(timeout func(ev string) int) func(ev, cmd string) any {
 	return func(ev, cmd string) any {
 		return obj{{"matcher", ""}, {"hooks", []any{obj{{"type", "command"}, {"command", cmd}, {"timeout", timeout(ev)}}}}}
@@ -100,6 +108,7 @@ var agentRegistry = []agentKind{
 			build: func(cmd string, args []string) any {
 				return obj{{"command", cmd}, {"args", args}, {"exposure", "direct"}}
 			}}),
+		extStep(extFile{agent: "pi", kind: "extension", file: ".pi/agent/extensions/agent-monitor.ts", id: "pi-extension", content: piExtensionSource}),
 	}},
 	{ID: "opencode", Binaries: []string{"opencode"}, Dirs: []string{".config/opencode"}, Wire: []wireStep{
 		mcpStep(mcpJSON{agent: "opencode", file: ".config/opencode/opencode.json", path: []string{"mcp"}, read: readCommandArray, unverified: true,
@@ -110,21 +119,35 @@ var agentRegistry = []agentKind{
 	{ID: "hermes", Binaries: []string{"hermes"}, Dirs: []string{".hermes"}, Wire: []wireStep{
 		textStep(textMCP{agent: "hermes", file: ".hermes/config.yaml", entry: yamlEntry,
 			elsewhere: func(s string) bool { return yamlTopRe.MatchString(s) }, block: yamlMCPBlock, unverified: true}),
-	}},
-	{ID: "gemini", Binaries: []string{"gemini"}, NeedBinary: true, Wire: []wireStep{plainMCP("gemini", ".gemini/settings.json", "mcpServers")}},
-	{ID: "amp", Binaries: []string{"amp"}, NeedBinary: true, Wire: []wireStep{plainMCP("amp", ".config/amp/settings.json", "amp.mcpServers")}},
-	{ID: "qwen", Binaries: []string{"qwen"}, NeedBinary: true, Wire: []wireStep{plainMCP("qwen", ".qwen/settings.json", "mcpServers")}},
-	{ID: "kiro", Binaries: []string{"kiro-cli", "kiro"}, NeedBinary: true, Wire: []wireStep{plainMCP("kiro", ".kiro/settings/mcp.json", "mcpServers")}},
+	}, Prompt: &promptMatcher{Keys: map[string]string{"once": "o", "session": "s", "always": "a", "deny": "d", "boxDeny": "C-c"}}},
+	{ID: "gemini", Binaries: []string{"gemini"}, NeedBinary: true,
+		Wire:   []wireStep{plainMCP("gemini", ".gemini/settings.json", "mcpServers")},
+		Prompt: &promptMatcher{Keys: map[string]string{"allow": "Enter", "always": "Down+Enter", "deny": "Escape"}}},
+	{ID: "amp", Binaries: []string{"amp"}, NeedBinary: true,
+		Wire:   []wireStep{plainMCP("amp", ".config/amp/settings.json", "amp.mcpServers")},
+		Prompt: &promptMatcher{Keys: map[string]string{"allow": "y", "always": "a", "deny": "n"}}},
+	{ID: "qwen", Binaries: []string{"qwen"}, NeedBinary: true,
+		Wire:   []wireStep{plainMCP("qwen", ".qwen/settings.json", "mcpServers")},
+		Prompt: &promptMatcher{Keys: map[string]string{"allow": "Enter", "always": "Down+Enter", "deny": "Escape"}}},
+	{ID: "kiro", Binaries: []string{"kiro-cli", "kiro"}, NeedBinary: true,
+		Wire:   []wireStep{plainMCP("kiro", ".kiro/settings/mcp.json", "mcpServers")},
+		Prompt: &promptMatcher{Keys: map[string]string{"allow": "y", "always": "t", "deny": "n"}}},
 	{ID: "crush", Binaries: []string{"crush"}, NeedBinary: true, Wire: []wireStep{
 		mcpStep(mcpJSON{agent: "crush", file: ".config/crush/crush.json", path: []string{"mcp"}, unverified: true, read: readCommandArgs,
 			build: func(cmd string, args []string) any { return obj{{"type", "stdio"}, {"command", cmd}, {"args", args}} }}),
-	}},
+	}, Prompt: &promptMatcher{Keys: map[string]string{"allow": "a", "always": "s", "deny": "d"}}},
 	{ID: "goose", Binaries: []string{"goose"}, NeedBinary: true, Wire: []wireStep{
-		manualStep("goose", ".config/goose/config.yaml", "add an extension named "+wireName+" of type stdio with cmd <installDir>/agent-monitor and args [mcp-perm-server]"),
-	}},
-	{ID: "grok", Binaries: []string{"grok"}, NeedBinary: true, Wire: []wireStep{
-		manualStep("grok", ".grok", "add an MCP server named "+wireName+" with command <installDir>/agent-monitor and args [mcp-perm-server]"),
-	}},
+		textStep(textMCP{agent: "goose", file: ".config/goose/config.yaml", entry: gooseYAMLEntry,
+			elsewhere: func(s string) bool { return gooseYAMLTopRe.MatchString(s) }, block: gooseYAMLBlock, unverified: true}),
+	}, Prompt: &promptMatcher{Keys: map[string]string{"allow": "y", "always": "a", "deny": "n"}}},
+	{ID: "grok", Binaries: []string{"grok"}, NeedBinary: true,
+		Wire:   []wireStep{plainMCP("grok", ".grok/settings.json", "mcpServers")},
+		Prompt: &promptMatcher{Keys: map[string]string{"allow": "y", "always": "a", "deny": "n"}}},
+	{ID: "aider", Binaries: []string{"aider"}, NeedBinary: true,
+		Prompt: &promptMatcher{Keys: map[string]string{"allow": "y", "always": "a", "deny": "n", "skip": "s"}}},
+	{ID: "muse", Binaries: []string{"muse"}, NeedBinary: true,
+		Wire:   []wireStep{plainMCP("muse", ".muse/settings.json", "mcpServers")},
+		Prompt: &promptMatcher{Keys: map[string]string{"allow": "y", "always": "a", "deny": "n"}}},
 }
 
 // registryIDs lists every agent ID the registry knows, for rules and the helper.

@@ -69,12 +69,109 @@ enum AnswerCore {
         }
     }
 
+    /// Resumes a stopped Cursor session, or the oldest resumable stopped session when nil.
+    static func resume(sessionID: String?) async -> String {
+        guard Config.authHeader != nil else { return "No server login. Open Agent Monitor and sign in." }
+        do {
+            var sid = (sessionID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var title = ""
+            if sid.isEmpty {
+                let r = try await APIClient.shared.needsYou()
+                let match = (r.items ?? [])
+                    .filter { $0.kind == "error" && $0.answerable && $0.promptKey?.hasPrefix("cursor-resume:") == true }
+                    .min { $0.at < $1.at }
+                guard let m = match, let id = m.sessionId ?? m.threadId, !id.isEmpty else {
+                    return "No stopped session can be resumed."
+                }
+                sid = id
+                title = m.displayTitle
+            }
+            _ = try await APIClient.shared.cursorResume(sid)
+            await refresh(resumed: sid)
+            return title.isEmpty ? "Resumed in Cursor." : "Resumed: \(title)"
+        } catch {
+            return "Could not resume: \(error.localizedDescription)"
+        }
+    }
+
+    /// Stops an active run, or the newest running local thread when targetID is nil.
+    static func stop(targetID: String?, isDriven: Bool) async -> String {
+        guard Config.authHeader != nil else { return "No server login. Open Agent Monitor and sign in." }
+        do {
+            var id = (targetID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var driven = isDriven
+            var title = ""
+            if id.isEmpty {
+                let list = try await APIClient.shared.threadsCompact().threads ?? []
+                guard let running = list.first(where: { $0.machine == nil && $0.state == .running }) else {
+                    return "No active run to stop."
+                }
+                driven = running.isDriven
+                id = driven ? ((running.drivenId?.isEmpty == false ? running.drivenId! : nil) ?? running.id) : (running.latestSession ?? "")
+                title = running.name
+                guard !id.isEmpty else { return "No active run to stop." }
+            }
+            if driven || id.hasPrefix("ot_") {
+                try await APIClient.shared.drivenInterrupt(id, cascade: true)
+            } else {
+                // Route stop by server capabilities so Cursor CLI and Claude Desktop do not misroute by prefix.
+                let cap = try? await APIClient.shared.threadCapabilities(id)
+                switch cap?.kind {
+                case "driven":
+                    let tid = (cap?.threadId?.isEmpty == false ? cap?.threadId : nil) ?? id
+                    try await APIClient.shared.drivenInterrupt(tid, cascade: true)
+                case "cursor-desktop":
+                    let raw = id.hasPrefix("cursor:") ? String(id.dropFirst("cursor:".count)) : id
+                    try await APIClient.shared.cursorStop(raw)
+                case "claude-desktop":
+                    try await APIClient.shared.claudeDeskStop(id)
+                case "watched-cli", "cursor-cli":
+                    try await APIClient.shared.cancel(id)
+                default:
+                    if id.hasPrefix("claude:local_") || id.hasPrefix("claude-desk:") {
+                        try await APIClient.shared.claudeDeskStop(id)
+                    } else {
+                        try await APIClient.shared.cancel(id)
+                    }
+                }
+            }
+            await refresh(stoppedTarget: id)
+            return title.isEmpty ? "Stop sent." : "Stopped: \(title)"
+        } catch {
+            return "Could not stop: \(error.localizedDescription)"
+        }
+    }
+
     /// Drops the answered approval from the widget snapshot, then reloads the widget timelines.
     private static func refresh(answered id: String) async {
         if let d = GlanceStore.read(), var snap = try? JSONDecoder().decode(GlanceSnapshot.self, from: d), snap.state.approvalId == id {
             snap.state.waiting = max(0, snap.state.waiting - 1)
             snap.state.approvalId = nil
             snap.state.approvalTitle = nil
+            snap.at = Date()
+            if let out = try? JSONEncoder().encode(snap) { GlanceStore.write(out) }
+        }
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    private static func refresh(resumed sid: String) async {
+        if let d = GlanceStore.read(), var snap = try? JSONDecoder().decode(GlanceSnapshot.self, from: d), snap.state.stoppedSessionId == sid {
+            let next = max(0, (snap.state.stopped ?? 1) - 1)
+            snap.state.stopped = next > 0 ? next : nil
+            snap.state.stoppedSessionId = nil
+            snap.state.stoppedTitle = nil
+            snap.at = Date()
+            if let out = try? JSONEncoder().encode(snap) { GlanceStore.write(out) }
+        }
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    private static func refresh(stoppedTarget id: String) async {
+        if let d = GlanceStore.read(), var snap = try? JSONDecoder().decode(GlanceSnapshot.self, from: d), snap.state.activeTargetId == id {
+            snap.state.working = max(0, snap.state.working - 1)
+            snap.state.activeTargetId = nil
+            snap.state.activeIsDriven = nil
+            snap.state.liveStep = nil
             snap.at = Date()
             if let out = try? JSONEncoder().encode(snap) { GlanceStore.write(out) }
         }
@@ -142,12 +239,38 @@ struct OpenNeedsYouIntent: AppIntent {
     }
 }
 
+struct ResumeStoppedIntent: AppIntent {
+    static var title: LocalizedStringResource = "Resume stopped session"
+    static var description = IntentDescription("Resumes the oldest stopped Cursor session that can continue.")
+    static var openAppWhenRun = false
+
+    func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
+        let msg = await AnswerCore.resume(sessionID: nil)
+        return .result(value: msg, dialog: IntentDialog(stringLiteral: msg))
+    }
+}
+
+struct StopActiveRunIntent: AppIntent {
+    static var title: LocalizedStringResource = "Stop active run"
+    static var description = IntentDescription("Stops the newest running agent turn on your Mac.")
+    static var openAppWhenRun = false
+
+    func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
+        let msg = await AnswerCore.stop(targetID: nil, isDriven: false)
+        return .result(value: msg, dialog: IntentDialog(stringLiteral: msg))
+    }
+}
+
 struct AgentMonitorShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: ApproveNextIntent(), phrases: ["Approve next in \(.applicationName)", "Approve the next agent in \(.applicationName)"],
                     shortTitle: "Approve next", systemImageName: "checkmark.circle")
         AppShortcut(intent: DenyNextIntent(), phrases: ["Deny next in \(.applicationName)", "Deny the next agent in \(.applicationName)"],
                     shortTitle: "Deny next", systemImageName: "xmark.circle")
+        AppShortcut(intent: ResumeStoppedIntent(), phrases: ["Resume stopped agent in \(.applicationName)", "Resume stopped session in \(.applicationName)"],
+                    shortTitle: "Resume stopped", systemImageName: "play.circle")
+        AppShortcut(intent: StopActiveRunIntent(), phrases: ["Stop active agent in \(.applicationName)", "Stop current run in \(.applicationName)"],
+                    shortTitle: "Stop active run", systemImageName: "stop.circle")
         AppShortcut(intent: NeedsYouCountIntent(), phrases: ["How many need me in \(.applicationName)", "Needs you count in \(.applicationName)"],
                     shortTitle: "Needs you count", systemImageName: "number.circle")
         AppShortcut(intent: OpenNeedsYouIntent(), phrases: ["Open Needs you in \(.applicationName)", "Show what needs me in \(.applicationName)"],

@@ -370,8 +370,9 @@ func acpFirstDiff(lists ...[]json.RawMessage) (path, oldText, newText string, ok
 
 func (d *acpDriver) handlePermission(c *codexConn, id json.RawMessage, params json.RawMessage) {
 	var p struct {
-		ToolCall acpToolCall     `json:"toolCall"`
-		Options  []acpPermOption `json:"options"`
+		SessionID string          `json:"sessionId"`
+		ToolCall  acpToolCall     `json:"toolCall"`
+		Options   []acpPermOption `json:"options"`
 	}
 	respond := func(optionID string) {
 		if optionID == "" {
@@ -391,6 +392,11 @@ func (d *acpDriver) handlePermission(c *codexConn, id json.RawMessage, params js
 	}
 	d.mu.Lock()
 	runID := d.runID
+	sub := d.subagents[p.SessionID]
+	var subSessionID, subName, subTask, subAgentID string
+	if sub != nil {
+		subSessionID, subName, subTask, subAgentID = sub.sessionID, sub.name, sub.task, sub.agentID
+	}
 	d.mu.Unlock()
 	if runID == "" {
 		respond("")
@@ -399,7 +405,11 @@ func (d *acpDriver) handlePermission(c *codexConn, id json.RawMessage, params js
 	st := &acpTool{title: "tool", status: "pending"}
 	itemID := ""
 	if p.ToolCall.ToolCallID != "" {
-		st = d.toolUpdate(runID, &p.ToolCall)
+		if sub != nil {
+			st = d.childToolUpdate(sub, runID, &p.ToolCall)
+		} else {
+			st = d.toolUpdate(runID, &p.ToolCall)
+		}
 		itemID = st.itemID
 	}
 	if hasOption(p.Options, acpAskSkip) {
@@ -483,6 +493,23 @@ func (d *acpDriver) handlePermission(c *codexConn, id json.RawMessage, params js
 			input["old_string"] = clipString(oldS, acpOldCap)
 			input["new_string"] = clipString(newS, acpOldCap)
 		}
+	}
+	if sub != nil {
+		subMeta := map[string]any{"sessionId": subSessionID}
+		if subName != "" {
+			subMeta["name"] = subName
+			input["subagentName"] = subName
+		}
+		if subTask != "" {
+			clipped := clipString(subTask, 500)
+			subMeta["task"] = clipped
+			input["subagentTask"] = clipped
+		}
+		if subAgentID != "" {
+			subMeta["agentId"] = subAgentID
+		}
+		input["subagent"] = subMeta
+		input["subagentSessionId"] = subSessionID
 	}
 	a := d.newApproval(th, tool, input)
 	a.Options = p.Options
@@ -866,14 +893,57 @@ func (d *acpDriver) handleUpdateTodos(c *codexConn, id json.RawMessage, params j
 	_ = c.respond(id, map[string]any{})
 }
 
+// acpDecodeSubagentType accepts either a string ("explore") or an object ({"custom":"my-agent"}).
+func acpDecodeSubagentType(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return ""
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		return strings.TrimSpace(str)
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) == nil {
+		for _, k := range []string{"custom", "type", "name", "id"} {
+			if v := strings.TrimSpace(acpStr(obj[k])); v != "" {
+				return v
+			}
+		}
+		for k, v := range obj {
+			if s := strings.TrimSpace(acpStr(v)); s != "" {
+				return s
+			}
+			if strings.TrimSpace(k) != "" {
+				return strings.TrimSpace(k)
+			}
+		}
+	}
+	return ""
+}
+
+func acpSameOriginSession(sub *acpSubagent, originSession, rootSession string, isChild bool) bool {
+	if isChild {
+		return sub.parentSessionID == originSession
+	}
+	if sub.parentItemID != "" {
+		return false
+	}
+	if originSession == "" {
+		return sub.parentSessionID == "" || sub.parentSessionID == rootSession
+	}
+	return sub.parentSessionID == "" || sub.parentSessionID == originSession || sub.parentSessionID == rootSession
+}
+
 // handleTask records Cursor's cursor/task subagent request and enforces read-only, deny, and approval rules.
 func (d *acpDriver) handleTask(c *codexConn, id json.RawMessage, params json.RawMessage) {
 	var p struct {
+		SessionID    string          `json:"sessionId"`
 		ToolCallID   string          `json:"toolCallId"`
 		Description  string          `json:"description"`
 		Prompt       string          `json:"prompt"`
-		SubagentType string          `json:"subagentType"`
-		SubTypeSnake string          `json:"subagent_type"`
+		SubagentType json.RawMessage `json:"subagentType"`
+		SubTypeSnake json.RawMessage `json:"subagent_type"`
 		Model        string          `json:"model"`
 		Readonly     bool            `json:"readonly"`
 		Status       string          `json:"status"`
@@ -884,6 +954,7 @@ func (d *acpDriver) handleTask(c *codexConn, id json.RawMessage, params json.Raw
 		_ = c.respondError(id, acpErrParams, "invalid task payload")
 		return
 	}
+	subType := firstOf(acpDecodeSubagentType(p.SubagentType), acpDecodeSubagentType(p.SubTypeSnake))
 	th, err := d.m.store.Thread(d.id)
 	if err != nil {
 		_ = c.respondError(id, acpErrDenied, "thread not found")
@@ -905,7 +976,7 @@ func (d *acpDriver) handleTask(c *codexConn, id json.RawMessage, params json.Raw
 			a := d.newApproval(th, "Task", map[string]any{
 				"description":  p.Description,
 				"prompt":       clipString(p.Prompt, 2000),
-				"subagentType": firstOf(p.SubagentType, p.SubTypeSnake),
+				"subagentType": subType,
 			})
 			if dec := d.m.approvals.denyDecision(a); dec != nil {
 				if opt := pickOption(p.Options, "reject_once", "reject_always"); opt != "" {
@@ -919,34 +990,82 @@ func (d *acpDriver) handleTask(c *codexConn, id json.RawMessage, params json.Raw
 	}
 	itemID := ""
 	if runID != "" {
-		d.mu.Lock()
-		d.sawNonText, d.sawOutput = true, true
-		d.mu.Unlock()
-		d.closeChunk()
-		itemID = runID + ".task." + firstOf(p.ToolCallID, orchID("tk_"))
+		tcID := firstOf(strings.TrimSpace(p.ToolCallID), orchID("tk_"))
+		originSession := strings.TrimSpace(p.SessionID)
 		st := acpStatus(p.Status)
 		if p.Status == "" && p.Result != "" {
 			st = "completed"
 		}
+		d.mu.Lock()
+		d.sawNonText, d.sawOutput = true, true
+		rootSession := d.sessionID
+		var originSub *acpSubagent
+		if originSession != "" && d.subagents != nil {
+			originSub = d.subagents[originSession]
+		}
+		isChild := originSub != nil || (originSession != "" && rootSession != "" && originSession != rootSession)
+		itemID = acpTaskItemID(runID, originSession, tcID, isChild)
+		var matched *acpSubagent
+		for _, sub := range d.subagents {
+			if sub.itemID == itemID || (strings.TrimSpace(p.ToolCallID) != "" && sub.toolCallID == strings.TrimSpace(p.ToolCallID) && acpSameOriginSession(sub, originSession, rootSession, isChild)) {
+				matched = sub
+				break
+			}
+		}
+		parentItemID, subBuf := "", ""
+		if originSub != nil {
+			parentItemID = originSub.itemID
+		}
+		if matched != nil {
+			parentItemID = firstOf(matched.parentItemID, parentItemID)
+			subBuf = strings.TrimSpace(matched.text.String())
+			if st != "started" {
+				matched.state = st
+			}
+		}
+		d.mu.Unlock()
+		if matched == nil && !isChild {
+			d.closeChunk()
+		}
+		if st != "started" {
+			d.m.store.flushDeltas(itemID)
+		}
 		label := firstOf(p.Description, clipString(p.Prompt, 200), "Subagent task")
-		if sub := firstOf(p.SubagentType, p.SubTypeSnake); sub != "" {
-			label = sub + ": " + label
+		if subType != "" {
+			label = subType + ": " + label
+		}
+		kind := "other"
+		if matched != nil {
+			kind = "task"
+		}
+		out := clipString(p.Result, orchOutputCap)
+		if out == "" && subBuf != "" {
+			out = clipString(subBuf, orchOutputCap)
 		}
 		_ = d.m.store.write(func(t *orchTx) error {
 			it := &OItem{
-				ID: itemID, ThreadID: d.id, RunID: runID, Kind: "other", Command: "Task",
-				Status: st, Text: label, Output: clipString(p.Result, orchOutputCap), StartedAt: t.now,
+				ID: itemID, ThreadID: d.id, RunID: runID, ParentID: parentItemID, Kind: kind, Command: "Task",
+				Status: st, Text: label, Output: out, StartedAt: t.now,
 			}
 			prev, perr := t.item(itemID)
 			isNew := perr != nil
 			if !isNew {
 				it.StartedAt = prev.StartedAt
+				if prev.Kind == "task" {
+					it.Kind = "task"
+				}
+				if prev.ParentID != "" && prev.ParentID != it.ID && it.ParentID == "" {
+					it.ParentID = prev.ParentID
+				}
 				if p.Description == "" && p.Prompt == "" && prev.Text != "" {
 					it.Text = prev.Text
 				}
 				if p.Result == "" && prev.Output != "" {
 					it.Output = prev.Output
 				}
+			}
+			if it.ParentID == it.ID {
+				it.ParentID = ""
 			}
 			if it.Status != "started" {
 				it.EndedAt = t.now
@@ -967,7 +1086,7 @@ func (d *acpDriver) handleTask(c *codexConn, id json.RawMessage, params json.Raw
 		a := d.newApproval(th, "Task", map[string]any{
 			"description":  p.Description,
 			"prompt":       clipString(p.Prompt, 2000),
-			"subagentType": firstOf(p.SubagentType, p.SubTypeSnake),
+			"subagentType": subType,
 		})
 		a.Options = p.Options
 		if th.PermissionMode == "auto" && !threadReadOnly(th) {
@@ -1197,3 +1316,111 @@ func (d *acpDriver) SetModel(model string) error {
 }
 
 func (d *acpDriver) setModel(model string) error { return d.SetModel(model) }
+
+func (d *acpDriver) resolveConfigID(configID string) string {
+	want := strings.ToLower(strings.TrimSpace(configID))
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, opt := range d.configOptions {
+		if strings.ToLower(opt.ID) == want || strings.ToLower(opt.Category) == want {
+			return opt.ID
+		}
+	}
+	if want == "effort" {
+		for _, opt := range d.configOptions {
+			id := strings.ToLower(opt.ID)
+			cat := strings.ToLower(opt.Category)
+			if id == "thought_level" || id == "reasoning_effort" || cat == "thought_level" || cat == "reasoning_effort" {
+				return opt.ID
+			}
+		}
+	}
+	return configID
+}
+
+func (d *acpDriver) storeConfigValue(wireID, category, value string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.wantConfig == nil {
+		d.wantConfig = map[string]string{}
+	}
+	d.wantConfig[wireID] = value
+	for i := range d.configOptions {
+		if d.configOptions[i].ID == wireID {
+			d.configOptions[i].CurrentValue = value
+			return
+		}
+	}
+	d.configOptions = append(d.configOptions, acpConfigOption{ID: wireID, Category: category, CurrentValue: value})
+}
+
+// SetConfigOption calls session/set_config_option when live and remembers the value for restarts.
+func (d *acpDriver) SetConfigOption(configID, value string) error {
+	configID = strings.TrimSpace(configID)
+	value = strings.TrimSpace(value)
+	if configID == "" || value == "" {
+		return orchBadRequest("configId and value are required")
+	}
+	wireID := d.resolveConfigID(configID)
+	d.mu.Lock()
+	conn, sid := d.conn, d.sessionID
+	d.mu.Unlock()
+	if conn != nil && conn.alive() && sid != "" {
+		ctx, cancel := d.ctx()
+		defer cancel()
+		if _, err := conn.call(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": wireID, "value": value}); err != nil {
+			return orchConflict("config option not set: " + acpErrText(err))
+		}
+	}
+	d.storeConfigValue(wireID, configID, value)
+	return nil
+}
+
+func acpConfigChoiceValues(raw json.RawMessage) []string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var strs []string
+	if json.Unmarshal(raw, &strs) == nil {
+		return strs
+	}
+	var objs []struct {
+		Value   string `json:"value"`
+		ID      string `json:"id"`
+		Options []struct {
+			Value string `json:"value"`
+			ID    string `json:"id"`
+		} `json:"options"`
+	}
+	if json.Unmarshal(raw, &objs) != nil {
+		return nil
+	}
+	var out []string
+	for _, o := range objs {
+		if v := firstOf(o.Value, o.ID); v != "" {
+			out = append(out, v)
+		}
+		for _, nested := range o.Options {
+			if v := firstOf(nested.Value, nested.ID); v != "" {
+				out = append(out, v)
+			}
+		}
+	}
+	return out
+}
+
+func (d *acpDriver) acpEffortConfig() (current string, options []string, supported bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, opt := range d.configOptions {
+		id := strings.ToLower(opt.ID)
+		cat := strings.ToLower(opt.Category)
+		if id == "effort" || cat == "effort" || id == "thought_level" || id == "reasoning_effort" || cat == "thought_level" || cat == "reasoning_effort" {
+			return firstOf(opt.CurrentValue, opt.Value), acpConfigChoiceValues(opt.Options), true
+		}
+	}
+	if v := d.wantConfig["effort"]; v != "" {
+		return v, nil, true
+	}
+	return "", nil, false
+}

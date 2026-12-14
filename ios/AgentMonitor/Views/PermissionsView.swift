@@ -35,10 +35,25 @@ struct NeedsCards: View {
         case "question":
             if let sid = it.sessionId { TermQuestionCard(sessionID: sid, item: it) }
         case "error":
-            if let tid = it.threadId {
-                ErrorNeedCard(item: it, working: working.contains(it.key), error: errors[it.key],
-                              onOpen: { store.openThread(tid) },
-                              onDismiss: { await dismiss(it, tid) })
+            let isCursorStopped = it.promptKey?.hasPrefix("cursor-resume:") == true
+            if isCursorStopped, let sid = it.sessionId ?? it.threadId, !sid.isEmpty {
+                ErrorNeedCard(
+                    item: it,
+                    working: working.contains(it.key),
+                    error: errors[it.key],
+                    canResume: it.answerable,
+                    onResume: it.answerable ? { await resumeCursor(it, sid) } : nil,
+                    onOpen: { store.openThread(store.threadOf[sid] ?? sid) },
+                    onDismiss: { await dismissCursorStop(it, sid) }
+                )
+            } else if let tid = it.threadId ?? it.sessionId, !tid.isEmpty {
+                ErrorNeedCard(
+                    item: it,
+                    working: working.contains(it.key),
+                    error: errors[it.key],
+                    onOpen: { store.openThread(store.threadOf[tid] ?? tid) },
+                    onDismiss: { await dismiss(it, tid) }
+                )
             }
         default:
             if let sid = it.sessionId {
@@ -60,7 +75,7 @@ struct NeedsCards: View {
 
     @ViewBuilder private func focusRing(_ id: String) -> some View {
         if store.focusApproval == id {
-            RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Tok.accent, lineWidth: 2.5)
+            RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(Tok.accent, lineWidth: 2.5)
                 .allowsHitTesting(false)
         }
     }
@@ -90,6 +105,31 @@ struct NeedsCards: View {
             try await APIClient.shared.drivenSettle(tid)
             errors.removeValue(forKey: it.key)
             store.dropNeedsYou(key: it.key)
+        } catch {
+            errors[it.key] = error.localizedDescription
+        }
+        await store.loadNeedsYou()
+    }
+
+    private func resumeCursor(_ it: NeedsYouItem, _ sid: String) async {
+        working.insert(it.key); defer { working.remove(it.key) }
+        do {
+            _ = try await APIClient.shared.cursorResume(sid)
+            errors.removeValue(forKey: it.key)
+            store.dropNeedsYou(key: it.key, promptKey: it.promptKey)
+            ToastCenter.shared.show("Resumed in Cursor", icon: "play.circle.fill")
+        } catch {
+            errors[it.key] = error.localizedDescription
+        }
+        await store.loadNeedsYou()
+    }
+
+    private func dismissCursorStop(_ it: NeedsYouItem, _ sid: String) async {
+        working.insert(it.key); defer { working.remove(it.key) }
+        do {
+            try await APIClient.shared.cursorDismissStop(sid)
+            errors.removeValue(forKey: it.key)
+            store.dropNeedsYou(key: it.key, promptKey: it.promptKey)
         } catch {
             errors[it.key] = error.localizedDescription
         }
@@ -227,6 +267,8 @@ struct PermissionCard: View {
     var error: String? = nil
     let onRespond: (Bool) async -> Void
     @State private var confirmHigh = false
+    @State private var allowTick = 0
+    @State private var denyTick = 0
 
     private var sessionName: String {
         guard let c = req.cwd, !c.isEmpty else { return req.sessionId ?? "unknown" }
@@ -264,12 +306,15 @@ struct PermissionCard: View {
             }
 
             HStack(spacing: Tok.s3) {
-                Button { Task { await onRespond(false) } } label: {
+                Button { denyTick += 1; Task { await onRespond(false) } } label: {
                     Label("Deny", systemImage: "xmark").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.am(.deny))
 
-                Button { if high { confirmHigh = true } else { Task { await onRespond(true) } } } label: {
+                Button {
+                    if high { confirmHigh = true }
+                    else { allowTick += 1; Task { await onRespond(true) } }
+                } label: {
                     Label("Allow", systemImage: "checkmark").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.am(.allow))
@@ -279,8 +324,10 @@ struct PermissionCard: View {
             if let error { Text(error).font(Typo.ui(12.5)).foregroundStyle(Tok.err) }
         }
         .askCard(high ? Tok.err : Tok.need)
+        .sensoryFeedback(.success, trigger: allowTick)
+        .sensoryFeedback(.warning, trigger: denyTick)
         .confirmationDialog("High-risk request", isPresented: $confirmHigh, titleVisibility: .visible) {
-            Button("Allow", role: .destructive) { Task { await onRespond(true) } }
+            Button("Allow", role: .destructive) { allowTick += 1; Task { await onRespond(true) } }
         } message: {
             Text(req.riskReason?.isEmpty == false ? req.riskReason! : "Allow this high-risk call?")
         }
@@ -418,10 +465,18 @@ struct SessionApprovalCard: View {
                     Button { movedCursor = true; Task { await onKeys(["Down"]) } } label: { Image(systemName: "chevron.down").frame(minWidth: 44, minHeight: 44) }
                         .buttonStyle(.am()).accessibilityLabel("Down")
                     }
-                    Button { let m = movedCursor; movedCursor = false; Task { if m { await onKeys(["Enter"]) } else { await onAnswer(true) } } } label: {
+                    Button {
+                        tapped += 1
+                        let m = movedCursor; movedCursor = false
+                        Task { if m { await onKeys(["Enter"]) } else { await onAnswer(true) } }
+                    } label: {
                         Label(labels.yes, systemImage: "checkmark").lineLimit(1).frame(maxWidth: .infinity, minHeight: 44)
                     }.buttonStyle(.am(.allow))
-                    Button { movedCursor = false; Task { await onAnswer(false) } } label: {
+                    Button {
+                        tapped += 1
+                        movedCursor = false
+                        Task { await onAnswer(false) }
+                    } label: {
                         Label(labels.no, systemImage: "xmark").lineLimit(1).frame(maxWidth: .infinity, minHeight: 44)
                     }.buttonStyle(.am(.deny))
                 }
@@ -462,6 +517,7 @@ struct SessionApprovalCard: View {
         }
         .overlay(alignment: .topTrailing) { if working { ProgressView().padding(6) } }
         .askCard(accent)
+        .sensoryFeedback(.impact(weight: .medium), trigger: tapped)
         .task(id: sid) { if item.answerable && !sid.isEmpty && !cursorWait { await pollCapture() } }
         .onChange(of: item.promptKey) { movedCursor = false } // a new prompt starts at choice 1
         .onDisappear { polling = false }
@@ -551,15 +607,20 @@ struct SessionApprovalCard: View {
     }
 }
 
-// MARK: - Failed driven thread
+// MARK: - Failed or stopped session card
 
-/// A driven thread that stopped with an error: the same card as the web panel, with Open and Dismiss.
+/// Stopped or errored session card with optional one-tap Resume, Open, and Dismiss.
 struct ErrorNeedCard: View {
     let item: NeedsYouItem
     let working: Bool
     var error: String? = nil
+    var canResume: Bool = false
+    var onResume: (() async -> Void)? = nil
     let onOpen: () -> Void
     let onDismiss: () async -> Void
+
+    @State private var resumeTick = 0
+    @State private var dismissTick = 0
 
     private var lines: [Substring] { (item.message ?? "").split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false) }
     private var cause: String { lines.first.map(String.init) ?? "" }
@@ -574,7 +635,7 @@ struct ErrorNeedCard: View {
                         .background(Tok.panel3, in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.displayTitle).font(.headline).foregroundStyle(Tok.fg).lineLimit(2).multilineTextAlignment(.leading)
-                        (Text("\(agentName(item.agent ?? "")) stopped with an error").foregroundStyle(Tok.err)
+                        (Text("\(agentName(item.agent ?? "")) stopped").foregroundStyle(Tok.err)
                             + Text(" · " + relativeTime(item.at)).foregroundStyle(Tok.muted))
                             .font(.subheadline.weight(.medium)).lineLimit(2)
                     }
@@ -583,7 +644,12 @@ struct ErrorNeedCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            Text(cause).font(Typo.ui(13.5, .medium)).foregroundStyle(Tok.err)
+            if !cause.isEmpty {
+                Text(cause).font(Typo.ui(13.5, .medium)).foregroundStyle(Tok.err)
+            }
+            if !canResume, let why = item.why, !why.isEmpty {
+                Text(why).font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
+            }
             if !rest.isEmpty {
                 DisclosureGroup {
                     AskPre(text: rest, lines: 12).padding(.top, 6)
@@ -592,16 +658,44 @@ struct ErrorNeedCard: View {
                 }
                 .tint(Tok.muted)
             }
-            ActionRow {
-                Button(action: onOpen) { Text("Open") }
+            if let onResume, canResume {
+                VStack(spacing: Tok.s2) {
+                    Button {
+                        resumeTick += 1
+                        Task { await onResume() }
+                    } label: {
+                        Label("Resume", systemImage: "play.fill")
+                    }
                     .buttonStyle(.am(.allow, big: true, full: true))
-                Button { Task { await onDismiss() } } label: { Text("Dismiss") }
-                    .buttonStyle(.am(.deny, big: true, full: true))
+                    ActionRow {
+                        Button(action: onOpen) { Text("Open") }
+                            .buttonStyle(.am(.normal, big: true, full: true))
+                        Button {
+                            dismissTick += 1
+                            Task { await onDismiss() }
+                        } label: { Text("Dismiss") }
+                            .buttonStyle(.am(.deny, big: true, full: true))
+                    }
+                }
+                .disabled(working)
+            } else {
+                ActionRow {
+                    Button(action: onOpen) { Text("Open") }
+                        .buttonStyle(.am(.allow, big: true, full: true))
+                    Button {
+                        dismissTick += 1
+                        Task { await onDismiss() }
+                    } label: { Text("Dismiss") }
+                        .buttonStyle(.am(.deny, big: true, full: true))
+                }
+                .disabled(working)
             }
-            .disabled(working)
             if let error { Text(error).font(Typo.ui(12.5)).foregroundStyle(Tok.err) }
         }
+        .overlay(alignment: .topTrailing) { if working { ProgressView().padding(6) } }
         .askCard(Tok.err)
+        .sensoryFeedback(.success, trigger: resumeTick)
+        .sensoryFeedback(.warning, trigger: dismissTick)
     }
 }
 

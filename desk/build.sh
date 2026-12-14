@@ -14,6 +14,8 @@ SWIFT_FILES=(
   desk/TouchID.swift
   desk/CursorAX.swift
   desk/ClaudeAX.swift
+  desk/MenuBarController.swift
+  desk/QuickSwitcher.swift
 )
 swiftc -O -o "$APP/Contents/MacOS/AgentMonitor" "${SWIFT_FILES[@]}" -lsqlite3 -framework Cocoa -framework WebKit -framework UserNotifications -framework Carbon -framework LocalAuthentication -framework ApplicationServices
 [ -f tv/AppIcon.icns ] && cp tv/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"

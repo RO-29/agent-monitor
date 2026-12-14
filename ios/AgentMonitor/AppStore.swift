@@ -3,7 +3,7 @@ import Observation
 import UIKit
 
 enum AppTab: Hashable {
-    case threads, approvals, search, settings
+    case now, threads, approvals, settings
 }
 
 /// Screens pushed inside the Settings tab.
@@ -228,6 +228,9 @@ final class AppStore {
         if needsYouList != nil { return needsYouTotal }
         return approvals.count + permissionsByID.count + awaitingSessions.count
     }
+
+    /// Total items waiting for attention across local and remote machines.
+    var needsYouCount: Int { approvalsCount + remoteNeedCount }
 
     var usesNeedsYou: Bool {
         #if DEBUG

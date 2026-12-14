@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -14,40 +16,88 @@ import (
 
 // orchWatched is the watched session that Continue here takes over.
 type orchWatched struct {
-	Agent    string
-	NativeID string
-	Cwd      string
-	Title    string
-	Model    string
-	Live     bool
-	// Transcript is the session file; Continue reads the model from it.
+	Agent      string
+	NativeID   string
+	Cwd        string
+	Title      string
+	Model      string
+	Live       bool
 	Transcript string
+	SessionID  string
+	Desktop    bool
+	FromDriven bool
 }
 
 // lookupWatched resolves a watched v3 thread or session id to its newest session.
 func lookupWatched(id string) (*orchWatched, error) {
+	if raw, ok := strings.CutPrefix(id, "claude-desk:"); ok && raw != "" {
+		w := &orchWatched{Agent: string(ToolClaude), NativeID: raw, SessionID: sid(ToolClaude, raw), Desktop: true}
+		if store != nil {
+			if s := store.Get(w.SessionID); s != nil {
+				w.Cwd = s.Cwd
+				w.Title = firstOf(s.Title, firstLine(s.FirstMessage))
+				w.Model = s.Model
+				w.Transcript = s.TranscriptPath
+			}
+		}
+		if m := claudeDesktopMeta(raw); m != nil {
+			w.Cwd = firstOf(w.Cwd, m.Cwd)
+			w.Title = firstOf(w.Title, m.Title)
+			w.Model = firstOf(w.Model, m.Model)
+		}
+		if w.Cwd == "" && w.Title == "" && w.Model == "" && claudeDesktopMeta(raw) == nil {
+			return nil, errOrchNotFound
+		}
+		return w, nil
+	}
 	if store == nil {
 		return nil, errOrchNotFound
 	}
 	v := loadThreads()
 	t := v.thread(id)
-	if t == nil || len(t.Sessions) == 0 {
+	var sidStr string
+	var s *Session
+	var sessions []string
+	var tCwd, tTitle, tModel string
+	if t != nil && len(t.Sessions) > 0 {
+		sidStr = t.Sessions[len(t.Sessions)-1]
+		s = v.byID[sidStr]
+		sessions = t.Sessions
+		tCwd, tTitle, tModel = t.Cwd, t.Title, t.Model
+	} else if direct := store.Get(id); direct != nil {
+		sidStr = direct.ID
+		s = direct
+		sessions = []string{direct.ID}
+		tCwd, tTitle, tModel = direct.Cwd, direct.Title, direct.Model
+	} else {
 		return nil, errOrchNotFound
 	}
-	sid := t.Sessions[len(t.Sessions)-1]
-	agent, native, ok := strings.Cut(sid, ":")
-	cursorCLI := agent == string(ToolCursor) && cursorCLIChat(v.byID[sid])
-	if !ok || (agent != string(ToolClaude) && agent != string(ToolCodex) && !cursorCLI) {
-		return nil, orchBadRequest("only claude, codex and Cursor CLI sessions can be continued")
+	agent, native, ok := strings.Cut(sidStr, ":")
+	if !ok {
+		return nil, orchBadRequest("invalid session id")
 	}
-	w := &orchWatched{Agent: agent, NativeID: native, Cwd: t.Cwd, Title: t.Title, Model: t.Model}
-	if s := v.byID[sid]; s != nil {
+	desktop := false
+	switch Tool(agent) {
+	case ToolClaude:
+		desktop = isClaudeDesktopSession(sidStr)
+	case ToolCodex:
+	case ToolCursor:
+		desktop = !cursorCLIChat(s)
+	case ToolCursorAgent:
+		agent = string(ToolCursor)
+	default:
+		if agent == "" {
+			return nil, orchBadRequest("invalid session id")
+		}
+	}
+	w := &orchWatched{Agent: agent, NativeID: native, SessionID: sidStr, Cwd: tCwd, Title: tTitle, Model: tModel, Desktop: desktop}
+	if s != nil {
 		w.Cwd = firstOf(s.Cwd, w.Cwd)
-		w.Title = firstOf(t.Title, s.Title, firstLine(s.FirstMessage))
+		w.Title = firstOf(tTitle, s.Title, firstLine(s.FirstMessage))
 		w.Transcript = s.TranscriptPath
 	}
-	for _, s := range t.Sessions {
-		if sessionLive(v.byID[s], s) {
+	for _, id2 := range sessions {
+		if sessionLive(v.byID[id2], id2) {
 			w.Live = true
 		}
 	}
@@ -124,22 +174,300 @@ func sessionLive(s *Session, storeID string) bool {
 type orchContinue struct {
 	SessionID      string `json:"sessionId"`
 	Prompt         string `json:"prompt,omitempty"`
+	FollowUp       string `json:"followUp,omitempty"`
+	TargetAgent    string `json:"targetAgent,omitempty"`
 	Model          string `json:"model,omitempty"`
+	Mode           string `json:"mode,omitempty"`
 	PermissionMode string `json:"permissionMode,omitempty"`
 }
 
-// Continue returns the driven thread for a watched session, creating it when the session has no live owner.
-func (m *OrchManager) Continue(in orchContinue) (*OThread, bool, error) {
-	if strings.TrimSpace(in.SessionID) == "" {
-		return nil, false, orchBadRequest("sessionId is required")
+func (m *OrchManager) handoffSourceItems(w *orchWatched) []*OItem {
+	if w.FromDriven && w.SessionID != "" {
+		if det, err := m.store.ThreadDetail(w.SessionID); err == nil && det != nil {
+			out := make([]*OItem, 0, len(det.Items))
+			for i := range det.Items {
+				it := det.Items[i]
+				out = append(out, &it)
+			}
+			return out
+		}
+		return nil
 	}
+	switch {
+	case w.Agent == string(ToolCursor) && w.Desktop:
+		items, _, _ := cursorDesktopItems(firstOf(w.SessionID, sid(ToolCursor, w.NativeID)), w.NativeID)
+		return items
+	case w.Agent == string(ToolCursor) && w.Transcript != "":
+		items, _, _ := cursorTranscriptItems(firstOf(w.SessionID, sid(ToolCursor, w.NativeID)), w.Transcript)
+		return items
+	case w.Agent == string(ToolOpencode) && w.Transcript != "":
+		items, _, _ := opencodeItemsFor(firstOf(w.SessionID, sid(ToolOpencode, w.NativeID)), w.Transcript)
+		return items
+	default:
+		ref := watchedRef{
+			ID:       firstOf(w.SessionID, sid(Tool(w.Agent), w.NativeID)),
+			Tool:     Tool(w.Agent),
+			RawID:    w.NativeID,
+			Path:     w.Transcript,
+			Cwd:      w.Cwd,
+			Model:    w.Model,
+			Resolved: w.Transcript != "" || w.SessionID != "",
+		}
+		if wi, err := watchedItemsFor(ref, 0, 0); err == nil && wi != nil && len(wi.Items) > 0 {
+			out := make([]*OItem, 0, len(wi.Items))
+			for _, it := range wi.Items {
+				if it != nil {
+					out = append(out, it)
+				}
+			}
+			return out
+		}
+		if store != nil && ref.ID != "" {
+			if sess := store.Get(ref.ID); sess != nil {
+				if det := buildSessionDetail(sess); det != nil && len(det.Messages) > 0 {
+					var out []*OItem
+					for _, msg := range det.Messages {
+						kind := "agent"
+						if msg.Role == "user" {
+							kind = "user"
+						}
+						if strings.TrimSpace(msg.Text) != "" {
+							out = append(out, &OItem{Kind: kind, Text: msg.Text})
+						}
+					}
+					return out
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func handoffGitSummary(cwd string) (repo, branch string, changed []string) {
+	if cwd == "" {
+		return "", "", nil
+	}
+	root := gitTop(cwd)
+	if root == "" {
+		return "", "", nil
+	}
+	repo, branch = gitInfo(root)
+	ctx, cancel := context.WithTimeout(context.Background(), orchGitTimeout)
+	defer cancel()
+	out, err := git(ctx, root, "status", "--porcelain")
+	if err != nil || out == "" {
+		return repo, branch, nil
+	}
+	for _, ln := range strings.Split(out, "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
+		changed = append(changed, ln)
+		if len(changed) >= 25 {
+			break
+		}
+	}
+	return repo, branch, changed
+}
+
+// buildCrossAgentHandoff builds a bounded prompt carrying recent turns, cwd, repo, and changed files.
+func (m *OrchManager) buildCrossAgentHandoff(w *orchWatched, cwd, followUp string) string {
+	const maxContextChars = 10000
+	var b strings.Builder
+	title := firstOf(strings.TrimSpace(w.Title), w.NativeID, w.SessionID)
+	fmt.Fprintf(&b, "Continued from a %s session (%s).\n", firstOf(w.Agent, "previous"), title)
+	if cwd != "" {
+		fmt.Fprintf(&b, "Working directory: %s\n", cwd)
+	}
+	if repo, branch, changed := handoffGitSummary(cwd); repo != "" || branch != "" || len(changed) > 0 {
+		if repo != "" {
+			fmt.Fprintf(&b, "Repository: %s", repo)
+			if branch != "" {
+				fmt.Fprintf(&b, " (branch: %s)", branch)
+			}
+			b.WriteByte('\n')
+		}
+		if len(changed) > 0 {
+			b.WriteString("Changed files:\n")
+			for _, f := range changed {
+				b.WriteString("  " + f + "\n")
+			}
+		}
+	}
+	items := m.handoffSourceItems(w)
+	type turn struct{ role, text string }
+	var turns []turn
+	for _, it := range items {
+		if it == nil {
+			continue
+		}
+		text := strings.TrimSpace(it.Text)
+		if text == "" {
+			continue
+		}
+		switch it.Kind {
+		case "user":
+			turns = append(turns, turn{"User", clipString(text, 1200)})
+		case "agent":
+			turns = append(turns, turn{"Assistant", clipString(text, 1600)})
+		}
+	}
+	if len(turns) > 12 {
+		turns = turns[len(turns)-12:]
+	}
+	if len(turns) > 0 {
+		var body strings.Builder
+		for _, tr := range turns {
+			line := fmt.Sprintf("[%s]: %s\n\n", tr.role, tr.text)
+			if body.Len()+len(line) > maxContextChars {
+				break
+			}
+			body.WriteString(line)
+		}
+		if body.Len() > 0 {
+			b.WriteString("\nRecent conversation:\n")
+			b.WriteString(strings.TrimSpace(body.String()))
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString("\n")
+	if strings.TrimSpace(followUp) != "" {
+		b.WriteString(strings.TrimSpace(followUp))
+	} else {
+		b.WriteString("Review the context above, summarize the current status, and continue.")
+	}
+	return b.String()
+}
+
+type resolvedContinue struct {
+	in             orchContinue
+	w              *orchWatched
+	destAgent      string
+	nativeResume   bool
+	permMode       string
+	approvalPolicy string
+	sandbox        string
+	userPrompt     string
+}
+
+// continueBypassParams maps trimmed bypass aliases onto the fields checked by denyNoApprovals.
+func continueBypassParams(rawMode string) (policy, mode, sandbox string) {
+	m := strings.TrimSpace(rawMode)
+	switch strings.ToLower(m) {
+	case "auto", "full-auto":
+		return "never", "auto", ""
+	case "never":
+		return "never", m, ""
+	case "bypasspermissions":
+		return "", "bypassPermissions", ""
+	case "danger-full-access":
+		return "", m, "danger-full-access"
+	default:
+		return "", m, ""
+	}
+}
+
+func (m *OrchManager) resolveContinue(in orchContinue) (*resolvedContinue, error) {
+	if strings.TrimSpace(in.SessionID) == "" {
+		return nil, orchBadRequest("sessionId is required")
+	}
+	target := strings.TrimSpace(in.TargetAgent)
+	if target == string(ToolCursorAgent) {
+		target = string(ToolCursor)
+	}
+	permMode := firstOf(strings.TrimSpace(in.Mode), strings.TrimSpace(in.PermissionMode))
+	userPrompt := firstOf(strings.TrimSpace(in.FollowUp), strings.TrimSpace(in.Prompt))
+
+	w, err := m.watched(in.SessionID)
+	if errors.Is(err, errOrchNotFound) {
+		if src, terr := m.store.Thread(in.SessionID); terr == nil {
+			w = &orchWatched{
+				Agent:      src.Agent,
+				NativeID:   src.NativeID,
+				Cwd:        src.Cwd,
+				Title:      src.Title,
+				Model:      src.Model,
+				SessionID:  src.ID,
+				Desktop:    true,
+				FromDriven: true,
+			}
+			err = nil
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	destAgent := firstOf(target, w.Agent)
+	nativeResume := (target == "" || target == w.Agent) && !w.Desktop && !w.FromDriven &&
+		(w.Agent == string(ToolClaude) || w.Agent == string(ToolCodex) || w.Agent == string(ToolCursor))
+
+	res := &resolvedContinue{
+		in:           in,
+		w:            w,
+		destAgent:    destAgent,
+		nativeResume: nativeResume,
+		permMode:     permMode,
+		userPrompt:   userPrompt,
+	}
+	if destAgent == "codex" && permMode != "" {
+		ap, sb, _, pm, cerr := codexModeSettings(permMode)
+		if cerr != nil {
+			return nil, cerr
+		}
+		res.approvalPolicy = ap
+		res.sandbox = sb
+		res.permMode = pm
+	}
+	return res, nil
+}
+
+// Continue returns the driven thread for a watched session, creating it or synthesizing a cross-agent handoff.
+func (m *OrchManager) Continue(in orchContinue) (*OThread, bool, error) {
+	res, err := m.resolveContinue(in)
+	if err != nil {
+		return nil, false, err
+	}
+	return m.continueResolved(res)
+}
+
+func (m *OrchManager) continueResolved(res *resolvedContinue) (*OThread, bool, error) {
+	in, w := res.in, res.w
+	destAgent, permMode, userPrompt := res.destAgent, res.permMode, res.userPrompt
+
+	if !res.nativeResume {
+		cwd := firstOf(w.Cwd, homeDir())
+		create := orchCreate{
+			Agent:          destAgent,
+			Cwd:            cwd,
+			Model:          in.Model,
+			PermissionMode: permMode,
+			ApprovalPolicy: res.approvalPolicy,
+			Sandbox:        res.sandbox,
+		}
+		th, err := m.newThread(create, "")
+		if err != nil {
+			return nil, false, err
+		}
+		if destAgent == "codex" && create.PermissionMode != "" {
+			th.PermissionMode = create.PermissionMode
+		}
+		th.Title = firstOf(orchTitle(w.Title), orchTitle(userPrompt))
+		if err := m.insertThread(th); err != nil {
+			return nil, false, err
+		}
+		handoff := m.buildCrossAgentHandoff(w, cwd, userPrompt)
+		if _, err := m.Send(th.ID, handoff); err != nil {
+			return nil, true, err
+		}
+		out, err := m.store.Thread(th.ID)
+		return out, true, err
+	}
+
 	// A Resume terminal that has not started its agent yet is not in the process scan.
 	if startingResumeFor(in.SessionID) {
 		return nil, false, orchConflict("live")
-	}
-	w, err := m.watched(in.SessionID)
-	if err != nil {
-		return nil, false, err
 	}
 	created := false
 	id := m.DrivenID(w.NativeID)
@@ -158,18 +486,29 @@ func (m *OrchManager) Continue(in orchContinue) (*OThread, bool, error) {
 		if p, ok := claudeProfileOfPath(w.Transcript); ok && w.Agent == string(ToolClaude) {
 			profile = p.Name
 		}
-		th, err := m.newThread(orchCreate{Agent: w.Agent, Cwd: w.Cwd, Model: model, PermissionMode: in.PermissionMode, Profile: profile}, w.NativeID)
+		th, err := m.newThread(orchCreate{
+			Agent:          destAgent,
+			Cwd:            w.Cwd,
+			Model:          model,
+			PermissionMode: permMode,
+			ApprovalPolicy: res.approvalPolicy,
+			Sandbox:        res.sandbox,
+			Profile:        profile,
+		}, w.NativeID)
 		if err != nil {
 			return nil, false, err
 		}
-		th.Title = firstOf(orchTitle(w.Title), orchTitle(in.Prompt))
+		if destAgent == "codex" && permMode != "" {
+			th.PermissionMode = permMode
+		}
+		th.Title = firstOf(orchTitle(w.Title), orchTitle(userPrompt))
 		if err := m.insertThread(th); err != nil {
 			return nil, false, err
 		}
 		id, created = th.ID, true
 	}
-	if strings.TrimSpace(in.Prompt) != "" {
-		if _, err := m.Send(id, in.Prompt); err != nil {
+	if userPrompt != "" {
+		if _, err := m.Send(id, userPrompt); err != nil {
 			return nil, created, err
 		}
 	}
@@ -184,18 +523,29 @@ func (m *OrchManager) continueRoute(mux *http.ServeMux) {
 			orchWriteErr(w, orchBadRequest("bad json"))
 			return
 		}
-		if denyNoApprovals(w, r, "", in.PermissionMode, "") || denyBang(w, r, in.Prompt) {
+		rawMode := firstOf(strings.TrimSpace(in.Mode), strings.TrimSpace(in.PermissionMode))
+		userPrompt := firstOf(strings.TrimSpace(in.FollowUp), strings.TrimSpace(in.Prompt))
+		prePolicy, preMode, preSandbox := continueBypassParams(rawMode)
+		if denyNoApprovals(w, r, prePolicy, preMode, preSandbox) || denyBang(w, r, userPrompt) {
 			return
 		}
-		th, created, err := m.Continue(in)
-		if errors.Is(err, errContinueInTerminal) {
-			w2, werr := m.watched(in.SessionID)
-			if werr != nil {
-				orchWriteErr(w, werr)
+		res, err := m.resolveContinue(in)
+		if err != nil {
+			if errors.Is(err, errOrchNotFound) {
+				writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "session not found"})
 				return
 			}
+			orchWriteErr(w, err)
+			return
+		}
+		if denyNoApprovals(w, r, res.approvalPolicy, res.permMode, res.sandbox) {
+			return
+		}
+		th, created, err := m.continueResolved(res)
+		if errors.Is(err, errContinueInTerminal) {
+			w2 := res.w
 			if w2.Agent == string(ToolCursor) {
-				started, code, rerr := resumeSession(sid(ToolCursor, w2.NativeID), in.Prompt, nil)
+				started, code, rerr := resumeSession(sid(ToolCursor, w2.NativeID), res.userPrompt, nil)
 				if rerr != nil {
 					writeJSONStatus(w, code, map[string]any{"error": rerr.Error()})
 					return
@@ -203,7 +553,7 @@ func (m *OrchManager) continueRoute(mux *http.ServeMux) {
 				writeJSONStatus(w, http.StatusAccepted, map[string]any{"terminal": started})
 				return
 			}
-			started, terr := startTerminal(terminalStart{Agent: "claude", Cwd: w2.Cwd, Prompt: in.Prompt, Model: in.Model, PermissionMode: in.PermissionMode, Resume: w2.NativeID, CodeMode: true})
+			started, terr := startTerminal(terminalStart{Agent: "claude", Cwd: w2.Cwd, Prompt: res.userPrompt, Model: in.Model, PermissionMode: res.permMode, Resume: w2.NativeID, CodeMode: true})
 			if terr != nil {
 				orchWriteErr(w, terr)
 				return

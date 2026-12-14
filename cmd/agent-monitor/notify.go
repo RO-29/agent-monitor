@@ -17,14 +17,19 @@ import (
 
 // notifyEvent is one orchestrator event for the notifier.
 type notifyEvent struct {
-	Kind     string // needs-you | finished | error | spend
-	ThreadID string
-	Title    string
-	Body     string
-	Count    int      // events this one stands for (a fan-out group); 0 = 1
-	Keys     []string // approval ids; the alert resolves itself when all of them end
-	URL      string   // an https link a tapped alert opens (the iPhone install page)
-	reminder bool
+	Kind       string // needs-you | finished | error | spend
+	Subkind    string
+	ThreadID   string
+	SessionID  string
+	ApprovalID string
+	PromptKey  string
+	Title      string
+	Body       string
+	Count      int      // events this one stands for (a fan-out group); 0 = 1
+	Keys       []string // approval ids; the alert resolves itself when all of them end
+	URL          string   // an https link a tapped alert opens (the iPhone install page)
+	reminder     bool
+	multiRequest bool
 }
 
 // notify hands an event to the notifier when one is installed.
@@ -36,15 +41,19 @@ func (m *OrchManager) notify(ev notifyEvent) {
 
 // ONotification is one entry of the notification centre; Go json = web/src/v3/api/notify.ts.
 type ONotification struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"`
-	Title    string `json:"title"`
-	Body     string `json:"body,omitempty"`
-	ThreadID string `json:"threadId,omitempty"`
-	URL      string `json:"url,omitempty"`
-	At       int64  `json:"at"`
-	Read     bool   `json:"read,omitempty"`
-	Count    int    `json:"count,omitempty"`
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Subkind    string `json:"subkind,omitempty"`
+	Title      string `json:"title"`
+	Body       string `json:"body,omitempty"`
+	ThreadID   string `json:"threadId,omitempty"`
+	SessionID  string `json:"sessionId,omitempty"`
+	ApprovalID string `json:"approvalId,omitempty"`
+	PromptKey  string `json:"promptKey,omitempty"`
+	URL        string `json:"url,omitempty"`
+	At         int64  `json:"at"`
+	Read       bool   `json:"read,omitempty"`
+	Count      int    `json:"count,omitempty"`
 	// Quiet marks a notification made during quiet hours: listed, never pushed or alerted.
 	Quiet bool `json:"quiet,omitempty"`
 	// Resolved: every approval it was about ended, wherever it was answered.
@@ -272,40 +281,187 @@ func (n *Notifier) flush(kind string, win time.Duration) {
 	n.deliver(foldEvents(kind, held))
 }
 
+func eventActionableIDs(e notifyEvent) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		if _, ok := seen[v]; !ok {
+			seen[v] = struct{}{}
+			out = append(out, v)
+		}
+	}
+	add(e.ApprovalID)
+	add(e.PromptKey)
+	for _, k := range e.Keys {
+		add(k)
+	}
+	return out
+}
+
+// singleActionableRequest reports whether held events represent a single distinct actionable request.
+func singleActionableRequest(held []notifyEvent) bool {
+	if len(held) == 0 {
+		return false
+	}
+	seen := map[string]struct{}{}
+	for _, e := range held {
+		if e.multiRequest || e.Count > 1 {
+			return false
+		}
+		ids := eventActionableIDs(e)
+		if len(ids) == 0 {
+			if len(held) > 1 {
+				return false
+			}
+			continue
+		}
+		for _, id := range ids {
+			seen[id] = struct{}{}
+		}
+	}
+	return len(seen) <= 1
+}
+
+func isSingleActionableEvent(ev notifyEvent) bool {
+	if ev.multiRequest {
+		return false
+	}
+	ids := eventActionableIDs(ev)
+	if len(ids) > 1 {
+		return false
+	}
+	if ev.Count > 1 && len(ids) == 0 {
+		return false
+	}
+	return true
+}
+
 func foldEvents(kind string, held []notifyEvent) notifyEvent {
 	if len(held) == 1 {
 		return held[0]
 	}
+	single := singleActionableRequest(held)
 	total := 0
 	thread := held[0].ThreadID
+	subkind := held[0].Subkind
+	sessionID := held[0].SessionID
+	approvalID := held[0].ApprovalID
+	promptKey := held[0].PromptKey
 	var titles []string
 	for _, e := range held {
 		total += max(1, e.Count)
 		if e.ThreadID != thread {
 			thread = ""
 		}
+		if e.Subkind != subkind {
+			subkind = ""
+		}
+		if e.SessionID != sessionID {
+			sessionID = ""
+		}
+		if e.ApprovalID != approvalID {
+			approvalID = ""
+		}
+		if e.PromptKey != promptKey {
+			promptKey = ""
+		}
 		titles = append(titles, e.Title)
+	}
+	if !single {
+		subkind, sessionID, approvalID, promptKey = "", "", "", ""
 	}
 	head := map[string]string{"needs-you": "%d requests need you", "finished": "%d threads finished", "error": "%d threads stopped with an error",
 		"spend": "%d spend limit notices", "task": "%d tasks to review"}[kind]
 	if head == "" {
 		head = "%d notifications"
 	}
+	seenKeys := map[string]struct{}{}
 	var keys []string
 	for _, e := range held {
-		keys = append(keys, e.Keys...)
+		for _, k := range e.Keys {
+			if _, ok := seenKeys[k]; ok {
+				continue
+			}
+			seenKeys[k] = struct{}{}
+			keys = append(keys, k)
+		}
 	}
 	url := ""
 	if kind == "task" {
 		url = "/tasks"
 	}
-	return notifyEvent{Kind: kind, ThreadID: thread, Title: fmt.Sprintf(head, total), Body: clipString(strings.Join(titles, "; "), 400), Count: total, Keys: keys, URL: url}
+	return notifyEvent{
+		Kind:         kind,
+		Subkind:      subkind,
+		ThreadID:     thread,
+		SessionID:    sessionID,
+		ApprovalID:   approvalID,
+		PromptKey:    promptKey,
+		Title:        fmt.Sprintf(head, total),
+		Body:         clipString(strings.Join(titles, "; "), 400),
+		Count:        total,
+		Keys:         keys,
+		URL:          url,
+		multiRequest: !single,
+	}
 }
 
 func (n *Notifier) deliver(ev notifyEvent) {
 	cfg := n.cfg()
 	now := n.now()
-	no := ONotification{Kind: ev.Kind, Title: ev.Title, Body: ev.Body, ThreadID: ev.ThreadID, At: now.UnixMilli()}
+	single := isSingleActionableEvent(ev)
+	no := ONotification{
+		Kind:       ev.Kind,
+		Subkind:    ev.Subkind,
+		Title:      ev.Title,
+		Body:       ev.Body,
+		ThreadID:   ev.ThreadID,
+		SessionID:  ev.SessionID,
+		ApprovalID: ev.ApprovalID,
+		PromptKey:  ev.PromptKey,
+		At:         now.UnixMilli(),
+	}
+	if !single {
+		no.Subkind = ""
+		no.SessionID = ""
+		no.ApprovalID = ""
+		no.PromptKey = ""
+	} else {
+		for _, k := range ev.Keys {
+			switch {
+			case strings.HasPrefix(k, "cursor-err:"):
+				if no.Subkind == "" {
+					no.Subkind = "cursor-stopped"
+				}
+				if no.PromptKey == "" {
+					no.PromptKey = k
+				}
+			case strings.HasPrefix(k, "tp:") || strings.HasPrefix(k, "cw:"):
+				if no.PromptKey == "" {
+					no.PromptKey = k
+				}
+			case strings.HasPrefix(k, "ap_") || strings.HasPrefix(k, "perm-"):
+				if no.ApprovalID == "" {
+					no.ApprovalID = k
+				}
+			}
+		}
+		if no.SessionID == "" && strings.Contains(ev.ThreadID, ":") {
+			no.SessionID = ev.ThreadID
+		}
+		if no.Subkind == "" && ev.Kind == "needs-you" {
+			switch {
+			case strings.Contains(strings.ToLower(ev.Title), "question"):
+				no.Subkind = "question"
+			case no.ApprovalID != "":
+				no.Subkind = "approval"
+			}
+		}
+	}
 	if ev.Count > 1 {
 		no.Count = ev.Count
 	}
@@ -768,8 +924,21 @@ func (n *Notifier) pushSubs() []pushSub {
 
 // pushAll sends one notification to every subscription and drops the ones the push service says are gone.
 func (n *Notifier) pushAll(no ONotification) {
-	payload, _ := json.Marshal(map[string]any{"id": no.ID, "kind": no.Kind, "title": no.Title, "body": clipString(no.Body, 600),
-		"threadId": no.ThreadID, "url": no.URL})
+	body := map[string]any{"id": no.ID, "kind": no.Kind, "title": no.Title, "body": clipString(no.Body, 600),
+		"threadId": no.ThreadID, "url": no.URL}
+	if no.Subkind != "" {
+		body["subkind"] = no.Subkind
+	}
+	if no.SessionID != "" {
+		body["sessionId"] = no.SessionID
+	}
+	if no.ApprovalID != "" {
+		body["approvalId"] = no.ApprovalID
+	}
+	if no.PromptKey != "" {
+		body["promptKey"] = no.PromptKey
+	}
+	payload, _ := json.Marshal(body)
 	urgency := "normal"
 	if no.Kind == "needs-you" || no.Kind == "error" {
 		urgency = "high"
@@ -1030,15 +1199,27 @@ func (m *OrchManager) notifyNeedsYou(id string, a *Approval) {
 		return
 	}
 	var title string
+	subkind := "approval"
 	switch a.Kind {
 	case "question":
 		title = th.Title + ": a question for you"
+		subkind = "question"
 	case "plan":
 		title = th.Title + ": a plan to review"
+		subkind = "plan"
 	default:
 		title = th.Title + ": " + firstOf(a.ToolName, "a tool") + " needs approval"
 	}
-	m.notify(notifyEvent{Kind: "needs-you", ThreadID: id, Title: title, Body: clipString(a.Summary, 300), Keys: []string{a.ID}})
+	m.notify(notifyEvent{
+		Kind:       "needs-you",
+		Subkind:    subkind,
+		ThreadID:   id,
+		SessionID:  a.SessionID,
+		ApprovalID: a.ID,
+		Title:      title,
+		Body:       clipString(a.Summary, 300),
+		Keys:       []string{a.ID},
+	})
 }
 
 // notifyRunEnd reports an error, a finished root run, or a fan-out group whose last child just ended (once).
@@ -1139,13 +1320,49 @@ func notifyWatchedApproval(a *Approval) {
 		}
 	}
 	var title string
+	subkind := "approval"
 	switch a.Kind {
 	case "question":
 		title = name + ": a question for you"
+		subkind = "question"
 	case "plan":
 		title = name + ": a plan to review"
+		subkind = "plan"
 	default:
 		title = name + ": " + firstOf(a.ToolName, "a tool") + " needs approval"
 	}
-	notifier.Emit(notifyEvent{Kind: "needs-you", ThreadID: id, Title: title, Body: clipString(a.Summary, 300), Keys: []string{a.ID}})
+	notifier.Emit(notifyEvent{
+		Kind:       "needs-you",
+		Subkind:    subkind,
+		ThreadID:   id,
+		SessionID:  id,
+		ApprovalID: a.ID,
+		Title:      title,
+		Body:       clipString(a.Summary, 300),
+		Keys:       []string{a.ID},
+	})
+}
+
+// notifyCursorStopped emits a cursor-stopped notification when Cursor Desktop halts with an error.
+func notifyCursorStopped(raw string, info cursorStopInfo) {
+	if notifier == nil || raw == "" {
+		return
+	}
+	id := sid(ToolCursor, raw)
+	title := firstOf(sessionTitle(id), "Cursor chat") + " stopped with an error"
+	body := firstOf(info.Reason, "Turn stopped with an error")
+	if info.Detail != "" {
+		body += ": " + info.Detail
+	}
+	key := "cursor-err:" + raw
+	notifier.Emit(notifyEvent{
+		Kind:      "error",
+		Subkind:   "cursor-stopped",
+		ThreadID:  id,
+		SessionID: id,
+		PromptKey: key,
+		Title:     title,
+		Body:      clipString(body, 300),
+		Keys:      []string{key},
+	})
 }

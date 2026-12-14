@@ -23,7 +23,8 @@ import { PageFallback } from "../../components/PageFallback";
 import { useTermHotkey } from "./TermDock";
 import { hitFromParams } from "./hit";
 import { EdgeBtns } from "./barToggles";
-import { barForKey, drawer, toggleBar, useLayout, wide } from "../../layout";
+import { barForKey, drawer, isSplitKey, toggleBar, useLayout, wide } from "../../layout";
+import { showToast } from "../../../app/toast";
 import "../../styles/workspace.css";
 import "../../styles/sidebar.css";
 import "../../styles/p7.css";
@@ -148,6 +149,34 @@ export default function Workspace() {
   const split = !!sel && !!besideId && besideId !== sel && fits;
   const closeBeside = () => nav(`/w/${encodeURIComponent(sel || "")}`);
   const swap = () => nav(`/w/${encodeURIComponent(besideId)}?beside=${encodeURIComponent(sel || "")}`);
+  const toggleSplit = () => {
+    if (!sel) return;
+    if (split) {
+      closeBeside();
+      return;
+    }
+    if (!fits) {
+      showToast("Split view needs a wider window");
+      return;
+    }
+    const order = visualOrder(tree);
+    const other = order.find((r) => r.id !== sel && !r.machine) || order.find((r) => r.id !== sel);
+    if (!other) {
+      showToast("Open or start a second thread to use split view");
+      return;
+    }
+    nav(`/w/${encodeURIComponent(sel)}?beside=${encodeURIComponent(other.id)}`);
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!isSplitKey(e) || !sel) return;
+      e.preventDefault();
+      toggleSplit();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sel, split, fits, tree, nav]); // eslint-disable-line react-hooks/exhaustive-deps
   let main: React.ReactNode;
   let side: React.ReactNode = null;
   if (isNew) main = <NewThread onBack={back} />;
@@ -179,10 +208,10 @@ export default function Workspace() {
       <NotFoundChat status={fleet.at ? (fleet.machines.some((m) => m.name === peerSel.machine && m.status === "online") ? "missing" : "error") : "loading"} onBack={back} />
     );
   else if (watchedSel) {
-    main = <WatchedChat key={watchedSel.id} row={watchedSel} feed={wfeed} onBack={back} onSide={onSide} tab={tabSid} onTab={setTab} hit={hit && (!hit.session || hit.session === tabSid || !members.includes(hit.session)) ? hit : null} kids={kids.data} linkedPage={linkedPage} />;
+    main = <WatchedChat key={watchedSel.id} row={watchedSel} feed={wfeed} onBack={back} onSide={onSide} onSplit={fits ? toggleSplit : undefined} isSplit={split} tab={tabSid} onTab={setTab} hit={hit && (!hit.session || hit.session === tabSid || !members.includes(hit.session)) ? hit : null} kids={kids.data} linkedPage={linkedPage} />;
     side = <WatchedSide key={"side:" + watchedSel.id} row={watchedSel} feed={wfeed.feed} onClose={closeSide} sid={tabSid} kids={kids.data} kidsMissing={kids.missing} />;
   } else if (detail) {
-    main = <DrivenChat key={detail.thread.id} detail={detail} onBack={back} onSide={onSide} hit={hit} linkedPage={linkedPage} />;
+    main = <DrivenChat key={detail.thread.id} detail={detail} onBack={back} onSide={onSide} onSplit={fits ? toggleSplit : undefined} isSplit={split} hit={hit} linkedPage={linkedPage} />;
     side = <DrivenSide key={"side:" + detail.thread.id} detail={detail} onClose={closeSide} />;
   } else main = <NotFoundChat status={v.threadsStatus === "loading" && status !== "missing" ? "loading" : status} onBack={back} />;
 

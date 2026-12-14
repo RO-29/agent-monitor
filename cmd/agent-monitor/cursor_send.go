@@ -606,11 +606,15 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 		publishCursorChat(raw)
 		if p.Status == "error" {
 			publishV3("needs-you", "", nil)
+			notifyCursorStopped(raw, info)
 		}
 		writeJSON(w, map[string]any{})
 		return
 	}
 	if cursorClearStopped(raw) {
+		if notifier != nil {
+			notifier.Resolve("cursor-err:" + raw)
+		}
 		publishV3("needs-you", "", nil)
 	}
 	if m := cursorTake(raw); m != "" {
@@ -894,6 +898,9 @@ func cursorStopChat(raw string) (int, error) {
 
 func cursorAfterResume(raw string) {
 	cursorClearStopped(raw)
+	if notifier != nil {
+		notifier.Resolve("cursor-err:" + raw)
+	}
 	if store != nil && !claudeOwnsID(raw) {
 		store.SetState(ToolCursor, raw, StateRunning, "")
 	}
@@ -1231,6 +1238,9 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 			writeJSON(w, map[string]any{"ok": true, "alreadyRunning": alreadyRunning})
 		case "dismiss-stop":
 			cursorDismissStopped(raw)
+			if notifier != nil {
+				notifier.Resolve("cursor-err:" + raw)
+			}
 			writeJSON(w, map[string]any{"ok": true})
 		case "native-queue":
 			code, err := cursorNativeQueueAction(raw, strings.ToLower(strings.TrimSpace(in.Action)), in.Index, in.Text)

@@ -464,7 +464,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
   const dir = cwd;
   const tplSame = !!tpl && sigOf({ agent, kind, prompt, model: kind === "codex" ? model : kind === "claude" ? claudeModel : acpModel, sandbox, perm, wspace, fan, where }) === tplSig.current;
   const varsMissing = tplVars.some((k) => !vars[k]?.trim());
-  const can = !!dir.trim() && !!prompt.trim() && !busy && !missing && !fanHalf && usable && !varsMissing && !att.uploading;
+  const can = !!dir.trim() && !!prompt.trim() && !busy && !missing && !fanHalf && (parOn ? par.every((r) => agents.find((a) => a.id === r.agent)?.installed !== false) : usable) && !varsMissing && !att.uploading;
   const files = att.ids.length ? att.ids : undefined;
 
   const start = async () => {
@@ -697,9 +697,74 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
         ) : (
           <div className="nt">
             <header className="nt-head">
-              <h1>New thread</h1>
-              <p>Describe the task, choose a folder and an agent, then start.</p>
+              <h1>{parOn ? "Compare agents" : "New thread"}</h1>
+              <p>{parOn ? "Run the same prompt across 2 to 4 agents in parallel worktrees, then review diffs side by side." : "Describe the task, choose a folder and an agent, then start."}</p>
+              <div className="hg-mode-bar" role="tablist" aria-label="Start mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!parOn}
+                  className={`hg-mode-btn${!parOn ? " on" : ""}`}
+                  onClick={() => setPar([])}
+                >
+                  Single thread
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={parOn}
+                  className={`hg-mode-btn${parOn ? " on" : ""}`}
+                  onClick={() => {
+                    if (par.length >= 2) return;
+                    const installed = agents.filter((a) => a.installed).map((a) => a.id as OAgent);
+                    const a0 = installed[0] || "claude";
+                    const a1 = installed[1] || (a0 === "codex" ? "claude" : "codex");
+                    setPar([{ agent: a0, model: "" }, { agent: a1, model: "" }]);
+                  }}
+                >
+                  Compare agents
+                </button>
+              </div>
             </header>
+            {parOn && (
+              <div className="hg-cmp-box" aria-label="Agents to compare">
+                {par.map((r, i) => (
+                  <div className="hg-cmp-row" key={i} role="group" aria-label={`Agent ${i + 1}`}>
+                    <span className="xs mono muted">#{i + 1}</span>
+                    <select
+                      value={r.agent}
+                      aria-label={`Run ${i + 1} agent`}
+                      onChange={(e) => setPar((p) => p.map((x, j) => (j === i ? { agent: e.target.value as OAgent, model: "" } : x)))}
+                    >
+                      {agents.map((a) => (
+                        <option key={a.id} value={a.id} disabled={!a.installed}>
+                          {a.name}
+                          {a.installed ? "" : " (not installed)"}
+                        </option>
+                      ))}
+                    </select>
+                    <ModelPick agent={r.agent} agents={agents} value={r.model} onChange={(m) => setPar((p) => p.map((x, j) => (j === i ? { ...x, model: m } : x)))} />
+                    {par.length > 2 && (
+                      <button type="button" className="btn sm ghost" onClick={() => setPar((p) => p.filter((_, j) => j !== i))} aria-label={`Remove run ${i + 1}`}>
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <div className="hg-cmp-row">
+                  {par.length < 4 && (
+                    <button
+                      type="button"
+                      className="btn sm ghost"
+                      onClick={() => setPar((p) => [...p, { agent: p.length % 2 ? "codex" : "claude", model: "" }])}
+                    >
+                      + Add agent
+                    </button>
+                  )}
+                  <span className="xs muted">Each agent runs in its own git worktree.</span>
+                </div>
+              </div>
+            )}
             {missing && (
               <div className="wmissing nt-missing">
                 <b>Orchestrator API not available on this daemon</b>

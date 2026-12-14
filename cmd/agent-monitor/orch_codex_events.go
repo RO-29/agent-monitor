@@ -12,6 +12,175 @@ import (
 
 // ── notifications ──
 
+func codexDecodeSandbox(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		switch strings.TrimSpace(s) {
+		case "readOnly", "read-only":
+			return "read-only"
+		case "workspaceWrite", "workspace-write":
+			return "workspace-write"
+		case "dangerFullAccess", "danger-full-access":
+			return "danger-full-access"
+		default:
+			return strings.TrimSpace(s)
+		}
+	}
+	var obj struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		switch strings.TrimSpace(obj.Type) {
+		case "readOnly", "read-only":
+			return "read-only"
+		case "workspaceWrite", "workspace-write":
+			return "workspace-write"
+		case "dangerFullAccess", "danger-full-access":
+			return "danger-full-access"
+		default:
+			return strings.TrimSpace(obj.Type)
+		}
+	}
+	return ""
+}
+
+func codexDecodeApprovalPolicy(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func codexDecodeCollabMode(raw json.RawMessage) (mode, model, effort string) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", "", ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s), "", ""
+	}
+	var obj struct {
+		Mode     string `json:"mode"`
+		Settings *struct {
+			Model           string  `json:"model"`
+			ReasoningEffort *string `json:"reasoning_effort"`
+		} `json:"settings"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		if obj.Settings != nil {
+			model = strings.TrimSpace(obj.Settings.Model)
+			if obj.Settings.ReasoningEffort != nil {
+				effort = strings.TrimSpace(*obj.Settings.ReasoningEffort)
+			}
+		}
+		return strings.TrimSpace(obj.Mode), model, effort
+	}
+	return "", "", ""
+}
+
+func codexPermFromSettings(approvalPolicy, sandbox, collab string) string {
+	if collab == "plan" || sandbox == "read-only" {
+		return "plan"
+	}
+	switch approvalPolicy {
+	case "never":
+		return "auto"
+	case "untrusted":
+		return "manual"
+	case "on-request":
+		return "acceptEdits"
+	}
+	return ""
+}
+
+func (d *codexDriver) onSettingsUpdated(params json.RawMessage) {
+	type settingsBody struct {
+		Model             string          `json:"model"`
+		Effort            string          `json:"effort"`
+		ApprovalPolicy    json.RawMessage `json:"approvalPolicy"`
+		Sandbox           json.RawMessage `json:"sandbox"`
+		SandboxPolicy     json.RawMessage `json:"sandboxPolicy"`
+		CollaborationMode json.RawMessage `json:"collaborationMode"`
+	}
+	var p struct {
+		ThreadID       string        `json:"threadId"`
+		ThreadSettings *settingsBody `json:"threadSettings"`
+	}
+	if json.Unmarshal(params, &p) != nil || p.ThreadSettings == nil {
+		return
+	}
+	d.mu.Lock()
+	nativeID := d.nativeID
+	d.mu.Unlock()
+	if tid := strings.TrimSpace(p.ThreadID); tid != "" && nativeID != "" && tid != nativeID {
+		return
+	}
+	s := p.ThreadSettings
+	collab, collabModel, collabEffort := codexDecodeCollabMode(s.CollaborationMode)
+	model := firstOf(strings.TrimSpace(s.Model), collabModel)
+	effort := firstOf(strings.TrimSpace(s.Effort), collabEffort)
+	ap := codexDecodeApprovalPolicy(s.ApprovalPolicy)
+	sb := firstOf(codexDecodeSandbox(s.SandboxPolicy), codexDecodeSandbox(s.Sandbox))
+	d.mu.Lock()
+	if effort != "" {
+		d.effort = effort
+		if d.pendingEffort == effort {
+			d.pendingEffort = ""
+		}
+	}
+	if model != "" && d.pendingModel == model {
+		d.pendingModel = ""
+	}
+	if d.pendingMode && (ap == "" || d.pendingAppr == "" || d.pendingAppr == ap) &&
+		(sb == "" || d.pendingSandbox == "" || d.pendingSandbox == sb) &&
+		(collab == "" || d.pendingCollab == "" || d.pendingCollab == collab) &&
+		(ap != "" || sb != "" || collab != "") {
+		d.pendingMode = false
+		d.pendingAppr, d.pendingSandbox, d.pendingCollab = "", "", ""
+	}
+	d.mu.Unlock()
+	if effort != "" {
+		setStoredThreadEffort(d.id, effort)
+	}
+	if model == "" && ap == "" && sb == "" && collab == "" && effort == "" {
+		return
+	}
+	_ = d.m.store.write(func(t *orchTx) error {
+		th, err := t.thread(d.id)
+		if err != nil {
+			return err
+		}
+		changed := effort != ""
+		if model != "" && th.Model != model {
+			th.Model = model
+			changed = true
+		}
+		if ap != "" && th.ApprovalPolicy != ap {
+			th.ApprovalPolicy = ap
+			changed = true
+		}
+		if sb != "" && th.Sandbox != sb {
+			th.Sandbox = sb
+			changed = true
+		}
+		if perm := codexPermFromSettings(firstOf(ap, th.ApprovalPolicy), firstOf(sb, th.Sandbox), collab); perm != "" && th.PermissionMode != perm {
+			th.PermissionMode = perm
+			changed = true
+		}
+		if changed {
+			d.putThreadTx(t, th)
+		}
+		return nil
+	})
+}
+
 type codexFileChange struct {
 	Path string `json:"path"`
 	Kind struct {
@@ -252,6 +421,8 @@ func (d *codexDriver) onNotify(c *codexConn, method string, params json.RawMessa
 		}
 	case "thread/tokenUsage/updated":
 		d.onTokenUsage(p.TurnID, p.TokenUsage)
+	case "thread/settings/updated":
+		d.onSettingsUpdated(params)
 	case "error":
 		if p.WillRetry || p.Error == nil {
 			return

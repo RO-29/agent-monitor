@@ -103,6 +103,10 @@ extension APIClient {
         try await drivenModel(thread, model: model)
     }
 
+    func drivenEffort(_ id: String, effort: String) async throws {
+        try await post("/api/orch/threads/\(enc(id))/effort", body: ["effort": effort])
+    }
+
     func drivenClose(_ id: String) async throws {
         try await post("/api/orch/threads/\(enc(id))/close", body: [:])
     }

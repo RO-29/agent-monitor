@@ -1,38 +1,42 @@
 import SwiftUI
 import UIKit
 
-// Desk tokens copied from web/src/v3/styles/v3.css (light = :root[data-theme=light], dark = .v3).
+// Hybrid Glass tokens aligned with web/src/v3/styles/v3.css (light and dark).
 enum Tok {
-    static let bg = Color(light: 0xf5f5f6, dark: 0x0f0f11)
-    static let panel = Color(light: 0xffffff, dark: 0x161618)
-    static let panel2 = Color(light: 0xfafafb, dark: 0x1b1b1e)
-    static let panel3 = Color(light: 0xf0f0f2, dark: 0x242428)
-    static let line = Color(light: 0xe5e5e8, dark: 0x2a2a2e)
-    static let line2 = Color(light: 0xd4d4d9, dark: 0x3a3a3f)
-    static let fg = Color(light: 0x18181b, dark: 0xececee)
-    static let fg2 = Color(light: 0x45454d, dark: 0xb9b9c0)
-    static let muted = Color(light: 0x5e5e68, dark: 0x9d9da6)
-    static let accent = Color(light: 0x2b5fd9, dark: 0x7c9cff)
-    static let accentSoft = Color(light: 0x2b5fd9, dark: 0x7c9cff, la: 0.08, da: 0.12)
-    static let need = Color(light: 0x9a5a08, dark: 0xf0ae4a)
-    static let needSoft = Color(light: 0xc47814, dark: 0xf0ae4a, la: 0.072, da: 0.085)
-    static let run = Color(light: 0x0d7f95, dark: 0x4cc3d8)
-    static let runSoft = Color(light: 0x0d7f95, dark: 0x4cc3d8, la: 0.065, da: 0.078)
-    static let ok = Color(light: 0x2c7d4f, dark: 0x5dc48a)
-    static let okSoft = Color(light: 0x2c7d4f, dark: 0x5dc48a, la: 0.065, da: 0.078)
-    static let err = Color(light: 0xc23b33, dark: 0xf07068)
-    static let errSoft = Color(light: 0xc23b33, dark: 0xf07068, la: 0.058, da: 0.078)
+    static let canvas = Color(light: 0xffffff, dark: 0x111214)
+    static let bg = Color(light: 0xf6f6f8, dark: 0x0e0f12)
+    static let panel = Color(light: 0xffffff, dark: 0x17181c)
+    static let panel2 = Color(light: 0xf4f5f7, dark: 0x1d1f24)
+    static let panel3 = Color(light: 0xecedf0, dark: 0x24262d)
+    static let panelFloat = Color(light: 0xffffff, dark: 0x18191d)
+    static let bubbleUser = Color(light: 0xf1f2f5, dark: 0x22242a)
+    static let lineHair = Color(light: 0x0f121c, dark: 0xffffff, la: 0.08, da: 0.09)
+    static let line = Color(light: 0x0f121c, dark: 0xffffff, la: 0.10, da: 0.11)
+    static let line2 = Color(light: 0x0f121c, dark: 0xffffff, la: 0.16, da: 0.18)
+    static let fg = Color(light: 0x141518, dark: 0xeceef2)
+    static let fg2 = Color(light: 0x4b4e57, dark: 0xa3a7b3)
+    static let muted = Color(light: 0x6b6f7b, dark: 0x828794)
+    static let accent = Color(light: 0x2563eb, dark: 0x7ea1ff)
+    static let accentSoft = Color(light: 0x2563eb, dark: 0x7ea1ff, la: 0.09, da: 0.14)
+    static let need = Color(light: 0xb4620a, dark: 0xf3b24c)
+    static let needSoft = Color(light: 0xc47814, dark: 0xf3b24c, la: 0.08, da: 0.11)
+    static let run = Color(light: 0x0b849e, dark: 0x4ec9de)
+    static let runSoft = Color(light: 0x0b849e, dark: 0x4ec9de, la: 0.08, da: 0.11)
+    static let ok = Color(light: 0x1f8a52, dark: 0x58cc8e)
+    static let okSoft = Color(light: 0x1f8a52, dark: 0x58cc8e, la: 0.08, da: 0.11)
+    static let err = Color(light: 0xc83730, dark: 0xf2726a)
+    static let errSoft = Color(light: 0xc83730, dark: 0xf2726a, la: 0.07, da: 0.11)
     static let claude = Color(light: 0xb3552f, dark: 0xe08562)
     static let codex = Color(light: 0x1f7f68, dark: 0x4cbf9c)
     static let sub = Color(light: 0x7a58c4, dark: 0xa88cf0)
-    static let subSoft = Color(light: 0x7a58c4, dark: 0xa88cf0, la: 0.065, da: 0.091)
+    static let subSoft = Color(light: 0x7a58c4, dark: 0xa88cf0, la: 0.07, da: 0.10)
     static let opencode = Color(light: 0xb3447a, dark: 0xe57aa8)
     static let gemini = Color(light: 0x5d7f1c, dark: 0xa9cc5c)
     static let cursor = Color(light: 0x4b5260, dark: 0xb9bfca)
     static let idle = Color(light: 0xcdcdd3, dark: 0x46464c)
     static let read = Color(light: 0x4f7fd6, dark: 0x86a3ff)
     static let onOk = Color(light: 0xffffff, dark: 0x0d2316)
-    /// Text and icons on the accent or a coloured tile: white in light mode, near black on the light dark-mode colours.
+    /// Text and icons on the accent or a coloured tile.
     static let onAccent = Color(light: 0xffffff, dark: 0x14161c)
 
     /// The agent colour token (--claude, --codex, ...); unknown agents use --muted.
@@ -107,8 +111,28 @@ enum Space {
 }
 
 enum Radius {
-    static let chip: CGFloat = 5, btn: CGFloat = 6, row: CGFloat = 6, box: CGFloat = 7
-    static let card: CGFloat = 8, ask: CGFloat = 8, bubble: CGFloat = 10, composer: CGFloat = 10
+    static let chip: CGFloat = 10, btn: CGFloat = 12, row: CGFloat = 12, box: CGFloat = 14
+    static let card: CGFloat = 16, ask: CGFloat = 16, bubble: CGFloat = 18, composer: CGFloat = 22
+}
+
+/// Translucent Hybrid Glass surface with hairline border and subtle elevation.
+struct GlassSurface: ViewModifier {
+    var cornerRadius: CGFloat = Radius.card
+    var border: Color = Tok.lineHair
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background(.ultraThinMaterial, in: shape)
+            .overlay(shape.strokeBorder(border, lineWidth: 0.75))
+            .shadow(color: .black.opacity(0.08), radius: 10, x: 0, y: 4)
+    }
+}
+
+extension View {
+    func glassSurface(cornerRadius: CGFloat = Radius.card, border: Color = Tok.lineHair) -> some View {
+        modifier(GlassSurface(cornerRadius: cornerRadius, border: border))
+    }
 }
 
 extension Color {

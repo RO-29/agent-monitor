@@ -44,23 +44,76 @@ func (d *acpDriver) onNotify(c *codexConn, method string, params json.RawMessage
 			Amount   float64 `json:"amount"`
 			Currency string  `json:"currency"`
 		} `json:"cost"`
+		SubagentSessionID string `json:"subagentSessionId"`
+		Name              string `json:"name"`
+		Task              string `json:"task"`
+		State             string `json:"state"`
+		Meta              *struct {
+			Cursor *struct {
+				ToolCallID string `json:"toolCallId"`
+				AgentID    string `json:"agentId"`
+				Model      string `json:"model"`
+				Name       string `json:"name"`
+				Task       string `json:"task"`
+			} `json:"cursor"`
+		} `json:"_meta"`
 	}
 	if json.Unmarshal(p.Update, &u) != nil {
 		return
 	}
 	d.mu.Lock()
-	if d.loading || (d.sessionID != "" && p.SessionID != "" && p.SessionID != d.sessionID) {
+	if d.loading {
+		d.mu.Unlock()
+		return
+	}
+	child := d.subagents[p.SessionID]
+	isParent := d.sessionID == "" || p.SessionID == "" || p.SessionID == d.sessionID
+	if !isParent && child == nil {
 		d.mu.Unlock()
 		return
 	}
 	runID := d.runID
-	if u.SessionUpdate == "usage_update" && u.Cost != nil && (u.Cost.Currency == "" || strings.EqualFold(u.Cost.Currency, "USD")) {
+	if isParent && u.SessionUpdate == "usage_update" && u.Cost != nil && (u.Cost.Currency == "" || strings.EqualFold(u.Cost.Currency, "USD")) {
 		if !d.hasCost && runID != "" {
 			d.costBase = 0
 		}
 		d.costLast, d.hasCost = u.Cost.Amount, true
 	}
 	d.mu.Unlock()
+
+	switch u.SessionUpdate {
+	case "subagent_spawned":
+		var toolCallID, agentID, model, curName, curTask string
+		if u.Meta != nil && u.Meta.Cursor != nil {
+			toolCallID = strings.TrimSpace(u.Meta.Cursor.ToolCallID)
+			agentID = strings.TrimSpace(u.Meta.Cursor.AgentID)
+			model = strings.TrimSpace(u.Meta.Cursor.Model)
+			curName = strings.TrimSpace(u.Meta.Cursor.Name)
+			curTask = strings.TrimSpace(u.Meta.Cursor.Task)
+		}
+		d.handleSubagentSpawned(runID, p.SessionID, child,
+			strings.TrimSpace(u.SubagentSessionID),
+			firstOf(strings.TrimSpace(u.Name), curName),
+			firstOf(strings.TrimSpace(u.Task), curTask),
+			toolCallID, agentID, model)
+		return
+	case "subagent_state_update":
+		subID := strings.TrimSpace(u.SubagentSessionID)
+		if subID == "" && child != nil {
+			subID = child.sessionID
+		}
+		d.handleSubagentStateUpdate(subID, u.State)
+		return
+	}
+
+	// Child-session updates stay isolated inside the child subagent without mutating parent state.
+	if child != nil {
+		if runID == "" {
+			return
+		}
+		d.onChildUpdate(child, runID, u.SessionUpdate, u.Content, p.Update)
+		return
+	}
 
 	// Session-level updates can arrive outside an active run.
 	switch u.SessionUpdate {
@@ -113,6 +166,9 @@ func (d *acpDriver) onNotify(c *codexConn, method string, params json.RawMessage
 						}
 						if opt.Name != "" {
 							d.configOptions[i].Name = opt.Name
+						}
+						if len(opt.Options) > 0 && string(opt.Options) != "null" {
+							d.configOptions[i].Options = opt.Options
 						}
 						d.configOptions[i].CurrentValue = opt.CurrentValue
 						replaced = true
@@ -339,7 +395,7 @@ func (d *acpDriver) toolUpdate(runID string, tc *acpToolCall) *acpTool {
 		d.tools[tc.ToolCallID] = st
 	}
 	st.merge(tc)
-	snap := *st
+	snap := st.clone()
 	d.mu.Unlock()
 	th, _ := d.m.store.Thread(d.id)
 	cwd := ""
@@ -347,6 +403,252 @@ func (d *acpDriver) toolUpdate(runID string, tc *acpToolCall) *acpTool {
 		cwd = th.Cwd
 	}
 	it := acpToolItem(&snap, d.id, runID, cwd)
+	_ = d.m.store.write(func(t *orchTx) error {
+		prev, err := t.item(it.ID)
+		isNew := err != nil
+		if isNew {
+			it.StartedAt = t.now
+		} else {
+			it.StartedAt = prev.StartedAt
+		}
+		if it.Status != "started" {
+			it.EndedAt = t.now
+		}
+		if err := t.putItem(it); err != nil {
+			return err
+		}
+		if isNew {
+			t.emit(d.id, "item.started", map[string]any{"item": it})
+		}
+		if it.Status != "started" {
+			t.emit(d.id, "item.completed", map[string]any{"item": it})
+		}
+		return nil
+	})
+	return &snap
+}
+
+func acpSubagentLabel(name, task string) string {
+	switch {
+	case name != "" && task != "":
+		return name + ": " + clipString(task, 200)
+	case task != "":
+		return clipString(task, 200)
+	case name != "":
+		return name
+	default:
+		return "Subagent task"
+	}
+}
+
+func acpSubagentStatus(state string) string {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "completed", "done":
+		return "completed"
+	case "failed", "error", "cancelled", "canceled", "disconnected":
+		return "failed"
+	}
+	return "started"
+}
+
+func acpAppendBounded(b *strings.Builder, text string, limit int) {
+	if text == "" || b.Len() >= limit {
+		return
+	}
+	rem := limit - b.Len()
+	if len(text) > rem {
+		text = text[:rem]
+	}
+	b.WriteString(text)
+}
+
+// acpTaskItemID scopes child-originated task IDs by originSessionID so nested tasks never collide with parent IDs.
+func acpTaskItemID(runID, originSessionID, toolCallID string, isChild bool) string {
+	if runID == "" {
+		return ""
+	}
+	if isChild && originSessionID != "" {
+		return runID + ".task." + originSessionID + "." + toolCallID
+	}
+	return runID + ".task." + toolCallID
+}
+
+func (d *acpDriver) handleSubagentSpawned(runID, parentSessionID string, parentSub *acpSubagent, subID, name, task, toolCallID, agentID, model string) {
+	if subID == "" {
+		return
+	}
+	parentItemID := ""
+	originSession := strings.TrimSpace(parentSessionID)
+	if parentSub != nil {
+		parentItemID = parentSub.itemID
+		originSession = firstOf(originSession, parentSub.sessionID)
+	} else {
+		d.closeChunk()
+	}
+	itemID := ""
+	if runID != "" {
+		if toolCallID != "" {
+			itemID = acpTaskItemID(runID, originSession, toolCallID, parentSub != nil)
+		} else {
+			itemID = runID + ".sub." + subID
+		}
+	}
+	if itemID != "" && itemID == parentItemID {
+		itemID = runID + ".sub." + subID
+	}
+	sub := &acpSubagent{
+		sessionID:       subID,
+		parentSessionID: originSession,
+		toolCallID:      toolCallID,
+		agentID:         agentID,
+		name:            name,
+		task:            task,
+		model:           model,
+		state:           "running",
+		itemID:          itemID,
+		parentItemID:    parentItemID,
+		tools:           map[string]*acpTool{},
+	}
+	d.mu.Lock()
+	if d.subagents == nil {
+		d.subagents = map[string]*acpSubagent{}
+	}
+	d.subagents[subID] = sub
+	d.sawNonText, d.sawOutput = true, true
+	d.mu.Unlock()
+	if itemID == "" {
+		return
+	}
+	label := acpSubagentLabel(name, task)
+	_ = d.m.store.write(func(t *orchTx) error {
+		it := &OItem{
+			ID: itemID, ThreadID: d.id, RunID: runID, ParentID: parentItemID,
+			Kind: "task", Command: firstOf(name, "Task"), Status: "started",
+			Text: label, StartedAt: t.now,
+		}
+		prev, perr := t.item(itemID)
+		isNew := perr != nil
+		if !isNew {
+			it.StartedAt = prev.StartedAt
+			if prev.ParentID != "" && prev.ParentID != it.ID && it.ParentID == "" {
+				it.ParentID = prev.ParentID
+			}
+			if prev.Output != "" {
+				it.Output = prev.Output
+			}
+			if prev.Status != "started" {
+				it.Status = prev.Status
+				it.EndedAt = prev.EndedAt
+			}
+		}
+		if it.ParentID == it.ID {
+			it.ParentID = ""
+		}
+		if err := t.putItem(it); err != nil {
+			return err
+		}
+		if isNew {
+			t.emit(d.id, "item.started", map[string]any{"item": it})
+		}
+		return nil
+	})
+}
+
+func (d *acpDriver) handleSubagentStateUpdate(subID, state string) {
+	if subID == "" {
+		return
+	}
+	d.mu.Lock()
+	sub := d.subagents[subID]
+	if sub == nil {
+		d.mu.Unlock()
+		return
+	}
+	sub.state = strings.ToLower(strings.TrimSpace(state))
+	st := acpSubagentStatus(sub.state)
+	itemID := sub.itemID
+	buffered := strings.TrimSpace(sub.text.String())
+	d.mu.Unlock()
+	if itemID == "" || st == "started" {
+		return
+	}
+	d.m.store.flushDeltas(itemID)
+	_ = d.m.store.write(func(t *orchTx) error {
+		it, err := t.item(itemID)
+		if err != nil {
+			return nil
+		}
+		it.Status = st
+		it.EndedAt = t.now
+		if strings.TrimSpace(it.Output) == "" && buffered != "" {
+			it.Output = clipString(buffered, orchOutputCap)
+		}
+		if err := t.putItem(it); err != nil {
+			return err
+		}
+		t.emit(d.id, "item.completed", map[string]any{"item": it})
+		return nil
+	})
+}
+
+func (d *acpDriver) onChildUpdate(sub *acpSubagent, runID, kind string, content, rawUpdate json.RawMessage) {
+	switch kind {
+	case "agent_message_chunk", "agent_thought_chunk":
+		var c struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(content, &c)
+		text := c.Text
+		if c.Type != "" && c.Type != "text" {
+			text = "[" + c.Type + "]"
+		}
+		if text == "" {
+			return
+		}
+		d.mu.Lock()
+		if kind == "agent_message_chunk" {
+			acpAppendBounded(&sub.text, text, orchOutputCap)
+		} else {
+			acpAppendBounded(&sub.thought, text, orchOutputCap)
+		}
+		itemID := sub.itemID
+		d.mu.Unlock()
+		if kind == "agent_message_chunk" && itemID != "" {
+			d.m.store.AppendDelta(d.id, itemID, "output", text)
+		}
+	case "tool_call", "tool_call_update":
+		var tc acpToolCall
+		if json.Unmarshal(rawUpdate, &tc) != nil || tc.ToolCallID == "" {
+			return
+		}
+		d.childToolUpdate(sub, runID, &tc)
+	}
+}
+
+// childToolUpdate tracks a child subagent's tool call without mutating parent chunk or tool state.
+func (d *acpDriver) childToolUpdate(sub *acpSubagent, runID string, tc *acpToolCall) *acpTool {
+	d.mu.Lock()
+	if sub.tools == nil {
+		sub.tools = map[string]*acpTool{}
+	}
+	baseID := firstOf(sub.itemID, runID+".sub."+sub.sessionID)
+	st, ok := sub.tools[tc.ToolCallID]
+	if !ok {
+		st = &acpTool{itemID: baseID + ".t." + tc.ToolCallID, status: "pending"}
+		sub.tools[tc.ToolCallID] = st
+	}
+	st.merge(tc)
+	snap := st.clone()
+	parentItemID := sub.itemID
+	d.mu.Unlock()
+	th, _ := d.m.store.Thread(d.id)
+	cwd := ""
+	if th != nil {
+		cwd = th.Cwd
+	}
+	it := acpToolItem(&snap, d.id, runID, cwd)
+	it.ParentID = parentItemID
 	_ = d.m.store.write(func(t *orchTx) error {
 		prev, err := t.item(it.ID)
 		isNew := err != nil

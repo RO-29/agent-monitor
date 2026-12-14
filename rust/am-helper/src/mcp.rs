@@ -1459,8 +1459,10 @@ fn clip_context(x: &str) -> String {
     format!("{}{}", &x[..cut], tail)
 }
 
-const FALLBACK_AGENTS: &[&str] =
-    &["claude", "codex", "cursor-agent", "opencode", "hermes", "pi", "gemini", "amp", "goose", "qwen", "kiro-cli", "crush", "grok"];
+const FALLBACK_AGENTS: &[&str] = &[
+    "claude", "codex", "cursor-agent", "opencode", "hermes", "pi", "gemini", "amp",
+    "goose", "qwen", "kiro-cli", "kiro", "crush", "grok", "aider", "muse",
+];
 
 /// Agent binary names from the daemon's registry; the built-in list covers a daemon that is down or older.
 fn load_agent_names(daemon: &str) -> Vec<String> {
@@ -1619,6 +1621,72 @@ fn proc_cwd(pid: i64) -> String {
     }
 }
 
+fn cmd_base(tok: &str) -> String {
+    let base = tok.rsplit(['/', '\\']).next().unwrap_or(tok).to_lowercase();
+    base.strip_suffix(".exe").unwrap_or(&base).to_string()
+}
+
+fn match_agent_bin(base: &str) -> Option<&'static str> {
+    match base {
+        "claude" | "claude-code" => Some("claude"),
+        "codex" => Some("codex"),
+        "cursor-agent" => Some("cursor-agent"),
+        "opencode" => Some("opencode"),
+        "hermes" | "hermes-agent" => Some("hermes"),
+        "pi" | "pi-coding-agent" => Some("pi"),
+        "gemini" | "gemini-cli" => Some("gemini"),
+        "amp" => Some("amp"),
+        "goose" => Some("goose"),
+        "qwen" | "qwen-code" => Some("qwen"),
+        "kiro-cli" | "kiro" => Some("kiro"),
+        "crush" => Some("crush"),
+        "grok" | "grok-cli" => Some("grok"),
+        "aider" => Some("aider"),
+        "muse" => Some("muse"),
+        _ => None,
+    }
+}
+
+fn is_runtime_launcher(base: &str) -> bool {
+    matches!(base, "node" | "bun" | "deno" | "python" | "python3" | "uv" | "npx" | "env") || base.starts_with("python3.")
+}
+
+// Identifies a known agent CLI from a process command line without false positives on short names.
+fn detect_agent_from_cmd(cmd: &str) -> Option<&'static str> {
+    let low = cmd.to_lowercase();
+    if low.contains("agent-monitor") || low.contains("am-helper") {
+        return None;
+    }
+    let toks: Vec<&str> = cmd.split_whitespace().collect();
+    if toks.is_empty() {
+        return None;
+    }
+    let b0 = cmd_base(toks[0]);
+    if let Some(a) = match_agent_bin(&b0) {
+        return Some(a);
+    }
+    if is_runtime_launcher(&b0) {
+        for tok in toks.iter().skip(1).take(4) {
+            if tok.starts_with('-') {
+                continue;
+            }
+            let b = cmd_base(tok);
+            if let Some(a) = match_agent_bin(&b) {
+                return Some(a);
+            }
+            for seg in tok.split(['/', '\\']) {
+                let sl = seg.to_lowercase();
+                if sl.len() >= 5 {
+                    if let Some(a) = match_agent_bin(&sl) {
+                        return Some(a);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// detectSelfToolCwdPid: the agent CLI among our ancestors, else ("unknown", cwd, our pid).
 fn detect_self_tool_cwd_pid() -> (String, String, i64) {
     let me = std::process::id() as i64;
@@ -1636,18 +1704,7 @@ fn detect_self_tool_cwd_pid() -> (String, String, i64) {
                 _ => break,
             };
             let cmd = proc_command_line(p);
-            let tool = if cmd.contains("claude") && !cmd.contains("agent-monitor") {
-                Some("claude")
-            } else if cmd.contains("codex") && !cmd.contains("agent-monitor") {
-                Some("codex")
-            } else if cmd.contains("cursor-agent") {
-                Some("cursor-agent")
-            } else if cmd.contains("opencode") {
-                Some("opencode")
-            } else {
-                None
-            };
-            if let Some(t) = tool {
+            if let Some(t) = detect_agent_from_cmd(&cmd) {
                 return (t.into(), proc_cwd(p), p);
             }
             pid = p;
@@ -1709,5 +1766,24 @@ mod tests {
         let big = "é".repeat(5000);
         let c = clip_context(&big);
         assert!(c.ends_with("\n[clipped at 8 KB]") && c.len() <= SESSION_CONTEXT_MAX);
+    }
+
+    #[test]
+    fn detect_registry_agents_from_cmd() {
+        assert_eq!(detect_agent_from_cmd("/usr/local/bin/claude --model opus"), Some("claude"));
+        assert_eq!(detect_agent_from_cmd("node /usr/local/bin/pi"), Some("pi"));
+        assert_eq!(detect_agent_from_cmd("node /opt/lib/pi-coding-agent/dist/cli.js"), Some("pi"));
+        assert_eq!(detect_agent_from_cmd("python3 /Users/rohit/.hermes/hermes-agent/cli.py"), Some("hermes"));
+        assert_eq!(detect_agent_from_cmd("/Users/rohit/.local/bin/aider --no-auto-commits"), Some("aider"));
+        assert_eq!(detect_agent_from_cmd("python3 -m aider"), Some("aider"));
+        assert_eq!(detect_agent_from_cmd("/opt/homebrew/bin/kiro-cli chat"), Some("kiro"));
+        assert_eq!(detect_agent_from_cmd("/opt/homebrew/bin/muse"), Some("muse"));
+        assert_eq!(detect_agent_from_cmd("pip install foo"), None);
+        assert_eq!(detect_agent_from_cmd("cat /tmp/pi/notes.txt"), None);
+        assert_eq!(detect_agent_from_cmd("/Users/rohit/.agent-monitor/bin/agent-monitor mcp-perm-server"), None);
+        let names: Vec<String> = FALLBACK_AGENTS.iter().map(|n| n.to_string()).collect();
+        for want in ["kiro", "aider", "muse", "hermes", "goose", "grok"] {
+            assert!(looks_like_agent(want, &names), "expected {} to match FALLBACK_AGENTS", want);
+        }
     }
 }
