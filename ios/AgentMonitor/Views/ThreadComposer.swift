@@ -6,6 +6,7 @@ struct Composer: View {
     let target: ChatTarget
     let agent: String
     let busyCLI: Bool
+    var hasRunningSubagents = false
     var model: String? = nil
     /// The Claude login of the thread ("" or nil: the default one); picks the usage card.
     var profile: String? = nil
@@ -79,8 +80,14 @@ struct Composer: View {
     /// A Cursor desktop chat whose daemon state has loaded.
     private var cursorDesktop: Bool { isCursorDesktopSession && cursorChat != nil }
     private var reachable: Bool { drivenID != nil ? !closed : isCursorDesktopSession ? true : (pane?.sendable ?? true) }
-    private var cursorSendBlocked: Bool { cursorDesktop && cursorChat?.canSend == false && !busyCLI }
-    private var showContinuePrimary: Bool { cursorDesktop && (cursorSendBlocked || cursorIdle) && cursorChat?.canContinueAcp == true }
+    private var cursorDirectReady: Bool {
+        guard let c = cursorChat, c.canSend else { return false }
+        return c.deliveryMode == "desk-ax" || c.deliveryMode == "official-bridge"
+    }
+    private var cursorActive: Bool { busyCLI || hasRunningSubagents || (cursorChat?.subagentRunning == true) }
+    private var cursorSendBlocked: Bool { cursorDesktop && cursorChat?.canSend == false }
+    private var cursorIdleActive: Bool { cursorIdle }
+    private var showContinuePrimary: Bool { cursorDesktop && (cursorSendBlocked || cursorIdleActive) && cursorChat?.canContinueAcp == true }
     private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !tray.ids.isEmpty }
     private var canSend: Bool {
         reachable && !cursorSendBlocked && !(isCursorDesktopSession && cursorChat == nil) && !sending && !tray.uploading && hasContent
@@ -168,7 +175,7 @@ struct Composer: View {
                     .font(.footnote).foregroundStyle(Tok.muted).padding(.horizontal, 6)
             }
             if cursorDesktop, let c = cursorChat { cursorBar(c) }
-            if cursorDesktop, (cursorIdle || cursorChat?.canSend == false) {
+            if cursorDesktop, (cursorIdleActive || cursorSendBlocked) {
                 HStack(spacing: 8) {
                     if cursorChat?.canContinueAcp == true && !showContinuePrimary {
                         Button { Task { await continueInBackground() } } label: {
@@ -482,6 +489,12 @@ struct Composer: View {
                 Task { await loadCursor(sid) }
             }
         }
+        .onChange(of: busyCLI) { _, _ in
+            if isCursorDesktopSession, let sid = sessionID { Task { await loadCursor(sid) } }
+        }
+        .onChange(of: hasRunningSubagents) { _, _ in
+            if isCursorDesktopSession, let sid = sessionID { Task { await loadCursor(sid) } }
+        }
     }
 
     private func loadCursor(_ sid: String) async {
@@ -607,8 +620,13 @@ struct Composer: View {
                 if c.deliveryMode == "official-bridge" {
                     Text("Direct send via Cursor desktop bridge")
                         .font(.caption).foregroundStyle(Tok.muted)
-                } else if c.deliveryMode == "desk-ax" {
+                } else if c.deliveryMode == "desk-ax" || (c.canSend && c.deskAx) {
                     Text("Direct send via agent-monitor on your Mac")
+                        .font(.caption).foregroundStyle(Tok.muted)
+                } else if c.canSend && (c.deliveryMode == "running-queue" || cursorActive) {
+                    Text(c.subagentRunning || hasRunningSubagents
+                         ? "Subagent running · messages queue for the next turn"
+                         : "Turn running · messages queue for the next turn")
                         .font(.caption).foregroundStyle(Tok.muted)
                 } else if !c.canSend {
                     Text(c.cursorRunning == false
@@ -741,7 +759,11 @@ struct Composer: View {
         if !reachable { return closed ? "Thread closed" : "Type in the terminal on the Mac" }
         if isCursorDesktopSession && cursorChat == nil { return "Checking Cursor chat…" }
         if showContinuePrimary { return "Optional message to continue in background" }
-        if cursorDesktop { return "Message the Cursor chat" }
+        if cursorDesktop {
+            return (cursorActive && !(cursorChat?.listening ?? false) && !cursorDirectReady)
+                ? "Queue a message for Cursor"
+                : "Message the Cursor chat"
+        }
         if bashCapable && busyCLI == false { return "Message \(agentName(agent)), or ! for bash" }
         if drivenID != nil { return "Message \(agentName(agent))" }
         return busyCLI ? "Queue a message" : "Message \(agentName(agent))"
@@ -932,6 +954,7 @@ struct Composer: View {
             let msg = e.message.trimmingCharacters(in: .whitespacesAndNewlines)
             error = msg.isEmpty ? "Cursor could not accept the message. Your text stays in the box." : msg
             status = nil
+            if let sid = sessionID { await loadCursor(sid) }
         } catch {
             // 409: a prompt is open in the terminal, or the terminal cannot be reached.
             self.error = error.localizedDescription

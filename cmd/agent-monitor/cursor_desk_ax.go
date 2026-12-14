@@ -11,16 +11,19 @@ import (
 // Loopback op bridge for AgentMonitor.app (desk/CursorAX.swift): drives Cursor Glass via macOS Accessibility.
 
 type deskAXOp struct {
-	ID         string `json:"id"`
-	Op         string `json:"op"` // send | accept | reject | open
-	ComposerID string `json:"composerId,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Text       string `json:"text,omitempty"`
+	ID           string   `json:"id"`
+	Op           string   `json:"op"` // send | accept | reject | open
+	ComposerID   string   `json:"composerId,omitempty"`
+	Title        string   `json:"title,omitempty"`
+	Text         string   `json:"text,omitempty"`
+	Match        []string `json:"match,omitempty"`
+	RequireMatch bool     `json:"requireMatch,omitempty"`
 }
 
 type deskAXClient struct {
 	axTrusted     bool
 	cursorRunning bool
+	proto         int
 	seen          time.Time
 	ops           []deskAXOp
 	wake          chan struct{}
@@ -83,25 +86,34 @@ func removeDeskAXOpLocked(c *deskAXClient, id string) {
 	c.ops = out
 }
 
-func deskAXCall(op, composerID, title, text string, wait time.Duration) (json.RawMessage, error) {
+func deskAXCallOp(req deskAXOp, wait time.Duration) (json.RawMessage, error) {
 	id := "dax_" + newApprovalID()[3:]
+	req.ID = id
 	ch := make(chan deskAXResult, 4)
 	now := time.Now()
 	deskAX.Lock()
 	var target *deskAXClient
+	anyReady := false
 	for _, c := range deskAX.clients {
 		if now.Sub(c.seen) > deskAXLive || !c.axTrusted || !c.cursorRunning {
 			continue
 		}
-		if target == nil || c.seen.After(target.seen) {
+		anyReady = true
+		if req.RequireMatch && c.proto < 2 {
+			continue
+		}
+		if target == nil || c.proto > target.proto || (c.proto == target.proto && c.seen.After(target.seen)) {
 			target = c
 		}
 	}
 	if target == nil {
 		deskAX.Unlock()
+		if req.RequireMatch && anyReady {
+			return nil, errors.New("multiple Cursor prompts are open in this chat; update AgentMonitor.app or answer in Cursor")
+		}
 		return nil, errors.New("AgentMonitor.app Accessibility bridge is not ready; open AgentMonitor.app and allow Accessibility in System Settings")
 	}
-	target.ops = append(target.ops, deskAXOp{ID: id, Op: op, ComposerID: composerID, Title: title, Text: text})
+	target.ops = append(target.ops, req)
 	select {
 	case target.wake <- struct{}{}:
 	default:
@@ -129,8 +141,19 @@ func deskAXCall(op, composerID, title, text string, wait time.Duration) (json.Ra
 	}
 }
 
+func deskAXCall(op, composerID, title, text string, wait time.Duration) (json.RawMessage, error) {
+	return deskAXCallOp(deskAXOp{Op: op, ComposerID: composerID, Title: title, Text: text}, wait)
+}
+
 func deskAXRun(op, composerID, title, text string, wait time.Duration) error {
 	_, err := deskAXCall(op, composerID, title, text, wait)
+	return err
+}
+
+func deskAXRunApproval(op, composerID, title string, match []string, requireMatch bool, wait time.Duration) error {
+	_, err := deskAXCallOp(deskAXOp{
+		Op: op, ComposerID: composerID, Title: title, Match: match, RequireMatch: requireMatch,
+	}, wait)
 	return err
 }
 
@@ -140,26 +163,45 @@ func registerCursorDeskAXRoutes(mux *http.ServeMux) {
 			AppID         string `json:"appId"`
 			AXTrusted     bool   `json:"axTrusted"`
 			CursorRunning bool   `json:"cursorRunning"`
+			Proto         int    `json:"proto"`
 			Wait          int    `json:"wait"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil || in.AppID == "" || len(in.AppID) > 80 {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "appId required"})
 			return
 		}
-		take := func() (*deskAXClient, []deskAXOp) {
+		take := func() (*deskAXClient, []deskAXOp, bool) {
+			now := time.Now()
 			deskAX.Lock()
-			defer deskAX.Unlock()
+			prevReady := false
+			for _, ex := range deskAX.clients {
+				if now.Sub(ex.seen) <= deskAXLive && ex.axTrusted && ex.cursorRunning {
+					prevReady = true
+					break
+				}
+			}
 			c := deskAX.clients[in.AppID]
 			if c == nil {
 				c = &deskAXClient{wake: make(chan struct{}, 1)}
 				deskAX.clients[in.AppID] = c
 			}
-			c.axTrusted, c.cursorRunning, c.seen = in.AXTrusted, in.CursorRunning, time.Now()
+			c.axTrusted, c.cursorRunning, c.proto, c.seen = in.AXTrusted, in.CursorRunning, in.Proto, now
+			nextReady := false
+			for _, ex := range deskAX.clients {
+				if now.Sub(ex.seen) <= deskAXLive && ex.axTrusted && ex.cursorRunning {
+					nextReady = true
+					break
+				}
+			}
 			ops := c.ops
 			c.ops = nil
-			return c, ops
+			deskAX.Unlock()
+			return c, ops, prevReady != nextReady
 		}
-		c, ops := take()
+		c, ops, changed := take()
+		if changed {
+			publishV3("needs-you", "", nil)
+		}
 		if len(ops) == 0 {
 			wait := time.Duration(min(max(in.Wait, 0), 25)) * time.Second
 			select {
@@ -168,7 +210,10 @@ func registerCursorDeskAXRoutes(mux *http.ServeMux) {
 			case <-r.Context().Done():
 				return
 			}
-			_, ops = take()
+			_, ops, changed = take()
+			if changed {
+				publishV3("needs-you", "", nil)
+			}
 		}
 		if ops == nil {
 			ops = []deskAXOp{}

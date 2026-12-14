@@ -190,6 +190,7 @@ struct CursorChatState: Decodable {
     var deskAxTrusted = false
     var cursorRunning: Bool? = nil
     var fullAuto = false
+    var subagentRunning = false
     var deliveryMode = "idle"
     var approvalMode = "manual"
     var canContinueAcp = false
@@ -197,7 +198,7 @@ struct CursorChatState: Decodable {
 
     private enum K: String, CodingKey {
         case listening, listeningSince, queued, cursorQueued, bridge, officialBridge, extInstalled
-        case deskAx, deskConnected, deskAxTrusted, cursorRunning, fullAuto
+        case deskAx, deskConnected, deskAxTrusted, cursorRunning, fullAuto, subagentRunning
         case deliveryMode, approvalMode, canContinueAcp, canSend
     }
     init(from d: Decoder) throws {
@@ -214,10 +215,11 @@ struct CursorChatState: Decodable {
         deskAxTrusted = (try? c.decode(Bool.self, forKey: .deskAxTrusted)) ?? false
         cursorRunning = try? c.decode(Bool.self, forKey: .cursorRunning)
         fullAuto = (try? c.decode(Bool.self, forKey: .fullAuto)) ?? false
+        subagentRunning = (try? c.decode(Bool.self, forKey: .subagentRunning)) ?? false
         deliveryMode = (try? c.decode(String.self, forKey: .deliveryMode)) ?? (listening ? "hook-hold" : "idle")
         approvalMode = (try? c.decode(String.self, forKey: .approvalMode)) ?? (bridge ? "classic-ext" : "manual")
         canContinueAcp = (try? c.decode(Bool.self, forKey: .canContinueAcp)) ?? false
-        canSend = (try? c.decode(Bool.self, forKey: .canSend)) ?? (listening || officialBridge || deskAx)
+        canSend = (try? c.decode(Bool.self, forKey: .canSend)) ?? (listening || officialBridge || deskAx || subagentRunning)
     }
 }
 

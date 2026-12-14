@@ -27,6 +27,7 @@ export interface CursorChat {
   deskAxTrusted?: boolean;
   cursorRunning?: boolean;
   fullAuto?: boolean;
+  subagentRunning?: boolean;
   deliveryMode?: CursorDeliveryMode;
   approvalMode?: CursorApprovalMode;
   canContinueAcp?: boolean;

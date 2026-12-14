@@ -551,7 +551,8 @@ struct ThreadChatView: View {
     private func titleBody(now: Date) -> some View {
         let quietMin = running && lastActive > 0 ? Int((now.timeIntervalSince1970 * 1000 - Double(lastActive)) / 60_000) : 0
         let work = quietMin >= 2 ? "Working · quiet \(quietMin) m" : "Working"
-        let status: (String, Color)? = (!asks.isEmpty || !sessionPrompts.isEmpty) ? ("Needs you", Tok.need) : running ? (work, quietMin >= 2 ? Tok.need : Tok.run) : nil
+        let hasRunningKids = drivenID == nil && kids.contains { $0.status == "running" && $0.endedAt == nil }
+        let status: (String, Color)? = (!asks.isEmpty || !sessionPrompts.isEmpty) ? ("Needs you", Tok.need) : running ? (work, quietMin >= 2 ? Tok.need : Tok.run) : hasRunningKids ? ("Working", Tok.run) : nil
         return VStack(spacing: 1) {
             HStack(spacing: 4) {
                 Text(title).font(.headline).foregroundStyle(Tok.fg).lineLimit(1).minimumScaleFactor(0.85)
@@ -666,10 +667,11 @@ struct ThreadChatView: View {
             InlineError(message: e)
         }
         ForEach(asks) { a in HookApprovalCard(a: a, showHeader: false) }
-        if asks.isEmpty {
-            ForEach(sessionPrompts) { it in
-                PromptNeedCard(item: it, showHeader: false, api: api)
-            }
+        let visiblePrompts = asks.isEmpty
+            ? sessionPrompts
+            : sessionPrompts.filter { ($0.promptKey ?? "").hasPrefix("cursor-wait:") }
+        ForEach(visiblePrompts) { it in
+            PromptNeedCard(item: it, showHeader: false, api: api)
         }
         // The card polls /question itself and shows only while a question is open in the terminal.
         if let rh = resumeHostID { HostWaitCard(hostID: rh, resumed: true) }
@@ -698,6 +700,7 @@ struct ThreadChatView: View {
                                bgRuns: drivenID == nil ? runningBg : []) { store.workspacePath.append(store.resolveThreadID($0)) }
                 Composer(target: target, agent: agent,
                          busyCLI: running || session?.state == .awaitingPermission,
+                         hasRunningSubagents: drivenID == nil && kids.contains { $0.status == "running" && $0.endedAt == nil },
                          model: session?.model ?? thread?.model, profile: thread?.profile, cwd: session?.cwd ?? thread?.cwd ?? driven?.cwd ?? "",
                          nativeID: session?.sessionId ?? String((sessionID ?? "").split(separator: ":", maxSplits: 1).last ?? ""),
                          closed: driven?.status == "closed",

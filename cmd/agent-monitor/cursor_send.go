@@ -393,6 +393,7 @@ func cursorChatState(raw string) map[string]any {
 	running := s != nil && s.State == StateRunning
 	archived, subagent := cursorDesktopChatFlags(raw)
 	unsendable := cursorIsDraftID(raw) || archived || subagent
+	subRunning := !unsendable && cursorHasRunningSubagents(raw)
 
 	deliveryMode := "idle"
 	if !unsendable {
@@ -405,6 +406,8 @@ func cursorChatState(raw string) map[string]any {
 			deliveryMode = "running-queue"
 		case deskReady:
 			deliveryMode = "desk-ax"
+		case subRunning:
+			deliveryMode = "running-queue"
 		}
 	}
 
@@ -419,23 +422,24 @@ func cursorChatState(raw string) map[string]any {
 	}
 
 	return map[string]any{
-		"sessionId":      sid(ToolCursor, raw),
-		"listening":      open,
-		"listeningSince": since,
-		"queued":         q,
-		"cursorQueued":   cursorNativeQueue(raw),
-		"bridge":         ext,
-		"officialBridge": official,
-		"extInstalled":   cursorExtInstalled(),
-		"deskAx":         deskReady,
-		"deskConnected":  deskConn,
-		"deskAxTrusted":  deskTrusted,
-		"cursorRunning":  cursorRunning,
-		"fullAuto":       fullAuto,
-		"deliveryMode":   deliveryMode,
-		"approvalMode":   approvalMode,
-		"canContinueAcp": cursorACPInstalled(),
-		"canSend":        !unsendable && (open || official || running || deskReady),
+		"sessionId":       sid(ToolCursor, raw),
+		"listening":       open,
+		"listeningSince":  since,
+		"queued":          q,
+		"cursorQueued":    cursorNativeQueue(raw),
+		"bridge":          ext,
+		"officialBridge":  official,
+		"extInstalled":    cursorExtInstalled(),
+		"deskAx":          deskReady,
+		"deskConnected":   deskConn,
+		"deskAxTrusted":   deskTrusted,
+		"cursorRunning":   cursorRunning,
+		"fullAuto":        fullAuto,
+		"subagentRunning": subRunning,
+		"deliveryMode":    deliveryMode,
+		"approvalMode":    approvalMode,
+		"canContinueAcp":  cursorACPInstalled(),
+		"canSend":         !unsendable && (open || official || running || deskReady || subRunning),
 	}
 }
 
@@ -673,6 +677,21 @@ func cursorSend(raw, text string) (string, int, error) {
 			return "", http.StatusBadGateway, err
 		}
 		return "sent", http.StatusOK, nil
+	}
+	// Tier 4: background subagents are still running, so queue for the parent's wake-up turn.
+	if cursorHasRunningSubagents(raw) {
+		cursorMsgs.Lock()
+		if h := cursorMsgs.holds[raw]; h != nil {
+			cursorMsgs.q[raw] = append(cursorMsgs.q[raw], text)
+			h.signalLocked()
+			cursorMsgs.Unlock()
+			publishCursorChat(raw)
+			return "sent", http.StatusOK, nil
+		}
+		cursorMsgs.q[raw] = append(cursorMsgs.q[raw], text)
+		cursorMsgs.Unlock()
+		publishCursorChat(raw)
+		return "queued", http.StatusOK, nil
 	}
 	return "", http.StatusConflict, errors.New("this Cursor chat is idle. Open AgentMonitor.app with Accessibility enabled to send to idle Cursor chats, or use Continue in Cursor ACP")
 }

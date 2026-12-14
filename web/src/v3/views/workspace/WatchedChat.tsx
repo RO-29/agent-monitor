@@ -210,6 +210,7 @@ function cursorTransportDetails(c: CursorChat): string {
   if (c.approvalMode === "hook-gate") parts.push("Approvals: Hook-Gate");
   else if (c.approvalMode === "desk-ax") parts.push("Approvals: Accessibility");
   else if (c.approvalMode === "classic-ext") parts.push("Approvals: Bridge");
+  else if (c.deskConnected && !c.deskAxTrusted) parts.push("Approvals: grant Accessibility to agent-monitor.app");
   else parts.push("Approvals: setup needed");
   return parts.join(" · ");
 }
@@ -254,9 +255,13 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const title = owned || row.id.startsWith("host:") ? hostTitle(row.title, row.agent, row.cwd, !!(session?.title?.trim() || t?.display?.trim())) : row.title;
   const touch = useTouch();
   const ny = useNeedsYou();
-  const prompt = ny.items.find((i) => i.kind === "prompt" && (sessionKey(i) === sid || sessionKey(i) === row.id || i.threadId === row.id));
+  const prompts = useMemo(
+    () => ny.items.filter((i) => i.kind === "prompt" && (sessionKey(i) === sid || sessionKey(i) === row.id || i.threadId === row.id)),
+    [ny.items, sid, row.id],
+  );
   const asks = useMemo(() => (approvalsByThread(v).get(row.id) || []).filter((a) => a.state === "pending").map(askFromApproval), [v, row.id]);
-  const now = useTick(running);
+  const runningKids = useMemo(() => (kids?.children || []).some((c) => c.status === "running"), [kids]);
+  const now = useTick(running || runningKids);
   const [more, setMore] = useState(false);
   const f = feed.feed;
   const transcriptGone = !!(session?.transcriptMissing || t?.noTranscript);
@@ -273,7 +278,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const keepPlace = useKeepPlace(scroller);
   const pinned = useRef(true);
   const lastText = f?.items.length ? f.items[f.items.length - 1].text?.length || 0 : 0;
-  const size = `${f?.items.length || 0}:${asks.length}:${sent.list.length}:${lastText}:${prompt?.key || ""}`;
+  const size = `${f?.items.length || 0}:${asks.length}:${sent.list.length}:${lastText}:${prompts.map((p) => p.key).join(",")}`;
   // Before paint, so a thread never shows its top for a frame on open.
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -445,9 +450,22 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       cur.reload();
     }
   };
-  const cursorIdleBlocked = mode === "cursor" && cur.chat?.canSend === false && !running;
+  const cursorExplicitBlocked = cur.chat?.canSend === false;
+  const cursorDirectReady = !cursorExplicitBlocked && (cur.chat?.deliveryMode === "desk-ax" || cur.chat?.deliveryMode === "official-bridge" || (cur.chat?.deliveryMode == null && !!cur.chat?.deskAx));
+  const cursorActive = running || runningKids || !!cur.chat?.subagentRunning;
+  const cursorIdleBlocked = mode === "cursor" && cursorExplicitBlocked;
+  const prevCursorLiveRef = useRef<string>("");
+  useEffect(() => {
+    const k = `${sid}|${running ? 1 : 0}|${runningKids ? 1 : 0}`;
+    if (prevCursorLiveRef.current && prevCursorLiveRef.current !== k && mode === "cursor") cur.reload();
+    prevCursorLiveRef.current = k;
+  }, [mode, sid, running, runningKids, cur.reload]);
   const sendCursor = async (body: string) => {
-    const queuedNow = Boolean((running && !effectiveListening) || effectiveQueued.length > 0);
+    const queuedNow = Boolean(
+      cur.chat?.deliveryMode === "running-queue" ||
+      (cursorActive && !effectiveListening && !cursorDirectReady) ||
+      effectiveQueued.length > 0,
+    );
     const pendId = sent.add(body, queuedNow);
     if (queuedNow) setOptQueued([...effectiveQueued, body]);
     setText(clearSent(body));
@@ -558,10 +576,11 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     if (el && tqShown && pinned.current) el.scrollTop = el.scrollHeight;
   }, [tqShown]);
   // Single canonical thread status drives header badge and bottom activity spinner together.
-  const hasAction = asks.length > 0 || !!prompt || waitingInTerm || tqShown;
+  const hasAction = asks.length > 0 || prompts.length > 0 || waitingInTerm || tqShown;
+  const basePhase = session?.phase || t?.phase;
   const threadSt = watchedThreadStatus({
-    state: session?.state || (running ? "running" : t?.state),
-    phase: session?.phase || t?.phase,
+    state: session?.state || (cursorActive ? "running" : t?.state),
+    phase: (runningKids || cur.chat?.subagentRunning) && basePhase !== "needs-you" ? "working" : basePhase,
     hasNeedsYou: hasAction,
     waitingReply: mode === "cursor" && effectiveListening,
     lastAt: row.lastAt,
@@ -724,15 +743,18 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         ))}
         {!oldTab && <PendingBubbles list={sent.list} drop={sent.drop} />}
         {/* After the turns: a prompt waits now, so it goes where the reader is. */}
-        {!oldTab && !asks.length && prompt && (
-          <Boundary what="This prompt">
-            <PromptCard
-              item={prompt}
-              onOpenPane={session && mode === "tmux" ? () => shell.openPane(session) : undefined}
-              onOpenCursor={mode === "cursor" || prompt.promptKey?.startsWith("cursor-wait:") || prompt.agent === "cursor" ? () => void openInCursor("") : undefined}
-            />
-          </Boundary>
-        )}
+        {!oldTab &&
+          prompts
+            .filter((p) => !asks.length || p.promptKey?.startsWith("cursor-wait:"))
+            .map((p) => (
+              <Boundary key={p.key} what="This prompt">
+                <PromptCard
+                  item={p}
+                  onOpenPane={session && mode === "tmux" ? () => shell.openPane(session) : undefined}
+                  onOpenCursor={mode === "cursor" || p.promptKey?.startsWith("cursor-wait:") || p.agent === "cursor" ? () => void openInCursor("") : undefined}
+                />
+              </Boundary>
+            ))}
         {!oldTab && <RunningKids sid={tab || latestSession(row)} data={kids} />}
         {!oldTab && threadSt === "working" && (q.activity || running) && (
           <div className="wactivity" role="status" aria-live="polite">
@@ -856,7 +878,9 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                   </span>
                 ) : cursorIdleBlocked ? (
                   <span className="wcur-msg">
-                    Chat is idle: open in Cursor or continue in background
+                    {c.deskConnected && !c.deskAxTrusted
+                      ? "Chat is idle: enable Accessibility for agent-monitor.app, open in Cursor, or continue in background"
+                      : "Chat is idle: open in Cursor or continue in background"}
                     <button type="button" className="btn sm ghost" disabled={openBusy} onClick={() => void openInCursor(text.trim())}>
                       {openBusy ? "Opening…" : openLbl}
                     </button>
@@ -949,7 +973,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                   ? "Continue in background (optional message)"
                   : effectiveListening
                     ? "Reply to Cursor…"
-                    : running
+                    : cursorActive && !cursorDirectReady
                       ? "Queue a message for Cursor…"
                       : "Message the Cursor chat"
                 : mode === "continue"
@@ -996,10 +1020,10 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
               className="wsend"
               onClick={() => void send()}
               disabled={busy || mode === "off" || att.uploading || (mode === "cursor" && cur.status === "loading") || (!text.trim() && (mode === "cursor" || !att.ids.length))}
-              aria-label={cliQueues || (mode === "cursor" && running && !effectiveListening) ? "Queue" : "Send"}
+              aria-label={cliQueues || (mode === "cursor" && cursorActive && !effectiveListening && !cursorDirectReady) ? "Queue" : "Send"}
               title={
                 mode === "cursor"
-                  ? `${running && !effectiveListening ? "Queue for Cursor" : "Send to Cursor"}${touch ? "" : " (⌘↵)"}${cur.chat ? ` · ${cursorTransportDetails(cur.chat)}` : ""}`
+                  ? `${cursorActive && !effectiveListening && !cursorDirectReady ? "Queue for Cursor" : "Send to Cursor"}${touch ? "" : " (⌘↵)"}${cur.chat ? ` · ${cursorTransportDetails(cur.chat)}` : ""}`
                   : touch
                     ? cliQueues
                       ? `Add to the ${cliName} queue`

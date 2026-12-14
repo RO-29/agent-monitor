@@ -239,6 +239,23 @@ type cursorWait struct {
 	Updated      int64
 	BubbleKey    string
 	Message      string
+	ToolName     string
+	ToolHint     string
+	Hints        []string
+	SubagentID   string
+	SubagentName string
+}
+
+func cursorWaitOrigin(c cursorWait) string {
+	return firstOf(c.SubagentID, c.ID)
+}
+
+func cursorWaitFP(c cursorWait) string {
+	base := firstOf(c.BubbleKey, strconv.FormatInt(c.Updated, 10))
+	if c.SubagentID != "" {
+		return "sub:" + c.SubagentID + ":" + base
+	}
+	return base
 }
 
 var cursorWaitCache struct {
@@ -248,72 +265,224 @@ var cursorWaitCache struct {
 	list  []cursorWait
 }
 
-// cursorWaiting lists desktop chats blocked on a Cursor native approval, cached by state.vscdb/WAL stamp.
+func cursorResolveRootDB(db *sql.DB, startID, directParent, rootParent string) (rootID, rootName, rootWs string, ok bool) {
+	visited := map[string]bool{startID: true}
+	cur := firstOf(directParent, rootParent)
+	usedFallbackRoot := cur == rootParent && rootParent != ""
+	for range 16 {
+		if cur == "" || visited[cur] {
+			return "", "", "", false
+		}
+		visited[cur] = true
+		var arch, isSub int64
+		var ws, val string
+		err := db.QueryRow(`SELECT COALESCE(isArchived,0), COALESCE(isSubagent,0), COALESCE(workspaceId,''), COALESCE(value,'') FROM composerHeaders WHERE composerId=? LIMIT 1`, cur).Scan(&arch, &isSub, &ws, &val)
+		if err == nil {
+			if arch != 0 {
+				return "", "", "", false
+			}
+			var h struct {
+				Name         string `json:"name"`
+				SubagentInfo struct {
+					ParentComposerID         string `json:"parentComposerId"`
+					RootParentConversationID string `json:"rootParentConversationId"`
+				} `json:"subagentInfo"`
+			}
+			_ = json.Unmarshal([]byte(val), &h)
+			if isSub == 0 {
+				return cur, h.Name, ws, true
+			}
+			next := firstOf(h.SubagentInfo.ParentComposerID, h.SubagentInfo.RootParentConversationID)
+			if next == "" {
+				return "", "", "", false
+			}
+			cur = next
+			continue
+		}
+		if !usedFallbackRoot && rootParent != "" && !visited[rootParent] {
+			usedFallbackRoot = true
+			cur = rootParent
+			continue
+		}
+		cursorSubs.mu.Lock()
+		sub, found := cursorSubs.byChild[cur]
+		cursorSubs.mu.Unlock()
+		if found && sub.Parent != "" {
+			cur = sub.Parent
+			continue
+		}
+		return cur, "", "", true
+	}
+	return "", "", "", false
+}
+
+func formatSubagentWaitMessage(subName, msg string) string {
+	subName = strings.TrimSpace(subName)
+	if subName == "" {
+		return msg
+	}
+	if strings.TrimSpace(msg) == "" {
+		msg = "Cursor waits for approval in this subagent."
+	}
+	return "[" + subName + "] " + msg
+}
+
+// cursorWaiting lists desktop chats (including non-archived subagents) blocked on a Cursor native approval.
 func cursorWaiting(fresh bool) []cursorWait {
 	stamp := cursorDesktopFileStamp()
 	cursorWaitCache.Lock()
-	defer cursorWaitCache.Unlock()
 	if !fresh && stamp != "" && cursorWaitCache.stamp == stamp {
-		return cursorWaitCache.list
+		list := cursorWaitCache.list
+		cursorWaitCache.Unlock()
+		return list
 	}
 	if !fresh && time.Since(cursorWaitCache.at) < time.Second {
-		return cursorWaitCache.list
+		list := cursorWaitCache.list
+		cursorWaitCache.Unlock()
+		return list
 	}
-	cursorWaitCache.at = time.Now()
-	cursorWaitCache.stamp = stamp
-	cursorWaitCache.list = nil
+	cursorWaitCache.Unlock()
+
 	db, err := openCursorDesktop()
 	if err != nil {
+		cursorWaitCache.Lock()
+		cursorWaitCache.at = time.Now()
+		cursorWaitCache.stamp = stamp
+		cursorWaitCache.list = nil
+		cursorWaitCache.Unlock()
 		return nil
 	}
 	defer db.Close()
 	since := time.Now().Add(-12 * time.Hour).UnixMilli()
-	rows, err := db.Query(`SELECT composerId, COALESCE(workspaceId,''),
-		MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0), COALESCE(createdAt,0)) AS ts,
-		COALESCE(value,'')
-		FROM composerHeaders
-		WHERE COALESCE(isArchived,0)=0
-		  AND COALESCE(isSubagent,0)=0
-		  AND MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0), COALESCE(createdAt,0)) > ?
-		ORDER BY ts DESC LIMIT 25`, since)
-	if err != nil {
-		return nil
-	}
+
 	type cand struct {
-		id, ws, name string
-		updated      int64
-		blocking     bool
+		id, ws, name       string
+		parent, rootParent string
+		updated            int64
+		blocking, isSub    bool
 	}
 	var cands []cand
-	for rows.Next() {
-		var id, ws, val string
-		var ts int64
-		if rows.Scan(&id, &ws, &ts, &val) != nil {
-			continue
+	seenCand := map[string]bool{}
+	collect := func(query string, args ...any) {
+		rows, err := db.Query(query, args...)
+		if err != nil {
+			return
 		}
-		var h struct {
-			Name     string `json:"name"`
-			Blocking bool   `json:"hasBlockingPendingActions"`
+		defer rows.Close()
+		for rows.Next() {
+			var id, ws, val string
+			var ts, isSub int64
+			if rows.Scan(&id, &ws, &ts, &val, &isSub) != nil || id == "" || seenCand[id] {
+				continue
+			}
+			seenCand[id] = true
+			var h struct {
+				Name         string `json:"name"`
+				Blocking     bool   `json:"hasBlockingPendingActions"`
+				SubagentInfo struct {
+					ParentComposerID         string `json:"parentComposerId"`
+					RootParentConversationID string `json:"rootParentConversationId"`
+				} `json:"subagentInfo"`
+			}
+			_ = json.Unmarshal([]byte(val), &h)
+			cands = append(cands, cand{
+				id: id, ws: ws, name: h.Name, updated: ts, blocking: h.Blocking, isSub: isSub != 0,
+				parent: h.SubagentInfo.ParentComposerID, rootParent: h.SubagentInfo.RootParentConversationID,
+			})
 		}
-		_ = json.Unmarshal([]byte(val), &h)
-		cands = append(cands, cand{id: id, ws: ws, name: h.Name, updated: ts, blocking: h.Blocking})
 	}
-	rows.Close()
+	// Separate slices keep finished subagent churn from crowding out active parents or blocking rows.
+	const tsExpr = `MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0), COALESCE(createdAt,0))`
+	collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(value,''), COALESCE(isSubagent,0)
+		FROM composerHeaders
+		WHERE COALESCE(isArchived,0)=0 AND `+tsExpr+` > ?
+		  AND json_valid(value) AND COALESCE(json_extract(value,'$.hasBlockingPendingActions'),0)=1
+		ORDER BY ts DESC LIMIT 200`, since)
+	collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(value,''), COALESCE(isSubagent,0)
+		FROM composerHeaders
+		WHERE COALESCE(isArchived,0)=0 AND COALESCE(isSubagent,0)=0 AND `+tsExpr+` > ?
+		ORDER BY ts DESC LIMIT 60`, since)
+	collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(value,''), COALESCE(isSubagent,0)
+		FROM composerHeaders
+		WHERE COALESCE(isArchived,0)=0 AND COALESCE(isSubagent,0)=1 AND `+tsExpr+` > ?
+		ORDER BY ts DESC LIMIT 200`, since)
 
+	resolveTarget := func(c cand) (targetID, targetName, targetWs, subID, subName string, ok bool) {
+		if !c.isSub {
+			return c.id, c.name, c.ws, "", "", true
+		}
+		parentID, parentName, parentWs, valid := cursorResolveRootDB(db, c.id, c.parent, c.rootParent)
+		if !valid || parentID == "" {
+			return "", "", "", "", "", false
+		}
+		sn := strings.TrimSpace(c.name)
+		if sn == "" {
+			cursorSubs.mu.Lock()
+			if sub, found := cursorSubs.byChild[c.id]; found {
+				sn = strings.TrimSpace(sub.Name)
+			}
+			cursorSubs.mu.Unlock()
+		}
+		return parentID, parentName, firstOf(parentWs, c.ws), c.id, sn, true
+	}
+
+	var list []cursorWait
+	hasBubbleByComposer := map[string]bool{}
+	hasChildBubbleForParent := map[string]bool{}
+	var legacyCands []cand
 	for _, c := range cands {
-		if bkey, msg, ok := cursorPendingBubble(db, c.id); ok {
-			cursorWaitCache.list = append(cursorWaitCache.list, cursorWait{
-				ID: c.id, Name: c.name, Ws: c.ws, Updated: c.updated, BubbleKey: bkey, Message: msg,
+		if info, ok := cursorPendingBubbleInfo(db, c.id); ok {
+			tid, tname, tws, subID, subName, valid := resolveTarget(c)
+			if !valid {
+				continue
+			}
+			msg := info.msg
+			hints := append([]string{}, info.hints...)
+			if subID != "" {
+				msg = formatSubagentWaitMessage(subName, msg)
+				if subName != "" {
+					hints = append(hints, subName)
+				}
+				hasChildBubbleForParent[tid] = true
+			}
+			hasBubbleByComposer[c.id] = true
+			list = append(list, cursorWait{
+				ID: tid, Name: tname, Ws: tws, Updated: c.updated, BubbleKey: info.bkey, Message: msg,
+				ToolName: info.toolName, ToolHint: info.toolHint, Hints: hints,
+				SubagentID: subID, SubagentName: subName,
 			})
 			continue
 		}
-		if c.blocking && cursorLegacyChatActive(db, c.id) {
-			cursorWaitCache.list = append(cursorWaitCache.list, cursorWait{
-				ID: c.id, Name: c.name, Ws: c.ws, Updated: c.updated,
-			})
+		if c.blocking {
+			legacyCands = append(legacyCands, c)
 		}
 	}
-	return cursorWaitCache.list
+	for _, c := range legacyCands {
+		tid, tname, tws, subID, subName, valid := resolveTarget(c)
+		if !valid || hasBubbleByComposer[c.id] || (!c.isSub && hasChildBubbleForParent[tid]) || !cursorLegacyChatActive(db, c.id) {
+			continue
+		}
+		msg := ""
+		var hints []string
+		if subID != "" {
+			msg = formatSubagentWaitMessage(subName, "")
+			if subName != "" {
+				hints = append(hints, subName)
+			}
+		}
+		list = append(list, cursorWait{
+			ID: tid, Name: tname, Ws: tws, Updated: c.updated, Message: msg, Hints: hints,
+			SubagentID: subID, SubagentName: subName,
+		})
+	}
+	if cur := cursorDesktopFileStamp(); cur == "" || cur == stamp {
+		cursorWaitCache.Lock()
+		cursorWaitCache.at = time.Now()
+		cursorWaitCache.stamp = stamp
+		cursorWaitCache.list = list
+		cursorWaitCache.Unlock()
+	}
+	return list
 }
 
 func cursorLegacyChatActive(db *sql.DB, composerID string) bool {
@@ -328,8 +497,21 @@ func cursorLegacyChatActive(db *sql.DB, composerID string) bool {
 	return true
 }
 
+type cursorPendingInfo struct {
+	bkey     string
+	msg      string
+	toolName string
+	toolHint string
+	hints    []string
+}
+
 // cursorPendingBubble inspects the newest bubbles of a Cursor chat for a live native approval.
 func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
+	info, ok := cursorPendingBubbleInfo(db, composerID)
+	return info.bkey, info.msg, ok
+}
+
+func cursorPendingBubbleInfo(db *sql.DB, composerID string) (cursorPendingInfo, bool) {
 	var heads []cursorBubbleHead
 	if pages := cursorConvHeaderPages(db, composerID); len(pages) > 0 {
 		from := max(0, len(pages)-2)
@@ -344,7 +526,7 @@ func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 		}
 	}
 	if len(heads) == 0 {
-		return "", "", false
+		return cursorPendingInfo{}, false
 	}
 	start := max(0, len(heads)-16)
 	for i := len(heads) - 1; i >= start; i-- {
@@ -417,9 +599,101 @@ func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 		if why := formatCursorBlockReason(b.Tool.AdditionalData.BlockReason); why != "" {
 			msg += "\n" + why
 		}
-		return bkey, msg, true
+		hint := cursorPendingToolHint(b.Tool.Name, b.Tool.RawArgs, b.Tool.Params)
+		var hints []string
+		if hint != "" {
+			hints = append(hints, hint)
+		}
+		return cursorPendingInfo{bkey: bkey, msg: msg, toolName: b.Tool.Name, toolHint: hint, hints: hints}, true
 	}
-	return "", "", false
+	return cursorPendingInfo{}, false
+}
+
+func cursorFirstLineHint(s string) string {
+	for _, ln := range strings.Split(s, "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln != "" {
+			return clipString(ln, 120)
+		}
+	}
+	return ""
+}
+
+func cursorPendingToolHint(toolName, rawArgs string, params json.RawMessage) string {
+	var args map[string]any
+	if merged := cursorMergeToolArgs(rawArgs, params); len(merged) > 0 {
+		_ = json.Unmarshal(merged, &args)
+	}
+	return cursorExtractToolDetail(toolName, args)
+}
+
+func cursorExtractToolDetail(toolName string, args map[string]any) string {
+	if len(args) == 0 {
+		return ""
+	}
+	filePath := firstOf(str(args["relativeWorkspacePath"]), str(args["file_path"]), str(args["path"]), str(args["target_file"]), str(args["targetFile"]))
+	low := strings.ToLower(strings.TrimSpace(toolName))
+	switch {
+	case low == "run_terminal_command_v2" || low == "run_terminal_cmd" || low == "shell" || low == "bash":
+		return cursorFirstLineHint(str(args["command"]))
+	case low == "web_fetch" || low == "webfetch" || low == "fetch_url":
+		return cursorFirstLineHint(firstOf(str(args["url"]), str(args["uri"])))
+	case strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__"):
+		return cursorFirstLineHint(firstOf(str(args["query"]), str(args["url"]), filePath, str(args["command"])))
+	default:
+		return cursorFirstLineHint(firstOf(str(args["command"]), filePath, str(args["url"]), str(args["uri"]), str(args["query"])))
+	}
+}
+
+func cursorToolFamily(name string) string {
+	low := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case low == "":
+		return ""
+	case low == "run_terminal_command_v2" || low == "run_terminal_cmd" || low == "shell" || low == "bash":
+		return "shell"
+	case low == "read_file" || low == "read_file_v2" || low == "read":
+		return "read"
+	case cursorIsDelete(name):
+		return "delete"
+	case low == "web_fetch" || low == "webfetch" || low == "fetch_url":
+		return "fetch"
+	case low == "edit_file_v2" || low == "write" || low == "edit" || low == "strreplace" || low == "str_replace" || low == "apply_patch":
+		return "edit"
+	case strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__") || low == "mcp":
+		return "mcp"
+	default:
+		return low
+	}
+}
+
+func cursorWaitMatchesApproval(c cursorWait, hookRaw string, a *Approval) bool {
+	if cursorWaitOrigin(c) != hookRaw {
+		return false
+	}
+	if a == nil {
+		return true
+	}
+	if af, cf := cursorToolFamily(a.ToolName), cursorToolFamily(c.ToolName); af != "" && cf != "" && af != cf {
+		return false
+	}
+	if ad, cd := strings.ToLower(cursorExtractToolDetail(a.ToolName, a.Input)), strings.ToLower(strings.TrimSpace(c.ToolHint)); ad != "" && cd != "" {
+		if !strings.Contains(cd, ad) && !strings.Contains(ad, cd) {
+			return false
+		}
+	}
+	return true
+}
+
+// cursorCountNativeForParent counts all open native waits in parentID, including locally dismissed cards.
+func cursorCountNativeForParent(waits []cursorWait, parentID string) int {
+	n := 0
+	for _, w := range waits {
+		if w.ID == parentID {
+			n++
+		}
+	}
+	return n
 }
 
 // cursorToolNoNativeApproval lists tools that stay loading/pending while running without a native approval card.
@@ -523,9 +797,10 @@ const cursorDismissTTL = 2 * time.Hour
 
 var cursorDismissed = struct {
 	sync.Mutex
-	m  map[string]string
-	at map[string]time.Time
-}{m: map[string]string{}, at: map[string]time.Time{}}
+	m   map[string]string
+	at  map[string]time.Time
+	fps map[string]map[string]time.Time
+}{m: map[string]string{}, at: map[string]time.Time{}, fps: map[string]map[string]time.Time{}}
 
 // cursorDismissWait hides one Cursor native prompt bubble until a newer bubble appears or TTL expires.
 func cursorDismissWait(raw, key string) {
@@ -541,11 +816,35 @@ func cursorDismissWait(raw, key string) {
 			if now.Sub(t) > cursorDismissTTL || len(cursorDismissed.m) > 128 {
 				delete(cursorDismissed.m, k)
 				delete(cursorDismissed.at, k)
+				delete(cursorDismissed.fps, k)
 			}
 		}
 	}
 	cursorDismissed.m[raw] = fp
 	cursorDismissed.at[raw] = now
+	if cursorDismissed.fps[raw] == nil {
+		cursorDismissed.fps[raw] = map[string]time.Time{}
+	}
+	byFP := cursorDismissed.fps[raw]
+	for k, t := range byFP {
+		if now.Sub(t) > cursorDismissTTL {
+			delete(byFP, k)
+		}
+	}
+	for len(byFP) >= 64 {
+		oldestKey := ""
+		var oldestAt time.Time
+		for k, t := range byFP {
+			if oldestKey == "" || t.Before(oldestAt) {
+				oldestKey, oldestAt = k, t
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(byFP, oldestKey)
+	}
+	byFP[fp] = now
 	cursorDismissed.Unlock()
 }
 
@@ -594,25 +893,67 @@ func cursorIsDismissed(raw, fp string) bool {
 	}
 	cursorDismissed.Lock()
 	defer cursorDismissed.Unlock()
+	at, hasAt := cursorDismissed.at[raw]
+	if !hasAt {
+		delete(cursorDismissed.fps, raw)
+		return false
+	}
+	if byFP := cursorDismissed.fps[raw]; byFP != nil {
+		if t, ok := byFP[fp]; ok {
+			if time.Since(t) > cursorDismissTTL {
+				delete(byFP, fp)
+				return false
+			}
+			return true
+		}
+	}
 	k, ok := cursorDismissed.m[raw]
 	if !ok {
 		return false
 	}
-	if time.Since(cursorDismissed.at[raw]) > cursorDismissTTL {
+	if time.Since(at) > cursorDismissTTL {
 		delete(cursorDismissed.m, raw)
 		delete(cursorDismissed.at, raw)
+		delete(cursorDismissed.fps, raw)
 		return false
 	}
 	return k == fp
 }
 
-func cursorWaitingChat(raw string) (cursorWait, bool) {
-	for _, c := range cursorWaiting(true) {
-		if c.ID == raw {
+// cursorWaitingMatch finds a pending wait by parent or subagent id; explicit fp requires an exact match.
+func cursorWaitingMatch(raw, fp string) (cursorWait, bool) {
+	return cursorWaitingMatchIn(cursorWaiting(true), raw, fp)
+}
+
+func cursorWaitingMatchIn(waits []cursorWait, raw, fp string) (cursorWait, bool) {
+	var fallback *cursorWait
+	for _, c := range waits {
+		if c.ID != raw && c.SubagentID != raw {
+			continue
+		}
+		cfp := cursorWaitFP(c)
+		if fp != "" {
+			if cfp == fp {
+				return c, true
+			}
+			continue
+		}
+		if !cursorIsDismissed(c.ID, cfp) {
 			return c, true
 		}
+		if fallback == nil {
+			cp := c
+			fallback = &cp
+		}
+	}
+	if fallback != nil {
+		return *fallback, true
 	}
 	return cursorWait{}, false
+}
+
+func cursorWaitingChat(raw string) (cursorWait, bool) {
+	return cursorWaitingMatch(raw, "")
 }
 
 func cursorIsWaiting(raw string) bool {
@@ -627,14 +968,23 @@ func needsYouCursor(held map[string]bool) []NeedsYouItem {
 	live := cursorExtWindows(now) > 0 || deskAXReady(now)
 	for _, c := range cursorWaiting(false) {
 		id := sid(ToolCursor, c.ID)
-		if held[id] || held[c.ID] {
+		if c.SubagentID != "" {
+			subSid := sid(ToolCursor, c.SubagentID)
+			if held[subSid] || held[c.SubagentID] {
+				continue
+			}
+		} else if held[id] || held[c.ID] {
 			continue
 		}
-		fp := firstOf(c.BubbleKey, strconv.FormatInt(c.Updated, 10))
+		fp := cursorWaitFP(c)
 		if cursorIsDismissed(c.ID, fp) {
 			continue
 		}
-		it := NeedsYouItem{Kind: "prompt", Key: "cw:" + c.ID, SessionID: id, Agent: string(ToolCursor), Cwd: cursorWorkspaceFolder(c.Ws),
+		itemKey := "cw:" + c.ID
+		if c.SubagentID != "" {
+			itemKey = "cw:" + c.ID + ":" + c.SubagentID
+		}
+		it := NeedsYouItem{Kind: "prompt", Key: itemKey, SessionID: id, Agent: string(ToolCursor), Cwd: cursorWorkspaceFolder(c.Ws),
 			Title: firstOf(c.Name, sessionTitle(id)), At: c.Updated, Message: firstOf(c.Message, "Cursor waits for your approval in this chat."),
 			PromptKey: "cursor-wait:" + c.ID + ":" + fp, Answerable: live}
 		if !live {
@@ -695,22 +1045,36 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 		unlock()
 		return code, err
 	}
-	c, ok := cursorWaitingChat(raw)
+	waits := cursorWaiting(true)
+	c, ok := cursorWaitingMatchIn(waits, raw, fp)
 	if !ok {
+		if _, any := cursorWaitingMatchIn(waits, raw, ""); any {
+			return fail(http.StatusConflict, errors.New("this Cursor prompt changed; reload and look again"))
+		}
 		return fail(http.StatusConflict, errors.New("Cursor has no open prompt in this chat now"))
 	}
-	if c.BubbleKey != "" && key != "cursor-wait:"+raw+":"+c.BubbleKey {
+	if key != "cursor-wait:"+c.ID+":"+cursorWaitFP(c) {
 		return fail(http.StatusConflict, errors.New("this Cursor prompt changed; reload and look again"))
 	}
+	multi := cursorCountNativeForParent(waits, c.ID) > 1
+	var subStartGen uint64
+	if c.SubagentID != "" {
+		cursorAfterMu.Lock()
+		subStartGen = cursorAfterMu.gen[c.SubagentID]
+		cursorAfterMu.Unlock()
+	}
 	now := time.Now()
-	if cursorExtWindows(now) > 0 {
-		if err := cursorExtRun(op, raw, "", "", true, 8*time.Second); err != nil {
+	if cursorExtWindows(now) > 0 && !multi {
+		if err := cursorExtRun(op, c.ID, "", "", true, 8*time.Second); err != nil {
 			return fail(http.StatusBadGateway, err)
 		}
 	} else if deskAXReady(now) {
-		if err := deskAXRun(op, raw, firstOf(c.Name, sessionTitle(sid(ToolCursor, raw))), "", 10*time.Second); err != nil {
+		title := firstOf(c.Name, sessionTitle(sid(ToolCursor, c.ID)))
+		if err := deskAXRunApproval(op, c.ID, title, c.Hints, multi, 10*time.Second); err != nil {
 			return fail(http.StatusBadGateway, err)
 		}
+	} else if multi && cursorExtWindows(now) > 0 {
+		return fail(http.StatusBadGateway, errors.New("multiple Cursor prompts are open in this chat; answer in Cursor or open AgentMonitor.app with Accessibility enabled"))
 	} else {
 		return fail(http.StatusBadGateway, errCursorBridgeOff)
 	}
@@ -720,6 +1084,9 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 	promptAnswerMu.Unlock()
 	cursorDismissWait(raw, key)
 	cancelCursorAfterIf(raw, startGen)
+	if c.SubagentID != "" {
+		cancelCursorAfterIf(c.SubagentID, subStartGen)
+	}
 	clearCursorWaitCache()
 	unlock()
 	publishV3("needs-you", "", nil)
@@ -731,6 +1098,7 @@ var cursorAfterMu = struct {
 	seq uint64
 	gen map[string]uint64
 }{gen: map[string]uint64{}}
+var cursorAfterWG sync.WaitGroup
 
 var (
 	cursorAfterPollInterval = 800 * time.Millisecond
@@ -777,7 +1145,7 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 	if cursorExtWindows(now) == 0 && !deskAXReady(now) {
 		return
 	}
-	raw := strings.TrimPrefix(a.SessionID, "cursor:")
+	hookRaw := strings.TrimPrefix(a.SessionID, "cursor:")
 	startedAt := now.UnixMilli()
 	wasActive := false
 	if store != nil {
@@ -788,16 +1156,17 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 	cursorAfterMu.Lock()
 	cursorAfterMu.seq++
 	myGen := cursorAfterMu.seq
-	cursorAfterMu.gen[raw] = myGen
+	cursorAfterMu.gen[hookRaw] = myGen
 	cursorAfterMu.Unlock()
-	title := sessionTitle(a.SessionID)
 	pollInterval := cursorAfterPollInterval
 	pollMax := cursorAfterPollMax
+	cursorAfterWG.Add(1)
 	go func() {
+		defer cursorAfterWG.Done()
 		defer func() {
 			cursorAfterMu.Lock()
-			if cursorAfterMu.gen[raw] == myGen {
-				delete(cursorAfterMu.gen, raw)
+			if cursorAfterMu.gen[hookRaw] == myGen {
+				delete(cursorAfterMu.gen, hookRaw)
 			}
 			cursorAfterMu.Unlock()
 		}()
@@ -805,7 +1174,7 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 		for range pollMax {
 			time.Sleep(pollInterval)
 			cursorAfterMu.Lock()
-			stale := cursorAfterMu.gen[raw] != myGen
+			stale := cursorAfterMu.gen[hookRaw] != myGen
 			cursorAfterMu.Unlock()
 			if stale {
 				return
@@ -821,52 +1190,57 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 					}
 				}
 			}
-			c, ok := cursorWaitingChat(raw)
+			findMatch := func(waits []cursorWait) (cursorWait, bool) {
+				for _, w := range waits {
+					if !cursorWaitMatchesApproval(w, hookRaw, a) {
+						continue
+					}
+					if !cursorIsDismissed(w.ID, cursorWaitFP(w)) {
+						return w, true
+					}
+				}
+				return cursorWait{}, false
+			}
+			c, ok := findMatch(cursorWaiting(true))
 			if !ok {
 				continue
 			}
-			fp := firstOf(c.BubbleKey, strconv.FormatInt(c.Updated, 10))
-			if cursorIsDismissed(raw, fp) {
-				continue
-			}
-			unlock := lockCursorChat(raw)
+			unlock := lockCursorChat(c.ID)
 			cursorAfterMu.Lock()
-			stale = cursorAfterMu.gen[raw] != myGen
+			stale = cursorAfterMu.gen[hookRaw] != myGen
 			cursorAfterMu.Unlock()
 			if stale {
 				unlock()
 				return
 			}
-			c, ok = cursorWaitingChat(raw)
+			waits := cursorWaiting(true)
+			c, ok = findMatch(waits)
 			if !ok {
 				unlock()
 				continue
 			}
-			fp = firstOf(c.BubbleKey, strconv.FormatInt(c.Updated, 10))
-			if cursorIsDismissed(raw, fp) {
-				unlock()
-				continue
-			}
+			multi := cursorCountNativeForParent(waits, c.ID) > 1
 			attempts++
 			var err error
 			now := time.Now()
-			if cursorExtWindows(now) > 0 {
-				err = cursorExtRun("accept", raw, "", a.Cwd, true, 8*time.Second)
+			title := firstOf(c.Name, sessionTitle(sid(ToolCursor, c.ID)))
+			if cursorExtWindows(now) > 0 && !multi {
+				err = cursorExtRun("accept", c.ID, "", a.Cwd, true, 8*time.Second)
 			} else if deskAXReady(now) {
-				err = deskAXRun("accept", raw, firstOf(c.Name, title), "", 10*time.Second)
+				err = deskAXRunApproval("accept", c.ID, title, c.Hints, multi, 10*time.Second)
 			} else {
 				unlock()
 				return
 			}
 			if err == nil {
-				if c.BubbleKey != "" {
-					key := "cursor-wait:" + raw + ":" + c.BubbleKey
+				if fp := cursorWaitFP(c); fp != "" && c.BubbleKey != "" {
+					key := "cursor-wait:" + c.ID + ":" + fp
 					promptAnswerMu.Lock()
 					loadPromptAnswered()
-					promptAnswered[sid(ToolCursor, raw)+"\x00"+key] = promptAnswerEntry{at: time.Now(), state: "sent"}
+					promptAnswered[sid(ToolCursor, c.ID)+"\x00"+key] = promptAnswerEntry{at: time.Now(), state: "sent"}
 					savePromptAnswered()
 					promptAnswerMu.Unlock()
-					cursorDismissWait(raw, key)
+					cursorDismissWait(c.ID, key)
 				}
 				clearCursorWaitCache()
 				unlock()

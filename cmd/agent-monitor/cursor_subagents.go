@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -88,6 +89,272 @@ func cursorChildLinks() []ChildLink {
 	return out
 }
 
+// cursorRootParent resolves a known subagent composer id to its top-level parent, or "" on a cycle.
+func cursorRootParent(id string) string {
+	if id == "" {
+		return ""
+	}
+	cursorSubs.mu.Lock()
+	defer cursorSubs.mu.Unlock()
+	visited := map[string]bool{id: true}
+	cur := id
+	parent := ""
+	for range 16 {
+		c, ok := cursorSubs.byChild[cur]
+		if !ok || c.Parent == "" {
+			return parent
+		}
+		if visited[c.Parent] {
+			return ""
+		}
+		visited[c.Parent] = true
+		parent = c.Parent
+		cur = parent
+	}
+	if c, ok := cursorSubs.byChild[cur]; ok && c.Parent != "" {
+		return ""
+	}
+	return parent
+}
+
+type cursorSubTaskState struct {
+	active    bool
+	createdAt time.Time
+}
+
+const cursorSubTaskMaxAge = 12 * time.Hour
+
+var cursorSubStateCache = struct {
+	sync.Mutex
+	stamp string
+	m     map[string]map[string]cursorSubTaskState
+}{m: map[string]map[string]cursorSubTaskState{}}
+
+func clearCursorSubStateCache() {
+	cursorSubStateCache.Lock()
+	cursorSubStateCache.stamp = ""
+	cursorSubStateCache.m = map[string]map[string]cursorSubTaskState{}
+	cursorSubStateCache.Unlock()
+}
+
+func evalCursorSubTaskStates(raw map[string]cursorSubTaskState, now time.Time) map[string]bool {
+	out := make(map[string]bool, len(raw))
+	for id, st := range raw {
+		out[id] = st.active && !st.createdAt.IsZero() && now.Sub(st.createdAt) <= cursorSubTaskMaxAge
+	}
+	return out
+}
+
+func cursorHeaderTimestampDB(db *sql.DB, composerID string) time.Time {
+	if composerID == "" {
+		return time.Time{}
+	}
+	var ts int64
+	if db.QueryRow(`SELECT MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0), COALESCE(createdAt,0)) FROM composerHeaders WHERE composerId=? LIMIT 1`, composerID).Scan(&ts) != nil || ts <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ts)
+}
+
+func parseCursorBubbleTime(raw string) time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t
+	}
+	return time.Time{}
+}
+
+// cursorTaskSubagentStates inspects recent parent task_v2 bubbles for running vs finished subagents.
+func cursorTaskSubagentStates(parentRaw string) map[string]bool {
+	if parentRaw == "" || cursorIsDraftID(parentRaw) {
+		return nil
+	}
+	stamp := cursorDesktopFileStamp()
+	if stamp == "" {
+		return nil
+	}
+	now := time.Now()
+	cursorSubStateCache.Lock()
+	if cursorSubStateCache.stamp != stamp {
+		cursorSubStateCache.stamp = stamp
+		cursorSubStateCache.m = map[string]map[string]cursorSubTaskState{}
+	}
+	if cached, ok := cursorSubStateCache.m[parentRaw]; ok {
+		out := evalCursorSubTaskStates(cached, now)
+		cursorSubStateCache.Unlock()
+		return out
+	}
+	cursorSubStateCache.Unlock()
+
+	states := map[string]cursorSubTaskState{}
+	if db, err := openCursorDesktop(); err == nil {
+		states = cursorTaskSubagentStatesDB(db, parentRaw)
+		db.Close()
+	}
+	cursorSubStateCache.Lock()
+	if cursorSubStateCache.stamp == stamp {
+		cursorSubStateCache.m[parentRaw] = states
+	}
+	cursorSubStateCache.Unlock()
+	return evalCursorSubTaskStates(states, now)
+}
+
+func cursorTaskSubagentStatesDB(db *sql.DB, parentRaw string) map[string]cursorSubTaskState {
+	var heads []cursorBubbleHead
+	if pages := cursorConvHeaderPages(db, parentRaw); len(pages) > 0 {
+		from := max(0, len(pages)-2)
+		for _, pg := range pages[from:] {
+			heads = append(heads, parseCursorHeaderPage(pg.val)...)
+		}
+	}
+	if len(heads) == 0 {
+		var raw []byte
+		if db.QueryRow(`SELECT json_extract(value,'$.fullConversationHeadersOnly') FROM cursorDiskKV WHERE key=?`, "composerData:"+parentRaw).Scan(&raw) == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &heads)
+		}
+	}
+	if len(heads) == 0 {
+		return nil
+	}
+	states := map[string]cursorSubTaskState{}
+	var parentTS time.Time
+	parentTSLoaded := false
+	start := max(0, len(heads)-60)
+	for i := start; i < len(heads); i++ {
+		bid := heads[i].BubbleID
+		if bid == "" || heads[i].Type == 1 {
+			continue
+		}
+		var braw []byte
+		if db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key=?`, "bubbleId:"+parentRaw+":"+bid).Scan(&braw) != nil || len(braw) == 0 {
+			continue
+		}
+		var b struct {
+			Tool *struct {
+				Name           string          `json:"name"`
+				Status         string          `json:"status"`
+				Result         json.RawMessage `json:"result"`
+				AdditionalData *struct {
+					Status             string `json:"status"`
+					SubagentComposerID string `json:"subagentComposerId"`
+				} `json:"additionalData"`
+			} `json:"toolFormerData"`
+		}
+		if json.Unmarshal(braw, &b) != nil || b.Tool == nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(b.Tool.Name)) {
+		case "task", "task_v2", "subagent":
+		default:
+			continue
+		}
+		subID := ""
+		adSt := ""
+		if b.Tool.AdditionalData != nil {
+			subID = strings.TrimSpace(b.Tool.AdditionalData.SubagentComposerID)
+			adSt = strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.Status))
+		}
+		if subID == "" && len(b.Tool.Result) > 0 {
+			var res struct {
+				AgentID string `json:"agentId"`
+			}
+			if json.Unmarshal(cursorUnwrapJSON(b.Tool.Result), &res) == nil {
+				subID = strings.TrimSpace(res.AgentID)
+			}
+		}
+		if subID == "" {
+			continue
+		}
+		st := strings.ToLower(strings.TrimSpace(b.Tool.Status))
+		switch {
+		case cursorToolFailedStatus(st) || cursorToolFailedStatus(adSt) ||
+			st == "completed" || st == "success" || st == "done" ||
+			adSt == "completed" || adSt == "success" || adSt == "done":
+			states[subID] = cursorSubTaskState{active: false}
+		case st == "loading" || st == "pending" || st == "running" || st == "waiting":
+			if adSt == "" || adSt == "running" || adSt == "pending" || adSt == "starting" || adSt == "loading" || adSt == "waiting" {
+				ts := parseCursorBubbleTime(heads[i].CreatedAt)
+				if ts.IsZero() {
+					ts = cursorHeaderTimestampDB(db, subID)
+				}
+				if ts.IsZero() {
+					if !parentTSLoaded {
+						parentTS = cursorHeaderTimestampDB(db, parentRaw)
+						parentTSLoaded = true
+					}
+					ts = parentTS
+				}
+				states[subID] = cursorSubTaskState{active: !ts.IsZero(), createdAt: ts}
+			}
+		}
+	}
+	return states
+}
+
+func cursorDesktopConfirmedStopped(now time.Time) bool {
+	conn, _, running, _ := deskAXStatus(now)
+	return conn && !running
+}
+
+// cursorSessionExplicitlyEnded is true only after an observed stop/end event, not age-based scan or decay.
+func cursorSessionExplicitlyEnded(rawID string) bool {
+	id := sid(ToolCursor, rawID)
+	if sess := sessionFor(id); sess != nil {
+		for i := len(sess.RecentEvents) - 1; i >= 0; i-- {
+			switch sess.RecentEvents[i].Kind {
+			case "SessionEnd", "Stop", "state:completed", "state:abandoned", "state:idle", "process-exit":
+				return true
+			case "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "state:running", "state:awaiting-permission":
+				return false
+			}
+		}
+	}
+	return sessionEnded(id)
+}
+
+// cursorHasRunningSubagents reports whether a Cursor parent chat has any active subagent.
+func cursorHasRunningSubagents(parentRaw string) bool {
+	if parentRaw == "" || cursorIsDraftID(parentRaw) || cursorDesktopConfirmedStopped(time.Now()) {
+		return false
+	}
+	dbStates := cursorTaskSubagentStates(parentRaw)
+	for subID, active := range dbStates {
+		if active && !cursorSessionExplicitlyEnded(subID) {
+			return true
+		}
+	}
+	for _, c := range cursorSubsOf(parentRaw) {
+		if active, known := dbStates[c.ID]; known && !active {
+			continue
+		}
+		if cursorSessionExplicitlyEnded(c.ID) {
+			continue
+		}
+		if sess := sessionFor(sid(ToolCursor, c.ID)); sess != nil && (sess.State == StateRunning || sess.State == StateAwaitingPermission) {
+			return true
+		}
+	}
+	for _, w := range cursorWaiting(false) {
+		if w.ID != parentRaw || w.SubagentID == "" || cursorIsDismissed(w.ID, cursorWaitFP(w)) {
+			continue
+		}
+		if active, known := dbStates[w.SubagentID]; known && !active {
+			continue
+		}
+		if cursorSessionExplicitlyEnded(w.SubagentID) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // cursorChildren answers GET /api/session/{id}/children for a Cursor parent.
 func cursorChildren(ref watchedRef) *SessionChildren {
 	out := &SessionChildren{ID: ref.ID, Agent: ref.Tool, Children: []*SessionChild{}}
@@ -95,6 +362,8 @@ func cursorChildren(ref watchedRef) *SessionChildren {
 	if store != nil {
 		cursorScanSubDirs(store, ref.RawID)
 	}
+	cursorDown := cursorDesktopConfirmedStopped(time.Now())
+	dbStates := cursorTaskSubagentStates(ref.RawID)
 	for _, c := range cursorSubsOf(ref.RawID) {
 		id := sid(ToolCursor, c.ID)
 		basis := "parentComposerId"
@@ -103,7 +372,18 @@ func cursorChildren(ref watchedRef) *SessionChildren {
 		}
 		ch := &SessionChild{Key: id, Kind: "subagent", Agent: string(ToolCursor), SessionID: id, Name: c.Name, Description: c.Name,
 			Prompt: clipString(c.Prompt, 600), SubagentType: c.Type, StartedAt: c.Started, LinkBasis: basis, Status: "completed", HasTranscript: true}
-		fillFromSession(ch, sessionFor(id))
+		sess := sessionFor(id)
+		fillFromSession(ch, sess)
+		ended := cursorSessionExplicitlyEnded(c.ID)
+		if active, known := dbStates[c.ID]; known {
+			if active && !cursorDown && !ended {
+				ch.Status = "running"
+			} else if ch.Status == "running" {
+				ch.Status = "completed"
+			}
+		} else if (cursorDown || ended) && ch.Status == "running" {
+			ch.Status = "completed"
+		}
 		out.Children = append(out.Children, ch)
 	}
 	out.Count = len(out.Children)

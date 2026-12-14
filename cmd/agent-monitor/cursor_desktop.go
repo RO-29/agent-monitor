@@ -306,9 +306,11 @@ func scanCursorDesktopSeen(s *Store, since int64, seen map[string]int64) (int64,
 	defer rows.Close()
 	waitingSet := map[string]bool{}
 	for _, c := range cursorWaiting(false) {
-		fp := firstOf(c.BubbleKey, strconv.FormatInt(c.Updated, 10))
-		if !cursorIsDismissed(c.ID, fp) {
+		if !cursorIsDismissed(c.ID, cursorWaitFP(c)) {
 			waitingSet[c.ID] = true
+			if c.SubagentID != "" {
+				waitingSet[c.SubagentID] = true
+			}
 		}
 	}
 	for id, n := range pendingApprovalsBySession() {
@@ -344,7 +346,12 @@ func scanCursorDesktopSeen(s *Store, since int64, seen map[string]int64) (int64,
 		}
 		if seen != nil {
 			if prevUpd, ok := seen[id]; ok && updated <= prevUpd {
-				continue
+				if !waitingSet[id] {
+					continue
+				}
+				if prev := s.Get(sid(ToolCursor, id)); prev != nil && prev.State == StateAwaitingPermission {
+					continue
+				}
 			}
 		}
 		if id == "empty-state-draft" || (strings.HasPrefix(id, "draft-") && !cursorDesktopHasBubbles(db, id)) {

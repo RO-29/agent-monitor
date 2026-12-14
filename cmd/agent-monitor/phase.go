@@ -1,7 +1,6 @@
 package main
 
 import (
-	"strconv"
 	"strings"
 	"time"
 )
@@ -41,9 +40,11 @@ func needSet() map[string]bool {
 	}
 	tqCache.mu.Unlock()
 	for _, c := range cursorWaiting(false) {
-		fp := firstOf(c.BubbleKey, strconv.FormatInt(c.Updated, 10))
-		if !cursorIsDismissed(c.ID, fp) {
+		if !cursorIsDismissed(c.ID, cursorWaitFP(c)) {
 			out[sid(ToolCursor, c.ID)] = true
+			if c.SubagentID != "" {
+				out[sid(ToolCursor, c.SubagentID)] = true
+			}
 		}
 	}
 	for _, d := range needsYouDrift() {

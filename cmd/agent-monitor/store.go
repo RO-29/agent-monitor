@@ -1,7 +1,6 @@
 package main
 
 import (
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -486,9 +485,10 @@ func (s *Store) Remove(tool Tool, sessionID string) {
 }
 
 func (s *Store) SetState(tool Tool, sessionID string, state State, msg string) {
+	kind := "state:" + string(state)
 	s.mu.Lock()
 	prev, ok := s.sessions[sid(tool, sessionID)]
-	same := ok && prev.State == state
+	same := ok && prev.State == state && len(prev.RecentEvents) > 0 && prev.RecentEvents[len(prev.RecentEvents)-1].Kind == kind
 	s.mu.Unlock()
 	if !ok {
 		return
@@ -499,7 +499,7 @@ func (s *Store) SetState(tool Tool, sessionID string, state State, msg string) {
 	in := UpsertInput{
 		Tool: tool, SessionID: sessionID,
 		State: state, HasState: true,
-		EventKind: "state:" + string(state), EventText: msg,
+		EventKind: kind, EventText: msg,
 	}
 	if msg != "" {
 		in.Message = msg
@@ -529,12 +529,14 @@ func activePermissionBlockers() map[string]bool {
 			out[id] = true
 		}
 	}
-	for _, c := range cursorWaiting(false) {
-		fp := firstOf(c.BubbleKey, strconv.FormatInt(c.Updated, 10))
-		if !cursorIsDismissed(c.ID, fp) {
-			out[sid(ToolCursor, c.ID)] = true
+		for _, c := range cursorWaiting(false) {
+			if !cursorIsDismissed(c.ID, cursorWaitFP(c)) {
+				out[sid(ToolCursor, c.ID)] = true
+				if c.SubagentID != "" {
+					out[sid(ToolCursor, c.SubagentID)] = true
+				}
+			}
 		}
-	}
 	return out
 }
 
