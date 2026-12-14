@@ -154,10 +154,34 @@ extension APIClient {
 
 // MARK: - Cursor desktop chats
 
+struct CursorQueuedItem: Decodable, Identifiable, Equatable {
+    var id: String
+    var text: String
+    var images: Int = 0
+    var queuedAtMs: Int64 = 0
+
+    private enum K: String, CodingKey { case id, text, images, queuedAtMs }
+    init(id: String = "", text: String, images: Int = 0, queuedAtMs: Int64 = 0) {
+        self.id = id.isEmpty ? "\(queuedAtMs)-\(text.prefix(24))" : id
+        self.text = text
+        self.images = images
+        self.queuedAtMs = queuedAtMs
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        let rawText = (try? c.decode(String.self, forKey: .text)) ?? ""
+        let rawImages = (try? c.decode(Int.self, forKey: .images)) ?? 0
+        let rawMs = (try? c.decode(Int64.self, forKey: .queuedAtMs)) ?? 0
+        let rawID = (try? c.decode(String.self, forKey: .id)) ?? ""
+        self.init(id: rawID, text: rawText, images: rawImages, queuedAtMs: rawMs)
+    }
+}
+
 struct CursorChatState: Decodable {
     var listening = false
     var listeningSince: Int64 = 0
     var queued: [String] = []
+    var cursorQueued: [CursorQueuedItem] = []
     var bridge = false
     var officialBridge = false
     var extInstalled = false
@@ -172,7 +196,7 @@ struct CursorChatState: Decodable {
     var canSend = false
 
     private enum K: String, CodingKey {
-        case listening, listeningSince, queued, bridge, officialBridge, extInstalled
+        case listening, listeningSince, queued, cursorQueued, bridge, officialBridge, extInstalled
         case deskAx, deskConnected, deskAxTrusted, cursorRunning, fullAuto
         case deliveryMode, approvalMode, canContinueAcp, canSend
     }
@@ -181,6 +205,7 @@ struct CursorChatState: Decodable {
         listening = (try? c.decode(Bool.self, forKey: .listening)) ?? false
         listeningSince = (try? c.decode(Int64.self, forKey: .listeningSince)) ?? 0
         queued = (try? c.decode([String].self, forKey: .queued)) ?? []
+        cursorQueued = (try? c.decode([CursorQueuedItem].self, forKey: .cursorQueued)) ?? []
         extInstalled = (try? c.decode(Bool.self, forKey: .extInstalled)) ?? false
         bridge = (try? c.decode(Bool.self, forKey: .bridge)) ?? false
         officialBridge = (try? c.decode(Bool.self, forKey: .officialBridge)) ?? false
@@ -220,6 +245,12 @@ extension APIClient {
         struct R: Decodable { var plain: Bool? }
         let data = try await post("/api/cursor/chat/\(enc(sessionID))/open", body: ["text": text])
         return (try? JSONDecoder().decode(R.self, from: data))?.plain ?? false
+    }
+
+    func cursorRemove(_ sessionID: String, index: Int, text: String? = nil) async throws {
+        var body: [String: Any] = ["index": index]
+        if let text { body["text"] = text }
+        try await post("/api/cursor/chat/\(enc(sessionID))/remove", body: body)
     }
 
     func cursorClear(_ sessionID: String) async throws {

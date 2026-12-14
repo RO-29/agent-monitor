@@ -40,6 +40,7 @@ func startNeedsYouPush() {
 				last = sig
 				publishV3("needs-you", "", nil)
 			}
+			cursorQueueWatchTick()
 		}
 	}()
 }

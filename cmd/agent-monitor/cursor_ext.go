@@ -369,8 +369,9 @@ func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 				RawArgs        string          `json:"rawArgs"`
 				Params         json.RawMessage `json:"params"`
 				AdditionalData *struct {
-					Status     string `json:"status"`
-					ReviewData *struct {
+					Status      string `json:"status"`
+					BlockReason string `json:"blockReason"`
+					ReviewData  *struct {
 						Status string `json:"status"`
 					} `json:"reviewData"`
 				} `json:"additionalData"`
@@ -402,14 +403,55 @@ func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 		if b.Tool.AdditionalData.ReviewData != nil {
 			rdSt = strings.ToLower(b.Tool.AdditionalData.ReviewData.Status)
 		}
-		if adSt != "pending" && rdSt != "requested" {
+		reviewPending := rdSt == "requested" || rdSt == "pending" || rdSt == "waiting"
+		if b.Tool.AdditionalData.ReviewData != nil && rdSt != "" {
+			if !reviewPending {
+				continue
+			}
+		} else if adSt != "pending" || cursorToolNoNativeApproval(b.Tool.Name) {
 			continue
 		}
 		sum := sha256.Sum256([]byte(firstOf(b.Tool.ToolCallID, bid)))
 		bkey := hex.EncodeToString(sum[:6])
-		return bkey, cursorPendingSummary(b.Tool.Name, b.Tool.RawArgs, b.Tool.Params), true
+		msg := cursorPendingSummary(b.Tool.Name, b.Tool.RawArgs, b.Tool.Params)
+		if why := formatCursorBlockReason(b.Tool.AdditionalData.BlockReason); why != "" {
+			msg += "\n" + why
+		}
+		return bkey, msg, true
 	}
 	return "", "", false
+}
+
+// cursorToolNoNativeApproval lists tools that stay loading/pending while running without a native approval card.
+func cursorToolNoNativeApproval(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "task", "task_v2", "subagent",
+		"todo_write", "todowrite", "update_todos",
+		"read_lints", "readlints", "update_current_step",
+		"await_shell", "awaitshell",
+		"codebase_search", "semantic_search",
+		"ripgrep_raw_search", "grep_search", "grep",
+		"glob_file_search", "file_search", "glob",
+		"list_dir", "list_dir_v2":
+		return true
+	}
+	return false
+}
+
+func formatCursorBlockReason(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if s == "outOfWorkspace" {
+		return "Outside workspace"
+	}
+	s = strings.TrimPrefix(s, "Hook requested approval • ")
+	s = strings.TrimSpace(strings.TrimPrefix(s, "Hook requested approval"))
+	if s == "" {
+		return ""
+	}
+	return clipString(s, 140)
 }
 
 func formatCursorMCPName(name string) string {
@@ -507,6 +549,45 @@ func cursorDismissWait(raw, key string) {
 	cursorDismissed.Unlock()
 }
 
+func clearCursorWaitCache() {
+	cursorWaitCache.Lock()
+	cursorWaitCache.stamp = ""
+	cursorWaitCache.at = time.Time{}
+	cursorWaitCache.Unlock()
+}
+
+type cursorGateEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var cursorChatGates = struct {
+	sync.Mutex
+	m map[string]*cursorGateEntry
+}{m: map[string]*cursorGateEntry{}}
+
+// lockCursorChat serializes native Cursor accept/reject actions per chat so cursorAnswerWait and cursorAfterDecision never race.
+func lockCursorChat(raw string) func() {
+	cursorChatGates.Lock()
+	e := cursorChatGates.m[raw]
+	if e == nil {
+		e = &cursorGateEntry{}
+		cursorChatGates.m[raw] = e
+	}
+	e.refs++
+	cursorChatGates.Unlock()
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		cursorChatGates.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(cursorChatGates.m, raw)
+		}
+		cursorChatGates.Unlock()
+	}
+}
+
 func cursorIsDismissed(raw, fp string) bool {
 	if raw == "" || fp == "" {
 		return false
@@ -572,8 +653,14 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 	if !strings.HasPrefix(key, "cursor-wait:"+raw+":") {
 		return http.StatusConflict, errors.New("this Cursor prompt changed; reload and look again")
 	}
+	fp := strings.TrimPrefix(key, "cursor-wait:"+raw+":")
+	if fp == "" {
+		return http.StatusConflict, errors.New("this Cursor prompt changed; reload and look again")
+	}
 	if answer == "dismiss" {
 		cursorDismissWait(raw, key)
+		clearCursorWaitCache()
+		publishV3("needs-you", "", nil)
 		return http.StatusOK, nil
 	}
 	op := map[string]string{"yes": "accept", "no": "reject"}[answer]
@@ -581,17 +668,31 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 		return http.StatusBadRequest, errors.New("answer must be yes, no or dismiss for a Cursor prompt")
 	}
 	sentKey := sid(ToolCursor, raw) + "\x00" + key
+	unlock := lockCursorChat(raw)
+	cursorAfterMu.Lock()
+	startGen := cursorAfterMu.gen[raw]
+	cursorAfterMu.Unlock()
 	promptAnswerMu.Lock()
-	defer promptAnswerMu.Unlock()
 	loadPromptAnswered()
 	if e, ok := promptAnswered[sentKey]; ok && e.state != "failed" && time.Since(e.at) < 10*time.Second {
+		promptAnswerMu.Unlock()
+		unlock()
+		return http.StatusConflict, errors.New("an answer to this prompt was already sent")
+	}
+	if cursorIsDismissed(raw, fp) {
+		promptAnswerMu.Unlock()
+		unlock()
 		return http.StatusConflict, errors.New("an answer to this prompt was already sent")
 	}
 	promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "sending"}
 	savePromptAnswered()
+	promptAnswerMu.Unlock()
 	fail := func(code int, err error) (int, error) {
+		promptAnswerMu.Lock()
 		promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "failed"}
 		savePromptAnswered()
+		promptAnswerMu.Unlock()
+		unlock()
 		return code, err
 	}
 	c, ok := cursorWaitingChat(raw)
@@ -613,19 +714,59 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 	} else {
 		return fail(http.StatusBadGateway, errCursorBridgeOff)
 	}
+	promptAnswerMu.Lock()
 	promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "sent"}
 	savePromptAnswered()
-	cursorWaitCache.Lock()
-	cursorWaitCache.stamp = ""
-	cursorWaitCache.at = time.Time{}
-	cursorWaitCache.Unlock()
+	promptAnswerMu.Unlock()
+	cursorDismissWait(raw, key)
+	cancelCursorAfterIf(raw, startGen)
+	clearCursorWaitCache()
+	unlock()
+	publishV3("needs-you", "", nil)
 	return http.StatusOK, nil
 }
 
 var cursorAfterMu = struct {
 	sync.Mutex
-	active map[string]bool
-}{active: map[string]bool{}}
+	seq uint64
+	gen map[string]uint64
+}{gen: map[string]uint64{}}
+
+var (
+	cursorAfterPollInterval = 800 * time.Millisecond
+	cursorAfterPollMax      = 25
+)
+
+func cancelCursorAfter(raw string) {
+	cursorAfterMu.Lock()
+	delete(cursorAfterMu.gen, raw)
+	cursorAfterMu.Unlock()
+}
+
+func cancelCursorAfterIf(raw string, expectedGen uint64) {
+	if expectedGen == 0 {
+		return
+	}
+	cursorAfterMu.Lock()
+	if cursorAfterMu.gen[raw] == expectedGen {
+		delete(cursorAfterMu.gen, raw)
+	}
+	cursorAfterMu.Unlock()
+}
+
+func cursorStoppedSince(s *Session, afterMs int64) bool {
+	for i := len(s.RecentEvents) - 1; i >= 0; i-- {
+		ev := s.RecentEvents[i]
+		if ev.Ts <= afterMs {
+			break
+		}
+		switch ev.Kind {
+		case "Stop", "SessionEnd", "state:idle", "state:completed":
+			return true
+		}
+	}
+	return false
+}
 
 // cursorAfterDecision: when Cursor still opens a native prompt after hook "allow", ext or desk AX accepts it.
 func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
@@ -633,40 +774,107 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 		return
 	}
 	now := time.Now()
-	useExt := cursorExtWindows(now) > 0
-	useAX := !useExt && deskAXReady(now)
-	if !useExt && !useAX {
+	if cursorExtWindows(now) == 0 && !deskAXReady(now) {
 		return
 	}
 	raw := strings.TrimPrefix(a.SessionID, "cursor:")
-	cursorAfterMu.Lock()
-	if cursorAfterMu.active[raw] {
-		cursorAfterMu.Unlock()
-		return
+	startedAt := now.UnixMilli()
+	wasActive := false
+	if store != nil {
+		if s := store.Get(a.SessionID); s != nil && (s.State == StateRunning || s.State == StateAwaitingPermission) {
+			wasActive = true
+		}
 	}
-	cursorAfterMu.active[raw] = true
+	cursorAfterMu.Lock()
+	cursorAfterMu.seq++
+	myGen := cursorAfterMu.seq
+	cursorAfterMu.gen[raw] = myGen
 	cursorAfterMu.Unlock()
 	title := sessionTitle(a.SessionID)
+	pollInterval := cursorAfterPollInterval
+	pollMax := cursorAfterPollMax
 	go func() {
 		defer func() {
 			cursorAfterMu.Lock()
-			delete(cursorAfterMu.active, raw)
+			if cursorAfterMu.gen[raw] == myGen {
+				delete(cursorAfterMu.gen, raw)
+			}
 			cursorAfterMu.Unlock()
 		}()
 		attempts := 0
-		for range 10 {
-			time.Sleep(800 * time.Millisecond)
-			if !cursorIsWaiting(raw) {
+		for range pollMax {
+			time.Sleep(pollInterval)
+			cursorAfterMu.Lock()
+			stale := cursorAfterMu.gen[raw] != myGen
+			cursorAfterMu.Unlock()
+			if stale {
+				return
+			}
+			if store != nil {
+				if s := store.Get(a.SessionID); s != nil {
+					if s.State == StateRunning || s.State == StateAwaitingPermission {
+						wasActive = true
+					} else if s.State == StateIdle || s.State == StateCompleted {
+						if wasActive || cursorStoppedSince(s, startedAt) {
+							return
+						}
+					}
+				}
+			}
+			c, ok := cursorWaitingChat(raw)
+			if !ok {
+				continue
+			}
+			fp := firstOf(c.BubbleKey, strconv.FormatInt(c.Updated, 10))
+			if cursorIsDismissed(raw, fp) {
+				continue
+			}
+			unlock := lockCursorChat(raw)
+			cursorAfterMu.Lock()
+			stale = cursorAfterMu.gen[raw] != myGen
+			cursorAfterMu.Unlock()
+			if stale {
+				unlock()
+				return
+			}
+			c, ok = cursorWaitingChat(raw)
+			if !ok {
+				unlock()
+				continue
+			}
+			fp = firstOf(c.BubbleKey, strconv.FormatInt(c.Updated, 10))
+			if cursorIsDismissed(raw, fp) {
+				unlock()
 				continue
 			}
 			attempts++
 			var err error
-			if useExt {
+			now := time.Now()
+			if cursorExtWindows(now) > 0 {
 				err = cursorExtRun("accept", raw, "", a.Cwd, true, 8*time.Second)
+			} else if deskAXReady(now) {
+				err = deskAXRun("accept", raw, firstOf(c.Name, title), "", 10*time.Second)
 			} else {
-				err = deskAXRun("accept", raw, title, "", 10*time.Second)
+				unlock()
+				return
 			}
-			if err == nil || attempts >= 3 {
+			if err == nil {
+				if c.BubbleKey != "" {
+					key := "cursor-wait:" + raw + ":" + c.BubbleKey
+					promptAnswerMu.Lock()
+					loadPromptAnswered()
+					promptAnswered[sid(ToolCursor, raw)+"\x00"+key] = promptAnswerEntry{at: time.Now(), state: "sent"}
+					savePromptAnswered()
+					promptAnswerMu.Unlock()
+					cursorDismissWait(raw, key)
+				}
+				clearCursorWaitCache()
+				unlock()
+				publishV3("needs-you", "", nil)
+				return
+			}
+			unlock()
+			if attempts >= 3 {
 				return
 			}
 		}

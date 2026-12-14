@@ -48,6 +48,7 @@ struct Composer: View {
     @State private var cursorIdle = false
     @State private var cursorNotFound = false
     @State private var cursorStateGen = 0
+    @State private var queueExpanded = false
 
     private var sessionID: String? { if case .watched(let s) = target { return s } else { return nil } }
     private var drivenID: String? { if case .driven(let d) = target { return d } else { return nil } }
@@ -503,12 +504,104 @@ struct Composer: View {
     }
 
     private func cursorBar(_ c: CursorChatState) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 6) {
             if c.listening {
                 cursorRow("Cursor waits for your message", "End turn") { try await api.cursorRelease($0) }
             }
+            if !c.cursorQueued.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Eyebrow(text: "Queued in Cursor · \(c.cursorQueued.count)")
+                    ForEach(Array(c.cursorQueued.enumerated()), id: \.offset) { i, it in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(i == 0 ? "next" : "#\(i + 1)")
+                                .font(Typo.mono(11)).foregroundStyle(Tok.muted).fixedSize()
+                            Text(it.text.isEmpty
+                                 ? (it.images > 0 ? "(\(it.images) \(it.images == 1 ? "image" : "images"))" : "(empty)")
+                                 : it.text)
+                                .font(Typo.mono(13)).foregroundStyle(Tok.fg)
+                                .lineLimit(3).truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                            if it.images > 0 && !it.text.isEmpty {
+                                Text("\(it.images) img")
+                                    .font(Typo.xs).foregroundStyle(Tok.muted).fixedSize()
+                            }
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Tok.panel3, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Tok.run.opacity(0.35), lineWidth: 1))
+                    }
+                }
+            }
             if !c.queued.isEmpty {
-                cursorRow("\(c.queued.count) queued", "Clear") { try await api.cursorClear($0) }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Eyebrow(text: "Queued in agent-monitor · \(c.queued.count)")
+                        Spacer()
+                        Button("Clear") {
+                            guard let sid = sessionID else { return }
+                            Task {
+                                acting = true
+                                defer { acting = false }
+                                do { try await api.cursorClear(sid); error = nil } catch { self.error = error.localizedDescription }
+                                await loadCursor(sid)
+                            }
+                        }
+                        .buttonStyle(.am(.ghost)).disabled(acting)
+                    }
+                    ForEach(Array(c.queued.enumerated()), id: \.offset) { i, body in
+                        HStack(spacing: 8) {
+                            Text(i == 0 && c.cursorQueued.isEmpty ? "next" : "#\(i + 1)")
+                                .font(Typo.mono(11)).foregroundStyle(Tok.muted).fixedSize()
+                            Text(body)
+                                .font(Typo.mono(13)).foregroundStyle(Tok.fg)
+                                .lineLimit(3).truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                            Button {
+                                guard let sid = sessionID else { return }
+                                Task {
+                                    acting = true
+                                    defer { acting = false }
+                                    do { try await api.cursorRemove(sid, index: i, text: body); error = nil } catch { self.error = error.localizedDescription }
+                                    await loadCursor(sid)
+                                }
+                            } label: {
+                                Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
+                                    .frame(width: 32, height: 32).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).disabled(acting)
+                            .accessibilityLabel("Remove queued message")
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Tok.panel3, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Tok.line2, lineWidth: 1))
+                        .contextMenu {
+                            Button("Edit") {
+                                guard let sid = sessionID else { return }
+                                Task {
+                                    acting = true
+                                    defer { acting = false }
+                                    do {
+                                        try await api.cursorRemove(sid, index: i, text: body)
+                                        text = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? body : "\(text)\n\(body)"
+                                        error = nil
+                                    } catch { self.error = error.localizedDescription }
+                                    await loadCursor(sid)
+                                }
+                            }
+                            Button("Remove", role: .destructive) {
+                                guard let sid = sessionID else { return }
+                                Task {
+                                    acting = true
+                                    defer { acting = false }
+                                    do { try await api.cursorRemove(sid, index: i, text: body); error = nil } catch { self.error = error.localizedDescription }
+                                    await loadCursor(sid)
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if !c.listening {
                 if c.deliveryMode == "official-bridge" {
@@ -683,15 +776,16 @@ struct Composer: View {
                         .disabled(acting || !q.reachable)
                 }
             }
-            ForEach(Array(qi.prefix(3).enumerated()), id: \.element.id) { i, it in
+            let shown = queueExpanded ? qi : Array(qi.prefix(3))
+            ForEach(Array(shown.enumerated()), id: \.element.id) { i, it in
               VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    queueLabel(it, qi[..<i].filter { $0.kind != "bash" }.count)
+                    queueLabel(it, shown[..<i].filter { $0.kind != "bash" }.count)
                         .fixedSize()
                     Text(it.text.isEmpty ? "(no text, for example an image)" : it.text)
                         .font(Typo.mono(13))
                         .foregroundStyle(Tok.fg)
-                        .lineLimit(1).truncationMode(.tail)
+                        .lineLimit(queueExpanded ? 4 : 1).truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if it.kind == "bash" || q.canRemove {
                         // A sent ! command is only forgotten here; a queued message is removed from the CLI queue.
@@ -725,7 +819,12 @@ struct Composer: View {
                 }
             }
             if qi.count > 3 {
-                Text("+\(qi.count - 3) more").font(Typo.xs).foregroundStyle(Tok.muted)
+                Button(queueExpanded ? "Show fewer" : "Show all \(qi.count) queued") {
+                    withAnimation(.snappy) { queueExpanded.toggle() }
+                }
+                .buttonStyle(.plain)
+                .font(Typo.xs.weight(.medium))
+                .foregroundStyle(Tok.accent)
             }
             if let note = q.note, !note.isEmpty {
                 Text(note).font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)

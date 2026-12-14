@@ -78,6 +78,250 @@ func cursorTake(raw string) string {
 	return strings.Join(m, "\n\n")
 }
 
+func cursorRemoveItem(raw string, idx int, expected string) bool {
+	cursorMsgs.Lock()
+	q := cursorMsgs.q[raw]
+	target := -1
+	if expected != "" {
+		if idx >= 0 && idx < len(q) && q[idx] == expected {
+			target = idx
+		} else {
+			for i, item := range q {
+				if item == expected {
+					target = i
+					break
+				}
+			}
+		}
+	} else if idx >= 0 && idx < len(q) {
+		target = idx
+	}
+	if target < 0 {
+		cursorMsgs.Unlock()
+		return false
+	}
+	next := append(append([]string{}, q[:target]...), q[target+1:]...)
+	if len(next) == 0 {
+		delete(cursorMsgs.q, raw)
+	} else {
+		cursorMsgs.q[raw] = next
+	}
+	cursorMsgs.Unlock()
+	publishCursorChat(raw)
+	return true
+}
+
+type cursorNativeQueuedItem struct {
+	ID         string `json:"id,omitempty"`
+	Text       string `json:"text"`
+	Images     int    `json:"images,omitempty"`
+	QueuedAtMs int64  `json:"queuedAtMs,omitempty"`
+}
+
+func extractCursorRichText(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var doc any
+	if json.Unmarshal([]byte(raw), &doc) != nil {
+		return ""
+	}
+	var parts []string
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if t, ok := x["text"].(string); ok && t != "" {
+				parts = append(parts, t)
+			}
+			for _, k := range []string{"content", "children"} {
+				if arr, ok := x[k].([]any); ok {
+					for _, child := range arr {
+						walk(child)
+					}
+				}
+			}
+			if root, ok := x["root"]; ok {
+				walk(root)
+			}
+		case []any:
+			for _, child := range x {
+				walk(child)
+			}
+		}
+	}
+	walk(doc)
+	return strings.TrimSpace(strings.Join(parts, " "))
+}
+
+func parseCursorNativeQueue(rawJSON []byte) []cursorNativeQueuedItem {
+	rawJSON = bytes.TrimSpace(rawJSON)
+	if len(rawJSON) == 0 || bytes.Equal(rawJSON, []byte("null")) {
+		return []cursorNativeQueuedItem{}
+	}
+	var rows []struct {
+		ID              string `json:"id"`
+		Query           string `json:"query"`
+		RichText        string `json:"richText"`
+		QueuedAtMs      int64  `json:"queuedAtMs"`
+		ContextOverride *struct {
+			SelectedImages []json.RawMessage `json:"selectedImages"`
+		} `json:"contextOverride"`
+	}
+	if json.Unmarshal(rawJSON, &rows) != nil || len(rows) == 0 {
+		return []cursorNativeQueuedItem{}
+	}
+	out := make([]cursorNativeQueuedItem, 0, len(rows))
+	for _, r := range rows {
+		txt := strings.TrimSpace(r.Query)
+		if txt == "" {
+			txt = extractCursorRichText(r.RichText)
+		}
+		imgs := 0
+		if r.ContextOverride != nil {
+			imgs = len(r.ContextOverride.SelectedImages)
+		}
+		if txt == "" && imgs == 0 {
+			continue
+		}
+		out = append(out, cursorNativeQueuedItem{
+			ID:         r.ID,
+			Text:       clipString(txt, 2000),
+			Images:     imgs,
+			QueuedAtMs: r.QueuedAtMs,
+		})
+	}
+	return out
+}
+
+var cursorNativeQueueCache = struct {
+	sync.Mutex
+	stamp string
+	m     map[string][]cursorNativeQueuedItem
+}{m: map[string][]cursorNativeQueuedItem{}}
+
+// cursorNativeQueue reads Cursor Desktop's own composerData.queueItems for raw, cached by DB/WAL stamp.
+func cursorNativeQueue(raw string) []cursorNativeQueuedItem {
+	if raw == "" || cursorIsDraftID(raw) {
+		return []cursorNativeQueuedItem{}
+	}
+	stamp := cursorDesktopFileStamp()
+	if stamp == "" {
+		return []cursorNativeQueuedItem{}
+	}
+	cursorNativeQueueCache.Lock()
+	if cursorNativeQueueCache.stamp != stamp {
+		cursorNativeQueueCache.stamp = stamp
+		cursorNativeQueueCache.m = map[string][]cursorNativeQueuedItem{}
+	}
+	if items, ok := cursorNativeQueueCache.m[raw]; ok {
+		cursorNativeQueueCache.Unlock()
+		return append([]cursorNativeQueuedItem{}, items...)
+	}
+	cursorNativeQueueCache.Unlock()
+
+	items := []cursorNativeQueuedItem{}
+	if db, err := openCursorDesktop(); err == nil {
+		var qraw []byte
+		if db.QueryRow(`SELECT json_extract(value,'$.queueItems') FROM cursorDiskKV WHERE key=? LIMIT 1`, "composerData:"+raw).Scan(&qraw) == nil {
+			items = parseCursorNativeQueue(qraw)
+		}
+		db.Close()
+	}
+	cursorNativeQueueCache.Lock()
+	if cursorNativeQueueCache.stamp == stamp {
+		cursorNativeQueueCache.m[raw] = items
+	}
+	cursorNativeQueueCache.Unlock()
+	return append([]cursorNativeQueuedItem{}, items...)
+}
+
+var cursorQueueWatch = struct {
+	sync.Mutex
+	stamp string
+	sigs  map[string]string
+}{sigs: map[string]string{}}
+
+func cursorNativeQueueSig(items []cursorNativeQueuedItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, it := range items {
+		fmt.Fprintf(&b, "%s:%d:%d:%s|", it.ID, it.Images, it.QueuedAtMs, it.Text)
+	}
+	return b.String()
+}
+
+// cursorQueueWatchTick pushes "cursor" events when Cursor Desktop's own queueItems change in state.vscdb.
+func cursorQueueWatchTick() {
+	stamp := cursorDesktopFileStamp()
+	if stamp == "" {
+		return
+	}
+	cursorQueueWatch.Lock()
+	if cursorQueueWatch.stamp == stamp {
+		cursorQueueWatch.Unlock()
+		return
+	}
+	prev := make(map[string]string, len(cursorQueueWatch.sigs))
+	for k, v := range cursorQueueWatch.sigs {
+		prev[k] = v
+	}
+	cursorQueueWatch.Unlock()
+
+	db, err := openCursorDesktop()
+	if err != nil {
+		return
+	}
+	since := time.Now().Add(-12 * time.Hour).UnixMilli()
+	rows, err := db.Query(`SELECT h.composerId, COALESCE(json_extract(d.value,'$.queueItems'),'')
+		FROM composerHeaders h
+		JOIN cursorDiskKV d ON d.key = 'composerData:' || h.composerId
+		WHERE COALESCE(h.isArchived,0)=0
+		  AND COALESCE(h.isSubagent,0)=0
+		  AND MAX(COALESCE(h.lastUpdatedAt,0), COALESCE(h.checkpointAt,0), COALESCE(h.recency,0), COALESCE(h.createdAt,0)) > ?
+		ORDER BY MAX(COALESCE(h.lastUpdatedAt,0), COALESCE(h.checkpointAt,0), COALESCE(h.recency,0), COALESCE(h.createdAt,0)) DESC
+		LIMIT 30`, since)
+	if err != nil {
+		db.Close()
+		return
+	}
+	next := map[string]string{}
+	for rows.Next() {
+		var id string
+		var qraw []byte
+		if rows.Scan(&id, &qraw) != nil || id == "" {
+			continue
+		}
+		if sig := cursorNativeQueueSig(parseCursorNativeQueue(qraw)); sig != "" {
+			next[id] = sig
+		}
+	}
+	rows.Close()
+	db.Close()
+
+	var changed []string
+	for id, sig := range next {
+		if prev[id] != sig {
+			changed = append(changed, id)
+		}
+	}
+	for id := range prev {
+		if _, ok := next[id]; !ok {
+			changed = append(changed, id)
+		}
+	}
+	cursorQueueWatch.Lock()
+	cursorQueueWatch.stamp = stamp
+	cursorQueueWatch.sigs = next
+	cursorQueueWatch.Unlock()
+	for _, id := range changed {
+		publishCursorChat(id)
+	}
+}
+
 func cursorACPInstalled() bool {
 	if orchMgr == nil {
 		return false
@@ -179,6 +423,7 @@ func cursorChatState(raw string) map[string]any {
 		"listening":      open,
 		"listeningSince": since,
 		"queued":         q,
+		"cursorQueued":   cursorNativeQueue(raw),
 		"bridge":         ext,
 		"officialBridge": official,
 		"extInstalled":   cursorExtInstalled(),
@@ -601,7 +846,8 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 		raw := strings.TrimPrefix(r.PathValue("id"), "cursor:")
 		action := r.PathValue("action")
 		var in struct {
-			Text string `json:"text"`
+			Text  string `json:"text"`
+			Index *int   `json:"index"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, cursorMsgMax+4096)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
@@ -628,6 +874,20 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 				return
 			}
 			writeJSON(w, map[string]any{"ok": true, "plain": cursorExtWindows(time.Now()) == 0})
+		case "remove":
+			if in.Index == nil && in.Text == "" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "index or text required"})
+				return
+			}
+			idx := -1
+			if in.Index != nil {
+				idx = *in.Index
+			}
+			if !cursorRemoveItem(raw, idx, in.Text) {
+				writeJSONStatus(w, http.StatusConflict, map[string]any{"error": "queued item no longer exists"})
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true})
 		case "clear":
 			cursorTake(raw)
 			publishCursorChat(raw)

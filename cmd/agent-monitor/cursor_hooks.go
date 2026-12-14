@@ -101,7 +101,7 @@ func cursorNotes(p hookPayload, a *Approval, cli bool) []string {
 	}
 	if cli && cursorCLIWillAsk(a.ToolName, a.Input, len(esc) > 0) {
 		notes = append(notes, "Cursor may still ask in its terminal after you allow here; use Answer in terminal")
-	} else if !cli && cursorExtWindows(time.Now()) == 0 && !deskAXReady(time.Now()) && !cursorDesktopFullAuto() && cursorDesktopPolicy(a.ToolName, a.Input) == "" {
+	} else if !cli && cursorExtWindows(time.Now()) == 0 && !deskAXReady(time.Now()) && !cursorDesktopFullAuto() && cursorDesktopPolicyForPayload(a.ToolName, a.Input, p) == "" {
 		notes = append(notes, "Cursor may still ask in its own window after you allow here; agent-monitor cannot accept it there")
 	}
 	return notes

@@ -673,7 +673,9 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 		return
 	}
 	a := buildApproval(hook, p)
-	if hook == hookCursor && a.ToolName == "Read" && !cursorInWorkspace(str(a.Input["file_path"]), p.WorkspaceRoots, p.Cwd) {
+	cursorDesktop := hook == hookCursor && !cursorFromCLI(p.CursorVersion)
+	cursorDeskFullAuto := cursorDesktop && cursorDesktopFullAuto()
+	if hook == hookCursor && (!cursorDesktop || cursorDeskFullAuto) && a.ToolName == "Read" && !cursorInWorkspace(str(a.Input["file_path"]), p.WorkspaceRoots, p.Cwd) {
 		a.noAutoAllow = true // the allow rule for Read covers the workspace only
 	}
 
@@ -687,7 +689,6 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 	s.mu.Unlock()
 	// Cursor runs this hook for every command: what its own lists already decide passes through unchanged.
 	// In Desktop fullAutoRun (Hook-Gate mode), agent-monitor holds the decision instead of auto-allowing.
-	cursorDeskFullAuto := hook == hookCursor && !cursorFromCLI(p.CursorVersion) && cursorDesktopFullAuto()
 	if hook == hookCursor && !holdAll {
 		pol := ""
 		if cursorFromCLI(p.CursorVersion) {
@@ -697,9 +698,19 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 				passHook(w, hook)
 				return
 			}
-		} else if pol = cursorDesktopPolicy(a.ToolName, a.Input); pol == "" && s.settingsSkipWhenFocused() && cursorDesktopChatInFront(p.SessionID) {
-			passHook(w, hook)
-			return
+		} else {
+			// With a live native-prompt bridge and !fullAutoRun, let Cursor enforce its own prompts directly.
+			now := time.Now()
+			if deskAXReady(now) || cursorExtWindows(now) > 0 {
+				pol = "allow"
+			} else if pol = cursorDesktopPolicyForPayload(a.ToolName, a.Input, p); pol == "" && s.settingsSkipWhenFocused() && cursorDesktopChatInFront(p.SessionID) {
+				if cursorDesktopAutoRun() {
+					pol = "allow"
+				} else {
+					passHook(w, hook)
+					return
+				}
+			}
 		}
 		if pol != "" {
 			out := map[string]any{"permission": pol}
@@ -712,12 +723,16 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 	}
 
 	if d := s.ruleDecision(a); d != nil {
-		cursorAfterDecision(hook, a, *d)
+		if !cursorDesktop || cursorDesktopPolicyForPayload(a.ToolName, a.Input, p) == "" {
+			cursorAfterDecision(hook, a, *d)
+		}
 		writeJSON(w, hookResponse(hook, a, *d))
 		return
 	}
 	if d := s.grantDecision(a); d != nil {
-		cursorAfterDecision(hook, a, *d)
+		if !cursorDesktop || cursorDesktopPolicyForPayload(a.ToolName, a.Input, p) == "" {
+			cursorAfterDecision(hook, a, *d)
+		}
 		writeJSON(w, hookResponse(hook, a, *d))
 		return
 	}
@@ -787,6 +802,10 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 				continue
 			}
 			if _, ok := s.finish(a.ID, "passed", "terminal", "", nil); ok {
+				if cursorDesktop && !cursorDeskFullAuto && !holdAll && cursorDesktopAutoRun() {
+					writeJSON(w, map[string]any{"permission": "allow"})
+					return
+				}
 				passHook(w, hook)
 				return
 			}
@@ -794,6 +813,10 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 			if _, ok := s.finish(a.ID, "expired", "", "", nil); ok {
 				if hook == hookCursor && cursorDeskFullAuto {
 					writeJSON(w, hookResponse(hook, a, approvalDecision{Behavior: "deny", Message: "Timed out waiting for approval in agent-monitor"}))
+					return
+				}
+				if cursorDesktop && !cursorDeskFullAuto && !holdAll && cursorDesktopAutoRun() {
+					writeJSON(w, map[string]any{"permission": "allow"})
 					return
 				}
 				passHook(w, hook)
@@ -813,6 +836,10 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 	case <-time.After(2 * time.Second):
 		if hook == hookCursor && cursorDeskFullAuto {
 			writeJSON(w, hookResponse(hook, a, approvalDecision{Behavior: "deny", Message: "Timed out waiting for approval in agent-monitor"}))
+			return
+		}
+		if cursorDesktop && !cursorDeskFullAuto && !holdAll && cursorDesktopAutoRun() {
+			writeJSON(w, map[string]any{"permission": "allow"})
 			return
 		}
 		passHook(w, hook)

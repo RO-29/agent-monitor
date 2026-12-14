@@ -30,7 +30,14 @@ export function usePendingSends(items: OItem[] | undefined, reset: string) {
   };
   const drop = (id: string) => setList((l) => l.filter((p) => p.id !== id));
   const dropQueued = () => setList((l) => l.filter((p) => !p.queued));
-  return { list, add, drop, dropQueued };
+  const dropQueuedText = (text: string) => {
+    const want = norm(text);
+    setList((l) => {
+      const idx = l.findIndex((p) => p.queued && norm(p.text) === want);
+      return idx < 0 ? l : [...l.slice(0, idx), ...l.slice(idx + 1)];
+    });
+  };
+  return { list, add, drop, dropQueued, dropQueuedText };
 }
 
 export function PendingBubbles({ list, drop }: { list: Pending[]; drop: (id: string) => void }) {

@@ -6,11 +6,19 @@ import { onLiveEvent } from "../../lib/ws";
 export type CursorDeliveryMode = "official-bridge" | "hook-hold" | "running-queue" | "desk-ax" | "idle";
 export type CursorApprovalMode = "hook-gate" | "classic-ext" | "desk-ax" | "manual";
 
+export interface CursorQueuedItem {
+  id?: string;
+  text: string;
+  images?: number;
+  queuedAtMs?: number;
+}
+
 export interface CursorChat {
   sessionId: string;
   listening: boolean;
   listeningSince: number;
   queued: string[];
+  cursorQueued?: CursorQueuedItem[];
   bridge: boolean;
   officialBridge: boolean;
   extInstalled?: boolean;
@@ -32,6 +40,8 @@ export const cursorApi = {
   send: (sid: string, text: string) => req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, { text }),
   continueAcp: (sid: string, text: string) => req<{ thread: OThread }>("POST", `${base(sid)}/continue-acp`, { text }),
   open: (sid: string, text = "") => req<{ plain?: boolean }>("POST", `${base(sid)}/open`, { text }),
+  remove: (sid: string, index: number, text?: string) =>
+    req<unknown>("POST", `${base(sid)}/remove`, text !== undefined ? { index, text } : { index }),
   clear: (sid: string) => req<unknown>("POST", `${base(sid)}/clear`, {}),
   release: (sid: string) => req<unknown>("POST", `${base(sid)}/release`, {}),
 };

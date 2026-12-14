@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,13 +27,18 @@ type cursorDesktopModeEntry struct {
 }
 
 type cursorDesktopRules struct {
-	UseYoloMode             bool                     `json:"useYoloMode"`
-	YoloEnableRunEverything bool                     `json:"yoloEnableRunEverything"`
-	YoloCommandAllowlist    []string                 `json:"yoloCommandAllowlist"`
-	YoloCommandDenylist     []string                 `json:"yoloCommandDenylist"`
-	YoloMcpToolsDisabled    bool                     `json:"yoloMcpToolsDisabled"`
-	MCPAllowedTools         []string                 `json:"mcpAllowedTools"`
-	Modes4                  []cursorDesktopModeEntry `json:"modes4"`
+	UseYoloMode                  bool                     `json:"useYoloMode"`
+	YoloEnableRunEverything      bool                     `json:"yoloEnableRunEverything"`
+	YoloCommandAllowlist         []string                 `json:"yoloCommandAllowlist"`
+	YoloCommandDenylist          []string                 `json:"yoloCommandDenylist"`
+	YoloMcpToolsDisabled         bool                     `json:"yoloMcpToolsDisabled"`
+	MCPAllowedTools              []string                 `json:"mcpAllowedTools"`
+	AutoAcceptWebSearchTool      bool                     `json:"autoAcceptWebSearchTool"`
+	WebFetchDomainAllowlist      []string                 `json:"webFetchDomainAllowlist"`
+	YoloDeleteFileDisabled       bool                     `json:"yoloDeleteFileDisabled"`
+	YoloDotFilesDisabled         bool                     `json:"yoloDotFilesDisabled"`
+	YoloOutsideWorkspaceDisabled bool                     `json:"yoloOutsideWorkspaceDisabled"`
+	Modes4                       []cursorDesktopModeEntry `json:"modes4"`
 }
 
 var cursorDesktopRulesFn = readCursorDesktopRules
@@ -94,6 +100,22 @@ func cursorDesktopFullAuto() bool {
 	return cursorDesktopRulesFullAuto(cursorDesktopRulesFn())
 }
 
+func cursorDesktopRulesAutoRun(r *cursorDesktopRules) bool {
+	if r == nil {
+		return false
+	}
+	for _, m := range r.Modes4 {
+		if m.ID == "agent" {
+			return m.AutoRun || m.FullAutoRun
+		}
+	}
+	return r.UseYoloMode
+}
+
+func cursorDesktopAutoRun() bool {
+	return cursorDesktopRulesAutoRun(cursorDesktopRulesFn())
+}
+
 // syncCursorHookGateMarker keeps ~/.agent-monitor/cursor-hook-gate in sync so cursor-hook.sh fails closed when offline.
 func syncCursorHookGateMarker(fullAuto bool) {
 	p := filepath.Join(stateDir(), "cursor-hook-gate")
@@ -105,8 +127,78 @@ func syncCursorHookGateMarker(fullAuto bool) {
 	}
 }
 
-// cursorDesktopPolicy is "allow" when legacy Cursor auto-run rules allow the call by itself, else "".
+func cursorIsDotfile(path string) bool {
+	if path == "" {
+		return false
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(filepath.Clean(path)), "/") {
+		if len(seg) > 1 && strings.HasPrefix(seg, ".") && seg != ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func cursorAllowlistedShellCmd(cmd string, allow, deny []string) bool {
+	if cmd == "" || strings.ContainsAny(cmd, ";|`$<>\n\r") {
+		return false
+	}
+	for _, d := range deny {
+		if d != "" && strings.HasPrefix(cmd, d) {
+			return false
+		}
+	}
+	parts := strings.Split(cmd, "&&")
+	matched := 0
+	for _, part := range parts {
+		seg := strings.TrimSpace(part)
+		if seg == "" || strings.Contains(seg, "&") {
+			return false
+		}
+		for _, d := range deny {
+			if d != "" && strings.HasPrefix(seg, d) {
+				return false
+			}
+		}
+		ok := false
+		for _, a := range allow {
+			if a != "" && (seg == a || strings.HasPrefix(seg, a+" ")) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+		matched++
+	}
+	return matched > 0
+}
+
+func cursorWebFetchAllowed(rawURL string, allowlist []string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return false
+	}
+	for _, d := range allowlist {
+		d = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(d, "*.")))
+		if d != "" && (host == d || strings.HasSuffix(host, "."+d)) {
+			return true
+		}
+	}
+	return false
+}
+
+// cursorDesktopPolicy is "allow" when Cursor Desktop's own auto-run rules allow the call by itself, else "".
 func cursorDesktopPolicy(toolName string, input map[string]any) string {
+	return cursorDesktopPolicyForPayload(toolName, input, hookPayload{})
+}
+
+func cursorDesktopPolicyForPayload(toolName string, input map[string]any, p hookPayload) string {
 	r := cursorDesktopRulesFn()
 	if r == nil {
 		return ""
@@ -114,13 +206,42 @@ func cursorDesktopPolicy(toolName string, input map[string]any) string {
 	if cursorDesktopRulesFullAuto(r) {
 		return "allow"
 	}
-	if !r.UseYoloMode {
+	if !cursorDesktopRulesAutoRun(r) {
 		return ""
+	}
+	switch toolName {
+	case "Read", "Task":
+		return "allow"
+	case "WebSearch":
+		if r.AutoAcceptWebSearchTool {
+			return "allow"
+		}
+		return ""
+	case "WebFetch":
+		if r.AutoAcceptWebSearchTool || len(r.WebFetchDomainAllowlist) == 0 || cursorWebFetchAllowed(str(input["url"]), r.WebFetchDomainAllowlist) {
+			return "allow"
+		}
+		return ""
+	case "Write", "StrReplace", "Delete":
+		fp := firstOf(str(input["file_path"]), str(input["path"]))
+		if toolName == "Delete" && r.YoloDeleteFileDisabled {
+			return ""
+		}
+		if r.YoloDotFilesDisabled && cursorIsDotfile(fp) {
+			return ""
+		}
+		if r.YoloOutsideWorkspaceDisabled && (len(p.WorkspaceRoots) > 0 || p.Cwd != "") && !cursorInWorkspace(fp, p.WorkspaceRoots, p.Cwd) {
+			return ""
+		}
+		return "allow"
 	}
 	if server, tool, ok := strings.Cut(strings.TrimPrefix(toolName, "mcp__"), "__"); ok && strings.HasPrefix(toolName, "mcp__") {
 		if !r.YoloMcpToolsDisabled && (r.YoloEnableRunEverything || slices.Contains(r.MCPAllowedTools, server+":"+tool)) {
 			return "allow"
 		}
+		return ""
+	}
+	if len(cursorEscalations(p.raw, input)) > 0 || cursorReviewReason(p.raw, input) != "" {
 		return ""
 	}
 	cmd := strings.TrimSpace(str(input["command"]))
@@ -132,10 +253,8 @@ func cursorDesktopPolicy(toolName string, input map[string]any) string {
 	if r.YoloEnableRunEverything {
 		return "allow"
 	}
-	for _, a := range r.YoloCommandAllowlist {
-		if a != "" && (cmd == a || strings.HasPrefix(cmd, a+" ")) && !strings.ContainsAny(cmd, ";&|`$<>") {
-			return "allow"
-		}
+	if cursorAllowlistedShellCmd(cmd, r.YoloCommandAllowlist, r.YoloCommandDenylist) {
+		return "allow"
 	}
 	return ""
 }

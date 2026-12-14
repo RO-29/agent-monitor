@@ -362,6 +362,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     setOptListening(null);
   }, [cur.chat]);
   const effectiveQueued = optQueued ?? cur.chat?.queued ?? [];
+  const cursorNativeQueued = cur.chat?.cursorQueued ?? [];
   const effectiveListening = optListening ?? cur.chat?.listening ?? false;
 
   const openInCursor = async (body: string) => {
@@ -407,6 +408,24 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     } catch (e) {
       setOptQueued(prev);
       showToast("Not cleared", (e as Error).message, { kind: "alert" });
+    } finally {
+      setClearBusy(false);
+      cur.reload();
+    }
+  };
+  const removeCursorQueued = async (index: number, putInBox = false) => {
+    if (clearBusy) return;
+    const prev = effectiveQueued;
+    const body = prev[index] ?? "";
+    setClearBusy(true);
+    setOptQueued(prev.filter((_, i) => i !== index));
+    try {
+      await cursorApi.remove(sid, index, body);
+      if (body) sent.dropQueuedText(body);
+      if (putInBox && body) setText((curTxt) => (curTxt.trim() ? `${curTxt}\n${body}` : body));
+    } catch (e) {
+      setOptQueued(prev);
+      showToast(putInBox ? "Could not edit it" : "Could not remove it", (e as Error).message, { kind: "alert" });
     } finally {
       setClearBusy(false);
       cur.reload();
@@ -792,7 +811,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         q={q}
         sendLabel="Send now"
         onEdit={(body) => setText((cur) => (cur.trim() ? `${cur}\n${body}` : body))}
-        cli={row.agent === "claude" && owned ? { session: sid, name: cliName, showAll: cliAll, onShowAll: setCliAll } : undefined}
+        cli={(row.agent === "claude" || row.agent === "codex") && owned ? { session: sid, name: cliName, showAll: cliAll, onShowAll: setCliAll } : undefined}
       />
       {(!!q.statusLine?.length || !!credits) && (
         <pre className={`wstatus ${statusOpen ? "open" : ""}`} aria-label="Agent status line" title={statusOpen ? "Show one line" : "Show the full status line"} onClick={() => setStatusOpen((o) => !o)}>
@@ -811,55 +830,92 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         const c = cur.chat;
         const needsSetup = c.cursorRunning !== false && (!c.approvalMode || c.approvalMode === "manual") && !c.bridge;
         const hasWarn = cursorIdleBlocked || c.cursorRunning === false || needsSetup;
-        const hasPills = effectiveListening || effectiveQueued.length > 0;
-        if (!hasPills && !hasWarn) return null;
+        const hasQueue = effectiveQueued.length > 0 || cursorNativeQueued.length > 0;
+        const hasRow = effectiveListening || hasWarn;
+        if (!hasRow && !hasQueue) return null;
         const openLbl = text.trim() ? "Copy draft & open Cursor" : "Open in Cursor";
         const transport = cursorTransportDetails(c);
         return (
           <div className={`wcur ${hasWarn ? "wcur-warn" : ""}`} role="status" title={transport}>
-            <div className="wcur-row">
-              {effectiveListening && (
-                <span className="wcur-item">
-                  <span className="wcur-pill wait">Waiting for your reply</span>
-                  <button type="button" className="btn sm ghost" disabled={endBusy} onClick={() => void endTurn()}>
-                    {endBusy ? "Ending…" : "Done waiting"}
-                  </button>
-                </span>
-              )}
-              {effectiveQueued.length > 0 && (
-                <span className="wcur-item">
-                  <span className="wcur-pill tab-num" title={effectiveQueued.join("\n")}>{effectiveQueued.length} queued</span>
+            {hasRow && (
+              <div className="wcur-row">
+                {effectiveListening && (
+                  <span className="wcur-item">
+                    <span className="wcur-pill wait">Waiting for your reply</span>
+                    <button type="button" className="btn sm ghost" disabled={endBusy} onClick={() => void endTurn()}>
+                      {endBusy ? "Ending…" : "Done waiting"}
+                    </button>
+                  </span>
+                )}
+                {c.cursorRunning === false ? (
+                  <span className="wcur-msg">
+                    Cursor is not running
+                    <button type="button" className="btn sm ghost" disabled={openBusy} onClick={() => void openInCursor(text.trim())}>
+                      {openBusy ? "Opening…" : openLbl}
+                    </button>
+                  </span>
+                ) : cursorIdleBlocked ? (
+                  <span className="wcur-msg">
+                    Chat is idle: open in Cursor or continue in background
+                    <button type="button" className="btn sm ghost" disabled={openBusy} onClick={() => void openInCursor(text.trim())}>
+                      {openBusy ? "Opening…" : openLbl}
+                    </button>
+                    <button type="button" className="btn sm ghost" onClick={() => newThreadHere(text.trim())}>
+                      New thread
+                    </button>
+                  </span>
+                ) : needsSetup ? (
+                  <span className="wcur-msg">
+                    Setup needed for remote approvals
+                    <button type="button" className="btn sm ghost" onClick={() => setCursorDetails((d) => !d)} aria-expanded={cursorDetails}>
+                      {cursorDetails ? "Hide details" : "Details"}
+                    </button>
+                  </span>
+                ) : null}
+              </div>
+            )}
+            {cursorNativeQueued.length > 0 && (
+              <div className="wcur-q" aria-label="Queued in Cursor">
+                <div className="wcur-qh">
+                  <span>Queued in Cursor · {cursorNativeQueued.length}</span>
+                </div>
+                {cursorNativeQueued.map((it, i) => (
+                  <div key={it.id || `cq-${i}`} className="wcur-qi">
+                    <span className="wcur-pos tab-num">{i === 0 ? "next" : `#${i + 1}`}</span>
+                    <span className="wcur-qt">
+                      {it.text || (it.images ? `(${it.images} ${it.images === 1 ? "image" : "images"})` : "(empty)")}
+                    </span>
+                    {!!it.images && !!it.text && (
+                      <span className="wcur-pos">{it.images} {it.images === 1 ? "image" : "images"}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {effectiveQueued.length > 0 && (
+              <div className="wcur-q" aria-label="Queued in agent-monitor">
+                <div className="wcur-qh">
+                  <span>Queued in agent-monitor · {effectiveQueued.length}</span>
                   <button type="button" className="btn sm ghost" disabled={clearBusy} onClick={() => void clearCursorQueue()}>
-                    {clearBusy ? "Clearing…" : "Clear"}
+                    {clearBusy ? "Clearing…" : "Clear all"}
                   </button>
-                </span>
-              )}
-              {c.cursorRunning === false ? (
-                <span className="wcur-msg">
-                  Cursor is not running
-                  <button type="button" className="btn sm ghost" disabled={openBusy} onClick={() => void openInCursor(text.trim())}>
-                    {openBusy ? "Opening…" : openLbl}
-                  </button>
-                </span>
-              ) : cursorIdleBlocked ? (
-                <span className="wcur-msg">
-                  Chat is idle: open in Cursor or continue in background
-                  <button type="button" className="btn sm ghost" disabled={openBusy} onClick={() => void openInCursor(text.trim())}>
-                    {openBusy ? "Opening…" : openLbl}
-                  </button>
-                  <button type="button" className="btn sm ghost" onClick={() => newThreadHere(text.trim())}>
-                    New thread
-                  </button>
-                </span>
-              ) : needsSetup ? (
-                <span className="wcur-msg">
-                  Setup needed for remote approvals
-                  <button type="button" className="btn sm ghost" onClick={() => setCursorDetails((d) => !d)} aria-expanded={cursorDetails}>
-                    {cursorDetails ? "Hide details" : "Details"}
-                  </button>
-                </span>
-              ) : null}
-            </div>
+                </div>
+                {effectiveQueued.map((body, i) => (
+                  <div key={`amq-${i}`} className="wcur-qi">
+                    <span className="wcur-pos tab-num">{i === 0 && !cursorNativeQueued.length ? "next" : `#${i + 1}`}</span>
+                    <span className="wcur-qt">{body}</span>
+                    <span className="wcur-qa">
+                      <button type="button" className="btn sm ghost" disabled={clearBusy} onClick={() => void removeCursorQueued(i, true)}>
+                        Edit
+                      </button>
+                      <button type="button" className="btn sm ghost" disabled={clearBusy} onClick={() => void removeCursorQueued(i, false)}>
+                        Remove
+                      </button>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
             {cursorDetails && needsSetup && (
               <div className="wcur-det">
                 Enable Run Everything in Cursor Settings, or grant Accessibility access to agent-monitor.app on your Mac. ({transport})

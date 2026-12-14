@@ -37,7 +37,7 @@ const cliSendTitle = (name: string) => `Interrupts the current turn; ${name} the
 
 export const QueueList = forwardRef<QueueListHandle, Props>(function QueueList({ threadId, q, onEdit, sendLabel, pausedNote, cli }, ref) {
   const items = q.items;
-  const cv: CliView | undefined = cli && q.cli?.supported ? q.cli : undefined;
+  const cv: CliView | undefined = cli && (q.cli?.supported || !!q.cli?.items?.length) ? q.cli : undefined;
   const cliItems = cv?.items || [];
   const cliUsers = cliItems.filter((x) => x.kind === "user").length;
   const entries: Entry[] = [...cliItems.map((it) => ({ src: "cli" as const, it })), ...items.map((it) => ({ src: "am" as const, it }))];
