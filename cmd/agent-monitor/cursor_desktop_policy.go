@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -199,18 +198,51 @@ func cursorDesktopPolicy(toolName string, input map[string]any) string {
 }
 
 func cursorDesktopPolicyForPayload(toolName string, input map[string]any, p hookPayload) string {
-	r := cursorDesktopRulesFn()
-	if r == nil {
-		return ""
+	proj := readProjectCursorConfig(p.Cwd, p.WorkspaceRoots, input)
+	if proj != nil && cursorConfigMatch(proj, toolName, input) == "deny" {
+		return "deny"
 	}
-	if cursorDesktopRulesFullAuto(r) {
+	r := cursorDesktopRulesFn()
+	perms := readCursorPermissions()
+	if r != nil && cursorDesktopRulesFullAuto(r) {
 		return "allow"
+	}
+	if proj != nil && cursorConfigMatch(proj, toolName, input) == "allow" {
+		if toolName != "Bash" || (len(cursorEscalations(p.raw, input)) == 0 && cursorReviewReason(p.raw, input) == "") {
+			return "allow"
+		}
+	}
+	if r == nil {
+		if perms == nil {
+			return ""
+		}
+		if server, tool, ok := strings.Cut(strings.TrimPrefix(toolName, "mcp__"), "__"); ok && strings.HasPrefix(toolName, "mcp__") {
+			if cursorMCPAllowed(server, tool, perms.MCPAllowlist) {
+				return "allow"
+			}
+			return ""
+		}
+		if toolName == "Bash" && len(cursorEscalations(p.raw, input)) == 0 && cursorReviewReason(p.raw, input) == "" {
+			if cursorAllowlistedShellCmd(strings.TrimSpace(str(input["command"])), perms.TerminalAllowlist, nil) {
+				return "allow"
+			}
+		}
+		return ""
 	}
 	if !cursorDesktopRulesAutoRun(r) {
 		return ""
 	}
 	switch toolName {
-	case "Read", "Task":
+	case "Task":
+		return "allow"
+	case "Read":
+		fp := firstOf(str(input["file_path"]), str(input["path"]))
+		if r.YoloDotFilesDisabled && cursorIsDotfile(fp) {
+			return ""
+		}
+		if r.YoloOutsideWorkspaceDisabled && (len(p.WorkspaceRoots) > 0 || p.Cwd != "") && !cursorInWorkspace(fp, p.WorkspaceRoots, p.Cwd) {
+			return ""
+		}
 		return "allow"
 	case "WebSearch":
 		if r.AutoAcceptWebSearchTool {
@@ -218,11 +250,11 @@ func cursorDesktopPolicyForPayload(toolName string, input map[string]any, p hook
 		}
 		return ""
 	case "WebFetch":
-		if r.AutoAcceptWebSearchTool || len(r.WebFetchDomainAllowlist) == 0 || cursorWebFetchAllowed(str(input["url"]), r.WebFetchDomainAllowlist) {
+		if cursorWebFetchAllowed(str(input["url"]), r.WebFetchDomainAllowlist) {
 			return "allow"
 		}
 		return ""
-	case "Write", "StrReplace", "Delete":
+	case "Write", "StrReplace", "Delete", "EditNotebook", "ApplyPatch":
 		fp := firstOf(str(input["file_path"]), str(input["path"]))
 		if toolName == "Delete" && r.YoloDeleteFileDisabled {
 			return ""
@@ -236,7 +268,11 @@ func cursorDesktopPolicyForPayload(toolName string, input map[string]any, p hook
 		return "allow"
 	}
 	if server, tool, ok := strings.Cut(strings.TrimPrefix(toolName, "mcp__"), "__"); ok && strings.HasPrefix(toolName, "mcp__") {
-		if !r.YoloMcpToolsDisabled && (r.YoloEnableRunEverything || slices.Contains(r.MCPAllowedTools, server+":"+tool)) {
+		mcpAllow := r.MCPAllowedTools
+		if perms != nil && len(perms.MCPAllowlist) > 0 {
+			mcpAllow = append(append([]string{}, r.MCPAllowedTools...), perms.MCPAllowlist...)
+		}
+		if !r.YoloMcpToolsDisabled && (r.YoloEnableRunEverything || cursorMCPAllowed(server, tool, mcpAllow)) {
 			return "allow"
 		}
 		return ""
@@ -253,7 +289,11 @@ func cursorDesktopPolicyForPayload(toolName string, input map[string]any, p hook
 	if r.YoloEnableRunEverything {
 		return "allow"
 	}
-	if cursorAllowlistedShellCmd(cmd, r.YoloCommandAllowlist, r.YoloCommandDenylist) {
+	cmdAllow := r.YoloCommandAllowlist
+	if perms != nil && len(perms.TerminalAllowlist) > 0 {
+		cmdAllow = append(append([]string{}, r.YoloCommandAllowlist...), perms.TerminalAllowlist...)
+	}
+	if cursorAllowlistedShellCmd(cmd, cmdAllow, r.YoloCommandDenylist) {
 		return "allow"
 	}
 	return ""

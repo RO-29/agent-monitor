@@ -52,7 +52,14 @@ export function useTermQuestion(sessionId: string, on: boolean, machine?: string
 }
 
 /** True when the card has something to show; a held question shows as the approval card instead. */
-export const termQuestionShown = (q: TermQuestion | null): q is TermQuestion => !!q?.pending && !q.held && (!!q.questions?.length || q.tool === "ExitPlanMode");
+export const termQuestionShown = (q: TermQuestion | null): q is TermQuestion => !!q?.pending && !q.held && (!!q.questions?.length || q.tool === "ExitPlanMode" || !!q.reviewTab);
+
+const agentDotCls = (agent: string) => {
+  const k = agent.toLowerCase();
+  if (k.includes("codex")) return "cx";
+  if (k.includes("cursor")) return "cu";
+  return "cl";
+};
 
 export function TermQuestionCard({ sessionId, st, onOpenPane, agent = "Claude Code", machine }: { sessionId: string; st: TermQState; onOpenPane?: () => void; agent?: string; machine?: string }) {
   const q = st.q;
@@ -84,7 +91,7 @@ export function TermQuestionCard({ sessionId, st, onOpenPane, agent = "Claude Co
     <div className="wask wtq" role="group" aria-label={plan ? "Plan in the terminal" : "Question in the terminal"}>
       <div className="hd">
         <span className="st need">● Needs you</span>
-        <span className="wag cl">{agent}</span>
+        <span className={`wag ${agentDotCls(agent)}`}>{agent}</span>
         <span>{plan ? "has a plan ready" : "asks"}</span>
       </div>
       {plan ? <PlanBody q={q} busy={busy} canSend={canSend} send={send} /> : <QuestionsBody q={q} busy={busy} canSend={canSend} send={send} />}
@@ -119,93 +126,150 @@ export function QuestionsBody({ q, busy, canSend, send }: TermBody) {
   useEffect(() => {
     setPicked({});
   }, [q.toolUseId]);
+  const off = busy || !canSend;
+
+  if (q.reviewTab) {
+    return (
+      <div className="wq-rev">
+        <div className="wq-t">Review your answers in the terminal and submit or cancel.</div>
+        <div className="btns">
+          <button className="btn allow" disabled={off} onClick={() => void send({ action: "submit", submit: true })}>
+            {busy ? "Sending…" : "Submit answers"}
+          </button>
+          <button className="btn deny" disabled={off} onClick={() => void send({ action: "cancel", cancel: true })}>
+            Cancel
+          </button>
+          {q.chatOption && (
+            <button className="btn ghost" disabled={off} onClick={() => void send({ action: "chat", chat: true })}>
+              Chat about this
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   const step = Math.min(q.step || 0, Math.max(qs.length - 1, 0));
   const rest = qs.length - step;
   const single = rest === 1 && !qs[qs.length - 1]?.multiSelect;
-  const answerOf = (i: number, p = picked): TermAnswer | null => {
-    const text = other[i]?.trim();
-    if (qs[i].multiSelect) return p[i]?.length ? { options: p[i] } : null;
+  const answerOf = (i: number, p = picked, clearIdx?: number): TermAnswer | null => {
+    const text = i === clearIdx ? "" : (other[i] || "").trim();
+    if (qs[i].multiSelect) {
+      const opts = p[i] || [];
+      if (!opts.length && !text) return null;
+      return { options: opts.length ? opts : undefined, text: text || undefined };
+    }
     if (text) return { text };
     return p[i]?.length ? { option: p[i][0] } : null;
   };
   // Only the questions from the terminal's current step on; earlier ones were answered there.
-  const all = (p = picked) => qs.map((_, i) => answerOf(i, p)).slice(step);
+  const all = (p = picked, clearIdx?: number) => qs.map((_, i) => answerOf(i, p, clearIdx)).slice(step);
   const answered = all().filter(Boolean).length;
-  const submit = (p = picked) => {
-    const a = all(p);
+  const submit = (p = picked, clearIdx?: number) => {
+    const a = all(p, clearIdx);
     if (!a.every(Boolean)) return;
     clearOther();
     void send({ answers: a as TermAnswer[] });
   };
-  const off = busy || !canSend;
   return (
     <>
-      {qs.map((x, i) => (
-        <div key={i} className="wq">
-          <div className="wq-t">
-            {x.header && <span className="pill p-mute">{x.header}</span>}
-            <span>{x.question}</span>
-            {x.multiSelect && <span className="muted xs">pick any</span>}
+      {qs.map((x, i) => {
+        const showOther = x.isOther !== false || x.options.length === 0;
+        return (
+          <div key={x.id || i} className="wq">
+            <div className="wq-t">
+              {x.header && <span className="pill p-mute">{x.header}</span>}
+              <span>{x.question}</span>
+              {x.multiSelect && <span className="muted xs">pick any</span>}
+            </div>
+            {i < step ? (
+              <div className="muted xs">Answered in the terminal.</div>
+            ) : (
+              <>
+                <div className="wq-opts" role={x.multiSelect ? "group" : "radiogroup"}>
+                  {x.options.map((o, j) => {
+                    const on = (picked[i] || []).includes(j);
+                    return (
+                      <button
+                        key={j}
+                        className={`wq-o ${on ? "on" : ""}`}
+                        role={x.multiSelect ? "checkbox" : "radio"}
+                        aria-checked={on}
+                        disabled={off}
+                        onClick={() => {
+                          const cur = picked[i] || [];
+                          const next = x.multiSelect ? (on ? cur.filter((k) => k !== j) : [...cur, j].sort((a, b) => a - b)) : [j];
+                          const p = { ...picked, [i]: next };
+                          setPicked(p);
+                          if (!x.multiSelect) setOtherOf(i, "");
+                          if (single) submit(p, i);
+                        }}
+                      >
+                        <span className={`wq-box ${x.multiSelect ? "sq" : ""}`} aria-hidden />
+                        <span className="wq-l">
+                          <b>{o.label}</b>
+                          {o.description && <small>{o.description}</small>}
+                          {o.preview && (
+                            <div className="wq-prev">
+                              <Markdown text={o.preview} />
+                            </div>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {showOther &&
+                  (x.isSecret ? (
+                    <input
+                      type="password"
+                      className="inp wq-other"
+                      placeholder={x.options.length ? "Other: type a secret answer" : "Type a secret answer"}
+                      value={other[i] || ""}
+                      disabled={off}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setOtherOf(i, v);
+                        if (!x.multiSelect && v.trim()) setPicked({ ...picked, [i]: [] });
+                      }}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
+                      }}
+                    />
+                  ) : (
+                    <VoiceInput
+                      className="inp wq-other"
+                      placeholder={x.options.length ? "Other: type an answer" : "Type an answer"}
+                      value={other[i] || ""}
+                      disabled={off}
+                      onChange={(v) => {
+                        setOtherOf(i, v);
+                        if (!x.multiSelect && v.trim()) setPicked({ ...picked, [i]: [] });
+                      }}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
+                      }}
+                    />
+                  ))}
+              </>
+            )}
           </div>
-          {i < step ? (
-            <div className="muted xs">Answered in the terminal.</div>
-          ) : (
-          <>
-          <div className="wq-opts" role={x.multiSelect ? "group" : "radiogroup"}>
-            {x.options.map((o, j) => {
-              const on = (picked[i] || []).includes(j);
-              return (
-                <button
-                  key={j}
-                  className={`wq-o ${on ? "on" : ""}`}
-                  role={x.multiSelect ? "checkbox" : "radio"}
-                  aria-checked={on}
-                  disabled={off}
-                  onClick={() => {
-                    const cur = picked[i] || [];
-                    const next = x.multiSelect ? (on ? cur.filter((k) => k !== j) : [...cur, j].sort((a, b) => a - b)) : [j];
-                    const p = { ...picked, [i]: next };
-                    setPicked(p);
-                    if (!x.multiSelect) setOtherOf(i, "");
-                    if (single) submit(p);
-                  }}
-                >
-                  <span className={`wq-box ${x.multiSelect ? "sq" : ""}`} aria-hidden />
-                  <span className="wq-l">
-                    <b>{o.label}</b>
-                    {o.description && <small>{o.description}</small>}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          {x.multiSelect ? (
-            <div className="muted xs">To type your own answer to this question, use the terminal.</div>
-          ) : (
-            <VoiceInput
-              className="inp wq-other"
-              placeholder="Other: type an answer"
-              value={other[i] || ""}
-              disabled={off}
-              onChange={(v) => {
-                setOtherOf(i, v);
-                if (v.trim()) setPicked({ ...picked, [i]: [] });
-              }}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
-              }}
-            />
-          )}
-          </>
-          )}
-        </div>
-      ))}
-      {(!single || Object.values(other).some((v) => v.trim())) && (
+        );
+      })}
+      {(!single || Object.values(other).some((v) => v.trim()) || q.chatOption) && (
         <div className="btns">
-          <button className="btn allow" disabled={off || answered < rest} onClick={() => submit()}>
-            {busy ? "Sending…" : `Send${rest > 1 ? ` (${answered}/${rest})` : ""}`}
-          </button>
+          {(!single || Object.values(other).some((v) => v.trim())) && (
+            <button className="btn allow" disabled={off || answered < rest} onClick={() => submit()}>
+              {busy ? "Sending…" : `Send${rest > 1 ? ` (${answered}/${rest})` : ""}`}
+            </button>
+          )}
+          {q.chatOption && (
+            <button className="btn ghost" disabled={off} onClick={() => void send({ action: "chat", chat: true })}>
+              Chat about this
+            </button>
+          )}
         </div>
       )}
     </>

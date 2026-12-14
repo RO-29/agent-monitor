@@ -12,6 +12,7 @@ for a in "$@"; do [[ $a == --test ]] && TEST=1 || REF=$a; done
 
 SHA=$(ssh "$HOST" "set -e; cd ~/$DIR; git fetch -q origin; git rev-parse --short '$REF'")
 OUT="$HOME/agent-monitor-builds/$SHA"
+SIGN_ID_Q=$(printf '%q' "${AM_SIGN_IDENTITY:-}")
 echo "build $SHA on $HOST"
 # bash, whatever the login shell is: zsh stops on an empty glob and set -e must hold.
 ssh "$HOST" bash -s <<EOF
@@ -22,7 +23,13 @@ python3 bin/css-collisions.py
 ( cd web && npm ci --no-audit --no-fund >/dev/null && npx tsc -b && npm run build >/dev/null )
 go vet ./... && go build -o agent-monitor ./cmd/agent-monitor
 ( cd rust/am-helper && cargo build --release -q )
-AM_APP_COPY=0 bash desk/build.sh >/dev/null
+SIGN_ID=$SIGN_ID_Q
+if [[ -z "\$SIGN_ID" ]]; then
+  # Pick the first valid non-revoked Apple Development SHA-1 so Accessibility stays granted.
+  SIGN_ID=\$( (security find-identity -v -p codesigning 2>/dev/null || true) | awk '!/CSSMERR_TP_CERT_REVOKED/ && /"Apple Development:/ && length(\$2) == 40 && \$2 ~ /^[0-9A-Fa-f]+\$/ { print \$2; exit }' )
+fi
+SIGN_ID="\${SIGN_ID:--}"
+AM_APP_COPY=0 AM_SIGN_IDENTITY="\$SIGN_ID" bash desk/build.sh >/dev/null
 if [[ $TEST == 1 ]]; then
   # A failing run prints everything, not only the last line.
   ( cd rust/am-helper && cargo test 2>&1 ) > /tmp/am-cargo-test.out || { cat /tmp/am-cargo-test.out; echo "CARGO TEST FAILED"; exit 1; }

@@ -39,7 +39,7 @@ func TestTranscriptPermissionModeUsesTheLastMode(t *testing.T) {
 	auto := write("a.jsonl", `{"permissionMode":"default"}`+"\n"+`{"permissionMode":"auto"}`+"\n")
 	def := write("b.jsonl", `{"permissionMode":"auto"}`+"\n"+`{"permissionMode":"default"}`+"\n")
 	bypass := write("c.jsonl", `{"permissionMode":"bypassPermissions"}`+"\n")
-	if transcriptPermissionMode(auto) != "auto" || transcriptPermissionMode(def) != "" || transcriptPermissionMode(bypass) != "" || transcriptPermissionMode(filepath.Join(dir, "none")) != "" {
+	if transcriptPermissionMode(auto) != "auto" || transcriptPermissionMode(def) != "manual" || transcriptPermissionMode(bypass) != "bypassPermissions" || transcriptPermissionMode(filepath.Join(dir, "none")) != "" {
 		t.Fatal("wrong mode")
 	}
 }

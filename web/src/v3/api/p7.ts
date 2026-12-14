@@ -227,7 +227,15 @@ export interface TermQuestion {
   pending: boolean;
   tool?: "AskUserQuestion" | "ExitPlanMode";
   toolUseId?: string;
-  questions?: { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] }[];
+  questions?: {
+    id?: string;
+    question: string;
+    header?: string;
+    multiSelect?: boolean;
+    isOther?: boolean;
+    isSecret?: boolean;
+    options: { label: string; description?: string; preview?: string }[];
+  }[];
   plan?: string;
   planOptions?: { n: number; label: string; feedback?: boolean }[];
   askedAt?: number;
@@ -238,6 +246,8 @@ export interface TermQuestion {
   sentAt?: number;
   /** The question the terminal shows now; earlier ones were answered there. */
   step?: number;
+  reviewTab?: boolean;
+  chatOption?: boolean;
 }
 export interface TermAnswer {
   option?: number;
@@ -249,6 +259,10 @@ export interface TermAnswerBody {
   answers?: TermAnswer[];
   planOption?: number;
   text?: string;
+  action?: "submit" | "cancel" | "chat";
+  submit?: boolean;
+  cancel?: boolean;
+  chat?: boolean;
 }
 
 /** Uploads one file with progress. Mock mode never posts. */

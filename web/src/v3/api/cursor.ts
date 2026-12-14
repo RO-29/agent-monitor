@@ -36,9 +36,15 @@ export interface CursorChat {
 const enc = encodeURIComponent;
 const base = (sid: string) => `/api/cursor/chat/${enc(sid)}`;
 
+export type CursorNativeQueueAction = "steer" | "send_now" | "edit" | "remove" | "move_to_new_chat";
+
 export const cursorApi = {
   get: (sid: string) => req<CursorChat>("GET", base(sid)),
-  send: (sid: string, text: string) => req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, { text }),
+  send: (sid: string, text: string, deliveryMode?: "send" | "queue" | "steer") =>
+    req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, deliveryMode ? { text, deliveryMode } : { text }),
+  stop: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/stop`, {}),
+  nativeQueue: (sid: string, body: { action: CursorNativeQueueAction; index: number; text?: string }) =>
+    req<{ ok: boolean }>("POST", `${base(sid)}/native-queue`, body),
   continueAcp: (sid: string, text: string) => req<{ thread: OThread }>("POST", `${base(sid)}/continue-acp`, { text }),
   open: (sid: string, text = "") => req<{ plain?: boolean }>("POST", `${base(sid)}/open`, { text }),
   remove: (sid: string, index: number, text?: string) =>

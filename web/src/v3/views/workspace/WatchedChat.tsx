@@ -33,7 +33,9 @@ import { isMissing, v3 } from "../../api/client";
 import { Composer, useAttachments } from "./Composer";
 import { EditTitle, PaneCtx, startRename } from "../../components/EditTitle";
 import { cliApi, queueApi, useQueue } from "../../api/queue";
-import { cursorApi, useCursorChat, type CursorChat } from "../../api/cursor";
+import { cursorApi, useCursorChat, type CursorChat, type CursorNativeQueueAction } from "../../api/cursor";
+import { claudeDeskApi, useClaudeDeskChat } from "../../api/claudeDesk";
+import { fireDoneAlert, takeDoneWatch, useDoneWatch } from "../../api/notify";
 import { QueueList, type QueueListHandle } from "./QueueList";
 import { Boundary } from "../../components/Boundary";
 import { askFromApproval, AskAnnouncer, WsApproval } from "./WsApproval";
@@ -297,17 +299,19 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const sel = useSelection(row.id + "|" + curTab);
   const hlId = useHitFocus({ hit: hit || null, items: f?.items || [], runs: f?.runs || [], scroller, pinned, loadEarlier: feed.loadEarlier, earlierBusy: feed.earlierBusy, onReveal: () => setMore(true) });
 
-  const drivable = row.agent === "claude" || row.agent === "codex";
+  const isCursorCli = !!session && cursorCliChat(session);
+  const drivable = row.agent === "claude" || row.agent === "codex" || isCursorCli;
   useViewing([row.id, sid]);
   useEffect(() => {
     shell.setFind({ thread: row.id });
     return () => shell.setFind(undefined);
   }, [row.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const continued = useMemo(() => [...orch.threads.values()].find((x) => x.nativeId && nativeSid(x) === sid), [orch.threads, sid]);
-  // A Cursor desktop chat has no pane: messages go to the chat itself.
-  const cursorCli = !!session && cursorCliChat(session) && !live.running;
+  // A Cursor desktop or Claude Code Desktop chat has no pane: messages go to its desktop bridge.
+  const cursorCli = isCursorCli && !live.running;
   const cursorChat = row.agent === "cursor" && !pane.ok && !(cursorCli && !owned);
-  const mode: "tmux" | "continue" | "cursor" | "off" = cursorChat ? "cursor" : owned ? (pane.ok && pane.target ? "tmux" : "off") : drivable && orch.status !== "missing" ? "continue" : "off";
+  const claudeDesk = row.agent === "claude" && (session?.entrypoint === "claude-desktop" || session?.entrypoint === "local-agent") && !pane.ok;
+  const mode: "tmux" | "continue" | "cursor" | "claude-desktop" | "off" = cursorChat ? "cursor" : claudeDesk ? "claude-desktop" : owned ? (pane.ok && pane.target ? "tmux" : "off") : drivable && orch.status !== "missing" ? "continue" : "off";
   const offWhy = owned
     ? "Runs in a terminal agent-monitor cannot reach. Type in that terminal."
     : cursorCli
@@ -331,18 +335,44 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   // A reachable terminal gets the message at once, as if typed: a busy CLI queues it itself.
   const busyNow = running || session?.state === "awaiting-permission";
   const cliQueues = mode === "tmux" && busyNow;
-  // Esc in the terminal stops the turn (or closes an open prompt), as in Claude Code and Codex.
+  // Esc stops Claude/Codex turns; Cursor CLI uses Ctrl+C (/api/session/cancel).
   const [escBusy, setEscBusy] = useState(false);
-  const pressEsc = async () => {
+  const [keyBusy, setKeyBusy] = useState("");
+  const pressStopKey = async () => {
     if (escBusy) return;
     setEscBusy(true);
     try {
-      await api.sendKeys(sid, ["Escape"]);
-      showToast("Esc sent to the terminal");
+      if (isCursorCli || row.agent === "cursor") {
+        await api.cancel(sid);
+        showToast("Ctrl+C sent to Cursor CLI");
+      } else {
+        await api.sendKeys(sid, ["Escape"]);
+        showToast("Esc sent to the terminal");
+      }
     } catch (e) {
-      showToast("Esc not sent", e instanceof Error ? e.message : undefined, { kind: "alert" });
+      showToast("Stop key not sent", e instanceof Error ? e.message : undefined, { kind: "alert" });
     } finally {
       setEscBusy(false);
+    }
+  };
+  const sendTermKey = async (which: "mode" | "ctrlc" | "ctrlb") => {
+    if (keyBusy) return;
+    setKeyBusy(which);
+    try {
+      if (which === "mode") {
+        await api.sendKeys(sid, ["BTab"]);
+        showToast("Switched mode (Shift+Tab)");
+      } else if (which === "ctrlc") {
+        await api.cancel(sid);
+        showToast("Ctrl+C sent to the terminal");
+      } else {
+        await api.sendKeys(sid, ["C-b"]);
+        showToast("Ctrl+B sent to background task");
+      }
+    } catch (e) {
+      showToast("Key not sent", e instanceof Error ? e.message : undefined, { kind: "alert" });
+    } finally {
+      setKeyBusy("");
     }
   };
   const amQueue = async (body: string) => {
@@ -350,12 +380,16 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   };
   const att = useAttachments(row.id, "new");
   const cur = useCursorChat(sid, mode === "cursor");
+  const cd = useClaudeDeskChat(sid, mode === "claude-desktop");
   const [optQueued, setOptQueued] = useState<string[] | null>(null);
   const [optListening, setOptListening] = useState<boolean | null>(null);
   const [clearBusy, setClearBusy] = useState(false);
   const [endBusy, setEndBusy] = useState(false);
   const [contBusy, setContBusy] = useState(false);
   const [openBusy, setOpenBusy] = useState(false);
+  const [stopCurBusy, setStopCurBusy] = useState(false);
+  const [nqBusy, setNqBusy] = useState("");
+  const [cdBusy, setCdBusy] = useState("");
   const [cursorDetails, setCursorDetails] = useState(false);
   useEffect(() => {
     setOptQueued(null);
@@ -369,6 +403,71 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const effectiveQueued = optQueued ?? cur.chat?.queued ?? [];
   const cursorNativeQueued = cur.chat?.cursorQueued ?? [];
   const effectiveListening = optListening ?? cur.chat?.listening ?? false;
+
+  const stopCursor = async () => {
+    if (stopCurBusy) return;
+    setStopCurBusy(true);
+    try {
+      await cursorApi.stop(sid);
+      showToast("Stop sent to Cursor");
+    } catch (e) {
+      showToast("Could not stop Cursor", (e as Error).message, { kind: "alert" });
+    } finally {
+      setStopCurBusy(false);
+      cur.reload();
+    }
+  };
+  const runNativeQueue = async (action: CursorNativeQueueAction, index: number, textVal?: string) => {
+    const tag = `${action}:${index}`;
+    if (nqBusy) return;
+    setNqBusy(tag);
+    try {
+      await cursorApi.nativeQueue(sid, { action, index, text: textVal });
+      showToast(action === "steer" ? "Steering Cursor" : action === "send_now" ? "Sending now" : action === "remove" ? "Removed from Cursor queue" : "Updated Cursor queue");
+    } catch (e) {
+      showToast("Cursor queue action failed", (e as Error).message, { kind: "alert" });
+    } finally {
+      setNqBusy("");
+      cur.reload();
+    }
+  };
+  const sendClaudeDesk = async (body: string) => {
+    const pendId = sent.add(body, !!cd.chat?.running);
+    setText(clearSent(body));
+    pinned.current = true;
+    try {
+      const r = await claudeDeskApi.send(sid, body);
+      showToast(r.status === "queued" ? "Queued for Claude Desktop" : "Sent to Claude Desktop");
+    } catch (e) {
+      if (pendId) sent.drop(pendId);
+      if (!textRef.current.trim()) setText(body);
+      showToast("Send failed", (e as Error).message, { kind: "alert" });
+    } finally {
+      cd.reload();
+    }
+  };
+  const runClaudeDeskAct = async (what: "stop" | "open" | "clear") => {
+    if (cdBusy) return;
+    setCdBusy(what);
+    try {
+      if (what === "stop") {
+        await claudeDeskApi.stop(sid);
+        showToast("Stop sent to Claude Desktop");
+      } else if (what === "open") {
+        await claudeDeskApi.open(sid, text.trim());
+        showToast("Opened in Claude Desktop");
+      } else {
+        await claudeDeskApi.clear(sid);
+        sent.dropQueued();
+        showToast("Cleared Claude Desktop queue");
+      }
+    } catch (e) {
+      showToast("Action failed", (e as Error).message, { kind: "alert" });
+    } finally {
+      setCdBusy("");
+      cd.reload();
+    }
+  };
 
   const openInCursor = async (body: string) => {
     if (openBusy) return;
@@ -521,6 +620,17 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       setBusy(false);
       return;
     }
+    if (mode === "claude-desktop") {
+      if (!body || cd.status === "loading") return;
+      if (cd.chat?.canSend === false) {
+        void runClaudeDeskAct("open");
+        return;
+      }
+      setBusy(true);
+      await sendClaudeDesk(body);
+      setBusy(false);
+      return;
+    }
     if (!again && att.failed) return void showToast("A file did not upload", "Retry it or remove it, then send.", { kind: "alert" });
     setBusy(true);
     try {
@@ -568,9 +678,10 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     }
   };
 
-  const tq = useTermQuestion(sid, owned && row.agent === "claude" && !asks.length && awaiting);
+  const tq = useTermQuestion(sid, owned && (row.agent === "claude" || row.agent === "codex" || (row.agent === "cursor" && pane.ok)) && !asks.length && awaiting);
   const tqShown = termQuestionShown(tq.q) && !oldTab;
-  const waitingInTerm = !asks.length && session?.state === "awaiting-permission" && !tqShown;
+  const cursorNoPane = mode === "cursor" || mode === "claude-desktop" || (row.agent === "cursor" && !owned && !pane.ok);
+  const waitingInTerm = !cursorNoPane && !asks.length && !prompts.length && session?.state === "awaiting-permission" && !tqShown;
   useEffect(() => {
     const el = scroller.current;
     if (el && tqShown && pinned.current) el.scrollTop = el.scrollHeight;
@@ -578,13 +689,23 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   // Single canonical thread status drives header badge and bottom activity spinner together.
   const hasAction = asks.length > 0 || prompts.length > 0 || waitingInTerm || tqShown;
   const basePhase = session?.phase || t?.phase;
+  const cdRunning = mode === "claude-desktop" && !!cd.chat?.running;
   const threadSt = watchedThreadStatus({
-    state: session?.state || (cursorActive ? "running" : t?.state),
-    phase: (runningKids || cur.chat?.subagentRunning) && basePhase !== "needs-you" ? "working" : basePhase,
+    state: session?.state || (cursorActive || cdRunning ? "running" : t?.state),
+    phase: (runningKids || cur.chat?.subagentRunning || cdRunning) && basePhase !== "needs-you" ? "working" : basePhase,
     hasNeedsYou: hasAction,
     waitingReply: mode === "cursor" && effectiveListening,
     lastAt: row.lastAt,
   });
+  const [doneBellOn, toggleDoneBell] = useDoneWatch(row.id);
+  const wasWorking = useRef(false);
+  useEffect(() => {
+    const workingNow = threadSt === "working";
+    if (wasWorking.current && !workingNow && takeDoneWatch([row.id, sid])) {
+      fireDoneAlert(title, `/w/${encodeURIComponent(row.id)}`);
+    }
+    wasWorking.current = workingNow;
+  }, [threadSt, row.id, sid, title]);
   const quietMin = threadSt === "working" && session?.lastActivityAt ? Math.floor((now - session.lastActivityAt) / 60_000) : 0;
   const status =
     threadSt === "needs_action"
@@ -622,7 +743,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         <div className="wcrumb">
           {renameId ? <EditTitle title={title} save={(v) => v3.renameSession(renameId, v)} /> : <b className="trunc" title={title}>{title}</b>}
         </div>
-        {status && (quietMin >= 2 && session && owned ? (
+        {status && (quietMin >= 2 && session && owned && !cursorNoPane ? (
           <button className={`wstat ${status.cls} wstat-btn`} onClick={() => shell.openPane(session)} title={`No output since ${new Date(session.lastActivityAt).toLocaleTimeString()}. Open the pane to look.`}>
             {status.l}
           </button>
@@ -655,7 +776,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                 Diff
               </button>
             )}
-            {session && owned && (
+            {session && owned && !cursorNoPane && (
               <button role="menuitem" onClick={() => shell.openPane(session)}>
                 Open pane
               </button>
@@ -781,7 +902,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         ))}
         {tqShown && (
           <Boundary what="This question">
-            <TermQuestionCard sessionId={sid} st={tq} onOpenPane={session ? () => shell.openPane(session) : undefined} />
+            <TermQuestionCard sessionId={sid} st={tq} agent={agentName(row.agent)} onOpenPane={session ? () => shell.openPane(session) : undefined} />
           </Boundary>
         )}
         {waitingInTerm && !oldTab && (
@@ -833,7 +954,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         q={q}
         sendLabel="Send now"
         onEdit={(body) => setText((cur) => (cur.trim() ? `${cur}\n${body}` : body))}
-        cli={(row.agent === "claude" || row.agent === "codex") && owned ? { session: sid, name: cliName, showAll: cliAll, onShowAll: setCliAll } : undefined}
+        cli={(row.agent === "claude" || row.agent === "codex" || row.agent === "cursor") && owned ? { session: sid, name: cliName, showAll: cliAll, onShowAll: setCliAll } : undefined}
       />
       {(!!q.statusLine?.length || !!credits) && (
         <pre className={`wstatus ${statusOpen ? "open" : ""}`} aria-label="Agent status line" title={statusOpen ? "Show one line" : "Show the full status line"} onClick={() => setStatusOpen((o) => !o)}>
@@ -912,6 +1033,17 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                     {!!it.images && !!it.text && (
                       <span className="wcur-pos">{it.images} {it.images === 1 ? "image" : "images"}</span>
                     )}
+                    <span className="wcur-qa">
+                      <button type="button" className="btn sm ghost" disabled={!!nqBusy} onClick={() => void runNativeQueue("steer", i)}>
+                        {nqBusy === `steer:${i}` ? "Steering…" : "Steer"}
+                      </button>
+                      <button type="button" className="btn sm ghost" disabled={!!nqBusy} onClick={() => void runNativeQueue("send_now", i)}>
+                        {nqBusy === `send_now:${i}` ? "Sending…" : "Send now"}
+                      </button>
+                      <button type="button" className="btn sm ghost" disabled={!!nqBusy} onClick={() => void runNativeQueue("remove", i)}>
+                        {nqBusy === `remove:${i}` ? "Removing…" : "Remove"}
+                      </button>
+                    </span>
                   </div>
                 ))}
               </div>
@@ -948,6 +1080,47 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           </div>
         );
       })()}
+      {mode === "claude-desktop" && cd.status === "error" && !cd.chat && (
+        <div className="wcur wcur-warn" role="status">
+          <div className="wcur-row">
+            <span>Could not read Claude Desktop status</span>
+            <button type="button" className="btn sm ghost" onClick={() => cd.reload()}>Retry</button>
+          </div>
+        </div>
+      )}
+      {mode === "claude-desktop" && cd.chat && (
+        <div className={`wcur ${!cd.chat.bridgeReady || !cd.chat.canSend ? "wcur-warn" : ""}`} role="status">
+          <div className="wcur-row">
+            <span className="wcur-item">
+              <span className="wcur-pill">{cd.chat.bridgeReady ? "Claude Desktop connected" : cd.chat.appRunning ? "Claude Desktop bridge offline" : "Claude Desktop not running"}</span>
+              {cd.chat.model && <span className="wcur-pill">{modelShort(cd.chat.model) || cd.chat.model}</span>}
+              {cd.chat.effort && <span className="wcur-pill">{cd.chat.effort}</span>}
+              {cd.chat.mode && <span className="wcur-pill">{cd.chat.mode}</span>}
+            </span>
+            <span className="wcur-item">
+              <button type="button" className="btn sm ghost" disabled={!!cdBusy} onClick={() => void runClaudeDeskAct("open")}>
+                {cdBusy === "open" ? "Opening…" : "Open in Claude Desktop"}
+              </button>
+            </span>
+          </div>
+          {cd.chat.queued.length > 0 && (
+            <div className="wcur-q" aria-label="Queued for Claude Desktop">
+              <div className="wcur-qh">
+                <span>Queued · {cd.chat.queued.length}</span>
+                <button type="button" className="btn sm ghost" disabled={!!cdBusy} onClick={() => void runClaudeDeskAct("clear")}>
+                  {cdBusy === "clear" ? "Clearing…" : "Clear all"}
+                </button>
+              </div>
+              {cd.chat.queued.map((body, i) => (
+                <div key={`cdq-${i}`} className="wcur-qi">
+                  <span className="wcur-pos tab-num">{i === 0 ? "next" : `#${i + 1}`}</span>
+                  <span className="wcur-qt">{body}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       <Composer
         value={text}
         onChange={setText}
@@ -976,14 +1149,20 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                     : cursorActive && !cursorDirectReady
                       ? "Queue a message for Cursor…"
                       : "Message the Cursor chat"
-                : mode === "continue"
-                  ? `Continue this session here (message optional).${touch ? "" : " ⌘↵"}`
-                  : offWhy
+                : mode === "claude-desktop"
+                  ? cd.chat?.canSend === false
+                    ? "Open in Claude Desktop to message this session"
+                    : cd.chat?.running
+                      ? "Queue a message for Claude Desktop…"
+                      : "Message Claude Desktop"
+                  : mode === "continue"
+                    ? `Continue this session here (message optional).${touch ? "" : " ⌘↵"}`
+                    : offWhy
         }
         cwd={row.cwd}
         files
         attach={mode === "off" ? undefined : att}
-        attachOff={mode === "cursor" ? "Attachments are not supported for Cursor chats" : undefined}
+        attachOff={mode === "cursor" || mode === "claude-desktop" ? "Attachments are not supported for desktop bridge chats" : undefined}
       >
           <span className="wchip" title={mode === "cursor" && cur.chat ? `${agentName(row.agent)} · ${cursorTransportDetails(cur.chat)}` : agentName(row.agent)}>
             <span className={`wag ${agentCls(row.agent)}`} />
@@ -992,7 +1171,29 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
               {modelShort(t?.model) && !q.statusLine?.length ? ` · ${modelShort(t?.model)}` : ""}
             </span>
           </span>
+          {mode === "tmux" && row.agent === "claude" && (
+            <button
+              type="button"
+              className="wchip wcd-mode"
+              disabled={!!keyBusy}
+              onClick={() => void sendTermKey("mode")}
+              title="Cycle Claude Code permission mode (Shift+Tab)"
+            >
+              {session?.mode || "Mode"} ↻
+            </button>
+          )}
           <ResumeChip tool={session?.tool || row.agent} sessionId={session?.sessionId || sid.slice(sid.indexOf(":") + 1)} cwd={session?.cwd || row.cwd} profile={session?.profile || row.thread?.profile} transcriptPath={session?.transcriptPath} />
+          {threadSt === "working" && (
+            <button
+              type="button"
+              className={`btn sm ghost wcd-bell ${doneBellOn ? "on" : ""}`}
+              onClick={toggleDoneBell}
+              aria-pressed={doneBellOn}
+              title={doneBellOn ? "Cancel alert when this turn finishes" : "Alert me when this turn finishes"}
+            >
+              {doneBellOn ? "🔔 Alert on" : "🔔 Alert when done"}
+            </button>
+          )}
           <span className="sp" />
           {(row.agent === "claude" || row.agent === "codex" || cursorCli) && (
             <SessionLifeBtn sid={sid} live={mode === "tmux"} owned={owned} prompt={text} files={att.ids} onResumed={() => (setText(clearSent(text)), att.clear())} />
@@ -1011,26 +1212,50 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             </button>
           ) : (
             <>
-            {mode === "tmux" && busyNow && (
-              <button className="btn sm ghost" disabled={escBusy} onClick={() => void pressEsc()} title={`Press Esc in the terminal: ${cliName} stops its turn`} aria-label="Stop with Esc">
-                {escBusy ? "Esc…" : "Esc"}
+            {mode === "cursor" && cursorActive && (
+              <button type="button" className="btn sm ghost" disabled={stopCurBusy} onClick={() => void stopCursor()} title="Stop the running Cursor turn">
+                {stopCurBusy ? "Stopping…" : "■ Stop"}
               </button>
+            )}
+            {mode === "claude-desktop" && cdRunning && (
+              <button type="button" className="btn sm ghost" disabled={!!cdBusy} onClick={() => void runClaudeDeskAct("stop")} title="Stop the running Claude Desktop turn">
+                {cdBusy === "stop" ? "Stopping…" : "■ Stop"}
+              </button>
+            )}
+            {mode === "tmux" && busyNow && (
+              <>
+                <button className="btn sm ghost" disabled={escBusy} onClick={() => void pressStopKey()} title={isCursorCli || row.agent === "cursor" ? "Send Ctrl+C to Cursor CLI" : `Press Esc in the terminal: ${cliName} stops its turn`} aria-label={isCursorCli || row.agent === "cursor" ? "Stop with Ctrl+C" : "Stop with Esc"}>
+                  {escBusy ? "Stopping…" : isCursorCli || row.agent === "cursor" ? "Ctrl+C" : "Esc"}
+                </button>
+                {!(isCursorCli || row.agent === "cursor") && (
+                  <button type="button" className="btn sm ghost" disabled={!!keyBusy} onClick={() => void sendTermKey("ctrlc")} title="Kill the running command (Ctrl+C)">
+                    {keyBusy === "ctrlc" ? "…" : "Ctrl+C"}
+                  </button>
+                )}
+                {row.agent === "claude" && (
+                  <button type="button" className="btn sm ghost" disabled={!!keyBusy} onClick={() => void sendTermKey("ctrlb")} title="Move running command to background (Ctrl+B)">
+                    {keyBusy === "ctrlb" ? "…" : "Ctrl+B"}
+                  </button>
+                )}
+              </>
             )}
             <button
               className="wsend"
               onClick={() => void send()}
-              disabled={busy || mode === "off" || att.uploading || (mode === "cursor" && cur.status === "loading") || (!text.trim() && (mode === "cursor" || !att.ids.length))}
-              aria-label={cliQueues || (mode === "cursor" && cursorActive && !effectiveListening && !cursorDirectReady) ? "Queue" : "Send"}
+              disabled={busy || mode === "off" || att.uploading || (mode === "cursor" && cur.status === "loading") || (mode === "claude-desktop" && (cd.status === "loading" || cd.chat?.canSend === false)) || (!text.trim() && (mode === "cursor" || mode === "claude-desktop" || !att.ids.length))}
+              aria-label={cliQueues || (mode === "cursor" && cursorActive && !effectiveListening && !cursorDirectReady) || (mode === "claude-desktop" && cdRunning) ? "Queue" : "Send"}
               title={
                 mode === "cursor"
                   ? `${cursorActive && !effectiveListening && !cursorDirectReady ? "Queue for Cursor" : "Send to Cursor"}${touch ? "" : " (⌘↵)"}${cur.chat ? ` · ${cursorTransportDetails(cur.chat)}` : ""}`
-                  : touch
-                    ? cliQueues
-                      ? `Add to the ${cliName} queue`
-                      : "Send"
-                    : cliQueues
-                      ? `Add to the ${cliName} queue (⌘↵)`
-                      : "Send (⌘↵)"
+                  : mode === "claude-desktop"
+                    ? `${cdRunning ? "Queue for Claude Desktop" : "Send to Claude Desktop"}${touch ? "" : " (⌘↵)"}`
+                    : touch
+                      ? cliQueues
+                        ? `Add to the ${cliName} queue`
+                        : "Send"
+                      : cliQueues
+                        ? `Add to the ${cliName} queue (⌘↵)`
+                        : "Send (⌘↵)"
               }
             >
               ↑

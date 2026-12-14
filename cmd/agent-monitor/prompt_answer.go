@@ -20,7 +20,7 @@ import (
 // Clients keep the card and show the message for 423.
 const statusRefused = http.StatusLocked
 
-var rePromptEnd = regexp.MustCompile(`(?i)esc to cancel|enter to confirm|enter to select|enter continue · esc|enter confirm|enter submit|\((?:esc or n|n or esc|y)\)\s*$|^\s*❯?\s*[1-9]\.\s`)
+var rePromptEnd = regexp.MustCompile(`(?i)esc to cancel|enter to confirm|enter to select|enter continue · esc|enter confirm|enter submit|\((?:esc or n|n or esc|y)\)\s*$|switch to .+ mode\?|ready to build\?|clarifying questions|question\s+\d+\s+of\s+\d+|ready to proceed\?|^\s*[❯›]?\s*[1-9]\.\s`)
 
 // promptKey fingerprints the open prompt: the lines up to its last choice or footer, so the status bar below does not count.
 func promptKey(screen string) string {
@@ -55,8 +55,11 @@ func promptAnswerKeys(screen, answer string) []string {
 	if o := claudePermOptions(screen); o != nil {
 		return []string{strconv.Itoa(o[0].N)} // a digit selects at once
 	}
-	if o := codexPermOptions(screen); o != nil && o[0].Key != "" {
-		return []string{o[0].Key}
+	if o := codexPermOptions(screen); o != nil {
+		if o[0].Key != "" && o[0].Key != "esc" {
+			return []string{o[0].Key}
+		}
+		return []string{strconv.Itoa(o[0].N), "Enter"}
 	}
 	return cursorMenuKeys(screen, "Yes")
 }
@@ -269,8 +272,11 @@ func answerPromptBy(device, id, answer, key, option string) (int, error) {
 	return http.StatusOK, nil
 }
 
-// screenMenu is the menu a session's screen shows (any agent, any time), nil when none.
+// screenMenu is the menu a session's screen shows (any agent, any time), nil for Claude permission dialogs or no menu.
 func screenMenu(scr string) *hostPrompt {
+	if claudePermOptions(scr) != nil {
+		return nil
+	}
 	return detectStartPrompt(scr, "")
 }
 
@@ -390,6 +396,15 @@ func registerPromptAnswerRoute(mux *http.ServeMux) {
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
+			return
+		}
+		if id := r.PathValue("id"); strings.HasPrefix(in.Key, "claude-wait:") {
+			if code, err := claudeDesktopAnswerWait(id, in.Answer, in.Key); err != nil {
+				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
+				return
+			}
+			logAnswer(id, requestDeviceName(r), in.Answer, "", "")
+			writeJSON(w, map[string]any{"ok": true})
 			return
 		}
 		if id := r.PathValue("id"); strings.HasPrefix(in.Key, "cursor-wait:") {

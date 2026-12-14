@@ -19,18 +19,21 @@ func approvalText(kind, tool string, input map[string]any) string {
 	case kind == "question":
 		if qs, ok := input["questions"].([]any); ok && len(qs) > 0 {
 			if q, ok := qs[0].(map[string]any); ok {
-				s = str(q["question"])
+				s = firstOf(str(q["question"]), str(q["prompt"]), str(q["text"]))
 			}
 		}
 	case kind == "plan":
-		for _, line := range strings.Split(str(input["plan"]), "\n") {
-			if t := strings.TrimSpace(strings.TrimLeft(line, "# ")); t != "" {
-				s = t
-				break
-			}
-		}
+		s = planTitleFromText(firstOf(str(input["plan"]), str(input["content"])))
 		if s == "" {
 			s = "Plan approval"
+		}
+	case tool == "EnterPlanMode":
+		s = "Enter plan mode"
+	case tool == "SwitchMode":
+		if target := firstOf(str(input["target_mode_id"]), str(input["mode"])); target != "" {
+			s = "Switch to " + target + " mode"
+		} else {
+			s = "Switch mode"
 		}
 	case isPatchTool(tool):
 		if files := patchFiles(str(input["command"]) + str(input["patch"]) + str(input["input"])); len(files) > 0 {
@@ -66,6 +69,15 @@ func approvalText(kind, tool string, input map[string]any) string {
 	return s
 }
 
+func planTitleFromText(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if t := strings.TrimSpace(strings.TrimLeft(line, "# ")); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
 func str(v any) string {
 	if s, ok := v.(string); ok {
 		return s
@@ -87,7 +99,7 @@ func isFileWriteTool(tool string) bool {
 
 func isShellTool(tool string) bool {
 	switch tool {
-	case "Bash", "shell", "shell_command", "container.exec", "exec_command", "local_shell", "unified_exec":
+	case "Bash", "shell", "shell_command", "container.exec", "exec_command", "local_shell", "unified_exec", "exec":
 		return true
 	}
 	return false
@@ -152,6 +164,8 @@ func classifyRisk(kind, tool, summary string) (string, string) {
 	switch tool {
 	case "Read", "Grep", "Glob", "LS", "WebSearch", "TodoWrite":
 		return "low", "read-only tool"
+	case "EnterPlanMode", "SwitchMode":
+		return "low", "mode change"
 	}
 	if isFileWriteTool(tool) {
 		return "medium", "writes files"
@@ -310,7 +324,7 @@ func alwaysPattern(a *Approval) string {
 		}
 		return strings.Join(keep, " ") + " *" // a word boundary: "go test *" never matches "go testx"
 	}
-	if a.ToolName == "request_permissions" {
+	if a.ToolName == "request_permissions" || a.ToolName == "EnterPlanMode" || a.ToolName == "SwitchMode" {
 		return ""
 	}
 	if isFileWriteTool(a.ToolName) {

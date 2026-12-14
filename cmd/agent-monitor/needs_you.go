@@ -52,9 +52,20 @@ func needsYou() []NeedsYouItem {
 				Title: sessionTitle(p.SessionID), At: p.CreatedAt, Answerable: true, MCP: p})
 		}
 	}
+	cursorCovered := map[string]bool{}
+	for _, c := range cursorWaiting(false) {
+		if c.ID != "" {
+			cursorCovered[c.ID] = true
+			cursorCovered[sid(ToolCursor, c.ID)] = true
+		}
+		if c.SubagentID != "" {
+			cursorCovered[c.SubagentID] = true
+			cursorCovered[sid(ToolCursor, c.SubagentID)] = true
+		}
+	}
 	if store != nil {
 		for _, s := range waitingSessions(store.All()) {
-			if held[s.ID] || held[s.SessionID] {
+			if held[s.ID] || held[s.SessionID] || cursorCovered[s.ID] || cursorCovered[s.SessionID] || isCursorDesktopSession(s) || isClaudeDesktopSession(s.ID) {
 				continue
 			}
 			if it, ok := needsYouSession(s); ok {
@@ -63,6 +74,7 @@ func needsYou() []NeedsYouItem {
 		}
 	}
 	out = append(out, needsYouCursor(held)...)
+	out = append(out, needsYouClaudeDesktop(held)...)
 	out = append(out, needsYouHosts()...)
 	out = append(out, needsYouDrift()...)
 	if orchMgr != nil && orchMgr.store != nil {
@@ -75,8 +87,11 @@ func needsYou() []NeedsYouItem {
 }
 
 func needsYouSession(s *Session) (NeedsYouItem, bool) {
+	if isCursorDesktopSession(s) || isClaudeDesktopSession(s.ID) {
+		return NeedsYouItem{}, false
+	}
 	base := NeedsYouItem{SessionID: s.ID, Agent: string(s.Tool), Cwd: s.Cwd, Title: firstOf(s.Title, firstLine(s.FirstMessage)), At: s.LastActivityAt}
-	if s.Tool == ToolClaude {
+	if s.Tool == ToolClaude || s.Tool == ToolCodex || s.Tool == ToolCursor || s.Tool == ToolCursorAgent {
 		if q := cachedTermQuestion(s); q != nil && q.Pending && !q.Held && q.SentAt == 0 && (len(q.Questions) > 0 || q.Tool == "ExitPlanMode") {
 			it := base
 			it.Kind, it.Key, it.Question = "question", "tq:"+s.ID+":"+q.ToolUseID, q
@@ -97,8 +112,10 @@ func needsYouSession(s *Session) (NeedsYouItem, bool) {
 	if !it.Answerable {
 		it.Why = "agent-monitor cannot reach this terminal. Answer it in the terminal on the Mac, or dismiss this card if it is already answered."
 	} else if scr, err := targetCapture(pane.Target(), 0, true); err == nil {
-		// A menu with no Yes row (a Codex update menu) is answered by its options, never by Yes.
-		if m := screenMenu(scr); m != nil {
+		// Check Claude permission options before generic menu detection so numbered Yes/No cards keep direct digits.
+		if claudePermOptions(scr) != nil {
+			it.PromptKey = promptKey(scr)
+		} else if m := screenMenu(scr); m != nil {
 			m.Agent = string(s.Tool)
 			it.Menu = m
 			it.PromptKey = promptKey(scr)
@@ -151,6 +168,23 @@ type tqCached struct {
 const tqFresh = time.Second
 
 func cachedTermQuestion(s *Session) *TermQuestion {
+	if s.Tool == ToolCursor || s.Tool == ToolCursorAgent {
+		key := "screen:" + s.ID
+		tqCache.mu.Lock()
+		c, ok := tqCache.m[key]
+		tqCache.mu.Unlock()
+		if ok && time.Since(c.at) < tqFresh {
+			return c.q
+		}
+		q, _, _, err := termQuestionFor(s.ID)
+		if err != nil {
+			q = nil
+		}
+		tqCache.mu.Lock()
+		tqCache.m[key] = tqCached{absent: q == nil || !q.Pending, q: q, at: time.Now()}
+		tqCache.mu.Unlock()
+		return q
+	}
 	path := s.TranscriptPath
 	if path == "" {
 		return nil
@@ -196,6 +230,7 @@ func registerNeedsYouRoutes(mux *http.ServeMux) {
 	registerPromptAnswerRoute(mux)
 	registerCursorExtRoutes(mux)
 	registerCursorDeskAXRoutes(mux)
+	registerClaudeDeskRoutes(mux)
 	registerCursorSendRoutes(mux)
 	registerPromptDriftRoute(mux)
 	registerSessionLifecycleRoutes(mux)

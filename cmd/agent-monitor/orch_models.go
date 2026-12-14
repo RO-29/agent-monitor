@@ -16,6 +16,8 @@ import (
 func listAgentModels(id, path string) []any {
 	home := homeDir()
 	switch id {
+	case "claude":
+		return claudeAgentModels()
 	case "codex":
 		return parseCodexCatalog(runListCmd(path, "debug", "models"), tomlTopString(filepath.Join(home, ".codex", "config.toml"), "model"))
 	case "opencode":
@@ -27,6 +29,43 @@ func listAgentModels(id, path string) []any {
 		return cursorModels(path, filepath.Join(home, ".cursor", "cli-config.json"))
 	}
 	return nil
+}
+
+var claudeEffortOptions = []string{"low", "medium", "high", "xhigh", "max"}
+
+func claudeModelRow(id, name string) map[string]any {
+	if name == "" {
+		name = claudeModelLabel(id)
+	}
+	row := modelRow(id, name)
+	row["efforts"] = append([]string(nil), claudeEffortOptions...)
+	return row
+}
+
+// claudeAgentModels returns offline Claude models and supported effort levels.
+func claudeAgentModels() []any {
+	var rows []map[string]any
+	seen := map[string]bool{}
+	def := ""
+	if ps := claudeProfiles(); len(ps) > 0 {
+		for _, m := range claudeModelsCached(ps[0]) {
+			if m.ID == "" || seen[m.ID] {
+				continue
+			}
+			seen[m.ID] = true
+			if m.Default && def == "" {
+				def = m.ID
+			}
+			rows = append(rows, claudeModelRow(m.ID, m.Label))
+		}
+	}
+	if len(rows) == 0 {
+		for _, id := range []string{"opus", "sonnet", "haiku", "opusplan"} {
+			rows = append(rows, claudeModelRow(id, claudeModelLabel(id)))
+		}
+		def = "opus"
+	}
+	return withDefaultFirst(rows, def)
 }
 
 func runListCmd(path string, args ...string) []byte {

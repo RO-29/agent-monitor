@@ -49,10 +49,53 @@ func (h *cursorHold) closeLocked() {
 
 var cursorMsgs = struct {
 	sync.Mutex
-	q     map[string][]string    // chat id -> messages waiting for the turn to end
-	holds map[string]*cursorHold // chat id -> an open stop hook, woken when a message arrives
-	since map[string]int64       // chat id -> when its stop hook started to wait
+	q         map[string][]string    // chat id -> messages waiting for the turn to end
+	holds     map[string]*cursorHold // chat id -> an open stop hook, woken when a message arrives
+	since     map[string]int64       // chat id -> when its stop hook started to wait
+	loadedDir string                 // stateDir() that q was last loaded from
 }{q: map[string][]string{}, holds: map[string]*cursorHold{}, since: map[string]int64{}}
+
+// loadCursorQueueLocked loads persisted queued messages lazily for the active stateDir().
+func loadCursorQueueLocked() {
+	dir := stateDir()
+	if cursorMsgs.loadedDir == dir {
+		return
+	}
+	cursorMsgs.loadedDir = dir
+	b, err := os.ReadFile(filepath.Join(dir, "cursor-queue.json"))
+	if err != nil {
+		return
+	}
+	var saved map[string][]string
+	if json.Unmarshal(b, &saved) != nil {
+		return
+	}
+	for k, v := range saved {
+		if len(v) > 0 && len(cursorMsgs.q[k]) == 0 {
+			cursorMsgs.q[k] = append([]string{}, v...)
+		}
+	}
+}
+
+func saveCursorQueueLocked() {
+	dir := stateDir()
+	cursorMsgs.loadedDir = dir
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	path := filepath.Join(dir, "cursor-queue.json")
+	b, err := json.MarshalIndent(cursorMsgs.q, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := fmt.Sprintf("%s.tmp.%d", path, time.Now().UnixNano())
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+	}
+}
 
 func publishCursorChat(raw string) {
 	publishV3Event(V3Event{
@@ -64,7 +107,9 @@ func publishCursorChat(raw string) {
 
 func cursorQueue(raw, text string) {
 	cursorMsgs.Lock()
+	loadCursorQueueLocked()
 	cursorMsgs.q[raw] = append(cursorMsgs.q[raw], text)
+	saveCursorQueueLocked()
 	cursorMsgs.holds[raw].signalLocked()
 	cursorMsgs.Unlock()
 	publishCursorChat(raw)
@@ -73,13 +118,18 @@ func cursorQueue(raw, text string) {
 func cursorTake(raw string) string {
 	cursorMsgs.Lock()
 	defer cursorMsgs.Unlock()
+	loadCursorQueueLocked()
 	m := cursorMsgs.q[raw]
-	delete(cursorMsgs.q, raw)
+	if len(m) > 0 {
+		delete(cursorMsgs.q, raw)
+		saveCursorQueueLocked()
+	}
 	return strings.Join(m, "\n\n")
 }
 
 func cursorRemoveItem(raw string, idx int, expected string) bool {
 	cursorMsgs.Lock()
+	loadCursorQueueLocked()
 	q := cursorMsgs.q[raw]
 	target := -1
 	if expected != "" {
@@ -106,6 +156,7 @@ func cursorRemoveItem(raw string, idx int, expected string) bool {
 	} else {
 		cursorMsgs.q[raw] = next
 	}
+	saveCursorQueueLocked()
 	cursorMsgs.Unlock()
 	publishCursorChat(raw)
 	return true
@@ -379,6 +430,7 @@ func cursorDesktopChatFlags(raw string) (archived, subagent bool) {
 // cursorChatState reports delivery and approval modes for a Cursor desktop chat.
 func cursorChatState(raw string) map[string]any {
 	cursorMsgs.Lock()
+	loadCursorQueueLocked()
 	q := append([]string{}, cursorMsgs.q[raw]...)
 	open := cursorMsgs.holds[raw] != nil
 	since := cursorMsgs.since[raw]
@@ -406,6 +458,8 @@ func cursorChatState(raw string) map[string]any {
 			deliveryMode = "running-queue"
 		case deskReady:
 			deliveryMode = "desk-ax"
+		case ext:
+			deliveryMode = "classic-ext"
 		case subRunning:
 			deliveryMode = "running-queue"
 		}
@@ -439,7 +493,7 @@ func cursorChatState(raw string) map[string]any {
 		"deliveryMode":    deliveryMode,
 		"approvalMode":    approvalMode,
 		"canContinueAcp":  cursorACPInstalled(),
-		"canSend":         !unsendable && (open || official || running || deskReady || subRunning),
+		"canSend":         !unsendable && (open || official || running || deskReady || ext || subRunning),
 	}
 }
 
@@ -491,18 +545,14 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 			store.SetState(ToolCursor, raw, StateRunning, "")
 		}
 	}
-	// CLI runs in a reachable terminal; aborted turns drop queued follow-ups instead of delivering them.
+	// CLI runs in a reachable terminal; keep queued messages intact when a desktop turn aborts.
 	if cursorFromCLI(p.CursorVersion) {
 		markIdle()
 		writeJSON(w, map[string]any{})
 		return
 	}
 	if p.Status == "aborted" {
-		had := cursorTake(raw) != ""
 		markIdle()
-		if had {
-			publishCursorChat(raw)
-		}
 		writeJSON(w, map[string]any{})
 		return
 	}
@@ -526,9 +576,11 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 	}
 	hold := &cursorHold{ch: make(chan struct{}, 1)}
 	cursorMsgs.Lock()
+	loadCursorQueueLocked()
 	if len(cursorMsgs.q[raw]) > 0 {
 		m := strings.Join(cursorMsgs.q[raw], "\n\n")
 		delete(cursorMsgs.q, raw)
+		saveCursorQueueLocked()
 		cursorMsgs.Unlock()
 		keepRunning()
 		writeJSON(w, map[string]any{"followup_message": m})
@@ -561,11 +613,13 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 		delete(cursorMsgs.holds, raw)
 		delete(cursorMsgs.since, raw)
 		hold.closeLocked()
+		loadCursorQueueLocked()
 		if len(cursorMsgs.q[raw]) == 0 {
 			return ""
 		}
 		m := strings.Join(cursorMsgs.q[raw], "\n\n")
 		delete(cursorMsgs.q, raw)
+		saveCursorQueueLocked()
 		return m
 	}
 	deadline := time.NewTimer(limit)
@@ -581,9 +635,11 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			cursorMsgs.Lock()
+			loadCursorQueueLocked()
 			if len(cursorMsgs.q[raw]) > 0 {
 				m := strings.Join(cursorMsgs.q[raw], "\n\n")
 				delete(cursorMsgs.q, raw)
+				saveCursorQueueLocked()
 				if cursorMsgs.holds[raw] == hold {
 					delete(cursorMsgs.holds, raw)
 					delete(cursorMsgs.since, raw)
@@ -636,28 +692,52 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 
 // cursorSend delivers a message to a Cursor desktop chat across all available tiers.
 func cursorSend(raw, text string) (string, int, error) {
+	return cursorSendWithMode(raw, text, "")
+}
+
+func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 	if strings.TrimSpace(text) == "" {
 		return "", http.StatusBadRequest, errors.New("text required")
 	}
 	if len(text) > cursorMsgMax {
 		return "", http.StatusRequestEntityTooLarge, errors.New("the message is too long for Cursor (32 KB at most)")
 	}
+	switch deliveryMode {
+	case "", "send", "queue", "steer":
+	default:
+		return "", http.StatusBadRequest, errors.New("deliveryMode must be send, queue or steer")
+	}
 	archived, subagent := cursorDesktopChatFlags(raw)
 	if cursorIsDraftID(raw) || archived || subagent {
 		return "", http.StatusConflict, errors.New("cannot send to an archived chat, empty draft, or subagent")
 	}
+	s := sessionFor(sid(ToolCursor, raw))
+	cwd := ""
+	if s != nil {
+		cwd = s.Cwd
+	}
+	title := sessionTitle(sid(ToolCursor, raw))
+	now := time.Now()
+
+	// Explicit steer tries desk AX first so Cursor can interrupt or steer a running turn.
+	if deliveryMode == "steer" && deskAXReady(now) {
+		if err := deskAXRunOp(deskAXOp{Op: "send", ComposerID: raw, Title: title, Text: text, DeliveryMode: "steer"}, 15*time.Second); err == nil {
+			return "sent", http.StatusOK, nil
+		}
+	}
 	// Tier 1: Cursor's own desktopBridge when enabled.
-	if cursorOfficialBridge() {
+	if deliveryMode != "queue" && cursorOfficialBridge() {
 		if st, err := cursorBridgeSend(raw, text); err == nil {
 			return st, http.StatusOK, nil
 		}
 	}
 	// Tier 2: live stop-hook hold or running turn queue (atomic under cursorMsgs.Lock).
-	s := sessionFor(sid(ToolCursor, raw))
 	running := s != nil && s.State == StateRunning
 	cursorMsgs.Lock()
+	loadCursorQueueLocked()
 	if h := cursorMsgs.holds[raw]; h != nil {
 		cursorMsgs.q[raw] = append(cursorMsgs.q[raw], text)
+		saveCursorQueueLocked()
 		h.signalLocked()
 		cursorMsgs.Unlock()
 		publishCursorChat(raw)
@@ -665,35 +745,125 @@ func cursorSend(raw, text string) (string, int, error) {
 	}
 	if running {
 		cursorMsgs.q[raw] = append(cursorMsgs.q[raw], text)
+		saveCursorQueueLocked()
 		cursorMsgs.Unlock()
 		publishCursorChat(raw)
 		return "queued", http.StatusOK, nil
 	}
 	cursorMsgs.Unlock()
-	// Tier 3: signed AgentMonitor.app Accessibility bridge for idle Glass chats.
-	if deskAXReady(time.Now()) {
-		title := sessionTitle(sid(ToolCursor, raw))
-		if err := deskAXRun("send", raw, title, text, 15*time.Second); err != nil {
-			return "", http.StatusBadGateway, err
+	// Tier 3: signed AgentMonitor.app Accessibility bridge for idle Glass or Classic chats.
+	var deskErr error
+	if deskAXReady(now) {
+		op := deskAXOp{Op: "send", ComposerID: raw, Title: title, Text: text}
+		if deliveryMode != "" && deliveryMode != "send" {
+			op.DeliveryMode = deliveryMode
 		}
-		return "sent", http.StatusOK, nil
+		if err := deskAXRunOp(op, 15*time.Second); err == nil {
+			if deliveryMode == "queue" {
+				return "queued", http.StatusOK, nil
+			}
+			return "sent", http.StatusOK, nil
+		} else {
+			deskErr = err
+		}
+	}
+	// Tier 3b: cursor-ext send fallback for Classic IDE windows.
+	if cursorExtWindows(now) > 0 {
+		if err := cursorExtRun("send", raw, text, cwd, true, 12*time.Second); err == nil {
+			return "sent", http.StatusOK, nil
+		} else if deskErr == nil {
+			deskErr = err
+		}
+	}
+	if deskErr != nil {
+		return "", http.StatusBadGateway, deskErr
 	}
 	// Tier 4: background subagents are still running, so queue for the parent's wake-up turn.
 	if cursorHasRunningSubagents(raw) {
 		cursorMsgs.Lock()
+		loadCursorQueueLocked()
 		if h := cursorMsgs.holds[raw]; h != nil {
 			cursorMsgs.q[raw] = append(cursorMsgs.q[raw], text)
+			saveCursorQueueLocked()
 			h.signalLocked()
 			cursorMsgs.Unlock()
 			publishCursorChat(raw)
 			return "sent", http.StatusOK, nil
 		}
 		cursorMsgs.q[raw] = append(cursorMsgs.q[raw], text)
+		saveCursorQueueLocked()
 		cursorMsgs.Unlock()
 		publishCursorChat(raw)
 		return "queued", http.StatusOK, nil
 	}
 	return "", http.StatusConflict, errors.New("this Cursor chat is idle. Open AgentMonitor.app with Accessibility enabled to send to idle Cursor chats, or use Continue in Cursor ACP")
+}
+
+// cursorStopChat stops an active Cursor chat via cursor-ext or desk AX.
+func cursorStopChat(raw string) (int, error) {
+	now := time.Now()
+	s := sessionFor(sid(ToolCursor, raw))
+	cwd := ""
+	if s != nil {
+		cwd = s.Cwd
+	}
+	title := sessionTitle(sid(ToolCursor, raw))
+	if cursorExtWindows(now) > 0 {
+		if err := cursorExtRun("stop", raw, "", cwd, true, 8*time.Second); err == nil {
+			return http.StatusOK, nil
+		} else if !deskAXReady(now) {
+			return http.StatusBadGateway, err
+		}
+	}
+	if deskAXReady(now) {
+		if err := deskAXRunOp(deskAXOp{Op: "stop", ComposerID: raw, Title: title}, 10*time.Second); err != nil {
+			return http.StatusBadGateway, err
+		}
+		return http.StatusOK, nil
+	}
+	return http.StatusBadGateway, errCursorBridgeOff
+}
+
+// cursorNativeQueueAction steers, edits, removes, or moves a native queued item in Cursor.
+func cursorNativeQueueAction(raw, action string, index *int, text string) (int, error) {
+	switch action {
+	case "steer", "send_now", "edit", "remove", "move_to_new_chat":
+	default:
+		return http.StatusBadRequest, errors.New("action must be steer, send_now, edit, remove or move_to_new_chat")
+	}
+	if action == "edit" && strings.TrimSpace(text) == "" {
+		return http.StatusBadRequest, errors.New("text required for edit")
+	}
+	now := time.Now()
+	s := sessionFor(sid(ToolCursor, raw))
+	cwd := ""
+	if s != nil {
+		cwd = s.Cwd
+	}
+	title := sessionTitle(sid(ToolCursor, raw))
+	extOp := map[string]string{
+		"steer":            "queueSteer",
+		"send_now":         "queueInterrupt",
+		"move_to_new_chat": "queueMoveToNewChat",
+	}[action]
+	if extOp != "" && cursorExtWindows(now) > 0 {
+		if err := cursorExtRunWithIndex(extOp, raw, text, cwd, index, true, 8*time.Second); err == nil {
+			publishCursorChat(raw)
+			return http.StatusOK, nil
+		} else if !deskAXReady(now) {
+			return http.StatusBadGateway, err
+		}
+	}
+	if deskAXReady(now) {
+		if err := deskAXRunOp(deskAXOp{
+			Op: "queueAction", ComposerID: raw, Title: title, Action: action, Index: index, Text: text,
+		}, 10*time.Second); err != nil {
+			return http.StatusBadGateway, err
+		}
+		publishCursorChat(raw)
+		return http.StatusOK, nil
+	}
+	return http.StatusBadGateway, errCursorBridgeOff
 }
 
 // cursorBridgeSend uses Cursor's own `cursor desktop send`, which reads its bridge token itself.
@@ -726,7 +896,7 @@ func cursorBridgeSend(raw, text string) (string, error) {
 	return "", errors.New("cursor desktop send: " + firstOf(res.Status, "no answer"))
 }
 
-// cursorContinueACP hands an idle Cursor desktop chat off to a headless driven Cursor ACP thread.
+// cursorContinueACP hands a Cursor chat off to a headless driven Cursor ACP thread, using session/load for CLI sessions.
 func cursorContinueACP(raw, followUp string) (*OThread, int, error) {
 	if orchMgr == nil || !cursorACPInstalled() {
 		return nil, http.StatusServiceUnavailable, errors.New("Cursor ACP (cursor-agent) is not installed on this Mac")
@@ -741,6 +911,46 @@ func cursorContinueACP(raw, followUp string) (*OThread, int, error) {
 	}
 	if cwd == "" {
 		cwd = homeDir()
+	}
+	if s != nil && cursorCLIChat(s) {
+		if existing := orchMgr.DrivenID(raw); existing != "" {
+			if strings.TrimSpace(followUp) != "" {
+				if _, err := orchMgr.Send(existing, strings.TrimSpace(followUp)); err != nil {
+					return nil, http.StatusBadGateway, err
+				}
+			}
+			th, err := orchMgr.store.Thread(existing)
+			if err != nil {
+				return nil, http.StatusBadGateway, err
+			}
+			return th, http.StatusOK, nil
+		}
+		if err := orchMgr.spendGate(""); err != nil {
+			return nil, http.StatusPaymentRequired, err
+		}
+		prompt := strings.TrimSpace(followUp)
+		if prompt == "" {
+			prompt = "Review our earlier conversation and tell me the current status and next step."
+		}
+		th, err := orchMgr.newThread(orchCreate{
+			Agent:          "cursor",
+			Cwd:            cwd,
+			Prompt:         prompt,
+			PermissionMode: "manual",
+		}, raw)
+		if err != nil {
+			return nil, http.StatusBadGateway, err
+		}
+		th.Title = firstOf(orchTitle(title), orchTitle(prompt))
+		th.Status = "starting"
+		if err := orchMgr.insertOrDrop(th); err != nil {
+			return nil, http.StatusBadGateway, err
+		}
+		th, err = orchMgr.startThread(th.ID, prompt)
+		if err != nil {
+			return nil, http.StatusBadGateway, err
+		}
+		return th, http.StatusOK, nil
 	}
 	items, _, _ := cursorDesktopItems(storeID, raw)
 	prompt := buildCursorHandoffPrompt(title, items, followUp)
@@ -865,8 +1075,10 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 		raw := strings.TrimPrefix(r.PathValue("id"), "cursor:")
 		action := r.PathValue("action")
 		var in struct {
-			Text  string `json:"text"`
-			Index *int   `json:"index"`
+			Text         string `json:"text"`
+			Index        *int   `json:"index"`
+			DeliveryMode string `json:"deliveryMode"`
+			Action       string `json:"action"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, cursorMsgMax+4096)).Decode(&in); err != nil && !errors.Is(err, io.EOF) {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
@@ -874,12 +1086,26 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 		}
 		switch action {
 		case "send":
-			st, code, err := cursorSend(raw, in.Text)
+			st, code, err := cursorSendWithMode(raw, in.Text, strings.ToLower(strings.TrimSpace(in.DeliveryMode)))
 			if err != nil {
 				writeJSONStatus(w, code, map[string]any{"error": err.Error(), "idle": code == http.StatusConflict})
 				return
 			}
 			writeJSON(w, map[string]any{"status": st})
+		case "stop":
+			code, err := cursorStopChat(raw)
+			if err != nil {
+				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true})
+		case "native-queue":
+			code, err := cursorNativeQueueAction(raw, strings.ToLower(strings.TrimSpace(in.Action)), in.Index, in.Text)
+			if err != nil {
+				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true})
 		case "continue-acp":
 			th, code, err := cursorContinueACP(raw, in.Text)
 			if err != nil {

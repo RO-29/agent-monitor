@@ -11,13 +11,19 @@ import (
 // Loopback op bridge for AgentMonitor.app (desk/CursorAX.swift): drives Cursor Glass via macOS Accessibility.
 
 type deskAXOp struct {
-	ID           string   `json:"id"`
-	Op           string   `json:"op"` // send | accept | reject | open
-	ComposerID   string   `json:"composerId,omitempty"`
-	Title        string   `json:"title,omitempty"`
-	Text         string   `json:"text,omitempty"`
-	Match        []string `json:"match,omitempty"`
-	RequireMatch bool     `json:"requireMatch,omitempty"`
+	ID           string            `json:"id"`
+	Op           string            `json:"op"` // send | accept | reject | open | stop | rejectWithReason | answerQuestion | queueAction
+	ComposerID   string            `json:"composerId,omitempty"`
+	Title        string            `json:"title,omitempty"`
+	Text         string            `json:"text,omitempty"`
+	Match        []string          `json:"match,omitempty"`
+	RequireMatch bool              `json:"requireMatch,omitempty"`
+	Mode         string            `json:"mode,omitempty"`
+	Action       string            `json:"action,omitempty"`
+	Index        *int              `json:"index,omitempty"`
+	Reason       string            `json:"reason,omitempty"`
+	Answers      map[string]string `json:"answers,omitempty"`
+	DeliveryMode string            `json:"deliveryMode,omitempty"`
 }
 
 type deskAXClient struct {
@@ -150,11 +156,15 @@ func deskAXRun(op, composerID, title, text string, wait time.Duration) error {
 	return err
 }
 
+func deskAXRunOp(op deskAXOp, wait time.Duration) error {
+	_, err := deskAXCallOp(op, wait)
+	return err
+}
+
 func deskAXRunApproval(op, composerID, title string, match []string, requireMatch bool, wait time.Duration) error {
-	_, err := deskAXCallOp(deskAXOp{
+	return deskAXRunOp(deskAXOp{
 		Op: op, ComposerID: composerID, Title: title, Match: match, RequireMatch: requireMatch,
 	}, wait)
-	return err
 }
 
 func registerCursorDeskAXRoutes(mux *http.ServeMux) {

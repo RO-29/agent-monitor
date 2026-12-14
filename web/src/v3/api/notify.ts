@@ -62,9 +62,70 @@ export const setNotifyNav = (fn: (path: string) => void) => (navigate = fn);
 export const linkOf = (n: ONotification) => n.url || (n.threadId ? `/w/${encodeURIComponent(n.threadId)}` : "/notifications");
 
 const pageStart = Date.now();
+const DONE_KEY = "am-done-watch";
+const doneSubs = new Set<() => void>();
+let doneMap: Record<string, number> = (() => {
+  try {
+    return JSON.parse(localStorage.getItem(DONE_KEY) || "{}") as Record<string, number>;
+  } catch {
+    return {};
+  }
+})();
+function saveDone() {
+  try {
+    localStorage.setItem(DONE_KEY, JSON.stringify(doneMap));
+  } catch {
+    /* storage blocked */
+  }
+  doneSubs.forEach((f) => f());
+}
+export function hasDoneWatch(id: string): boolean {
+  return !!id && !!doneMap[id];
+}
+export function setDoneWatch(id: string, on: boolean) {
+  if (!id) return;
+  const next = { ...doneMap };
+  if (on) next[id] = Date.now();
+  else delete next[id];
+  doneMap = next;
+  saveDone();
+}
+export function takeDoneWatch(ids: string[]): boolean {
+  const hit = ids.find((id) => id && !!doneMap[id]);
+  if (!hit) return false;
+  setDoneWatch(hit, false);
+  return true;
+}
+export function useDoneWatch(id: string): [boolean, () => void] {
+  const on = useSyncExternalStore(
+    (f) => {
+      doneSubs.add(f);
+      return () => doneSubs.delete(f);
+    },
+    () => hasDoneWatch(id),
+    () => false,
+  );
+  return [on, () => setDoneWatch(id, !on)];
+}
+export function fireDoneAlert(title: string, url?: string) {
+  playBeep();
+  showToast("Finished", title, {
+    kind: "alert",
+    onClick: url ? () => navigate?.(url) : undefined,
+  });
+  if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
+    try {
+      new Notification("Finished", { body: title });
+    } catch {
+      /* notification blocked */
+    }
+  }
+}
+
 function toastFor(n: ONotification) {
-  if (n.at < pageStart - 5000 || n.quiet || n.resolved) return;
-  const alert = n.kind === "needs-you" || n.kind === "error" || n.kind === "spend";
+  const watched = n.kind === "finished" && !!n.threadId && takeDoneWatch([n.threadId]);
+  if (n.at < pageStart - 5000 || (!watched && (n.quiet || n.resolved))) return;
+  const alert = watched || n.kind === "needs-you" || n.kind === "error" || n.kind === "spend";
   showToast(n.title, n.body, {
     kind: alert ? "alert" : "info",
     onClick: () => {
@@ -72,7 +133,7 @@ function toastFor(n: ONotification) {
       navigate?.(linkOf(n));
     },
   });
-  if (alert && document.hidden) playBeep();
+  if (alert && (watched || document.hidden)) playBeep();
 }
 
 function add(n: ONotification, live: boolean) {

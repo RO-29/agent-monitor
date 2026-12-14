@@ -148,6 +148,7 @@ func TestCursorDesktopModes4HookGate(t *testing.T) {
 }
 
 func TestCursorStopAbortedClearsQueue(t *testing.T) {
+	t.Setenv("AGENT_MONITOR_HOME", t.TempDir())
 	away := true
 	old := cursorAway
 	cursorAway = func(string) bool { return away }
@@ -159,9 +160,10 @@ func TestCursorStopAbortedClearsQueue(t *testing.T) {
 		t.Fatalf("aborted turn must return empty, got %v", got)
 	}
 	q, _ := cursorChatState("c_abort")["queued"].([]string)
-	if len(q) != 0 {
-		t.Fatalf("aborted turn left stale queued message: %v", q)
+	if len(q) != 1 || q[0] != "drop me" {
+		t.Fatalf("aborted desktop turn must keep queued message: %v", q)
 	}
+	cursorTake("c_abort")
 }
 
 func TestCursorDeskAXBridgeRoundTrip(t *testing.T) {
@@ -253,9 +255,11 @@ func TestCursorDesktopModes4AutoRunPolicy(t *testing.T) {
 		p    hookPayload
 		want string
 	}{
-		{"read outside workspace", "Read", map[string]any{"file_path": "/Users/rohit/.claude/skills/x.md"}, wsPayload, "allow"},
+		{"read in workspace", "Read", map[string]any{"file_path": "/w/src/a.go"}, wsPayload, "allow"},
+		{"read outside workspace blocked", "Read", map[string]any{"file_path": "/Users/rohit/.claude/skills/x.md"}, wsPayload, ""},
 		{"web search auto-accept", "WebSearch", map[string]any{"search_term": "go"}, wsPayload, "allow"},
-		{"web fetch auto-accept", "WebFetch", map[string]any{"url": "https://grafana.com/docs"}, wsPayload, "allow"},
+		{"web fetch allowlisted", "WebFetch", map[string]any{"url": "https://docs.example.com/guide"}, wsPayload, "allow"},
+		{"web fetch unlisted blocked", "WebFetch", map[string]any{"url": "https://grafana.com/docs"}, wsPayload, ""},
 		{"task subagent", "Task", map[string]any{"description": "explore"}, wsPayload, "allow"},
 		{"in-workspace edit", "StrReplace", map[string]any{"file_path": "/w/src/a.go"}, wsPayload, "allow"},
 		{"dotfile edit blocked", "Write", map[string]any{"file_path": "/w/.env"}, wsPayload, ""},

@@ -25,6 +25,7 @@ type cursorExtOp struct {
 	Op         string `json:"op"`
 	ComposerID string `json:"composerId,omitempty"`
 	Text       string `json:"text,omitempty"`
+	Index      *int   `json:"index,omitempty"`
 }
 
 type cursorExtWin struct {
@@ -83,6 +84,10 @@ func removeCursorExtOpLocked(w *cursorExtWin, id string) {
 // cursorExtRun sends an op to every live window (all) or to the window that best fits cwd, then waits for an answer.
 // With all, the first ok wins: Cursor's commands do nothing in a window that has not loaded the chat.
 func cursorExtRun(op, composerID, text, cwd string, all bool, wait time.Duration) error {
+	return cursorExtRunWithIndex(op, composerID, text, cwd, nil, all, wait)
+}
+
+func cursorExtRunWithIndex(op, composerID, text, cwd string, index *int, all bool, wait time.Duration) error {
 	id := "op_" + newApprovalID()[3:]
 	ch := make(chan cursorExtResult, 16)
 	now := time.Now()
@@ -103,7 +108,7 @@ func cursorExtRun(op, composerID, text, cwd string, all bool, wait time.Duration
 		targets = []*cursorExtWin{best}
 	}
 	for _, w := range targets {
-		w.ops = append(w.ops, cursorExtOp{ID: id, Op: op, ComposerID: composerID, Text: text})
+		w.ops = append(w.ops, cursorExtOp{ID: id, Op: op, ComposerID: composerID, Text: text, Index: index})
 		select {
 		case w.wake <- struct{}{}:
 		default:
@@ -235,15 +240,19 @@ func registerCursorExtRoutes(mux *http.ServeMux) {
 // ── chats that wait for an approval in Cursor's own window ──
 
 type cursorWait struct {
-	ID, Name, Ws string
-	Updated      int64
-	BubbleKey    string
-	Message      string
-	ToolName     string
-	ToolHint     string
-	Hints        []string
-	SubagentID   string
-	SubagentName string
+	ID, Name, Ws        string
+	Updated             int64
+	BubbleKey           string
+	ToolCallID          string
+	PromptKind          string
+	Message             string
+	ToolName            string
+	ToolHint            string
+	PlanURI             string
+	AllowlistCandidates []string
+	Hints               []string
+	SubagentID          string
+	SubagentName        string
 }
 
 func cursorWaitOrigin(c cursorWait) string {
@@ -431,26 +440,32 @@ func cursorWaiting(fresh bool) []cursorWait {
 	hasChildBubbleForParent := map[string]bool{}
 	var legacyCands []cand
 	for _, c := range cands {
-		if info, ok := cursorPendingBubbleInfo(db, c.id); ok {
+		if infos := cursorPendingBubbleInfo(db, c.id); len(infos) > 0 {
 			tid, tname, tws, subID, subName, valid := resolveTarget(c)
 			if !valid {
 				continue
 			}
-			msg := info.msg
-			hints := append([]string{}, info.hints...)
+			hasBubbleByComposer[c.id] = true
 			if subID != "" {
-				msg = formatSubagentWaitMessage(subName, msg)
-				if subName != "" {
-					hints = append(hints, subName)
-				}
 				hasChildBubbleForParent[tid] = true
 			}
-			hasBubbleByComposer[c.id] = true
-			list = append(list, cursorWait{
-				ID: tid, Name: tname, Ws: tws, Updated: c.updated, BubbleKey: info.bkey, Message: msg,
-				ToolName: info.toolName, ToolHint: info.toolHint, Hints: hints,
-				SubagentID: subID, SubagentName: subName,
-			})
+			for _, info := range infos {
+				msg := info.msg
+				hints := append([]string{}, info.hints...)
+				if subID != "" {
+					msg = formatSubagentWaitMessage(subName, msg)
+					if subName != "" {
+						hints = append(hints, subName)
+					}
+				}
+				list = append(list, cursorWait{
+					ID: tid, Name: tname, Ws: tws, Updated: c.updated, BubbleKey: info.bkey,
+					ToolCallID: info.toolCallID, PromptKind: info.promptKind, Message: msg,
+					ToolName: info.toolName, ToolHint: info.toolHint, PlanURI: info.planURI,
+					AllowlistCandidates: info.allowlistCandidates, Hints: hints,
+					SubagentID: subID, SubagentName: subName,
+				})
+			}
 			continue
 		}
 		if c.blocking {
@@ -498,20 +513,116 @@ func cursorLegacyChatActive(db *sql.DB, composerID string) bool {
 }
 
 type cursorPendingInfo struct {
-	bkey     string
-	msg      string
-	toolName string
-	toolHint string
-	hints    []string
+	bkey                string
+	toolCallID          string
+	promptKind          string
+	msg                 string
+	toolName            string
+	toolHint            string
+	planURI             string
+	allowlistCandidates []string
+	hints               []string
+}
+
+// cursorResultIsWaiting is true when toolFormerData.result is absent, empty, or an unresolved async placeholder.
+func cursorResultIsWaiting(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" || trimmed == `""` || trimmed == "{}" {
+		return true
+	}
+	u := cursorUnwrapJSON(raw)
+	if len(u) == 0 {
+		return true
+	}
+	var obj map[string]any
+	if json.Unmarshal(u, &obj) != nil {
+		return false
+	}
+	if len(obj) == 0 {
+		return true
+	}
+	if ans, ok := obj["answers"]; ok && ans != nil {
+		switch v := ans.(type) {
+		case []any:
+			if len(v) > 0 {
+				return false
+			}
+		case map[string]any:
+			if len(v) > 0 {
+				return false
+			}
+		}
+	}
+	st := strings.ToLower(strings.TrimSpace(str(obj["status"])))
+	switch st {
+	case "submitted", "answered", "cancelled", "canceled", "rejected", "skipped", "completed", "done", "error", "failed":
+		return false
+	case "pending", "waiting", "async", "requested":
+		return true
+	}
+	for _, ak := range []string{"async", "isAsync", "pending", "waiting"} {
+		if b, ok := obj[ak].(bool); ok && b {
+			return true
+		}
+	}
+	return false
+}
+
+func cursorParseStringOrName(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) == nil {
+		return strings.TrimSpace(firstOf(str(obj["name"]), str(obj["appName"]), str(obj["title"]), str(obj["bundleId"]), str(obj["command"]), str(obj["pattern"]), str(obj["label"])))
+	}
+	return ""
+}
+
+func cursorParseAllowlistCandidates(raw []json.RawMessage) []string {
+	var out []string
+	for _, item := range raw {
+		if s := cursorParseStringOrName(item); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func cursorPromptKindForTool(toolName string) string {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "ask_question", "askquestion":
+		return "question"
+	case "create_plan", "createplan":
+		return "plan"
+	case "switch_mode", "switchmode":
+		return "switch_mode"
+	case "mcp_auth", "mcpauth":
+		return "mcp_auth"
+	case "connect_scm", "connectscm":
+		return "connect_scm"
+	case "computer_use", "computeruse":
+		return "computer_use"
+	default:
+		return "approval"
+	}
 }
 
 // cursorPendingBubble inspects the newest bubbles of a Cursor chat for a live native approval.
 func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
-	info, ok := cursorPendingBubbleInfo(db, composerID)
-	return info.bkey, info.msg, ok
+	infos := cursorPendingBubbleInfo(db, composerID)
+	if len(infos) == 0 {
+		return "", "", false
+	}
+	return infos[0].bkey, infos[0].msg, true
 }
 
-func cursorPendingBubbleInfo(db *sql.DB, composerID string) (cursorPendingInfo, bool) {
+// cursorPendingBubbleInfo returns all pending native prompt bubbles in the current turn of composerID.
+func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo {
 	var heads []cursorBubbleHead
 	if pages := cursorConvHeaderPages(db, composerID); len(pages) > 0 {
 		from := max(0, len(pages)-2)
@@ -526,9 +637,11 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) (cursorPendingInfo, 
 		}
 	}
 	if len(heads) == 0 {
-		return cursorPendingInfo{}, false
+		return nil
 	}
-	start := max(0, len(heads)-16)
+	var out []cursorPendingInfo
+	seenKey := map[string]bool{}
+	start := max(0, len(heads)-24)
 	for i := len(heads) - 1; i >= start; i-- {
 		if heads[i].Type == 1 {
 			break
@@ -550,10 +663,15 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) (cursorPendingInfo, 
 				ToolCallID     string          `json:"toolCallId"`
 				RawArgs        string          `json:"rawArgs"`
 				Params         json.RawMessage `json:"params"`
+				Result         json.RawMessage `json:"result"`
 				AdditionalData *struct {
-					Status      string `json:"status"`
-					BlockReason string `json:"blockReason"`
-					ReviewData  *struct {
+					Status                  string            `json:"status"`
+					BlockReason             string            `json:"blockReason"`
+					SmartModeApprovalReason string            `json:"smartModeApprovalReason"`
+					ComputerUseApp          json.RawMessage   `json:"computerUseApp"`
+					PlanURI                 string            `json:"planUri"`
+					CandidatesForAllowlist  []json.RawMessage `json:"candidatesForAllowlist"`
+					ReviewData              *struct {
 						Status string `json:"status"`
 					} `json:"reviewData"`
 				} `json:"additionalData"`
@@ -565,48 +683,114 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) (cursorPendingInfo, 
 		if b.Type == 1 || (b.Type == 2 && b.Tool == nil && strings.TrimSpace(b.Text) != "") {
 			break
 		}
-		if b.Tool == nil {
+		if b.Tool == nil || b.Tool.Name == "" {
 			continue
 		}
-		switch strings.ToLower(b.Tool.Status) {
-		case "loading", "pending", "waiting":
-		default:
-			continue
-		}
-		if b.Tool.AdditionalData == nil {
-			continue
-		}
-		adSt := strings.ToLower(b.Tool.AdditionalData.Status)
-		switch adSt {
-		case "cancelled", "canceled", "rejected", "aborted", "success", "error", "failed", "done", "completed":
-			continue
-		}
+		low := strings.ToLower(strings.TrimSpace(b.Tool.Name))
+		st := strings.ToLower(strings.TrimSpace(b.Tool.Status))
+		adSt := ""
 		rdSt := ""
-		if b.Tool.AdditionalData.ReviewData != nil {
-			rdSt = strings.ToLower(b.Tool.AdditionalData.ReviewData.Status)
+		blockReason := ""
+		smartReason := ""
+		computerApp := ""
+		planURI := ""
+		var candidates []string
+		if b.Tool.AdditionalData != nil {
+			adSt = strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.Status))
+			blockReason = b.Tool.AdditionalData.BlockReason
+			smartReason = strings.TrimSpace(b.Tool.AdditionalData.SmartModeApprovalReason)
+			computerApp = cursorParseStringOrName(b.Tool.AdditionalData.ComputerUseApp)
+			planURI = strings.TrimSpace(b.Tool.AdditionalData.PlanURI)
+			candidates = cursorParseAllowlistCandidates(b.Tool.AdditionalData.CandidatesForAllowlist)
+			if b.Tool.AdditionalData.ReviewData != nil {
+				rdSt = strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.ReviewData.Status))
+			}
 		}
 		reviewPending := rdSt == "requested" || rdSt == "pending" || rdSt == "waiting"
-		if b.Tool.AdditionalData.ReviewData != nil && rdSt != "" {
-			if !reviewPending {
-				continue
+
+		pending := false
+		switch low {
+		case "create_plan", "createplan":
+			if !cursorToolFailedStatus(adSt) {
+				if reviewPending {
+					pending = true
+				} else if (st == "loading" || st == "pending" || st == "waiting") && adSt == "pending" {
+					pending = true
+				}
 			}
-		} else if adSt != "pending" || cursorToolNoNativeApproval(b.Tool.Name) {
+		case "ask_question", "askquestion":
+			if !cursorToolFailedStatus(st) && st != "completed" &&
+				!cursorToolFailedStatus(adSt) && adSt != "submitted" && adSt != "answered" &&
+				adSt != "completed" && adSt != "done" && adSt != "success" &&
+				cursorResultIsWaiting(b.Tool.Result) {
+				pending = true
+			} else if reviewPending && !cursorToolFailedStatus(adSt) {
+				pending = true
+			}
+		case "switch_mode", "switchmode", "mcp_auth", "mcpauth", "connect_scm", "connectscm":
+			if (st == "loading" || st == "pending" || st == "waiting") &&
+				!cursorToolFailedStatus(adSt) && adSt != "success" && adSt != "done" && adSt != "completed" {
+				if reviewPending || adSt == "pending" || (rdSt == "" && cursorResultIsWaiting(b.Tool.Result)) {
+					pending = true
+				}
+			}
+		default:
+			if (st == "loading" || st == "pending" || st == "waiting") && b.Tool.AdditionalData != nil {
+				switch adSt {
+				case "cancelled", "canceled", "rejected", "aborted", "success", "error", "failed", "done", "completed":
+				default:
+					if b.Tool.AdditionalData.ReviewData != nil && rdSt != "" {
+						pending = reviewPending
+					} else if adSt == "pending" && !cursorToolNoNativeApproval(b.Tool.Name) {
+						pending = true
+					}
+				}
+			}
+		}
+		if !pending {
 			continue
 		}
 		sum := sha256.Sum256([]byte(firstOf(b.Tool.ToolCallID, bid)))
 		bkey := hex.EncodeToString(sum[:6])
-		msg := cursorPendingSummary(b.Tool.Name, b.Tool.RawArgs, b.Tool.Params)
-		if why := formatCursorBlockReason(b.Tool.AdditionalData.BlockReason); why != "" {
+		if seenKey[bkey] {
+			continue
+		}
+		seenKey[bkey] = true
+
+		var args map[string]any
+		if merged := cursorMergeToolArgs(b.Tool.RawArgs, b.Tool.Params); len(merged) > 0 {
+			_ = json.Unmarshal(merged, &args)
+		}
+		if planURI == "" && len(args) > 0 {
+			planURI = strings.TrimSpace(firstOf(str(args["planUri"]), str(args["plan_uri"]), str(args["uri"])))
+		}
+		if smartReason == "" && len(args) > 0 {
+			smartReason = strings.TrimSpace(firstOf(str(args["smartModeApprovalReason"]), str(args["smart_mode_approval_reason"])))
+		}
+		msg := cursorPendingSummaryWithMeta(b.Tool.Name, args, planURI, computerApp)
+		if smartReason != "" {
+			msg += "\nAuto-review: " + clipString(smartReason, 180)
+		}
+		if why := formatCursorBlockReason(blockReason); why != "" {
 			msg += "\n" + why
 		}
-		hint := cursorPendingToolHint(b.Tool.Name, b.Tool.RawArgs, b.Tool.Params)
+		hint := cursorPendingToolHintWithMeta(b.Tool.Name, args, planURI, computerApp)
 		var hints []string
 		if hint != "" {
 			hints = append(hints, hint)
+		} else if strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__") {
+			hints = append(hints, formatCursorMCPName(b.Tool.Name))
 		}
-		return cursorPendingInfo{bkey: bkey, msg: msg, toolName: b.Tool.Name, toolHint: hint, hints: hints}, true
+		if computerApp != "" && computerApp != hint {
+			hints = append(hints, computerApp)
+		}
+		out = append(out, cursorPendingInfo{
+			bkey: bkey, toolCallID: b.Tool.ToolCallID, promptKind: cursorPromptKindForTool(b.Tool.Name),
+			msg: msg, toolName: b.Tool.Name, toolHint: hint, planURI: planURI,
+			allowlistCandidates: candidates, hints: hints,
+		})
 	}
-	return cursorPendingInfo{}, false
+	return out
 }
 
 func cursorFirstLineHint(s string) string {
@@ -624,6 +808,28 @@ func cursorPendingToolHint(toolName, rawArgs string, params json.RawMessage) str
 	if merged := cursorMergeToolArgs(rawArgs, params); len(merged) > 0 {
 		_ = json.Unmarshal(merged, &args)
 	}
+	return cursorPendingToolHintWithMeta(toolName, args, "", "")
+}
+
+func cursorPendingToolHintWithMeta(toolName string, args map[string]any, planURI, computerApp string) string {
+	low := strings.ToLower(strings.TrimSpace(toolName))
+	switch low {
+	case "ask_question", "askquestion":
+		_, hint := cursorFormatAskQuestion(args)
+		return hint
+	case "create_plan", "createplan":
+		_, hint := cursorFormatCreatePlan(args, planURI)
+		return hint
+	case "switch_mode", "switchmode":
+		_, hint := cursorFormatSwitchMode(args)
+		return hint
+	case "mcp_auth", "mcpauth":
+		return cursorFirstLineHint(firstOf(str(args["server"]), str(args["serverName"]), str(args["mcpServerName"]), str(args["url"])))
+	case "connect_scm", "connectscm":
+		return cursorFirstLineHint(firstOf(str(args["provider"]), str(args["repo"]), str(args["url"])))
+	case "computer_use", "computeruse":
+		return cursorFirstLineHint(firstOf(computerApp, str(args["app"]), str(args["action"])))
+	}
 	return cursorExtractToolDetail(toolName, args)
 }
 
@@ -638,6 +844,8 @@ func cursorExtractToolDetail(toolName string, args map[string]any) string {
 		return cursorFirstLineHint(str(args["command"]))
 	case low == "web_fetch" || low == "webfetch" || low == "fetch_url":
 		return cursorFirstLineHint(firstOf(str(args["url"]), str(args["uri"])))
+	case low == "web_search" || low == "websearch":
+		return cursorFirstLineHint(firstOf(str(args["search_term"]), str(args["searchTerm"]), str(args["query"])))
 	case strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__"):
 		return cursorFirstLineHint(firstOf(str(args["query"]), str(args["url"]), filePath, str(args["command"])))
 	default:
@@ -658,7 +866,21 @@ func cursorToolFamily(name string) string {
 		return "delete"
 	case low == "web_fetch" || low == "webfetch" || low == "fetch_url":
 		return "fetch"
-	case low == "edit_file_v2" || low == "write" || low == "edit" || low == "strreplace" || low == "str_replace" || low == "apply_patch":
+	case low == "web_search" || low == "websearch":
+		return "search"
+	case low == "ask_question" || low == "askquestion":
+		return "question"
+	case low == "create_plan" || low == "createplan":
+		return "plan"
+	case low == "switch_mode" || low == "switchmode":
+		return "switch_mode"
+	case low == "mcp_auth" || low == "mcpauth":
+		return "mcp_auth"
+	case low == "connect_scm" || low == "connectscm":
+		return "connect_scm"
+	case low == "computer_use" || low == "computeruse":
+		return "computer_use"
+	case low == "edit_file_v2" || low == "write" || low == "edit" || low == "strreplace" || low == "str_replace" || low == "apply_patch" || low == "applypatch" || low == "edit_notebook" || low == "editnotebook":
 		return "edit"
 	case strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__") || low == "mcp":
 		return "mcp"
@@ -673,6 +895,9 @@ func cursorWaitMatchesApproval(c cursorWait, hookRaw string, a *Approval) bool {
 	}
 	if a == nil {
 		return true
+	}
+	if a.ToolUseID != "" && c.ToolCallID != "" {
+		return a.ToolUseID == c.ToolCallID
 	}
 	if af, cf := cursorToolFamily(a.ToolName), cursorToolFamily(c.ToolName); af != "" && cf != "" && af != cf {
 		return false
@@ -752,9 +977,47 @@ func cursorPendingSummary(toolName, rawArgs string, params json.RawMessage) stri
 	if merged := cursorMergeToolArgs(rawArgs, params); len(merged) > 0 {
 		_ = json.Unmarshal(merged, &args)
 	}
+	return cursorPendingSummaryWithMeta(toolName, args, "", "")
+}
+
+func cursorPendingSummaryWithMeta(toolName string, args map[string]any, planURI, computerApp string) string {
 	filePath := firstOf(str(args["relativeWorkspacePath"]), str(args["file_path"]), str(args["path"]), str(args["target_file"]), str(args["targetFile"]))
-	low := strings.ToLower(toolName)
+	low := strings.ToLower(strings.TrimSpace(toolName))
 	switch {
+	case low == "ask_question" || low == "askquestion":
+		msg, _ := cursorFormatAskQuestion(args)
+		return msg
+	case low == "create_plan" || low == "createplan":
+		msg, _ := cursorFormatCreatePlan(args, planURI)
+		return msg
+	case low == "switch_mode" || low == "switchmode":
+		msg, _ := cursorFormatSwitchMode(args)
+		return msg
+	case low == "mcp_auth" || low == "mcpauth":
+		srv := firstOf(str(args["server"]), str(args["serverName"]), str(args["mcpServerName"]), str(args["url"]))
+		if srv != "" {
+			return "Sign in to MCP " + clipString(srv, 180)
+		}
+		return "Cursor waits for MCP sign-in."
+	case low == "connect_scm" || low == "connectscm":
+		prov := firstOf(str(args["provider"]), str(args["repo"]), str(args["url"]))
+		if prov != "" {
+			return "Connect SCM: " + clipString(prov, 180)
+		}
+		return "Cursor waits to connect source control."
+	case low == "computer_use" || low == "computeruse":
+		app := firstOf(computerApp, str(args["app"]), str(args["application"]))
+		act := firstOf(str(args["action"]), str(args["command"]))
+		if app != "" && act != "" {
+			return "Computer Use (" + clipString(app, 80) + "): " + clipString(act, 180)
+		}
+		if app != "" {
+			return "Computer Use: " + clipString(app, 180)
+		}
+		if act != "" {
+			return "Computer Use: " + clipString(act, 180)
+		}
+		return "Cursor waits for Computer Use approval."
 	case low == "run_terminal_command_v2" || low == "run_terminal_cmd" || low == "shell" || low == "bash":
 		if cmd := strings.TrimSpace(str(args["command"])); cmd != "" {
 			return "Run command:\n" + clipString(cmd, 300)
@@ -775,7 +1038,12 @@ func cursorPendingSummary(toolName, rawArgs string, params json.RawMessage) stri
 			return "Fetch " + clipString(u, 240)
 		}
 		return "Cursor waits for approval to fetch a URL."
-	case low == "edit_file_v2" || low == "write" || low == "strreplace" || low == "str_replace" || low == "apply_patch":
+	case low == "web_search" || low == "websearch":
+		if q := firstOf(str(args["search_term"]), str(args["searchTerm"]), str(args["query"])); q != "" {
+			return "Search web: " + clipString(q, 240)
+		}
+		return "Cursor waits for approval to search the web."
+	case low == "edit_file_v2" || low == "write" || low == "strreplace" || low == "str_replace" || low == "apply_patch" || low == "applypatch" || low == "edit_notebook" || low == "editnotebook":
 		if filePath != "" {
 			return "Edit " + clipString(filePath, 240)
 		}
@@ -961,28 +1229,68 @@ func cursorIsWaiting(raw string) bool {
 	return ok
 }
 
-// needsYouCursor lists Cursor prompts that agent-monitor holds no request for; classic ext or desk AX answers them.
+func cursorHeldMatch(c cursorWait, held map[string]bool, pendingBySession map[string][]*Approval) bool {
+	origin := cursorWaitOrigin(c)
+	originSid := sid(ToolCursor, origin)
+	if c.ToolCallID != "" {
+		if held[originSid+":"+c.ToolCallID] || held[origin+":"+c.ToolCallID] ||
+			held[originSid+"\x00"+c.ToolCallID] || held[origin+"\x00"+c.ToolCallID] {
+			return true
+		}
+	}
+	if list := pendingBySession[originSid]; len(list) > 0 {
+		for _, a := range list {
+			if cursorWaitMatchesApproval(c, origin, a) {
+				return true
+			}
+		}
+		return false
+	}
+	return held[originSid] || held[origin]
+}
+
+// needsYouCursor lists Cursor prompts that agent-monitor holds no matching request for; classic ext or desk AX answers them.
 func needsYouCursor(held map[string]bool) []NeedsYouItem {
 	var out []NeedsYouItem
 	now := time.Now()
 	live := cursorExtWindows(now) > 0 || deskAXReady(now)
-	for _, c := range cursorWaiting(false) {
-		id := sid(ToolCursor, c.ID)
-		if c.SubagentID != "" {
-			subSid := sid(ToolCursor, c.SubagentID)
-			if held[subSid] || held[c.SubagentID] {
-				continue
+	pendingBySession := map[string][]*Approval{}
+	if approvalStore != nil {
+		if list, ok := approvalStore.list()["pending"].([]*Approval); ok {
+			for _, a := range list {
+				if a != nil && a.SessionID != "" {
+					pendingBySession[a.SessionID] = append(pendingBySession[a.SessionID], a)
+				}
 			}
-		} else if held[id] || held[c.ID] {
+		}
+	}
+	waits := cursorWaiting(false)
+	var kept []cursorWait
+	baseCount := map[string]int{}
+	for _, c := range waits {
+		if cursorHeldMatch(c, held, pendingBySession) {
 			continue
 		}
 		fp := cursorWaitFP(c)
 		if cursorIsDismissed(c.ID, fp) {
 			continue
 		}
+		base := "cw:" + c.ID
+		if c.SubagentID != "" {
+			base = "cw:" + c.ID + ":" + c.SubagentID
+		}
+		baseCount[base]++
+		kept = append(kept, c)
+	}
+	for _, c := range kept {
+		id := sid(ToolCursor, c.ID)
+		fp := cursorWaitFP(c)
 		itemKey := "cw:" + c.ID
 		if c.SubagentID != "" {
 			itemKey = "cw:" + c.ID + ":" + c.SubagentID
+		}
+		if baseCount[itemKey] > 1 {
+			itemKey += ":" + fp
 		}
 		it := NeedsYouItem{Kind: "prompt", Key: itemKey, SessionID: id, Agent: string(ToolCursor), Cwd: cursorWorkspaceFolder(c.Ws),
 			Title: firstOf(c.Name, sessionTitle(id)), At: c.Updated, Message: firstOf(c.Message, "Cursor waits for your approval in this chat."),
@@ -997,7 +1305,7 @@ func needsYouCursor(held map[string]bool) []NeedsYouItem {
 
 var errCursorBridgeOff = errors.New("no Cursor bridge is ready; open AgentMonitor.app with Accessibility enabled, or enable Auto-Run (Run Everything) in Cursor")
 
-// cursorAnswerWait answers a Cursor prompt card: yes accepts and no rejects pending actions via ext or desk AX.
+// cursorAnswerWait answers a Cursor prompt card via ext or desk AX (yes, no, dismiss, allowlist, always, accept_plan, accept_all).
 func cursorAnswerWait(id, answer, key string) (int, error) {
 	raw := strings.TrimPrefix(id, "cursor:")
 	if !strings.HasPrefix(key, "cursor-wait:"+raw+":") {
@@ -1013,9 +1321,23 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 		publishV3("needs-you", "", nil)
 		return http.StatusOK, nil
 	}
-	op := map[string]string{"yes": "accept", "no": "reject"}[answer]
-	if op == "" {
-		return http.StatusBadRequest, errors.New("answer must be yes, no or dismiss for a Cursor prompt")
+	var extOp, axOp, axMode string
+	preferDesk := false
+	switch answer {
+	case "yes":
+		extOp, axOp = "accept", "accept"
+	case "no":
+		extOp, axOp = "reject", "reject"
+	case "allowlist":
+		extOp, axOp, axMode = "allowlist", "accept", "allowlist"
+	case "always":
+		extOp, axOp, axMode, preferDesk = "allowlist", "accept", "always", true
+	case "accept_plan":
+		extOp, axOp, axMode = "acceptPlan", "accept", "accept_plan"
+	case "accept_all":
+		extOp, axOp, axMode = "acceptAll", "accept", "accept_all"
+	default:
+		return http.StatusBadRequest, errors.New("answer must be yes, no, dismiss, allowlist, always, accept_plan or accept_all for a Cursor prompt")
 	}
 	sentKey := sid(ToolCursor, raw) + "\x00" + key
 	unlock := lockCursorChat(raw)
@@ -1064,13 +1386,28 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 		cursorAfterMu.Unlock()
 	}
 	now := time.Now()
-	if cursorExtWindows(now) > 0 && !multi {
-		if err := cursorExtRun(op, c.ID, "", "", true, 8*time.Second); err != nil {
+	title := firstOf(c.Name, sessionTitle(sid(ToolCursor, c.ID)))
+	runDesk := func() error {
+		return deskAXRunOp(deskAXOp{
+			Op: axOp, ComposerID: c.ID, Title: title, Match: c.Hints, RequireMatch: multi, Mode: axMode,
+		}, 10*time.Second)
+	}
+	if preferDesk && deskAXReady(now) {
+		if err := runDesk(); err != nil {
 			return fail(http.StatusBadGateway, err)
 		}
+	} else if cursorExtWindows(now) > 0 && !multi {
+		if err := cursorExtRun(extOp, c.ID, "", "", true, 8*time.Second); err != nil {
+			if deskAXReady(now) && axMode != "" {
+				if derr := runDesk(); derr != nil {
+					return fail(http.StatusBadGateway, derr)
+				}
+			} else {
+				return fail(http.StatusBadGateway, err)
+			}
+		}
 	} else if deskAXReady(now) {
-		title := firstOf(c.Name, sessionTitle(sid(ToolCursor, c.ID)))
-		if err := deskAXRunApproval(op, c.ID, title, c.Hints, multi, 10*time.Second); err != nil {
+		if err := runDesk(); err != nil {
 			return fail(http.StatusBadGateway, err)
 		}
 	} else if multi && cursorExtWindows(now) > 0 {

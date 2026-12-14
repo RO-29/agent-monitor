@@ -191,8 +191,16 @@ func TestApprovalAlwaysCreatesRule(t *testing.T) {
 	a := e.waitPending()
 	e.decide(a.ID, map[string]any{"behavior": "allow", "always": true})
 	d := decisionOf(t, waitResult(t, ch).body)
-	if up, _ := d["updatedPermissions"].([]any); len(up) != 1 {
-		t.Fatalf("suggestions not echoed: %v", d)
+	if up, _ := d["updatedPermissions"].([]any); len(up) != 0 {
+		t.Fatalf("agent-monitor always must not echo claude suggestions: %v", d)
+	}
+	// alwaysScope "claude" echoes permission suggestions without creating an agent-monitor rule.
+	ch2 := e.startHook(hookClaudePermission, claudeBash("yarn test --watch=false"))
+	a2 := e.waitPending()
+	e.decide(a2.ID, map[string]any{"behavior": "allow", "always": true, "alwaysScope": "claude"})
+	d2 := decisionOf(t, waitResult(t, ch2).body)
+	if up, _ := d2["updatedPermissions"].([]any); len(up) != 1 {
+		t.Fatalf("claude scope suggestions not echoed: %v", d2)
 	}
 	var found *Rule
 	for _, r := range e.s.rules {
@@ -324,7 +332,7 @@ func TestApprovalCodexShape(t *testing.T) {
 	a = e.waitPending()
 	e.decide(a.ID, map[string]any{"behavior": "deny", "message": "no", "interrupt": true})
 	d = decisionOf(t, waitResult(t, ch).body)
-	if d["behavior"] != "deny" || d["message"] != "no" || len(d) != 2 {
+	if d["behavior"] != "deny" || d["message"] != "no" || d["interrupt"] != true || len(d) != 3 {
 		t.Fatalf("codex deny %v", d)
 	}
 }

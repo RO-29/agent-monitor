@@ -36,6 +36,20 @@ func cursorToolOf(name string, in any) (string, map[string]any) {
 				out["content"] = c
 			}
 		}
+	case "CallMcpTool":
+		srv := firstOf(str(out["server"]), str(out["mcp_server_name"]), str(out["server_name"]))
+		tool := firstOf(str(out["toolName"]), str(out["tool_name"]), str(out["name"]))
+		if srv != "" && tool != "" {
+			return "mcp__" + srv + "__" + tool, out
+		}
+	case "EditNotebook":
+		if p := firstOf(str(out["file_path"]), str(out["target_notebook"]), str(out["path"])); p != "" {
+			out["file_path"] = p
+		}
+	case "ApplyPatch":
+		if p := firstOf(str(out["file_path"]), str(out["path"]), str(out["target_file"])); p != "" {
+			out["file_path"] = p
+		}
 	}
 	return name, out
 }
@@ -107,7 +121,7 @@ func cursorNotes(p hookPayload, a *Approval, cli bool) []string {
 	return notes
 }
 
-// cursorOutWriter adds the preToolUse "decision" and "reason" keys next to "permission" in the reply.
+// cursorOutWriter adds preToolUse "decision" and "reason" keys and preserves updated_input and additional_context.
 type cursorOutWriter struct{ http.ResponseWriter }
 
 func (w cursorOutWriter) Write(b []byte) (int, error) {
@@ -119,6 +133,16 @@ func (w cursorOutWriter) Write(b []byte) (int, error) {
 		m["decision"] = perm
 		if r := str(m["user_message"]); r != "" {
 			m["reason"] = r
+		}
+	}
+	if ui, ok := m["updatedInput"]; ok && ui != nil {
+		if _, has := m["updated_input"]; !has {
+			m["updated_input"] = ui
+		}
+	}
+	if ac, ok := m["additionalContext"]; ok && ac != nil {
+		if _, has := m["additional_context"]; !has {
+			m["additional_context"] = ac
 		}
 	}
 	out, err := json.Marshal(m)
@@ -203,7 +227,7 @@ func cursorDupFinish(key string, e *dupEntry, w *dupWriter) {
 var cursorHookEventList = []string{"beforeShellExecution", "beforeMCPExecution", "preToolUse", "stop",
 	"sessionStart", "sessionEnd", "beforeSubmitPrompt", "subagentStart", "subagentStop"}
 
-const cursorPreToolMatcher = "Write|StrReplace|Delete|Read|WebFetch|WebSearch|Task"
+const cursorPreToolMatcher = "Write|StrReplace|Delete|Read|WebFetch|WebSearch|Task|EditNotebook|ApplyPatch|AskQuestion|SwitchMode|CreatePlan|ComputerUse|GenerateImage|CallMcpTool"
 
 // cursorEvents maps the lifecycle hooks onto the event names the session store reads.
 var cursorEvents = map[string]string{"sessionStart": "SessionStart", "sessionEnd": "SessionEnd",

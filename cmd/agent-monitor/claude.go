@@ -7,26 +7,34 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 type ClaudeHookPayload struct {
-	SessionID        string `json:"session_id"`
-	TranscriptPath   string `json:"transcript_path"`
-	Cwd              string `json:"cwd"`
-	HookEventName    string `json:"hook_event_name"`
-	NotificationType string `json:"notification_type"`
-	Message          string `json:"message"`
-	ToolName         string `json:"tool_name"`
-	Reason           string `json:"reason"`
-	Source           string `json:"source"` // SessionStart: startup, resume, clear or compact
+	SessionID        string          `json:"session_id"`
+	TranscriptPath   string          `json:"transcript_path"`
+	Cwd              string          `json:"cwd"`
+	HookEventName    string          `json:"hook_event_name"`
+	NotificationType string          `json:"notification_type"`
+	Message          string          `json:"message"`
+	ToolName         string          `json:"tool_name"`
+	ToolInput        json.RawMessage `json:"tool_input,omitempty"`
+	ToolUseID        string          `json:"tool_use_id,omitempty"`
+	PermissionMode   string          `json:"permission_mode,omitempty"`
+	AgentID          string          `json:"agent_id,omitempty"`
+	AgentType        string          `json:"agent_type,omitempty"`
+	Reason           string          `json:"reason"`
+	Source           string          `json:"source"` // SessionStart: startup, resume, clear or compact
 }
 
 var permissionRe = regexp.MustCompile(`(?i)permission|approve|allow|confirm`)
 
 var (
-	claudeTailMu sync.Mutex
-	claudeTails  = map[string]func(){} // sessionId -> closer
+	claudeTailMu           sync.Mutex
+	claudeTails            = map[string]func(){} // sessionId -> closer
+	claudeDeskSyncAt       atomic.Int64
+	claudeDeskWatcherOnce  sync.Once
 )
 
 func handleHook(s *Store, tool Tool, p ClaudeHookPayload) {
@@ -44,9 +52,14 @@ func handleHook(s *Store, tool Tool, p ClaudeHookPayload) {
 		Tool: tool, SessionID: p.SessionID,
 		Cwd: cwd, HasCwd: true,
 	}
-	// Persist the transcript path from every hook so /api/session/:id/full can
-	// read the JSONL. Without this, live hook-tracked sessions carry an empty
-	// TranscriptPath and the detail view renders no messages/tools.
+	if p.PermissionMode != "" {
+		mode := normalizeClaudePermissionMode(p.PermissionMode)
+		if mode == "" {
+			mode = p.PermissionMode
+		}
+		base.Mode, base.HasMode = mode, true
+	}
+	// Persist the transcript path from every hook so /api/session/:id/full can read the JSONL.
 	if p.TranscriptPath != "" {
 		base.TranscriptPath, base.HasTranscript = p.TranscriptPath, true
 		if tool == ToolClaude {
@@ -79,7 +92,7 @@ func handleHook(s *Store, tool Tool, p ClaudeHookPayload) {
 		s.Upsert(in)
 
 	case "Notification":
-		isPerm := p.NotificationType == "permission_prompt" || permissionRe.MatchString(msg)
+		isPerm := p.NotificationType == "permission_prompt" || p.NotificationType == "elicitation_dialog" || permissionRe.MatchString(msg)
 		state := StateAwaitingInput
 		if isPerm {
 			state = StateAwaitingPermission
@@ -93,16 +106,46 @@ func handleHook(s *Store, tool Tool, p ClaudeHookPayload) {
 		in.EventKind, in.EventText = evt, msg
 		s.Upsert(in)
 
+	case "Elicitation":
+		txt := firstOf(msg, "Claude requested input")
+		in := base
+		in.State, in.HasState = StateAwaitingPermission, true
+		in.Message, in.HasMessage = txt, true
+		in.PermissionMessage, in.HasPerm = txt, true
+		in.EventKind, in.EventText = evt, txt
+		s.Upsert(in)
+
+	case "ElicitationResult":
+		in := base
+		in.State, in.HasState = StateRunning, true
+		in.EventKind, in.EventText = evt, msg
+		s.Upsert(in)
+
 	case "Stop":
 		in := base
 		in.State, in.HasState = StateAwaitingInput, true
 		in.EventKind, in.EventText = evt, msg
 		s.Upsert(in)
+		if tool == ToolClaude && isClaudeDesktopSession(sid(tool, p.SessionID)) {
+			drainClaudeDeskQueue(p.SessionID)
+		}
 
-	case "SubagentStop":
-		// A subagent ended; the parent's own turn goes on, so its state stays.
+	case "StopFailure":
 		in := base
+		in.State, in.HasState = StateAwaitingInput, true
+		if msg != "" {
+			in.Message, in.HasMessage = msg, true
+		}
 		in.EventKind, in.EventText = evt, msg
+		s.Upsert(in)
+		if tool == ToolClaude && isClaudeDesktopSession(sid(tool, p.SessionID)) {
+			drainClaudeDeskQueue(p.SessionID)
+		}
+
+	case "SubagentStart", "SubagentStop", "PermissionDenied", "PostToolUseFailure":
+		// Keep the parent session's state intact so awaiting-permission or idle states are not clobbered.
+		in := base
+		in.EventKind, in.EventText = evt, firstOf(p.ToolName, p.AgentType, msg)
 		s.Upsert(in)
 
 	case "SessionEnd":
@@ -173,6 +216,30 @@ func ensureClaudeTail(s *Store, transcriptPath, sessionID, cwd string) {
 				s.Upsert(in)
 			}
 			return
+		case "agent-name":
+			if t := firstOf(str(j["agentName"]), str(j["name"]), str(j["title"])); t != "" {
+				in.Title, in.HasTitle = t, true
+				if prev := s.Get(sid(ToolClaude, sessionID)); prev != nil {
+					in.LastActivityAtOverride = prev.LastActivityAt
+				}
+				in.EventKind, in.EventText = kind, t
+				s.Upsert(in)
+			}
+			return
+		case "system":
+			sub, _ := j["subtype"].(string)
+			switch sub {
+			case "turn_duration", "stop_hook_summary", "informational", "compact_boundary", "":
+				if prev := s.Get(sid(ToolClaude, sessionID)); prev != nil {
+					if prev.State == StateCompleted || prev.State == StateAbandoned {
+						return
+					}
+					in.LastActivityAtOverride = prev.LastActivityAt
+				}
+				in.EventKind, in.EventText = kind, sub
+				s.Upsert(in)
+				return
+			}
 		case "permission-mode":
 			if m, _ := j["permissionMode"].(string); m != "" {
 				in.Mode, in.HasMode = m, true
@@ -388,12 +455,28 @@ func startClaudeAdapter(s *Store) {
 			}
 		}
 	}
+	syncClaudeDesktopSessions(s)
+	if s != nil && s == store {
+		claudeDeskWatcherOnce.Do(func() {
+			go func() {
+				for {
+					time.Sleep(5 * time.Second)
+					syncClaudeDesktopSessions(s)
+				}
+			}()
+		})
+	}
 }
 
 const claudeTailAge = 24 * time.Hour
 
 // scanClaudeProject seeds transcripts of one project dir and tails recent ones; hooks attach resumed older ones.
 func scanClaudeProject(s *Store, projectPath, enc string, cutoff int64, onlyNew bool) {
+	if now, prev := time.Now().Unix(), claudeDeskSyncAt.Load(); now-prev >= 3 {
+		if claudeDeskSyncAt.CompareAndSwap(prev, now) {
+			syncClaudeDesktopSessions(s)
+		}
+	}
 	files, err := os.ReadDir(projectPath)
 	if err != nil {
 		return

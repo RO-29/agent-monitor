@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -138,6 +139,12 @@ func (s *ApprovalStore) decideInTerminal(id string, d approvalDecision, by strin
 		}
 		if st.Pause > 0 {
 			time.Sleep(time.Duration(st.Pause) * time.Millisecond)
+		}
+		if st.verifyCodexDismissed && termStepDelay > 0 {
+			if err := waitCodexPromptDismissed(target); err != nil {
+				s.markSent(id, d, by)
+				return nil, http.StatusConflict, err
+			}
 		}
 		if st.Text != "" {
 			err = termAnswerSender.Text(target, st.Text)
@@ -385,7 +392,7 @@ func terminalOutcome(a *Approval, path string, from int64) (termOutcome, bool) {
 		return termOutcome{}, false
 	}
 	if a.Agent == "codex" {
-		return codexToolOutcome(path, a.CreatedAt, from)
+		return codexToolOutcome(path, a, from)
 	}
 	return claudeToolOutcome(path, a, from)
 }
@@ -518,8 +525,8 @@ func classifyClaudeResult(kind, text string, isError bool) termOutcome {
 	return termOutcome{state: "allowed", choice: "Yes"}
 }
 
-// codexToolOutcome finds the first tool output written after the approval for a call started before it.
-func codexToolOutcome(path string, createdAt, from int64) (termOutcome, bool) {
+// codexToolOutcome matches a Codex tool output by ToolUseID (call_id), or by tool family and command/input.
+func codexToolOutcome(path string, a *Approval, from int64) (termOutcome, bool) {
 	f, err := openTail(path, from)
 	if err != nil {
 		return termOutcome{}, false
@@ -529,12 +536,17 @@ func codexToolOutcome(path string, createdAt, from int64) (termOutcome, bool) {
 		Timestamp string `json:"timestamp"`
 		Type      string `json:"type"`
 		Payload   struct {
-			Type   string          `json:"type"`
-			CallID string          `json:"call_id"`
-			Output json.RawMessage `json:"output"`
+			Type      string          `json:"type"`
+			CallID    string          `json:"call_id"`
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+			Input     json.RawMessage `json:"input"`
+			Action    json.RawMessage `json:"action"`
+			Output    json.RawMessage `json:"output"`
 		} `json:"payload"`
 	}
 	calls := map[string]bool{}
+	wantInput := compactText(codexApprovalMatchText(a))
 	r := bufio.NewReaderSize(f, 1<<16)
 	for {
 		line, err := r.ReadBytes('\n')
@@ -544,11 +556,12 @@ func codexToolOutcome(path string, createdAt, from int64) (termOutcome, bool) {
 				ts, terr := time.Parse(time.RFC3339Nano, rc.Timestamp)
 				switch rc.Payload.Type {
 				case "function_call", "custom_tool_call", "local_shell_call":
-					if terr == nil && ts.UnixMilli() <= createdAt+1000 {
+					if terr == nil && ts.UnixMilli() <= a.CreatedAt+1000 && codexCallMatchesApproval(a, rc.Payload.CallID, rc.Payload.Type, rc.Payload.Name, rc.Payload.Arguments, rc.Payload.Input, rc.Payload.Action, wantInput) {
 						calls[rc.Payload.CallID] = true
 					}
 				case "function_call_output", "custom_tool_call_output":
-					if terr == nil && ts.UnixMilli() >= createdAt && calls[rc.Payload.CallID] {
+					matched := (a.ToolUseID != "" && rc.Payload.CallID == a.ToolUseID) || (a.ToolUseID == "" && calls[rc.Payload.CallID])
+					if terr == nil && ts.UnixMilli() >= a.CreatedAt && matched {
 						text := resultText(rc.Payload.Output)
 						if json.Unmarshal(rc.Payload.Output, &struct{}{}) == nil {
 							var o struct {
@@ -573,14 +586,78 @@ func codexToolOutcome(path string, createdAt, from int64) (termOutcome, bool) {
 	return termOutcome{}, false
 }
 
+func codexApprovalMatchText(a *Approval) string {
+	if a == nil {
+		return ""
+	}
+	for _, k := range []string{"command", "cmd", "file_path", "path", "patch", "input"} {
+		if s := str(a.Input[k]); s != "" {
+			return s
+		}
+	}
+	if arr, ok := a.Input["command"].([]any); ok {
+		parts := make([]string, 0, len(arr))
+		for _, p := range arr {
+			parts = append(parts, str(p))
+		}
+		return strings.Join(parts, " ")
+	}
+	return ""
+}
+
+func codexCallMatchesApproval(a *Approval, callID, ptype, name string, args, input, action json.RawMessage, wantInput string) bool {
+	if a == nil {
+		return false
+	}
+	if a.ToolUseID != "" {
+		return callID == a.ToolUseID
+	}
+	toolOK := strings.EqualFold(name, a.ToolName) ||
+		(isShellTool(name) && isShellTool(a.ToolName)) ||
+		(isPatchTool(name) && isPatchTool(a.ToolName)) ||
+		(ptype == "local_shell_call" && isShellTool(a.ToolName))
+	if !toolOK {
+		return false
+	}
+	rawArg := strings.TrimSpace(codexRawText(args) + " " + codexRawText(input) + " " + codexRawText(action))
+	if rawArg == "" || wantInput == "" {
+		return true
+	}
+	return strings.Contains(compactText(rawArg), wantInput)
+}
+
+func codexRawText(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	return string(raw)
+}
+
+func waitCodexPromptDismissed(target string) error {
+	for i := 0; i < 5; i++ {
+		scr, err := termCaptureFn(target)
+		if err == nil && codexPermOptions(scr) == nil {
+			return nil
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return errors.New("the Codex prompt did not close after Escape; feedback was not typed")
+}
+
 // ── prompts on screen and their key maps ──
 
 // promptOption is one numbered choice of a CLI prompt; Key is the letter the label names, as "(y)".
 type promptOption struct {
-	N      int
-	Label  string
-	Cursor bool
-	Key    string
+	N              int
+	Label          string
+	Cursor         bool
+	Key            string
+	InlineFeedback bool
+	Amend          bool
 }
 
 var (
@@ -597,7 +674,7 @@ func promptOptions(screen, header, footer string) []promptOption {
 	}
 	var out []promptOption
 	for _, ln := range strings.Split(screen[i:], "\n")[1:] {
-		if strings.Contains(ln, footer) {
+		if footer != "" && strings.Contains(strings.ToLower(ln), strings.ToLower(footer)) {
 			break
 		}
 		m := rePromptOption.FindStringSubmatch(ln)
@@ -626,16 +703,71 @@ func claudePermOptions(screen string) []promptOption {
 	if len(opts) < 2 || !strings.HasPrefix(opts[0].Label, "Yes") {
 		return nil
 	}
+	i := strings.LastIndex(screen, "Do you want to")
+	hasAmend := i >= 0 && strings.Contains(strings.ToLower(screen[i:]), "tab to amend")
+	for j := range opts {
+		opts[j].Amend = hasAmend
+		low := strings.ToLower(opts[j].Label)
+		if strings.Contains(low, "tell claude") || strings.Contains(low, "what to do differently") || strings.Contains(low, "provide feedback") {
+			opts[j].InlineFeedback = true
+		}
+	}
 	return opts
 }
 
-// Codex 0.169 approval: "Would you like to run the following command?" or "… make the following edits?".
+// Codex approval, plan, MCP and request_user_input dialogs.
 func codexPermOptions(screen string) []promptOption {
-	opts := promptOptions(screen, "Would you like to", "Press enter to confirm")
-	if len(opts) < 2 || !strings.HasPrefix(opts[0].Label, "Yes") {
-		return nil
+	footers := []string{"Press enter to confirm", "enter continue · esc", "enter to confirm", "enter to submit"}
+	for _, hdr := range []string{"Would you like to", "Implement this plan?", "Approve MCP", "Allow MCP", "MCP tool", "MCP Server"} {
+		for _, foot := range footers {
+			if !strings.Contains(strings.ToLower(screen), strings.ToLower(foot)) && hdr != "Would you like to" && hdr != "Implement this plan?" {
+				continue
+			}
+			opts := promptOptions(screen, hdr, foot)
+			if len(opts) >= 2 && (hdr != "Would you like to" || strings.HasPrefix(opts[0].Label, "Yes")) {
+				return opts
+			}
+		}
 	}
-	return opts
+	// Codex request_user_input dialogs end with "enter continue · esc" or "enter to submit".
+	low := strings.ToLower(screen)
+	for _, foot := range []string{"enter continue · esc", "enter to submit"} {
+		idx := strings.LastIndex(low, foot)
+		if idx < 0 {
+			continue
+		}
+		lines := strings.Split(screen[:idx], "\n")
+		end := len(lines) - 1
+		for end >= 0 && strings.TrimSpace(lines[end]) == "" {
+			end--
+		}
+		var rev []promptOption
+		for j := end; j >= 0 && j >= end-12; j-- {
+			m := rePromptOption.FindStringSubmatch(lines[j])
+			if m == nil {
+				if len(rev) > 0 {
+					break
+				}
+				continue
+			}
+			n, _ := strconv.Atoi(m[2])
+			o := promptOption{N: n, Label: m[3], Cursor: m[1] != ""}
+			if k := rePromptKey.FindStringSubmatch(o.Label); k != nil {
+				o.Key = k[1]
+			}
+			rev = append(rev, o)
+		}
+		if len(rev) >= 2 {
+			out := make([]promptOption, len(rev))
+			for j := range rev {
+				out[j] = rev[len(rev)-1-j]
+			}
+			if out[0].N == 1 {
+				return out
+			}
+		}
+	}
+	return nil
 }
 
 // promptNeedle is text the prompt must show for this approval; empty means no content check.
@@ -649,6 +781,15 @@ func promptNeedle(a *Approval) string {
 		s = filepath.Base(str(in["notebook_path"]))
 	case str(in["url"]) != "":
 		s = str(in["url"])
+	case a.ToolName == "WebSearch" || str(in["query"]) != "" || str(in["search_term"]) != "":
+		s = firstOf(str(in["query"]), str(in["search_term"]))
+	case strings.HasPrefix(a.ToolName, "mcp__"):
+		parts := strings.SplitN(a.ToolName, "__", 3)
+		if len(parts) == 3 && parts[2] != "" {
+			s = parts[2]
+		} else if len(parts) >= 2 {
+			s = parts[1]
+		}
 	case isPatchTool(a.ToolName):
 		if files := patchFiles(str(in["command"]) + str(in["patch"]) + str(in["input"])); len(files) > 0 {
 			s = filepath.Base(files[0])
@@ -663,6 +804,19 @@ func promptNeedle(a *Approval) string {
 				parts = append(parts, str(p))
 			}
 			s = strings.Join(parts, " ")
+		}
+	}
+	if strings.TrimSpace(s) == "" && len(in) > 0 {
+		keys := make([]string, 0, len(in))
+		for k := range in {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if v := strings.TrimSpace(str(in[k])); v != "" {
+				s = v
+				break
+			}
 		}
 	}
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
@@ -700,6 +854,15 @@ func promptOnScreen(a *Approval, screen string) bool {
 	if a.Agent == "codex" {
 		return codexPermOptions(screen) != nil && needleOnScreen(a, screen)
 	}
+	if a.Agent == "cursor" {
+		switch a.Kind {
+		case "question":
+			return cursorScreenQuestion(screen) != nil || questionOnScreen(screen, toolQuestion("AskUserQuestion", a.ToolUseID, a.Input))
+		case "plan":
+			return len(cursorPlanOptionsOnScreen(screen)) > 0 || len(planOptionsOnScreen(screen)) > 0
+		}
+		return (cursorDecisionKey(screen, "yes") != "" || detectKeyedMenu(screen, "cursor") != nil || detectStartPrompt(screen, "cursor") != nil) && needleOnScreen(a, screen)
+	}
 	switch a.Kind {
 	case "question":
 		// The review tab is still the open form: the user has not submitted it.
@@ -724,6 +887,8 @@ func terminalKeySteps(a *Approval, d approvalDecision, screen string) ([]keyStep
 	switch {
 	case a.Agent == "codex":
 		return codexKeySteps(codexPermOptions(screen), d, msg)
+	case a.Agent == "cursor":
+		return cursorTermKeySteps(a, d, screen, msg)
 	case a.Agent != "claude":
 		return nil, http.StatusBadRequest, fmt.Errorf("%s prompts cannot be answered from a card", a.Agent)
 	case a.Kind == "question" && questionReviewTab(screen) && d.Behavior != "deny":
@@ -751,6 +916,53 @@ func terminalKeySteps(a *Approval, d approvalDecision, screen string) ([]keyStep
 	return claudePermSteps(claudePermOptions(screen), d, msg)
 }
 
+func cursorTermKeySteps(a *Approval, d approvalDecision, screen, msg string) ([]keyStep, int, error) {
+	switch a.Kind {
+	case "question":
+		if d.Behavior == "deny" {
+			return claudeEscSteps(d, msg), 0, nil
+		}
+		q := cursorScreenQuestion(screen)
+		if q == nil || len(q.Questions) == 0 {
+			q = toolQuestion("AskUserQuestion", a.ToolUseID, a.Input)
+		}
+		ans, err := answersToTerm(q.Questions, d.Answers)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		steps, err := questionKeyStepsFrom(q.Questions, ans, 0)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return steps, 0, nil
+	case "plan":
+		if opts := cursorPlanOptionsOnScreen(screen); len(opts) > 0 {
+			return claudePlanSteps(opts, d, msg)
+		}
+		if opts := planOptionsOnScreen(screen); len(opts) > 0 {
+			return claudePlanSteps(opts, d, msg)
+		}
+	}
+	if d.Behavior == "allow" {
+		if k := cursorDecisionKey(screen, "yes"); k != "" {
+			return []keyStep{{Keys: []string{k}}}, 0, nil
+		}
+		if p := detectKeyedMenu(screen, "cursor"); p != nil && len(p.keys) > 0 && p.keys[0] != "" {
+			return []keyStep{{Keys: []string{p.keys[0]}}}, 0, nil
+		}
+		return []keyStep{{Keys: []string{"y"}}}, 0, nil
+	}
+	k := cursorDecisionKey(screen, "no")
+	if k == "" {
+		k = "Escape"
+	}
+	steps := []keyStep{{Keys: []string{k}}}
+	if msg != "" && !d.Interrupt {
+		steps = append(steps, keyStep{Text: msg, Pause: 400}, keyStep{Keys: []string{"Enter"}})
+	}
+	return steps, 0, nil
+}
+
 // claudeEscSteps cancels a question or plan; a message follows as the next prompt.
 func claudeEscSteps(d approvalDecision, msg string) []keyStep {
 	steps := []keyStep{{Keys: []string{"Escape"}}}
@@ -760,10 +972,49 @@ func claudeEscSteps(d approvalDecision, msg string) []keyStep {
 	return steps
 }
 
-// claudePermSteps: a digit picks a choice at once; "No" with a message moves the cursor there, Tab opens the amend field.
+func matchPlanModeLabel(label, mode string) bool {
+	l := strings.ToLower(strings.ReplaceAll(label, "’", "'"))
+	m := strings.ToLower(strings.TrimSpace(mode))
+	switch m {
+	case "auto", "automode", "auto_mode":
+		return strings.Contains(l, "auto mode")
+	case "acceptedits", "accept_edits", "auto-accept":
+		return strings.Contains(l, "auto-accept") || strings.Contains(l, "accept edits")
+	case "clear", "clearcontext", "clear_context":
+		return strings.Contains(l, "clear context")
+	case "bypasspermissions", "bypass":
+		return strings.Contains(l, "bypass")
+	case "default", "manual":
+		return strings.Contains(l, "manually approve")
+	}
+	return m != "" && strings.Contains(l, m)
+}
+
+// claudePermSteps picks a numbered choice; inline feedback options take digit+text+Enter, Tab-to-amend moves cursor then Tab.
 func claudePermSteps(opts []promptOption, d approvalDecision, msg string) ([]keyStep, int, error) {
 	digit := func(o promptOption) []keyStep { return []keyStep{{Keys: []string{strconv.Itoa(o.N)}}} }
+	if d.OptionID != "" {
+		if n, err := strconv.Atoi(d.OptionID); err == nil {
+			for _, o := range opts {
+				if o.N == n {
+					return digit(o), 0, nil
+				}
+			}
+		}
+		for _, o := range opts {
+			if matchPlanModeLabel(o.Label, d.OptionID) {
+				return digit(o), 0, nil
+			}
+		}
+	}
 	if d.Behavior == "allow" {
+		if d.PlanMode != "" {
+			for _, o := range opts {
+				if matchPlanModeLabel(o.Label, d.PlanMode) {
+					return digit(o), 0, nil
+				}
+			}
+		}
 		if d.Always && d.AlwaysScope == "claude" {
 			for _, o := range opts {
 				l := strings.ToLower(strings.ReplaceAll(o.Label, "’", "'"))
@@ -787,6 +1038,11 @@ func claudePermSteps(opts []promptOption, d approvalDecision, msg string) ([]key
 	if msg == "" || d.Interrupt {
 		return digit(*no), 0, nil
 	}
+	low := strings.ToLower(no.Label)
+	inline := no.InlineFeedback || strings.Contains(low, "tell claude") || strings.Contains(low, "what to do differently") || strings.Contains(low, "provide feedback")
+	if inline && !no.Amend {
+		return []keyStep{{Keys: []string{strconv.Itoa(no.N)}}, {Text: msg}, {Keys: []string{"Enter"}}}, 0, nil
+	}
 	cur := 1
 	for _, o := range opts {
 		if o.Cursor {
@@ -803,19 +1059,61 @@ func claudePermSteps(opts []promptOption, d approvalDecision, msg string) ([]key
 	return append(steps, keyStep{Keys: []string{"Tab"}}, keyStep{Text: msg}, keyStep{Keys: []string{"Enter"}}), 0, nil
 }
 
-// claudePlanSteps: allow picks "manually approve edits" when offered, else the first Yes; deny with text uses the feedback choice.
+// claudePlanSteps picks a plan choice by OptionID/PlanMode, approves with BTab feedback when msg is set, or sends deny feedback.
 func claudePlanSteps(opts []tqPlanOption, d approvalDecision, msg string) ([]keyStep, int, error) {
 	if d.Behavior == "allow" {
+		if msg != "" {
+			for _, o := range opts {
+				if o.Feedback {
+					steps, err := planKeyStepsWith(opts, o.N, msg, true)
+					if err != nil {
+						return nil, http.StatusBadRequest, err
+					}
+					return steps, 0, nil
+				}
+			}
+		}
 		pick := 0
-		for _, o := range opts {
-			l := strings.ToLower(o.Label)
-			if strings.HasPrefix(l, "yes") && pick == 0 {
-				pick = o.N
+		if d.OptionID != "" {
+			if n, err := strconv.Atoi(d.OptionID); err == nil {
+				for _, o := range opts {
+					if o.N == n {
+						pick = o.N
+						break
+					}
+				}
 			}
-			if strings.HasPrefix(l, "yes") && strings.Contains(l, "manually approve") {
-				pick = o.N
-				break
+			if pick == 0 {
+				for _, o := range opts {
+					if matchPlanModeLabel(o.Label, d.OptionID) {
+						pick = o.N
+						break
+					}
+				}
 			}
+		}
+		if pick == 0 && d.PlanMode != "" {
+			for _, o := range opts {
+				if matchPlanModeLabel(o.Label, d.PlanMode) {
+					pick = o.N
+					break
+				}
+			}
+		}
+		if pick == 0 {
+			for _, o := range opts {
+				l := strings.ToLower(o.Label)
+				if strings.HasPrefix(l, "yes") && pick == 0 {
+					pick = o.N
+				}
+				if strings.HasPrefix(l, "yes") && strings.Contains(l, "manually approve") {
+					pick = o.N
+					break
+				}
+			}
+		}
+		if pick == 0 && len(opts) > 0 {
+			pick = opts[0].N
 		}
 		if pick == 0 {
 			return nil, http.StatusConflict, errors.New("the terminal shows no choice that approves the plan")
@@ -840,18 +1138,48 @@ func claudePlanSteps(opts []tqPlanOption, d approvalDecision, msg string) ([]key
 	return []keyStep{{Keys: []string{"Escape"}}}, 0, nil
 }
 
-// codexKeySteps uses the letter each choice names; "No" is Esc, and a message follows as the next prompt.
+// codexKeySteps picks the shortcut letter or numbered choice, preferring option 2 (p) for Always and verifying dismissal before deny text.
 func codexKeySteps(opts []promptOption, d approvalDecision, msg string) ([]keyStep, int, error) {
-	if d.Behavior == "allow" {
-		k := opts[0].Key
-		if k == "" || k == "esc" {
-			k = "y"
+	pickOpt := func(o promptOption) []keyStep {
+		if o.Key != "" && o.Key != "esc" {
+			return []keyStep{{Keys: []string{o.Key}}}
 		}
-		return []keyStep{{Keys: []string{k}}}, 0, nil
+		return []keyStep{{Keys: []string{strconv.Itoa(o.N)}}, {Keys: []string{"Enter"}}}
+	}
+	if d.Behavior == "allow" {
+		if d.OptionID != "" {
+			if n, err := strconv.Atoi(d.OptionID); err == nil {
+				for _, o := range opts {
+					if o.N == n {
+						return pickOpt(o), 0, nil
+					}
+				}
+			}
+			for _, o := range opts {
+				if matchPlanModeLabel(o.Label, d.OptionID) {
+					return pickOpt(o), 0, nil
+				}
+			}
+		}
+		if d.Always {
+			for _, o := range opts {
+				l := strings.ToLower(strings.ReplaceAll(o.Label, "’", "'"))
+				if o.Key == "p" || strings.Contains(l, "don't ask again") || strings.Contains(l, "always allow") || strings.Contains(l, "for this session") {
+					return pickOpt(o), 0, nil
+				}
+			}
+		}
+		if opts[0].Key != "" && opts[0].Key != "esc" {
+			return []keyStep{{Keys: []string{opts[0].Key}}}, 0, nil
+		}
+		if strings.HasPrefix(strings.ToLower(opts[0].Label), "yes") {
+			return []keyStep{{Keys: []string{"y"}}}, 0, nil
+		}
+		return pickOpt(opts[0]), 0, nil
 	}
 	steps := []keyStep{{Keys: []string{"Escape"}}}
 	if msg != "" && !d.Interrupt {
-		steps = append(steps, keyStep{Text: msg, Pause: 500}, keyStep{Keys: []string{"Enter"}})
+		steps = append(steps, keyStep{Text: msg, Pause: 500, verifyCodexDismissed: true}, keyStep{Keys: []string{"Enter"}})
 	}
 	return steps, 0, nil
 }

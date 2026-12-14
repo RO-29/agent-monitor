@@ -69,7 +69,7 @@ struct Composer: View {
     /// Matches Web cursorCliChat: Cursor CLI transcripts live on disk, not under cursordb:.
     private var cursorCliChat: Bool {
         guard let s = session, s.tool == "cursor" else { return false }
-        if let p = s.transcriptPath, !p.isEmpty, !p.hasPrefix("cursordb:") { return true }
+        if let p = s.transcriptPath, !p.isEmpty, !p.hasPrefix("cursordb:"), !p.contains("/subagents/") { return true }
         return false
     }
     /// True for a local Cursor desktop chat even while its initial cursorChat state is loading.

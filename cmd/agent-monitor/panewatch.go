@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"regexp"
 	"strings"
 	"sync"
@@ -16,7 +18,7 @@ import (
 
 // Strong signals that a pane is parked on a decision prompt (not just idle at
 // the "❯ " input box or busy with a spinner).
-var reMenuCursor = regexp.MustCompile(`^\s*❯\s*[1-9]\.`)
+var reMenuCursor = regexp.MustCompile(`^\s*[❯›]\s*[1-9]\.`)
 
 // panePromptOpen: a menu-like screen is a prompt unless Claude's input box (❯, ! or # mode) is drawn below the menu text.
 func panePromptOpen(screen string) bool {
@@ -52,7 +54,7 @@ func firstRune(s string) string {
 }
 
 var rePanePrompt = regexp.MustCompile(`(?i)(enter to select|enter to confirm|enter continue · esc|↑/↓ to navigate|to navigate|` +
-	`do you want to proceed|do you want to create|❯\s*[1-9]\.\s|(?:^|\n)\s*[1-9]\.\s+(yes|no|allow|don't|do not)|` +
+	`do you want to proceed|do you want to create|[❯›]\s*[1-9]\.\s|(?:^|\n)\s*[1-9]\.\s+(yes|no|allow|don't|do not)|` +
 	// Codex approval prompts (interactive; not logged as JSONL events):
 	`allow codex|allow command|allow this|approve (command|this|the|patch)|apply patch\?|run (this )?command\?|\[y/n\]|\(y/n\))`)
 
@@ -90,18 +92,23 @@ func startPanePromptWatcher(s *Store, pr *PaneRegistry) {
 // applyPaneScreen keeps the "prompt open" state in step with the screen.
 // A finished turn (awaiting-input) has no prompt on screen and is left alone.
 func applyPaneScreen(s *Store, sess *Session, content string) {
+	if sess.Tool == ToolCursor || sess.Tool == ToolCursorAgent {
+		applyCursorPaneScreen(s, sess, content)
+		return
+	}
 	if sess.Tool != ToolClaude && sess.Tool != ToolCodex {
 		applyOtherPaneScreen(s, sess, content)
 		return
 	}
 	atPrompt := panePromptOpen(content)
+	agentName := paneAgentName(sess.Tool)
 	switch {
 	case atPrompt && sess.State != StateAwaitingPermission && parsedPromptOpen(content):
 		paneSeenPrompt(sess.ID, promptKey(content))
-		s.SetState(sess.Tool, sess.SessionID, StateAwaitingPermission, promptSummary(lastLines(content, 24)))
+		s.SetState(sess.Tool, sess.SessionID, StateAwaitingPermission, promptSummaryAs(lastLines(content, 24), agentName))
 	case atPrompt && sess.State == StateAwaitingPermission && parsedPromptOpen(content) && paneSeenPrompt(sess.ID, promptKey(content)):
 		// A different prompt replaced the one shown: its card must not keep the old question.
-		s.SetState(sess.Tool, sess.SessionID, StateAwaitingPermission, promptSummary(lastLines(content, 24)))
+		s.SetState(sess.Tool, sess.SessionID, StateAwaitingPermission, promptSummaryAs(lastLines(content, 24), agentName))
 	case !atPrompt && sess.State == StateAwaitingPermission:
 		next := StateRunning // the prompt was answered
 		if sessionEnded(sess.ID) {
@@ -115,7 +122,54 @@ func applyPaneScreen(s *Store, sess *Session, content string) {
 var reOtherPrompt = regexp.MustCompile(`(?i)(\(y/n\)|\[y/n\]|run (this )?command\?|permission required|allow once|allow always|` +
 	`\(esc or n\)|skip \(esc|reject \(|approve\?|do you want to (run|allow|proceed)|enter confirm|enter submit)`)
 
+var reCursorPrompt = regexp.MustCompile(`(?i)(\(y/n\)|\[y/n\]|run (this )?command\?|permission required|allow once|allow always|` +
+	`\((?:esc or n|n or esc)\)|skip \(esc|reject \(|approve\?|do you want to (run|allow|proceed)|enter confirm|enter submit|` +
+	`switch to .+ mode\?|ready to build\?|\bbuild locally\b|clarifying questions|question\s+\d+\s+of\s+\d+|` +
+	`reproduction steps|ready to proceed\?|command execution|network access configuration|workspace trust required|mcp server approval required)`)
+
 var otherAgentNames = map[Tool]string{ToolCursor: "Cursor", ToolCursorAgent: "Cursor", ToolOpencode: "OpenCode", ToolPi: "Pi"}
+
+func paneAgentName(t Tool) string {
+	switch t {
+	case ToolClaude:
+		return "Claude"
+	case ToolCodex:
+		return "Codex"
+	default:
+		return firstOf(otherAgentNames[t], "The agent")
+	}
+}
+
+func cursorPromptKey(tail string) string {
+	if k := promptKey(tail); k != "" {
+		return k
+	}
+	sum := sha256.Sum256([]byte(compactText(strings.ReplaceAll(tail, "❯", " "))))
+	return hex.EncodeToString(sum[:6])
+}
+
+// applyCursorPaneScreen watches the last 30 lines of a Cursor CLI pane for interactive prompts and mode dialogs.
+func applyCursorPaneScreen(s *Store, sess *Session, content string) {
+	tail := lastLines(content, 30)
+	open := reCursorPrompt.MatchString(tail)
+	key := ""
+	if open {
+		key = cursorPromptKey(tail)
+	}
+	switch {
+	case open && sess.State != StateAwaitingPermission:
+		paneSeenPrompt(sess.ID, key)
+		s.SetState(sess.Tool, sess.SessionID, StateAwaitingPermission, promptSummaryAs(tail, "Cursor"))
+	case open && sess.State == StateAwaitingPermission && paneSeenPrompt(sess.ID, key):
+		s.SetState(sess.Tool, sess.SessionID, StateAwaitingPermission, promptSummaryAs(tail, "Cursor"))
+	case !open && sess.State == StateAwaitingPermission:
+		next := StateRunning
+		if sessionEnded(sess.ID) {
+			next = StateCompleted
+		}
+		s.SetState(sess.Tool, sess.SessionID, next, "")
+	}
+}
 
 func applyOtherPaneScreen(s *Store, sess *Session, content string) {
 	open := reOtherPrompt.MatchString(lastLines(content, 12))
@@ -187,7 +241,7 @@ func captureWatchTargets(wts []promptWatchTarget) map[string]string {
 	var panes []string
 	for _, wt := range wts {
 		if _, isHost, _ := targetHost(wt.target); isHost {
-			if c, err := targetCapture(wt.target, 24, true); err == nil {
+			if c, err := targetCapture(wt.target, 30, true); err == nil {
 				out[wt.target] = c
 			}
 		} else {
@@ -209,7 +263,7 @@ func captureWatchTargets(wts []promptWatchTarget) map[string]string {
 			batch = append(batch, p)
 		}
 	}
-	if m, err := capturePanesFn(batch, 24); err == nil {
+	if m, err := capturePanesFn(batch, 30); err == nil {
 		for k, v := range m {
 			out[k] = v
 		}
@@ -217,7 +271,7 @@ func captureWatchTargets(wts []promptWatchTarget) map[string]string {
 		alone = append(alone, batch...)
 	}
 	for _, p := range alone {
-		if c, err := targetCapture(p, 24, true); err == nil {
+		if c, err := targetCapture(p, 30, true); err == nil {
 			out[p] = c
 			delete(badPanes, p)
 		} else {

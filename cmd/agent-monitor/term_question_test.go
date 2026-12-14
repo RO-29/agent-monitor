@@ -122,7 +122,6 @@ func TestQuestionKeySteps(t *testing.T) {
 		{"option out of range", single, []tqAnswer{{Option: one(2)}}},
 		{"both option and text", single, []tqAnswer{{Option: one(0), Text: "x"}}},
 		{"nothing", single, []tqAnswer{{}}},
-		{"multi with text", multi, []tqAnswer{{Options: []int{0}, Text: "x"}}},
 		{"multi empty", multi, []tqAnswer{{}}},
 		{"multi duplicate", multi, []tqAnswer{{Options: []int{0, 0}}}},
 		{"no options", []tqQuestion{{Question: "free?"}}, []tqAnswer{{Text: "x"}}},
@@ -131,6 +130,12 @@ func TestQuestionKeySteps(t *testing.T) {
 		if _, err := questionKeySteps(c.qs, c.ans); err == nil {
 			t.Errorf("%s: want an error", c.name)
 		}
+	}
+	// Multi-select accepts options combined with custom Other text.
+	ms, err := questionKeySteps(multi, []tqAnswer{{Options: []int{0}, Text: "x"}})
+	wantMS := []keyStep{{Keys: []string{"1"}}, {Keys: []string{"4"}}, {Text: "x"}, {Keys: []string{"Enter"}}, {Keys: []string{"Tab"}}, {Keys: []string{"1"}}}
+	if err != nil || !reflect.DeepEqual(ms, wantMS) {
+		t.Errorf("multi with text: got %+v err=%v", ms, err)
 	}
 }
 

@@ -268,10 +268,12 @@ func detectTrustPrompt(screen, agent string) *hostPrompt {
 	return p
 }
 
-// detectStartPrompt finds any menu: the folder trust dialog first, then a cursor or numbered menu,
-// then Cursor's keyed choices, then OpenCode's row of choices.
+// detectStartPrompt finds any menu: trust, Claude login chooser, cursor/numbered menu, keyed choices, or row menu.
 func detectStartPrompt(screen, agent string) *hostPrompt {
 	if p := detectTrustPrompt(screen, agent); p != nil {
+		return p
+	}
+	if p := detectLoginPrompt(screen, agent); p != nil {
 		return p
 	}
 	if p := detectMenuPrompt(screen, agent); p != nil {
@@ -281,6 +283,54 @@ func detectStartPrompt(screen, agent string) *hostPrompt {
 		return p
 	}
 	return detectRowMenu(screen, agent)
+}
+
+// detectLoginPrompt finds Claude's "Select login method" chooser even when no footer is shown.
+func detectLoginPrompt(screen, agent string) *hostPrompt {
+	lines := joinWrapped(strings.Split(strings.TrimRight(screen, "\n "), "\n"))
+	from := max(0, len(lines)-hostPromptHeaderWindow)
+	head := -1
+	for i := from; i < len(lines); i++ {
+		if strings.Contains(strings.ToLower(lines[i]), "select login method") {
+			head = i
+			break
+		}
+	}
+	if head < 0 {
+		return nil
+	}
+	first, last := -1, -1
+	for i := head + 1; i < len(lines) && (first >= 0 || i <= head+hostPromptOptionsGap); i++ {
+		pl, ok := parsePromptLine(lines[i])
+		if ok && (pl.num > 0 || pl.cursor) && !promptFooter.MatchString(pl.label) {
+			if first < 0 {
+				first = i
+			}
+			last = i
+		} else if first >= 0 {
+			break
+		}
+	}
+	if first < 0 || last-first < 1 {
+		return nil
+	}
+	p := &hostPrompt{Kind: "login", Agent: firstOf(agent, "claude"), Title: strings.TrimSpace(strings.Trim(lines[head], "│┃║ :")), cursor: -1}
+	var sub []string
+	for i := head + 1; i < first; i++ {
+		if t := strings.TrimSpace(strings.Trim(lines[i], "│┃║ ")); t != "" {
+			sub = append(sub, t)
+		}
+	}
+	p.Text = strings.Join(sub, " ")
+	for i := first; i <= last; i++ {
+		pl, _ := parsePromptLine(lines[i])
+		if pl.cursor {
+			p.cursor = i - first
+		}
+		p.Options = append(p.Options, hostPromptOption{ID: "option" + strconv.Itoa(i-first+1), Label: pl.label})
+		p.digits = append(p.digits, pl.num)
+	}
+	return p
 }
 
 var (
@@ -310,8 +360,7 @@ func hintKey(hint string) string {
 	return ""
 }
 
-// menuText is the title and text above a menu, from up to 8 lines: the nearest question line is the title
-// and its text ends after blocks blank-separated blocks, else the top line is the title.
+// menuText is the title and text above a menu, preserving any "⚠ Auto-review:" warning lines.
 func menuText(lines []string, first, from, blocks int) (string, string) {
 	var text []string
 	q := -1
@@ -337,20 +386,33 @@ func menuText(lines []string, first, from, blocks int) (string, string) {
 			q++
 		}
 	}
-	if len(text) == 0 {
-		return "", ""
-	}
-	if q < 0 {
-		return text[0], strings.Join(text[1:], " ")
-	}
-	t := q // q counts the lines added above the question line
-	var rest []string
-	for k, x := range text {
-		if k != t && x != "" {
-			rest = append(rest, x)
+	var title, body string
+	if len(text) > 0 {
+		if q < 0 {
+			title, body = text[0], strings.Join(text[1:], " ")
+		} else {
+			t := q // q counts the lines added above the question line
+			var rest []string
+			for k, x := range text {
+				if k != t && x != "" {
+					rest = append(rest, x)
+				}
+			}
+			title, body = text[t], strings.Join(rest, " ")
 		}
 	}
-	return text[t], strings.Join(rest, " ")
+	// Preserve any "⚠ Auto-review:" warning even if separated by a rule or blank lines.
+	for i := from; i < first; i++ {
+		t := strings.TrimSpace(strings.Trim(lines[i], "│┃║ "))
+		if strings.Contains(t, "Auto-review:") && !strings.Contains(title, t) && !strings.Contains(body, t) {
+			if body == "" {
+				body = t
+			} else {
+				body = t + " " + body
+			}
+		}
+	}
+	return title, body
 }
 
 // detectKeyedMenu finds Cursor's choices: rows that end with their key, such as "→ Run (once) (y)".
@@ -358,7 +420,7 @@ func detectKeyedMenu(screen, agent string) *hostPrompt {
 	lines := strings.Split(strings.TrimRight(screen, "\n "), "\n")
 	from := max(0, len(lines)-hostPromptHeaderWindow)
 	last := -1
-	for i := len(lines) - 1; i >= from && i >= len(lines)-6; i-- {
+	for i := len(lines) - 1; i >= from && i >= len(lines)-16; i-- {
 		if reKeyHint.MatchString(strings.TrimSpace(lines[i])) {
 			last = i
 			break
@@ -376,13 +438,18 @@ func detectKeyedMenu(screen, agent string) *hostPrompt {
 	}
 	p := &hostPrompt{Kind: "menu", Agent: agent, cursor: -1}
 	p.Title, p.Text = menuText(lines, first, from, 2)
-	seen := false
+	seenDeny, seenPropose := false, false
 	for i := first; i <= last; i++ {
 		pl, _ := parsePromptLine(lines[i])
 		m := reKeyHint.FindStringSubmatch(pl.label)
 		id := "option" + strconv.Itoa(i-first+1)
-		if !seen && (strings.Contains(strings.ToLower(m[2]), "esc") || menuDenyLabel.MatchString(m[1]) || strings.HasPrefix(m[1], "Reject")) {
-			id, seen = "deny", true
+		lowLabel := strings.ToLower(m[1])
+		if strings.Contains(lowLabel, "propose") {
+			if !seenPropose {
+				id, seenPropose = "propose", true
+			}
+		} else if !seenDeny && (strings.Contains(strings.ToLower(m[2]), "esc") || menuDenyLabel.MatchString(m[1]) || strings.HasPrefix(m[1], "Reject")) {
+			id, seenDeny = "deny", true
 		}
 		if pl.cursor {
 			p.cursor = i - first
@@ -564,13 +631,18 @@ func detectMenuPrompt(screen, agent string) *hostPrompt {
 	p := &hostPrompt{Kind: "menu", Agent: agent, Title: text[0], Text: strings.Join(text[1:], " "), cursor: -1}
 	if strings.Contains(strings.ToLower(text[0]), "mcp server") {
 		p.Kind = "mcp"
+	} else if strings.Contains(strings.ToLower(text[0]), "select login method") {
+		p.Kind = "login"
 	}
 	seen := map[string]bool{}
 	for i := first; i <= last; i++ {
 		pl, _ := parsePromptLine(lines[i])
 		key, label := splitBracketKey(pl.label)
 		id := "option" + strconv.Itoa(i-first+1)
-		if menuDenyLabel.MatchString(label) && !seen["deny"] {
+		lowLabel := strings.ToLower(label)
+		if strings.Contains(lowLabel, "propose") && !seen["propose"] {
+			id = "propose"
+		} else if menuDenyLabel.MatchString(label) && !seen["deny"] {
 			id = "deny"
 		}
 		seen[id] = true
@@ -759,7 +831,7 @@ func pruneHostPromptState(live []HostInfo) {
 	hostViewMu.Unlock()
 }
 
-// withStartState adds the trust prompt and screen tail to a host that has no session yet.
+// withStartState adds the startup prompt and screen tail to an unlinked host regardless of prior shell lines.
 func withStartState(h *HostInfo) {
 	if h == nil || h.AgentID != "" {
 		return
@@ -769,10 +841,13 @@ func withStartState(h *HostInfo) {
 		return
 	}
 	h.ScreenTail = screenTail(v.screen, hostScreenTailLines)
-	if recentlyAnswered(h.HostID) || !v.fresh() {
+	if recentlyAnswered(h.HostID) {
 		return
 	}
 	if p := detectStartPrompt(v.screen, hostAgentName(h)); p != nil {
+		if p.Kind == "trust" && !v.fresh() {
+			return
+		}
 		p.Folder = h.Cwd
 		h.Prompt = p
 	}
@@ -806,10 +881,14 @@ func currentHostPrompt(h *HostInfo) (*hostPrompt, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !v.fresh() {
+	if h.AgentID != "" && !v.fresh() {
 		return nil, errNoHostPrompt
 	}
-	return detectStartPrompt(v.screen, hostAgentName(h)), nil
+	p := detectStartPrompt(v.screen, hostAgentName(h))
+	if p != nil && p.Kind == "trust" && !v.fresh() {
+		return nil, errNoHostPrompt
+	}
+	return p, nil
 }
 
 // answerHostPrompt moves the cursor to the chosen option, checks the screen, then confirms with Enter.

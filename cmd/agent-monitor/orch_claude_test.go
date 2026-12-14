@@ -706,9 +706,9 @@ func TestClaudeArgsAskRulesBeatUserAllow(t *testing.T) {
 		mode, ws string
 		ask      []string
 	}{
-		{"manual", "", []string{"Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "mcp__grafana", "mcp__db__query", "mcp__gh__*"}},
-		{"", "", []string{"Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "mcp__grafana", "mcp__db__query", "mcp__gh__*"}},
-		{"acceptEdits", "", []string{"Bash", "WebFetch", "WebSearch", "mcp__grafana", "mcp__db__query", "mcp__gh__*"}},
+		{"manual", "", []string{"Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "CronCreate", "RemoteTrigger", "Monitor", "PowerShell", "mcp__grafana", "mcp__db__query", "mcp__gh__*"}},
+		{"", "", []string{"Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "CronCreate", "RemoteTrigger", "Monitor", "PowerShell", "mcp__grafana", "mcp__db__query", "mcp__gh__*"}},
+		{"acceptEdits", "", []string{"Bash", "WebFetch", "WebSearch", "Agent", "CronCreate", "RemoteTrigger", "Monitor", "PowerShell", "mcp__grafana", "mcp__db__query", "mcp__gh__*"}},
 		{"manual", "read-only", []string{"Bash"}},
 		{"auto", "", nil},
 		{"plan", "", nil},

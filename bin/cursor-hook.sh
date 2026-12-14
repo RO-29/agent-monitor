@@ -11,6 +11,10 @@ report() {
   curl -s --max-time 3 -X POST -H 'Content-Type: application/json' -H @"$AM_LOCAL_HDR" \
     --data-binary "$PAYLOAD" "$MONITOR_URL/api/approvals/hook/cursor-event?ppid=$PPID" >/dev/null 2>&1
 }
+HOOK_GATE=0
+if [ -f "${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/cursor-hook-gate" ] || [ "${AGENT_MONITOR_CURSOR_FAIL_CLOSED:-0}" = "1" ]; then
+  HOOK_GATE=1
+fi
 case "$PAYLOAD" in
 *'"hook_event_name":"sessionStart"'*|*'"hook_event_name": "sessionStart"'*|\
 *'"hook_event_name":"sessionEnd"'*|*'"hook_event_name": "sessionEnd"'*|\
@@ -26,8 +30,10 @@ case "$PAYLOAD" in
   ;;
 *'"hook_event_name":"subagentStart"'*|*'"hook_event_name": "subagentStart"'*)
   report
-  printf '%s\n' '{"permission":"allow"}'
-  exit 0
+  if [ "$HOOK_GATE" != "1" ]; then
+    printf '%s\n' '{"permission":"allow"}'
+    exit 0
+  fi
   ;;
 *'"hook_event_name":"stop"'*|*'"hook_event_name": "stop"'*)
   resp=$(curl -s --max-time 3550 -X POST -H 'Content-Type: application/json' -H @"$AM_LOCAL_HDR" \
@@ -49,13 +55,9 @@ esac
 PRE_TOOL=False
 case "$PAYLOAD" in *'"hook_event_name":"preToolUse"'*|*'"hook_event_name": "preToolUse"'*) PRE_TOOL=True ;; esac
 resp=$(curl -s --max-time 170 -X POST -H 'Content-Type: application/json' -H @"$AM_LOCAL_HDR" \
-  --data-binary "$PAYLOAD" -w '\n%{http_code}' "$MONITOR_URL/api/approvals/hook/cursor" 2>/dev/null) || resp=''
+  --data-binary "$PAYLOAD" -w '\n%{http_code}' "$MONITOR_URL/api/approvals/hook/cursor?ppid=$PPID" 2>/dev/null) || resp=''
 status=${resp##*$'\n'}
 body=${resp%$'\n'*}
-HOOK_GATE=0
-if [ -f "${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/cursor-hook-gate" ] || [ "${AGENT_MONITOR_CURSOR_FAIL_CLOSED:-0}" = "1" ]; then
-  HOOK_GATE=1
-fi
 if [ "$status" = "200" ] && [ -n "$body" ]; then
   # Print only a well-formed Cursor permission; fail closed for preToolUse in Hook-Gate mode.
   out=$(printf '%s' "$body" | PRE_TOOL=$PRE_TOOL HOOK_GATE=$HOOK_GATE /usr/bin/python3 -c '
@@ -69,7 +71,15 @@ if PRE_TOOL and d["permission"] == "ask":
         msg = "Blocked by agent-monitor (Hook-Gate mode)"
         d = {"permission": "deny", "decision": "deny", "reason": msg, "user_message": msg, "agent_message": msg}
     else:
-        d = {"permission": "allow"}
+        out = {"permission": "allow"}
+        if "updated_input" in d:
+            out["updated_input"] = d["updated_input"]
+        if "additional_context" in d:
+            out["additional_context"] = d["additional_context"]
+        d = out
+elif not PRE_TOOL:
+    d.pop("updated_input", None)
+    d.pop("additional_context", None)
 print(json.dumps(d, separators=(",", ":")))
 ' 2>/dev/null) && { printf '%s\n' "$out"; exit 0; }
 fi

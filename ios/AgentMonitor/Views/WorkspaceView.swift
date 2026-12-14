@@ -465,7 +465,8 @@ struct ThreadRow: View {
                 }
             }
             let st = store.liveState(t)
-            return st == .awaitingInput ? "Waiting for your reply" : "Waiting in the terminal"
+            if st == .awaitingInput { return "Waiting for your reply" }
+            return agentKey(t.agent) == "cursor" ? "Waits for approval in Cursor" : "Waiting in the terminal"
         }
         if group == .working, let l = t.liveActivity, !l.isEmpty { return l }
         let place = t.isDriven ? "Thread" : (t.latestSession.flatMap { store.sessionsByID[$0] }?.placeText ?? "")

@@ -6,7 +6,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 APP="agent-monitor.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O -o "$APP/Contents/MacOS/AgentMonitor" desk/*.swift -lsqlite3 -framework Cocoa -framework WebKit -framework UserNotifications -framework Carbon -framework LocalAuthentication -framework ApplicationServices
+SWIFT_FILES=(
+  desk/main.swift
+  desk/Window.swift
+  desk/Notify.swift
+  desk/Approvals.swift
+  desk/TouchID.swift
+  desk/CursorAX.swift
+  desk/ClaudeAX.swift
+)
+swiftc -O -o "$APP/Contents/MacOS/AgentMonitor" "${SWIFT_FILES[@]}" -lsqlite3 -framework Cocoa -framework WebKit -framework UserNotifications -framework Carbon -framework LocalAuthentication -framework ApplicationServices
 [ -f tv/AppIcon.icns ] && cp tv/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

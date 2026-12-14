@@ -141,7 +141,7 @@ export function decideAsk(ask: AskInfo, how: How, mock: boolean, opt?: PermOptio
     how === "deny"
       ? { behavior: "deny" }
       : ask.kind === "plan"
-        ? { behavior: "allow", updatedInput: ask.approval?.input }
+        ? { behavior: "allow", updatedInput: ask.agent === "claude" ? ask.approval?.input : undefined }
         : { behavior: "allow", always: how === "always" || undefined };
   if (o) b.optionId = o.optionId;
   return decideAskBody(ask, { ...b, ...extra }, mock, silent);
@@ -348,7 +348,7 @@ function DiffLines({ lines }: { lines: Line[] }) {
   );
 }
 
-const SHELL = new Set(["Bash", "shell", "exec_command", "local_shell", "unified_exec"]);
+const SHELL = new Set(["Bash", "shell", "exec_command", "local_shell", "unified_exec", "shell_command", "container.exec", "exec"]);
 const FILE_WRITE = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit", "StrReplace", "Delete", "apply_patch", "ApplyPatch"]);
 const cmdText = (v: unknown) => (typeof v === "string" ? v : Array.isArray(v) ? v.map(String).join(" ") : "");
 
@@ -458,85 +458,123 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
   const { mock } = useOrch();
   const keysOn = useApproveKeys();
   const qs = ask.questions || [];
+  const qKey = (q: Question) => q.id || q.question;
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [otherOf, setOtherOf, clearOther] = useDraftMap(`apv:${ask.approvalId}`);
-  const other = Object.fromEntries(qs.map((q, i) => [q.question, otherOf(i)])) as Record<string, string>;
+  const other = Object.fromEntries(qs.map((q, i) => [qKey(q), otherOf(i)])) as Record<string, string>;
   const d = useDecide();
   const single = qs.length === 1 && !qs[0].multiSelect && qs[0].options.length > 0;
 
-  // Same answer shape as ApprovalCard: question text to the picked labels joined by ", ".
-  const submit = (over?: Record<string, string[]>) => {
+  // Answer keys prefer q.id when present, falling back to the question text.
+  const submit = (over?: Record<string, string[]>, clearIdx?: number) => {
     const src = over || picked;
-    const missing = qs.filter((q) => !(src[q.question] || []).length && !other[q.question]?.trim()).length;
+    const otherVal = (q: Question, i: number) => (i === clearIdx ? "" : (other[qKey(q)] || "").trim());
+    const missing = qs.filter((q, i) => !(src[qKey(q)] || []).length && !otherVal(q, i)).length;
     if (missing) return showToast("Answer every question", `${missing} of ${qs.length} still need an answer.`);
     const out: Record<string, string> = {};
-    for (const q of qs) {
-      const p = [...(src[q.question] || [])];
-      if (other[q.question]?.trim()) p.push(other[q.question].trim());
-      if (p.length) out[q.question] = p.join(", ");
-    }
+    qs.forEach((q, i) => {
+      const k = qKey(q);
+      const ov = otherVal(q, i);
+      const p = q.multiSelect ? [...(src[k] || [])] : ov ? [] : [...(src[k] || [])];
+      if (ov) p.push(ov);
+      if (p.length) out[k] = p.join(", ");
+    });
     if (!Object.keys(out).length) return;
     clearOther();
-    void d.run(() => decideAskBody(ask, { behavior: "allow", answers: out }, mock, d.hasHook), "Answered: " + Object.values(out).join(", "), "allow");
+    const masked = qs.some((q) => q.isSecret);
+    void d.run(() => decideAskBody(ask, { behavior: "allow", answers: out }, mock, d.hasHook), masked ? "Answered" : "Answered: " + Object.values(out).join(", "), "allow");
   };
   const decline = () => void d.run(() => decideAskBody(ask, { behavior: "deny", message: "The user declined to answer." }, mock, d.hasHook), "Declined", "deny");
   const { ref, isCur } = useAskSlot(ask.approvalId, (k) => {
     if (k === "a") showToast("Pick an answer", "Questions need an option or a typed answer.");
     else decline();
   });
-  const answered = qs.filter((q) => (picked[q.question] || []).length || other[q.question]?.trim()).length;
+  const answered = qs.filter((q) => (picked[qKey(q)] || []).length || other[qKey(q)]?.trim()).length;
 
   return (
     <Card ask={ask} label="Question" isCur={isCur} slotRef={ref}>
-      {qs.map((q) => (
-        <div key={q.question} className="wq" data-done={(picked[q.question] || []).length || other[q.question]?.trim() ? 1 : 0}>
-          <div className="wq-t">
-            {q.header && <span className="pill p-mute">{q.header}</span>}
-            <span>{q.question}</span>
-            {q.multiSelect && <span className="muted xs">pick any</span>}
-          </div>
-          {q.options.length > 0 && (
-            <div className="wq-opts" role={q.multiSelect ? "group" : "radiogroup"}>
-              {q.options.map((o) => {
-                const on = (picked[q.question] || []).includes(o.label);
-                return (
-                  <button
-                    key={o.label}
-                    className={`wq-o ${on ? "on" : ""}`}
-                    role={q.multiSelect ? "checkbox" : "radio"}
-                    aria-checked={on}
-                    disabled={d.busy}
-                    onClick={() => {
-                      const cur = picked[q.question] || [];
-                      const next = q.multiSelect ? (on ? cur.filter((x) => x !== o.label) : [...cur, o.label]) : [o.label];
-                      const all = { ...picked, [q.question]: next };
-                      setPicked(all);
-                      if (single && !other[q.question]?.trim()) submit(all);
-                    }}
-                  >
-                    <span className={`wq-box ${q.multiSelect ? "sq" : ""}`} aria-hidden />
-                    <span className="wq-l">
-                      <b>{o.label}</b>
-                      {o.description && <small>{o.description}</small>}
-                    </span>
-                  </button>
-                );
-              })}
+      {qs.map((q, idx) => {
+        const k = qKey(q);
+        const showOther = q.isOther !== false || q.options.length === 0;
+        return (
+          <div key={k} className="wq" data-done={(picked[k] || []).length || other[k]?.trim() ? 1 : 0}>
+            <div className="wq-t">
+              {q.header && <span className="pill p-mute">{q.header}</span>}
+              <span>{q.question}</span>
+              {q.multiSelect && <span className="muted xs">pick any</span>}
             </div>
-          )}
-          <VoiceInput
-            className="inp wq-other"
-            placeholder={q.options.length ? "Other: type an answer" : "Type an answer"}
-            value={other[q.question] || ""}
-            disabled={d.busy}
-            onChange={(v) => setOtherOf(qs.indexOf(q), v)}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              if (e.key === "Enter") submit();
-            }}
-          />
-        </div>
-      ))}
+            {q.options.length > 0 && (
+              <div className="wq-opts" role={q.multiSelect ? "group" : "radiogroup"}>
+                {q.options.map((o) => {
+                  const on = (picked[k] || []).includes(o.label);
+                  return (
+                    <button
+                      key={o.label}
+                      className={`wq-o ${on ? "on" : ""}`}
+                      role={q.multiSelect ? "checkbox" : "radio"}
+                      aria-checked={on}
+                      disabled={d.busy}
+                      onClick={() => {
+                        const cur = picked[k] || [];
+                        const next = q.multiSelect ? (on ? cur.filter((x) => x !== o.label) : [...cur, o.label]) : [o.label];
+                        const all = { ...picked, [k]: next };
+                        setPicked(all);
+                        if (!q.multiSelect) setOtherOf(idx, "");
+                        if (single) submit(all, idx);
+                      }}
+                    >
+                      <span className={`wq-box ${q.multiSelect ? "sq" : ""}`} aria-hidden />
+                      <span className="wq-l">
+                        <b>{o.label}</b>
+                        {o.description && <small>{o.description}</small>}
+                        {o.preview && (
+                          <div className="wq-prev">
+                            <Markdown text={o.preview} />
+                          </div>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {showOther &&
+              (q.isSecret ? (
+                <input
+                  type="password"
+                  className="inp wq-other"
+                  placeholder={q.options.length ? "Other: type a secret answer" : "Type a secret answer"}
+                  value={other[k] || ""}
+                  disabled={d.busy}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setOtherOf(idx, v);
+                    if (!q.multiSelect && v.trim()) setPicked((prev) => ({ ...prev, [k]: [] }));
+                  }}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === "Enter") submit();
+                  }}
+                />
+              ) : (
+                <VoiceInput
+                  className="inp wq-other"
+                  placeholder={q.options.length ? "Other: type an answer" : "Type an answer"}
+                  value={other[k] || ""}
+                  disabled={d.busy}
+                  onChange={(v) => {
+                    setOtherOf(idx, v);
+                    if (!q.multiSelect && v.trim()) setPicked((prev) => ({ ...prev, [k]: [] }));
+                  }}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === "Enter") submit();
+                  }}
+                />
+              ))}
+          </div>
+        );
+      })}
       <div className="btns">
         {(!single || Object.values(other).some((v) => v.trim())) && (
           <button className="btn allow" data-k="a" disabled={d.busy || answered < qs.length} onClick={() => submit()}>
@@ -551,13 +589,43 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
   );
 }
 
+const DEFAULT_PLAN_MODES: { id: string; label: string }[] = [
+  { id: "manual", label: "Manual edits" },
+  { id: "acceptEdits", label: "Auto-accept edits" },
+  { id: "auto", label: "Auto mode" },
+];
+
 function PlanAsk({ ask }: { ask: AskInfo }) {
   const { mock } = useOrch();
   const keysOn = useApproveKeys();
   const d = useDecide();
   const [keep, setKeep] = useState(false);
   const [msg, setMsg] = useState("");
-  const approve = () => void d.run(() => decideAskBody(ask, { behavior: "allow", updatedInput: ask.approval?.input }, mock, d.hasHook), "Plan approved", "allow");
+  const allowedPrompts = ask.approval?.allowedPrompts?.length
+    ? ask.approval.allowedPrompts
+    : Array.isArray(ask.approval?.input?.allowedPrompts)
+      ? (ask.approval!.input.allowedPrompts as unknown[]).map((p) => (typeof p === "string" ? p : typeof (p as { prompt?: string })?.prompt === "string" ? (p as { prompt: string }).prompt : JSON.stringify(p)))
+      : [];
+  const rawPlanOpts = ask.approval?.planOptions?.length ? ask.approval.planOptions : undefined;
+  const acpPlanOpts = ask.approval?.options?.length ? ask.approval.options : undefined;
+  const modeChoices = acpPlanOpts
+    ? acpPlanOpts.map((o) => ({ id: o.optionId, label: o.name, isOptionId: true }))
+    : rawPlanOpts
+      ? rawPlanOpts.map((label) => ({ id: label, label, isOptionId: false }))
+      : DEFAULT_PLAN_MODES.map((m) => ({ ...m, isOptionId: false }));
+  const [pickedMode, setPickedMode] = useState(modeChoices[0]?.id || "manual");
+  useEffect(() => {
+    setPickedMode(modeChoices[0]?.id || "manual");
+  }, [ask.approvalId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const approve = () => {
+    const sel = modeChoices.find((m) => m.id === pickedMode);
+    const body: DecideBody = {
+      behavior: "allow",
+      updatedInput: ask.agent === "claude" ? ask.approval?.input : undefined,
+      ...(sel?.isOptionId ? { optionId: sel.id } : pickedMode ? { planMode: pickedMode } : {}),
+    };
+    void d.run(() => decideAskBody(ask, body, mock, d.hasHook), "Plan approved", "allow");
+  };
   const keepPlanning = (m?: string) => void d.run(() => decideAskBody(ask, { behavior: "deny", message: (m ?? msg).trim() || "Keep planning. Do not start yet." }, mock, d.hasHook), "Keep planning", "deny");
   const { ref, isCur } = useAskSlot(ask.approvalId, (k) => {
     if (d.flight.current) return;
@@ -570,6 +638,31 @@ function PlanAsk({ ask }: { ask: AskInfo }) {
     <Card ask={ask} label="Plan approval" isCur={isCur} slotRef={ref}>
       <div className="wplan">
         <Markdown text={ask.plan || ask.body} collapseAt={40} />
+      </div>
+      {allowedPrompts.length > 0 && (
+        <div className="wa-prompts">
+          <div className="wa-prompts-h">Pre-authorized prompts</div>
+          <ul>
+            {allowedPrompts.map((p, i) => (
+              <li key={i} className="mono">{p}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="wa-pmodes" role="radiogroup" aria-label="Execution mode">
+        {modeChoices.map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            role="radio"
+            aria-checked={pickedMode === m.id}
+            className={`wa-pmode ${pickedMode === m.id ? "on" : ""}`}
+            disabled={d.busy}
+            onClick={() => setPickedMode(m.id)}
+          >
+            {m.label}
+          </button>
+        ))}
       </div>
       <Armed armed={d.armed === "a" ? "a" : null} what="approve the plan" />
       {keep && (
@@ -611,13 +704,51 @@ function PermAsk({ ask }: { ask: AskInfo }) {
   const target = useContext(DenyTarget);
   const [denyOpen, setDenyOpen] = useState(false);
   const [why, setWhy] = useState("");
+  const [editOpen, setEditOpen] = useState(false);
+  const [editDraft, setEditDraft] = useState("");
+  const [editErr, setEditErr] = useState("");
   useEffect(() => {
     if (target.id === ask.approvalId) setDenyOpen(true);
   }, [target.id, ask.approvalId]);
+  useEffect(() => {
+    setEditOpen(false);
+    setEditDraft("");
+    setEditErr("");
+  }, [ask.approvalId]);
   const closeDeny = () => {
     setDenyOpen(false);
     setWhy("");
     if (target.id === ask.approvalId) target.clear();
+  };
+  const a = ask.approval;
+  const isShellCmd = !!a && SHELL.has(a.toolName) && typeof a.input?.command === "string";
+  const canEditInput = ask.agent === "claude" && ask.loaded && !!a && !ask.options && a.source !== "terminal-shown";
+  const toggleEdit = () => {
+    if (editOpen) {
+      setEditOpen(false);
+      setEditErr("");
+      return;
+    }
+    if (!a) return;
+    setEditDraft(isShellCmd ? String(a.input.command || "") : JSON.stringify(a.input || {}, null, 2));
+    setEditErr("");
+    setEditOpen(true);
+  };
+  const buildEditedInput = (): Record<string, unknown> | null => {
+    if (!editOpen || !a) return null;
+    if (isShellCmd) return { ...(a.input || {}), command: editDraft };
+    try {
+      const parsed = JSON.parse(editDraft) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        setEditErr("Tool input must be a JSON object.");
+        return null;
+      }
+      setEditErr("");
+      return parsed as Record<string, unknown>;
+    } catch (e) {
+      setEditErr((e as Error).message);
+      return null;
+    }
   };
   const keysOn = useApproveKeys();
   const d = useDecide();
@@ -626,8 +757,14 @@ function PermAsk({ ask }: { ask: AskInfo }) {
   const go = (how: How, o?: PermOption, extra?: Partial<DecideBody>, actKey?: string) => {
     // Without keys, the first click on a high-risk allow only arms the confirmation.
     if (!keys && high && how !== "deny" && d.arm("a")) return;
+    let merged = extra;
+    if (editOpen && how !== "deny") {
+      const edited = buildEditedInput();
+      if (!edited) return;
+      merged = { ...extra, updatedInput: edited };
+    }
     const key = actKey || (o ? `opt:${o.optionId}` : how);
-    void d.run(() => decideAsk(ask, how, mock, o, extra, d.hasHook), o ? o.name : how === "deny" ? "Denied" : how === "always" ? "Always allowed" : "Allowed", key);
+    void d.run(() => decideAsk(ask, how, mock, o, merged, d.hasHook), o ? o.name : how === "deny" ? "Denied" : how === "always" ? "Always allowed" : "Allowed", key);
   };
   const denyWith = (stop: boolean) => {
     go("deny", undefined, { message: why.trim() || undefined, interrupt: stop || undefined }, stop ? "deny-stop" : "deny-why");
@@ -639,6 +776,7 @@ function PermAsk({ ask }: { ask: AskInfo }) {
     if (d.flight.current) return;
     if (k === "d") return ask.options ? (firstDeny ? go("deny", firstDeny) : undefined) : go("deny");
     if (!ask.loaded) return showToast("Still loading", "Wait for the full request to load, then allow it.");
+    if (editOpen) return showToast("Editing input", "Use the Allow button to send your edited input.");
     if (ask.options && !firstAllow) return;
     if (high && d.arm("a")) return;
     go("allow", ask.options ? firstAllow : undefined);
@@ -665,10 +803,23 @@ function PermAsk({ ask }: { ask: AskInfo }) {
       </button>
     );
   };
-  const hasSecondary = !ask.options && (ask.always || (!high && !!ask.approval?.sessionId) || claudeRule || !denyOpen || !!ask.approval?.passable);
+  const hasSecondary = (!ask.options && (ask.always || (!high && !!ask.approval?.sessionId) || claudeRule || canEditInput)) || !denyOpen || !!ask.approval?.passable;
   return (
     <Card ask={ask} label="Approval request" isCur={isCur} slotRef={ref}>
       <AskBody ask={ask} />
+      {editOpen && (
+        <div className="wa-edit">
+          <div className="wa-edit-h">{isShellCmd ? "Edit command before allowing" : "Edit tool input JSON before allowing"}</div>
+          <textarea
+            className="inp mono"
+            rows={isShellCmd ? 3 : 6}
+            value={editDraft}
+            onChange={(e) => setEditDraft(e.target.value)}
+            onKeyDown={(e) => e.stopPropagation()}
+          />
+          {editErr && <div className="wa-edit-e">{editErr}</div>}
+        </div>
+      )}
       <RiskLine ask={ask} />
       {offersAlways && ask.approval && (
         <div className="wrule">
@@ -688,7 +839,7 @@ function PermAsk({ ask }: { ask: AskInfo }) {
         ) : (
           <>
             <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onClick={() => go("allow", undefined, undefined, "allow")}>
-              {d.busyKey === "allow" ? "Allowing…" : <>{high ? "Allow once" : "Allow"} {hint("a")}</>}
+              {d.busyKey === "allow" ? "Allowing…" : <>{editOpen ? "Allow edited" : high ? "Allow once" : "Allow"} {hint("a")}</>}
             </button>
             <button className="btn deny" data-k="d" disabled={d.busy} onClick={() => go("deny", undefined, undefined, "deny")}>
               {d.busyKey === "deny" ? "Denying…" : <>Deny {hint("d")}</>}
@@ -699,19 +850,24 @@ function PermAsk({ ask }: { ask: AskInfo }) {
       {secOpts.length > 0 && <div className="btns-sec">{secOpts.map(renderOpt)}</div>}
       {hasSecondary && (
         <div className="btns-sec">
-          {ask.always && (
+          {!ask.options && ask.always && (
             <button className="btn sm" disabled={d.busy} onClick={() => go("always", undefined, undefined, "always")}>
               {d.busyKey === "always" ? "Allowing…" : "Always"}
             </button>
           )}
-          {!high && ask.approval?.sessionId && (
+          {!ask.options && !high && ask.approval?.sessionId && (
             <button className="btn sm" disabled={d.busy || !ask.loaded} title="Also allow this session's low and medium risk requests for 10 minutes" onClick={() => go("allow", undefined, { forMinutes: 10 }, "10m")}>
               {d.busyKey === "10m" ? "Allowing…" : "Allow 10 min"}
             </button>
           )}
-          {claudeRule && (
+          {!ask.options && claudeRule && (
             <button className="btn sm cr" disabled={d.busy} onClick={() => go("always", undefined, { applySuggestions: true }, "claude-rule")}>
               {d.busyKey === "claude-rule" ? "Allowing…" : "Always (Claude rule)"}
+            </button>
+          )}
+          {canEditInput && (
+            <button className="btn sm ghost" disabled={d.busy} onClick={toggleEdit}>
+              {editOpen ? "Cancel edit" : "Edit input"}
             </button>
           )}
           {!denyOpen && (
@@ -727,7 +883,7 @@ function PermAsk({ ask }: { ask: AskInfo }) {
         </div>
       )}
       {!ask.options && ask.approval && <AllowGroup a={ask.approval} />}
-      {denyOpen && !ask.options && (
+      {denyOpen && (
         <div className="wdeny">
           <textarea
             className="inp"
@@ -746,7 +902,7 @@ function PermAsk({ ask }: { ask: AskInfo }) {
             <button className="btn deny" disabled={d.busy} onClick={() => denyWith(false)}>
               {d.busyKey === "deny-why" ? "Denying…" : "Deny"}
             </button>
-            {ask.agent === "claude" && (
+            {(ask.agent === "claude" || ask.agent === "codex") && (
               <button className="btn deny" disabled={d.busy} onClick={() => denyWith(true)}>
                 {d.busyKey === "deny-stop" ? "Denying…" : "Deny and stop"}
               </button>

@@ -223,9 +223,12 @@ func (p *wParser) replEvents(off int64, text string) {
 
 // ── claude ──
 
-// claudeErrorItem turns an error record into a thread item: hook failures, Stop hook errors, API error
-// replies and system lines at level error. Other records give nil.
+// claudeErrorItem turns an error record into a thread item; non-blocking hook errors become muted notices.
 func claudeErrorItem(j *wClaudeLine, ts int64) *OItem {
+	if j.Attachment != nil && j.Attachment.Type == "hook_non_blocking_error" {
+		text := firstOf(j.Attachment.HookName, "Hook") + " notice: " + firstOf(strings.TrimSpace(j.Attachment.Stderr), strings.TrimSpace(j.Attachment.Content), "non-blocking error")
+		return &OItem{Kind: "other", Status: "completed", Command: "hook", Text: clipString(text, 2000), StartedAt: ts, EndedAt: ts}
+	}
 	text := ""
 	switch {
 	case j.Attachment != nil && strings.HasPrefix(j.Attachment.Type, "hook_") && strings.Contains(j.Attachment.Type, "error"):

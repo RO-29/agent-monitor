@@ -359,6 +359,8 @@ export interface PermissionRequest {
   cwd?: string;
   sessionId?: string;
   createdAt: number;
+  risk?: "low" | "medium" | "high";
+  riskReason?: string;
 }
 export interface Talk {
   id: string;

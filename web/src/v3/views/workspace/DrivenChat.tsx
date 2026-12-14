@@ -10,7 +10,8 @@ import { useViewing } from "../../../lib/viewing";
 import { useLive } from "../../../lib/ws";
 import { ApiError } from "../../api/client";
 import { drivenNeedIds, useNeedsYou } from "../../api/needsYou";
-import { agentCls, agentLabel, allowOnce, closeThread, continueInParent, interruptThread, pinThread, renameThread, sendMessage, settleThread, spendBlockOf, toMs, useOrch, type ODetail, type OItem, type ORun, type OThread, type SpendBlock } from "../../api/orch";
+import { agentCls, agentLabel, allowOnce, closeThread, continueInParent, interruptThread, modelsOf, pinThread, renameThread, sendMessage, setThreadMode, setThreadModel, settleThread, spendBlockOf, toMs, useAgents, useClaudeProfiles, useOrch, type ODetail, type OItem, type ORun, type OThread, type SpendBlock } from "../../api/orch";
+import { fireDoneAlert, takeDoneWatch, useDoneWatch } from "../../api/notify";
 import { queueApi, useQueue } from "../../api/queue";
 import { Boundary } from "../../components/Boundary";
 import { copyWithToast } from "../../components/CopyBtn";
@@ -30,10 +31,10 @@ import { handoverOf, nativeSid, serverDrivenRow, terminalTarget } from "./handov
 import { HitCtx, useHitFocus, type HitReq } from "./hit";
 import { LinkedChip, LinkedPage, type LinkedEntry } from "./linked";
 import { ResumeChip, SelectBar, SelectCtx, useSelection } from "./MsgActions";
-import { NewThreadBtn } from "./NewThread";
+import { claudeModelList, NewThreadBtn } from "./NewThread";
 import { QueueList, type QueueListHandle } from "./QueueList";
 import { ReviewCard, ReviewStart } from "./Review";
-import { childMap, descendants, drivenLabel, drivenThreads, permModeLabel, WORKSPACE_LABEL, workspaceOf } from "./rows";
+import { childMap, descendants, drivenLabel, drivenThreads, PERM_MODES, permModeLabel, WORKSPACE_LABEL, workspaceOf } from "./rows";
 import { ScrollJump, useKeepPlace, useStickBottom } from "./ScrollJump";
 import { NewLine, PendingBubbles, sinceText, useNewMark, usePendingSends } from "./sendMarks";
 import { drivenTerm, TermDock, toggleTerm, useTermOpen } from "./TermDock";
@@ -98,7 +99,55 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
   useEffect(() => setLiveRefused(false), [t.id]);
   const termLive = ho.live || liveRefused;
   const termTo = `/w/${encodeURIComponent(terminalTarget(ho.sid, v.threads))}`;
-  const past = useWatchedFeed(t.agent === "claude" || t.agent === "codex" ? ho.sid : "", t.id, false, false);
+  const past = useWatchedFeed(t.agent === "claude" || t.agent === "codex" || t.agent === "cursor" ? ho.sid : "", t.id, false, false);
+  const regAgents = useAgents();
+  const claudeLogins = useClaudeProfiles();
+  const [pickBusy, setPickBusy] = useState(false);
+  const agentRow = regAgents.list.find((a) => a.id === t.agent);
+  const claudeModels = t.agent === "claude" ? (claudeLogins.find((p) => (t.profile ? p.name === t.profile : p.default)) ?? claudeLogins[0])?.models : undefined;
+  const modelChoices = useMemo(() => {
+    const base = t.agent === "claude" ? claudeModelList(modelsOf(agentRow), claudeModels) : modelsOf(agentRow);
+    const list = base.slice();
+    if (t.model && !list.some((m) => m.id === t.model)) list.unshift({ id: t.model, name: t.model });
+    return list;
+  }, [t.agent, t.model, agentRow, claudeModels]);
+  const modeChoices = useMemo(() => {
+    if (t.agent === "codex") return [{ id: "read-only", label: "Read only" }, { id: "workspace-write", label: "Workspace write" }];
+    if (t.agent === "cursor" || t.agent === "cursor-agent") return [{ id: "agent", label: "Agent" }, { id: "plan", label: "Plan" }, { id: "ask", label: "Ask" }];
+    return PERM_MODES.map((m) => ({ id: m.key, label: m.label }));
+  }, [t.agent]);
+  const currentMode = t.agent === "codex" ? t.sandbox || "read-only" : t.agent === "cursor" || t.agent === "cursor-agent" ? (t.permissionMode === "plan" ? "plan" : t.permissionMode === "manual" ? "ask" : "agent") : t.permissionMode || "manual";
+  const pickModel = async (val: string) => {
+    if (!val || val === t.model || pickBusy) return;
+    setPickBusy(true);
+    try {
+      await setThreadModel(t.id, val);
+    } catch (e) {
+      showToast("Could not change model", (e as Error).message, { kind: "alert" });
+    } finally {
+      setPickBusy(false);
+    }
+  };
+  const pickMode = async (val: string) => {
+    if (!val || val === currentMode || pickBusy) return;
+    setPickBusy(true);
+    try {
+      await setThreadMode(t.id, val);
+    } catch (e) {
+      showToast("Could not change mode", (e as Error).message, { kind: "alert" });
+    } finally {
+      setPickBusy(false);
+    }
+  };
+  const workingNow = running || bashRun || t.status === "waiting" || waitingOn.length > 0;
+  const [doneBellOn, toggleDoneBell] = useDoneWatch(t.id);
+  const wasWorking = useRef(false);
+  useEffect(() => {
+    if (wasWorking.current && !workingNow && takeDoneWatch([t.id])) {
+      fireDoneAlert(t.title, `/w/${encodeURIComponent(t.id)}`);
+    }
+    wasWorking.current = workingNow;
+  }, [workingNow, t.id, t.title]);
   const pastBlocks = useMemo(() => {
     const f = past.feed;
     if (!f) return [];
@@ -451,11 +500,11 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
         onEmptyUp={() => qref.current?.selectNewest() ?? false}
         disabled={closed || wtGone}
         autoFocus={!closed && !wtGone && detail.runs.length === 0 && !ho.terminal}
-        placeholder={closed ? "This thread is closed." : wtGone ? `The worktree was removed. The branch ${t.worktree?.branch || ""} stays.` : queueing ? (narrowScreen() ? "Queue a message. /side asks now" : "Queue a message. /side asks now, ! runs a command") : `Ask a follow-up. @ files${t.agent === "claude" || t.agent === "codex" ? ", $ skills" : ""}, / commands`}
+        placeholder={closed ? "This thread is closed." : wtGone ? `The worktree was removed. The branch ${t.worktree?.branch || ""} stays.` : queueing ? (narrowScreen() ? "Queue a message. /side asks now" : "Queue a message. /side asks now, ! runs a command") : `Ask a follow-up. @ files${t.agent === "claude" || t.agent === "codex" || t.agent === "cursor" ? ", $ skills" : ""}, / commands`}
         cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd}
         agent={t.agent}
         files
-        skills={t.agent === "claude" || t.agent === "codex"}
+        skills={t.agent === "claude" || t.agent === "codex" || t.agent === "cursor"}
         commands={commands}
         bash
         attach={att}
@@ -477,13 +526,59 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
           <span className="wchip">
             <span className={`wag ${agentCls(t.agent)}`} />
             {agentLabel(t.agent)}
-            {t.model ? ` · ${t.model}` : ""}
+            {!closed && modelChoices.length > 0 ? (
+              <select
+                className="wcd-pick"
+                aria-label="Model"
+                disabled={pickBusy}
+                value={t.model || ""}
+                onChange={(e) => void pickModel(e.target.value)}
+              >
+                {!t.model && <option value="">Default</option>}
+                {modelChoices.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name || m.id}
+                  </option>
+                ))}
+              </select>
+            ) : t.model ? (
+              ` · ${t.model}`
+            ) : (
+              ""
+            )}
           </span>
-          <span className="wchip">{t.agent === "codex" ? t.sandbox || "read-only" : permModeLabel(t.permissionMode || "manual")}</span>
+          {!closed ? (
+            <select
+              className="wchip wcd-pick"
+              aria-label="Mode"
+              disabled={pickBusy}
+              value={currentMode}
+              onChange={(e) => void pickMode(e.target.value)}
+            >
+              {modeChoices.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="wchip">{t.agent === "codex" ? t.sandbox || "read-only" : permModeLabel(t.permissionMode || "manual")}</span>
+          )}
           <ResumeChip tool={t.agent} sessionId={t.nativeId} cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd} profile={t.profile} />
+          {workingNow && !closed && (
+            <button
+              type="button"
+              className={`btn sm ghost wcd-bell ${doneBellOn ? "on" : ""}`}
+              onClick={toggleDoneBell}
+              aria-pressed={doneBellOn}
+              title={doneBellOn ? "Cancel alert when this turn finishes" : "Alert me when this turn finishes"}
+            >
+              {doneBellOn ? "🔔 Alert on" : "🔔 Alert when done"}
+            </button>
+          )}
           <span className="sp" />
-          {(running || bashRun) && (
-            <button className="btn sm" onClick={() => stop()} title={bashRun ? "Stop the running ! command" : "Interrupt the running turn"}>
+          {(running || bashRun || t.status === "waiting") && (
+            <button className="btn sm" onClick={() => stop(t.status === "waiting")} title={bashRun ? "Stop the running ! command" : t.status === "waiting" ? "Stop this thread and waiting subagents" : "Interrupt the running turn"}>
               ■ Stop
             </button>
           )}

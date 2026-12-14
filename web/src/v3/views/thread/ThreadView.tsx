@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { api } from "../../../api/client";
 import type { Session, Span, SpanDetail, ThreadResponse, TraceFull } from "../../../api/types";
 import { showToast } from "../../../app/toast";
-import { fmtClock, fmtDate, fmtDur, fmtDuration, fmtTok, fmtUsd, modelShort, resumeCommand, shortCwd } from "../../../lib/format";
+import { cursorCliChat, fmtClock, fmtDate, fmtDur, fmtDuration, fmtTok, fmtUsd, modelShort, resumeCommand, shortCwd } from "../../../lib/format";
 import { useLive } from "../../../lib/ws";
 import { BOUNDARY, costWeight, outputHref, shortTool, stripAnsi, useTrace, type TraceState } from "../../../pages/trace/lib";
 import { useApi, v3 } from "../../api/client";
@@ -155,7 +155,7 @@ export function ThreadView({ threadId, embedded }: { threadId: string; embedded?
         <button className="btn sm ghost hidephone" onClick={() => shell.openPalette({ scope: repo })}>
           ⌕ in repo
         </button>
-        {session && (
+        {session && !(session.tool === "cursor" && (!cursorCliChat(session) || !!children.data?.parent)) && (
           <button className="btn sm ghost" onClick={() => shell.openPane(session)}>
             Open pane
           </button>
@@ -230,7 +230,7 @@ function SessionBody({
           <LegacyPermCard p={p} />
         </div>
       ))}
-      {pending.length === 0 && perms.length === 0 && session?.state === "awaiting-permission" && (
+      {pending.length === 0 && perms.length === 0 && !(session?.tool === "cursor" && (!cursorCliChat(session) || !!parent)) && session?.state === "awaiting-permission" && (
         <div className="turn">
           <PaneAnswerCard s={session} onOpenPane={() => shell.openPane(session)} />
         </div>

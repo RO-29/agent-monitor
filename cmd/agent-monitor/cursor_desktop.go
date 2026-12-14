@@ -214,6 +214,39 @@ func cursorDesktopHasChat(composerID string) bool {
 	return db.QueryRow(`SELECT 1 FROM cursorDiskKV WHERE key=? LIMIT 1`, "composerData:"+composerID).Scan(&one) == nil
 }
 
+func cursorDesktopHasHeader(composerID string) bool {
+	if composerID == "" {
+		return false
+	}
+	db, err := openCursorDesktop()
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	var one int
+	if db.QueryRow(`SELECT 1 FROM composerHeaders WHERE composerId=? LIMIT 1`, composerID).Scan(&one) == nil {
+		return true
+	}
+	return db.QueryRow(`SELECT 1 FROM cursorDiskKV WHERE key=? LIMIT 1`, "composerData:"+composerID).Scan(&one) == nil
+}
+
+// isCursorDesktopSession is true for Cursor Desktop chats and subagents, which never live in a terminal pane.
+func isCursorDesktopSession(s *Session) bool {
+	if s == nil || s.Tool != ToolCursor {
+		return false
+	}
+	if strings.HasPrefix(s.TranscriptPath, cursorDeskPrefix) {
+		return true
+	}
+	if strings.Contains(s.TranscriptPath, "/agent-transcripts/") && strings.Contains(s.TranscriptPath, "/subagents/") {
+		return true
+	}
+	if cursorRootParent(s.SessionID) != "" {
+		return true
+	}
+	return cursorDesktopHasHeader(s.SessionID)
+}
+
 // startCursorDesktopWatcher checks the database every 2 s and tracks per-chat update timestamps.
 func startCursorDesktopWatcher(s *Store) {
 	go func() {
@@ -727,13 +760,16 @@ func cursorStateOrder(state string) []string {
 }
 
 type cursorBubbleTool struct {
-	Name           string          `json:"name"`
-	RawArgs        string          `json:"rawArgs"`
-	Params         json.RawMessage `json:"params"`
-	Status         string          `json:"status"`
-	Result         json.RawMessage `json:"result"`
-	AdditionalData *struct {
+	Name            string          `json:"name"`
+	RawArgs         string          `json:"rawArgs"`
+	Params          json.RawMessage `json:"params"`
+	Status          string          `json:"status"`
+	Result          json.RawMessage `json:"result"`
+	PrecomputedDiff json.RawMessage `json:"precomputedDiff"`
+	DiffString      string          `json:"diffString"`
+	AdditionalData  *struct {
 		Status     string `json:"status"`
+		PlanURI    string `json:"planUri"`
 		ReviewData *struct {
 			Status string `json:"status"`
 		} `json:"reviewData"`
@@ -741,12 +777,14 @@ type cursorBubbleTool struct {
 }
 
 type cursorBubble struct {
-	Type         int               `json:"type"`
-	Text         string            `json:"text"`
-	Thinking     json.RawMessage   `json:"thinking"`
-	IsError      bool              `json:"isError"`
-	ErrorDetails json.RawMessage   `json:"errorDetails"`
-	Tool         *cursorBubbleTool `json:"toolFormerData"`
+	Type            int               `json:"type"`
+	Text            string            `json:"text"`
+	Thinking        json.RawMessage   `json:"thinking"`
+	IsError         bool              `json:"isError"`
+	ErrorDetails    json.RawMessage   `json:"errorDetails"`
+	PrecomputedDiff json.RawMessage   `json:"precomputedDiff"`
+	DiffString      string            `json:"diffString"`
+	Tool            *cursorBubbleTool `json:"toolFormerData"`
 }
 
 func cursorToolFailedStatus(st string) bool {
@@ -758,23 +796,50 @@ func cursorToolFailedStatus(st string) bool {
 }
 
 func cursorToolIsPendingApproval(t *cursorBubbleTool) bool {
-	if t == nil || t.AdditionalData == nil {
+	if t == nil {
 		return false
 	}
-	switch strings.ToLower(t.Status) {
+	low := strings.ToLower(strings.TrimSpace(t.Name))
+	st := strings.ToLower(strings.TrimSpace(t.Status))
+	adSt := ""
+	rdSt := ""
+	if t.AdditionalData != nil {
+		adSt = strings.ToLower(strings.TrimSpace(t.AdditionalData.Status))
+		if t.AdditionalData.ReviewData != nil {
+			rdSt = strings.ToLower(strings.TrimSpace(t.AdditionalData.ReviewData.Status))
+		}
+	}
+	reviewPending := rdSt == "requested" || rdSt == "pending" || rdSt == "waiting"
+	if low == "create_plan" || low == "createplan" {
+		if cursorToolFailedStatus(adSt) {
+			return false
+		}
+		if reviewPending {
+			return true
+		}
+		return (st == "loading" || st == "pending" || st == "waiting") && adSt == "pending"
+	}
+	if low == "ask_question" || low == "askquestion" {
+		if cursorToolFailedStatus(st) || st == "completed" {
+			return reviewPending && !cursorToolFailedStatus(adSt)
+		}
+		if cursorToolFailedStatus(adSt) || adSt == "submitted" || adSt == "answered" || adSt == "completed" || adSt == "done" || adSt == "success" {
+			return false
+		}
+		return cursorResultIsWaiting(t.Result)
+	}
+	if t.AdditionalData == nil {
+		return false
+	}
+	switch st {
 	case "loading", "pending", "waiting":
 	default:
 		return false
 	}
-	adSt := strings.ToLower(t.AdditionalData.Status)
 	if cursorToolFailedStatus(adSt) || adSt == "success" || adSt == "done" || adSt == "completed" {
 		return false
 	}
-	rdSt := ""
-	if t.AdditionalData.ReviewData != nil {
-		rdSt = strings.ToLower(t.AdditionalData.ReviewData.Status)
-	}
-	return adSt == "pending" || rdSt == "requested"
+	return adSt == "pending" || reviewPending
 }
 
 func cursorBubbleErrorText(isErr bool, raw json.RawMessage) string {
@@ -881,6 +946,30 @@ func cursorBubbleItems(db *sql.DB, threadID, composerID string, heads []cursorBu
 		if b.Tool != nil && b.Tool.Name != "" {
 			args := cursorMergeToolArgs(b.Tool.RawArgs, b.Tool.Params)
 			it := cursorToolItem(cursorPart{ToolName: b.Tool.Name, Args: args})
+			lowName := strings.ToLower(strings.TrimSpace(b.Tool.Name))
+			if (lowName == "create_plan" || lowName == "createplan") && b.Tool.AdditionalData != nil && b.Tool.AdditionalData.PlanURI != "" {
+				var am map[string]any
+				_ = json.Unmarshal(args, &am)
+				it.Text, _ = cursorFormatCreatePlan(am, b.Tool.AdditionalData.PlanURI)
+			}
+			if it.Kind == "fileChange" && len(it.Files) > 0 {
+				var dsSources []json.RawMessage
+				dsSources = append(dsSources, b.Tool.Result, b.Tool.PrecomputedDiff, b.PrecomputedDiff)
+				if b.Tool.DiffString != "" {
+					if jb, err := json.Marshal(b.Tool.DiffString); err == nil {
+						dsSources = append(dsSources, jb)
+					}
+				}
+				if b.DiffString != "" {
+					if jb, err := json.Marshal(b.DiffString); err == nil {
+						dsSources = append(dsSources, jb)
+					}
+				}
+				dsSources = append(dsSources, args)
+				if add, del := cursorDiffCounts(dsSources...); add > 0 || del > 0 {
+					it.Files[0].Add, it.Files[0].Del = add, del
+				}
+			}
 			st := strings.ToLower(b.Tool.Status)
 			adSt := ""
 			if b.Tool.AdditionalData != nil {

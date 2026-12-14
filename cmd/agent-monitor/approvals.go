@@ -32,10 +32,12 @@ type Approval struct {
 	Summary     string           `json:"summary"`
 	Risk        string           `json:"risk"`
 	RiskReason  string           `json:"riskReason"`
-	Suggestions []any            `json:"suggestions,omitempty"`
-	Questions   []map[string]any `json:"questions,omitempty"`
-	Plan        string           `json:"plan,omitempty"`
-	Notes       []string         `json:"notes,omitempty"` // facts the card shows beside the tool (sandbox escalation, Auto-review reason)
+	Suggestions    []any            `json:"suggestions,omitempty"`
+	Questions      []map[string]any `json:"questions,omitempty"`
+	Plan           string           `json:"plan,omitempty"`
+	AllowedPrompts []string         `json:"allowedPrompts,omitempty"`
+	PlanOptions    []string         `json:"planOptions,omitempty"`
+	Notes          []string         `json:"notes,omitempty"` // facts the card shows beside the tool (sandbox escalation, Auto-review reason)
 	CreatedAt   int64            `json:"createdAt"`
 	HoldUntil   int64            `json:"holdUntil"`
 	// Passable: a held hook of a session with a terminal, so "Answer in terminal" can release it there.
@@ -113,6 +115,8 @@ type approvalDecision struct {
 	AlwaysScope string `json:"alwaysScope,omitempty"`
 	// ApplySuggestions is the web alias for always + alwaysScope "claude".
 	ApplySuggestions bool `json:"applySuggestions,omitempty"`
+	// PlanMode picks a permission mode (e.g. acceptEdits, bypassPermissions) when approving ExitPlanMode.
+	PlanMode string `json:"planMode,omitempty"`
 	// ForMinutes opens a window that allows the session's later low and medium requests.
 	ForMinutes int `json:"forMinutes,omitempty"`
 }
@@ -404,23 +408,39 @@ func buildApproval(hook string, p hookPayload) *Approval {
 		a.ToolName = "tool"
 	}
 	switch p.ToolName {
-	case "AskUserQuestion":
+	case "AskUserQuestion", "AskQuestion", "request_user_input", "request_user_input_async":
 		a.Kind = "question"
-		if qs, ok := input["questions"].([]any); ok {
-			for _, q := range qs {
-				if m, ok := q.(map[string]any); ok {
-					a.Questions = append(a.Questions, m)
-				}
+		a.Questions = normalizeQuestions(input["questions"])
+	case "ExitPlanMode", "CreatePlan":
+		a.Kind = "plan"
+		a.Plan = firstOf(str(input["plan"]), str(input["content"]))
+		if a.Plan == "" {
+			if pf := firstOf(str(input["planFilePath"]), str(input["plan_file_path"])); pf != "" {
+				a.Plan = readSafePlanFile(pf, p.Cwd)
 			}
 		}
-	case "ExitPlanMode":
-		a.Kind = "plan"
-		a.Plan = str(input["plan"])
+		a.AllowedPrompts = parseAllowedPrompts(input["allowedPrompts"])
+		a.PlanOptions = parsePlanOptions(input["planOptions"], input["options"])
+	case "EnterPlanMode":
+		a.noAutoAllow = true
+	case "SwitchMode":
+		a.noAutoAllow = true
+		if exp := strings.TrimSpace(str(input["explanation"])); exp != "" {
+			a.Notes = append(a.Notes, exp)
+		}
+	}
+	if agent == "codex" {
+		a.Notes = append(a.Notes, codexEscalationNotes(p, input)...)
 	}
 	if hook == hookClaudePermission {
 		a.Suggestions = p.PermissionSuggestions
 	}
 	a.fullText = approvalText(a.Kind, a.ToolName, input)
+	if a.Kind == "plan" && a.fullText == "Plan approval" && a.Plan != "" {
+		if title := planTitleFromText(a.Plan); title != "" {
+			a.fullText = title
+		}
+	}
 	a.Summary = clipString(strings.Join(strings.Fields(a.fullText), " "), 300)
 	a.Risk, a.RiskReason = shownRisk(a.Kind, a.ToolName, strings.Join(strings.Fields(a.fullText), " "))
 	if isShellTool(a.ToolName) && isCompoundShell(a.fullText) && a.Risk == "low" {
@@ -484,7 +504,11 @@ func hookResponse(hook string, a *Approval, d approvalDecision) map[string]any {
 	switch hook {
 	case hookCursor:
 		if d.Behavior == "allow" {
-			return map[string]any{"permission": "allow"}
+			out := map[string]any{"permission": "allow"}
+			if d.UpdatedInput != nil {
+				out["updated_input"] = d.UpdatedInput
+			}
+			return out
 		}
 		return map[string]any{"permission": "deny", "user_message": msg, "agent_message": msg}
 	case hookClaudePretool:
@@ -506,14 +530,20 @@ func hookResponse(hook string, a *Approval, d approvalDecision) map[string]any {
 			if _, ok := upd["questions"]; !ok {
 				upd["questions"] = a.Input["questions"]
 			}
-			upd["answers"] = d.Answers
+			upd["answers"] = claudeAnswers(a.Questions, d.Answers)
 		}
 		out["updatedInput"] = upd
+		if a.ToolName == "ExitPlanMode" && d.PlanMode != "" {
+			out["updatedPermissions"] = []any{map[string]any{"type": "setMode", "mode": d.PlanMode, "destination": "session"}}
+		}
 		return map[string]any{"hookSpecificOutput": out}
 	case hookCodex:
 		dec := map[string]any{"behavior": d.Behavior}
 		if d.Behavior == "deny" {
 			dec["message"] = msg
+			if d.Interrupt {
+				dec["interrupt"] = true
+			}
 		}
 		return map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PermissionRequest", "decision": dec}}
 	default:
@@ -522,8 +552,15 @@ func hookResponse(hook string, a *Approval, d approvalDecision) map[string]any {
 			if d.UpdatedInput != nil {
 				dec["updatedInput"] = d.UpdatedInput
 			}
-			if d.Always && len(a.Suggestions) > 0 {
-				dec["updatedPermissions"] = a.Suggestions
+			var perms []any
+			if d.Always && d.AlwaysScope == "claude" && len(a.Suggestions) > 0 {
+				perms = append(perms, a.Suggestions...)
+			}
+			if a.ToolName == "ExitPlanMode" && d.PlanMode != "" {
+				perms = append(perms, map[string]any{"type": "setMode", "mode": d.PlanMode, "destination": "session"})
+			}
+			if len(perms) > 0 {
+				dec["updatedPermissions"] = perms
 			}
 		} else {
 			dec["message"] = msg
@@ -641,6 +678,9 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 		passHook(w, hook)
 		return
 	}
+	if hook == hookCodex {
+		_ = json.Unmarshal(body, &p.raw)
+	}
 	if hook == hookCursor {
 		_ = json.Unmarshal(body, &p.raw)
 		p = cursorPayload(p)
@@ -740,16 +780,17 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 	s.mu.Lock()
 	settings := s.settings
 	s.mu.Unlock()
-	// The CLI shows its own prompt now; the card shows everywhere and a decision is typed into the terminal.
-	// agent-monitor cannot type into Cursor's prompt, so Cursor holds for a remote decision unless its terminal has focus.
-	if hook != hookCursor && settings.ApprovalsMode != approvalsModeHold && s.reachable != nil && s.reachable(a.SessionID) {
+	claudeDesk := isClaudeDesktopSession(a.SessionID)
+	// The CLI shows its own prompt in "both" mode; Cursor CLI also has a reachable terminal.
+	canShowInTerm := !claudeDesk && (hook != hookCursor || cursorFromCLI(p.CursorVersion))
+	if canShowInTerm && settings.ApprovalsMode != approvalsModeHold && s.reachable != nil && s.reachable(a.SessionID) {
 		if s.showInTerminal(hook, a, p) {
 			notifyWatchedApproval(a)
 		}
 		passHook(w, hook)
 		return
 	}
-	if a.RuleID == "" && settings.SkipWhenFocused && s.focused != nil && s.focused(a.SessionID) {
+	if a.RuleID == "" && settings.SkipWhenFocused && ((claudeDesk && claudeDesktopInFront(a.SessionID)) || (s.focused != nil && s.focused(a.SessionID))) {
 		a.State, a.DecidedBy = "passed", "terminal"
 		s.recordFinal(a)
 		passHook(w, hook)
@@ -764,8 +805,9 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 		hold = min(hold, 155) // answer before cursor-hook.sh's 170 s curl timeout
 	}
 	a.HoldUntil = a.CreatedAt + int64(hold)*1000
-	// Shell calls in Hook-Gate mode can return "ask" to force Cursor's native prompt on demand.
-	a.Passable = ((hook != hookCursor || cursorFromCLI(p.CursorVersion)) && s.reachable != nil && s.reachable(a.SessionID)) ||
+	// Shell calls in Hook-Gate mode and Claude Desktop prompts can release back to the native UI on demand.
+	a.Passable = claudeDesk ||
+		((hook != hookCursor || cursorFromCLI(p.CursorVersion)) && s.reachable != nil && s.reachable(a.SessionID)) ||
 		(cursorDeskFullAuto && p.HookEventName == "beforeShellExecution")
 	if hook == hookCursor {
 		a.Notes = cursorNotes(p, a, cursorFromCLI(p.CursorVersion))
@@ -780,7 +822,7 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 
 	timer := time.NewTimer(time.Duration(hold) * time.Second)
 	defer timer.Stop()
-	// Focusing the agent's terminal hands the request back to it, so a person at the Mac answers there.
+	// Focusing the agent's terminal or desktop app hands the request back so the user answers natively.
 	look := time.NewTicker(2 * time.Second)
 	defer look.Stop()
 	for {
@@ -795,6 +837,8 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 			nowFocused := false
 			if hook == hookCursor && !cursorFromCLI(p.CursorVersion) {
 				nowFocused = !cursorDeskFullAuto && p.HookEventName != "preToolUse" && cursorDesktopChatInFront(p.SessionID)
+			} else if claudeDesk {
+				nowFocused = claudeDesktopInFront(a.SessionID)
 			} else if s.focused != nil {
 				nowFocused = s.focused(a.SessionID)
 			}
@@ -898,9 +942,13 @@ func (s *ApprovalStore) decide(id string, d approvalDecision) (*Approval, int, e
 			s.mu.Unlock()
 			return nil, http.StatusConflict, fmt.Errorf("approval is not pending") // the same answer as without an option
 		}
-		if err := applyOption(p.a, &d); err != nil {
-			s.mu.Unlock()
-			return nil, http.StatusBadRequest, err
+		if len(p.a.Options) > 0 || p.term == nil {
+			if err := applyOption(p.a, &d); err != nil {
+				s.mu.Unlock()
+				return nil, http.StatusBadRequest, err
+			}
+		} else if d.Behavior == "" {
+			d.Behavior = "allow"
 		}
 		s.mu.Unlock()
 	}
@@ -931,17 +979,22 @@ func (s *ApprovalStore) decide(id string, d approvalDecision) (*Approval, int, e
 	if d.limited && d.UpdatedInput != nil && a.Kind == "permission" {
 		return nil, http.StatusForbidden, fmt.Errorf("an edited command needs admin access")
 	}
-	if d.UpdatedInput != nil && a.Agent != "claude" {
-		return nil, http.StatusBadRequest, fmt.Errorf("updatedInput is supported only for Claude approvals")
+	if d.UpdatedInput != nil && a.Agent != "claude" && a.Agent != "cursor" {
+		if a.Kind != "plan" {
+			return nil, http.StatusBadRequest, fmt.Errorf("updatedInput is supported only for Claude and Cursor approvals")
+		}
+		if sameInput(d.UpdatedInput, a.Input) {
+			d.UpdatedInput = nil
+		}
 	}
 	if d.Always && d.UpdatedInput != nil {
 		return nil, http.StatusBadRequest, fmt.Errorf("always cannot be combined with an edited input")
 	}
-	if d.Always && !a.AlwaysOK {
-		return nil, http.StatusBadRequest, fmt.Errorf("always is not offered for high-risk or compound commands")
-	}
 	switch d.AlwaysScope {
 	case "", "agent-monitor":
+		if d.Always && !a.AlwaysOK {
+			return nil, http.StatusBadRequest, fmt.Errorf("always is not offered for high-risk or compound commands")
+		}
 	case "claude":
 		if !d.Always || a.Agent != "claude" || len(a.Suggestions) == 0 {
 			return nil, http.StatusBadRequest, fmt.Errorf("alwaysScope claude needs always and a Claude approval with permission suggestions")
@@ -1319,4 +1372,240 @@ func applyOption(a *Approval, d *approvalDecision) error {
 		return nil
 	}
 	return fmt.Errorf("unknown optionId")
+}
+
+// normalizeQuestions normalizes Claude, Cursor and Codex question payloads into one map shape.
+func normalizeQuestions(raw any) []map[string]any {
+	qs, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(qs))
+	for _, item := range qs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		cp := make(map[string]any, len(m)+4)
+		for k, v := range m {
+			cp[k] = v
+		}
+		if q := firstOf(str(m["question"]), str(m["prompt"]), str(m["text"])); q != "" {
+			cp["question"] = q
+		}
+		if id := str(m["id"]); id != "" {
+			cp["id"] = id
+		}
+		if v, ok := firstBool(m, "multiSelect", "multi_select", "allow_multiple"); ok {
+			cp["multiSelect"] = v
+		}
+		if v, ok := firstBool(m, "isOther", "is_other"); ok {
+			cp["isOther"] = v
+		}
+		if v, ok := firstBool(m, "isSecret", "is_secret"); ok {
+			cp["isSecret"] = v
+		}
+		if rawOpts, ok := m["options"].([]any); ok {
+			opts := make([]any, 0, len(rawOpts))
+			for _, ro := range rawOpts {
+				om, ok := ro.(map[string]any)
+				if !ok {
+					if s, ok := ro.(string); ok && strings.TrimSpace(s) != "" {
+						opts = append(opts, map[string]any{"label": s})
+					}
+					continue
+				}
+				oc := make(map[string]any, len(om)+2)
+				for k, v := range om {
+					oc[k] = v
+				}
+				if lbl := firstOf(str(om["label"]), str(om["title"])); lbl != "" {
+					oc["label"] = lbl
+				}
+				if prev := firstOf(str(om["preview"]), str(om["markdown"])); prev != "" {
+					oc["preview"] = prev
+				}
+				opts = append(opts, oc)
+			}
+			cp["options"] = opts
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+func firstBool(m map[string]any, keys ...string) (bool, bool) {
+	for _, k := range keys {
+		if v, ok := m[k].(bool); ok {
+			return v, true
+		}
+	}
+	return false, false
+}
+
+// readSafePlanFile loads a plan file only when its resolved path stays under ~/.claude/plans or cwd.
+func readSafePlanFile(planPath, cwd string) string {
+	p := strings.TrimSpace(planPath)
+	if p == "" {
+		return ""
+	}
+	home, _ := os.UserHomeDir()
+	if strings.HasPrefix(p, "~/") && home != "" {
+		p = filepath.Join(home, p[2:])
+	} else if !filepath.IsAbs(p) && cwd != "" {
+		p = filepath.Join(cwd, p)
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Clean(p))
+	if err != nil {
+		return ""
+	}
+	allowed := false
+	if home != "" {
+		plansDir := filepath.Join(home, ".claude", "plans")
+		if rp, err := filepath.EvalSymlinks(plansDir); err == nil {
+			plansDir = rp
+		}
+		if pathWithin(resolved, plansDir) {
+			allowed = true
+		}
+	}
+	if !allowed && cwd != "" {
+		rc := filepath.Clean(cwd)
+		if r, err := filepath.EvalSymlinks(rc); err == nil {
+			rc = r
+		}
+		if pathWithin(resolved, rc) {
+			allowed = true
+		}
+	}
+	if !allowed {
+		return ""
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 512<<10))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func parseAllowedPrompts(raw any) []string {
+	arr, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, el := range arr {
+		switch v := el.(type) {
+		case string:
+			if s := strings.TrimSpace(v); s != "" {
+				out = append(out, s)
+			}
+		case map[string]any:
+			tool, prompt := strings.TrimSpace(str(v["tool"])), strings.TrimSpace(str(v["prompt"]))
+			switch {
+			case tool != "" && prompt != "":
+				out = append(out, tool+": "+prompt)
+			case prompt != "":
+				out = append(out, prompt)
+			case tool != "":
+				out = append(out, tool)
+			}
+		}
+	}
+	return out
+}
+
+func parsePlanOptions(raws ...any) []string {
+	for _, raw := range raws {
+		arr, ok := raw.([]any)
+		if !ok {
+			continue
+		}
+		var out []string
+		for _, el := range arr {
+			switch v := el.(type) {
+			case string:
+				if s := strings.TrimSpace(v); s != "" {
+					out = append(out, s)
+				}
+			case map[string]any:
+				if lbl := strings.TrimSpace(firstOf(str(v["label"]), str(v["title"]), str(v["name"]))); lbl != "" {
+					out = append(out, lbl)
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
+// codexEscalationNotes extracts sandbox, root, permission and network context for Codex approval cards.
+func codexEscalationNotes(p hookPayload, input map[string]any) []string {
+	var notes []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		for _, n := range notes {
+			if n == s {
+				return
+			}
+		}
+		notes = append(notes, s)
+	}
+	get := func(keys ...string) any {
+		for _, k := range keys {
+			if v, ok := input[k]; ok && v != nil {
+				return v
+			}
+			if v, ok := p.raw[k]; ok && v != nil {
+				return v
+			}
+		}
+		return nil
+	}
+	add(firstOf(p.Reason, str(get("reason"))))
+	if gr := get("grantRoot", "grant_root"); gr != nil {
+		switch v := gr.(type) {
+		case bool:
+			if v {
+				add("Requests write access outside workspace root")
+			}
+		case string:
+			if strings.TrimSpace(v) != "" {
+				add("Grant root: " + strings.TrimSpace(v))
+			}
+		}
+	}
+	if ap := get("additional_permissions", "additionalPermissions"); ap != nil {
+		if b, err := json.Marshal(ap); err == nil && string(b) != "{}" && string(b) != "[]" && string(b) != "null" {
+			add("Additional permissions: " + clipString(string(b), 180))
+		}
+	}
+	if nc := get("network_approval_context", "networkApprovalContext"); nc != nil {
+		if m, ok := nc.(map[string]any); ok {
+			host := firstOf(str(m["host"]), str(m["domain"]), str(m["url"]))
+			proto := str(m["protocol"])
+			if host != "" {
+				if proto != "" {
+					add("Network access: " + proto + "://" + host)
+				} else {
+					add("Network access: " + host)
+				}
+			} else if b, err := json.Marshal(m); err == nil && string(b) != "{}" {
+				add("Network access: " + clipString(string(b), 180))
+			}
+		} else if s := str(nc); s != "" {
+			add("Network access: " + s)
+		}
+	}
+	return notes
 }

@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -466,6 +468,9 @@ func cursorBuild(threadID string, order []string, blobs map[string][]byte, creat
 			for _, p := range parts {
 				if it := tools[p.ToolCallID]; it != nil && p.Type == "tool-result" {
 					it.Output, it.Status, it.EndedAt = clipString(cursorResultText(p.Result), 8192), "completed", ts
+					if it.Kind == "fileChange" && len(it.Files) > 0 && it.Files[0].Add == 0 && it.Files[0].Del == 0 {
+						it.Files[0].Add, it.Files[0].Del = cursorDiffCounts(p.Result)
+					}
 				}
 			}
 		}
@@ -534,6 +539,281 @@ func cursorMergeToolArgs(rawArgs string, params json.RawMessage) json.RawMessage
 	return b
 }
 
+// countUnifiedDiffLines counts added and removed lines in a unified diff string.
+func countUnifiedDiffLines(s string) (add, del int) {
+	for _, ln := range strings.Split(s, "\n") {
+		if strings.HasPrefix(ln, "+++") || strings.HasPrefix(ln, "---") ||
+			strings.HasPrefix(ln, "@@") || strings.HasPrefix(ln, "diff ") ||
+			strings.HasPrefix(ln, "index ") || strings.HasPrefix(ln, `\ `) {
+			continue
+		}
+		if strings.HasPrefix(ln, "+") {
+			add++
+		} else if strings.HasPrefix(ln, "-") {
+			del++
+		}
+	}
+	return add, del
+}
+
+func cursorIntField(m map[string]any, keys ...string) (int, bool) {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			return int(v), true
+		case int:
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+func cursorDiffCountsFromObj(obj map[string]any) (add, del int) {
+	if obj == nil {
+		return 0, 0
+	}
+	if a, okA := cursorIntField(obj, "addedLines", "linesAdded", "additions", "added"); okA {
+		d, _ := cursorIntField(obj, "removedLines", "linesRemoved", "deletions", "removed", "deleted")
+		if a > 0 || d > 0 {
+			return a, d
+		}
+	}
+	for _, k := range []string{"diffString", "fileDiff", "patch"} {
+		if ds, ok := obj[k].(string); ok && ds != "" {
+			if a, d := countUnifiedDiffLines(ds); a > 0 || d > 0 {
+				return a, d
+			}
+		}
+	}
+	if chunks, ok := obj["chunks"].([]any); ok {
+		var ta, td int
+		for _, ch := range chunks {
+			cm, _ := ch.(map[string]any)
+			if cm == nil {
+				continue
+			}
+			if ds, _ := cm["diffString"].(string); ds != "" {
+				a, d := countUnifiedDiffLines(ds)
+				ta += a
+				td += d
+			}
+		}
+		if ta > 0 || td > 0 {
+			return ta, td
+		}
+	}
+	if mod, okM := obj["modified"].([]any); okM {
+		orig, _ := obj["original"].([]any)
+		var ms, os []string
+		for _, x := range mod {
+			if s, ok := x.(string); ok {
+				ms = append(ms, s)
+			}
+		}
+		for _, x := range orig {
+			if s, ok := x.(string); ok {
+				os = append(os, s)
+			}
+		}
+		if len(ms) > 0 || len(os) > 0 {
+			return lineDiffCounts(strings.Join(os, "\n"), strings.Join(ms, "\n"))
+		}
+	}
+	for _, k := range []string{"precomputedDiff", "diff"} {
+		switch sub := obj[k].(type) {
+		case string:
+			if a, d := countUnifiedDiffLines(sub); a > 0 || d > 0 {
+				return a, d
+			}
+		case map[string]any:
+			if a, d := cursorDiffCountsFromObj(sub); a > 0 || d > 0 {
+				return a, d
+			}
+		}
+	}
+	oldS := firstOf(str(obj["old_string"]), str(obj["oldString"]))
+	newS := firstOf(str(obj["new_string"]), str(obj["newString"]))
+	if oldS != "" || newS != "" {
+		return lineDiffCounts(oldS, newS)
+	}
+	return 0, 0
+}
+
+// cursorDiffCounts extracts file diff line additions and deletions from Cursor tool JSON payloads.
+func cursorDiffCounts(sources ...json.RawMessage) (add, del int) {
+	for _, raw := range sources {
+		if len(raw) == 0 {
+			continue
+		}
+		u := cursorUnwrapJSON(raw)
+		var obj map[string]any
+		if json.Unmarshal(u, &obj) == nil && obj != nil {
+			if a, d := cursorDiffCountsFromObj(obj); a > 0 || d > 0 {
+				return a, d
+			}
+			continue
+		}
+		var s string
+		if json.Unmarshal(raw, &s) == nil && s != "" {
+			if a, d := countUnifiedDiffLines(s); a > 0 || d > 0 {
+				return a, d
+			}
+		}
+	}
+	return 0, 0
+}
+
+func cursorReadPlanSnippet(planURI string) (title, overview string) {
+	p := strings.TrimSpace(planURI)
+	if p == "" {
+		return "", ""
+	}
+	if strings.HasPrefix(p, "file://") {
+		if u, err := url.Parse(p); err == nil && u.Path != "" {
+			p = u.Path
+		}
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return "", ""
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(io.LimitReader(f, 4096))
+	var lines []string
+	for _, ln := range strings.Split(string(b), "\n") {
+		t := strings.TrimSpace(ln)
+		if t == "" || t == "---" {
+			continue
+		}
+		if title == "" && strings.HasPrefix(t, "#") {
+			title = strings.TrimSpace(strings.TrimLeft(t, "#"))
+			continue
+		}
+		lines = append(lines, t)
+		if len(lines) >= 4 {
+			break
+		}
+	}
+	return clipString(title, 120), clipString(strings.Join(lines, " "), 240)
+}
+
+// cursorFormatAskQuestion formats ask_question arguments into a concise prompt summary and match hint.
+func cursorFormatAskQuestion(args map[string]any) (string, string) {
+	if len(args) == 0 {
+		return "Cursor asks a question in this chat.", ""
+	}
+	var lines []string
+	firstHint := ""
+	if title := strings.TrimSpace(str(args["title"])); title != "" {
+		lines = append(lines, "Question: "+clipString(title, 160))
+		firstHint = clipString(title, 120)
+	}
+	if qs, ok := args["questions"].([]any); ok {
+		for _, item := range qs {
+			qm, _ := item.(map[string]any)
+			if qm == nil {
+				continue
+			}
+			prompt := strings.TrimSpace(firstOf(str(qm["prompt"]), str(qm["question"]), str(qm["text"])))
+			if prompt != "" {
+				if firstHint == "" {
+					firstHint = clipString(prompt, 120)
+				}
+				prefix := "Q: "
+				if len(lines) == 0 {
+					prefix = "Question: "
+				}
+				multi := false
+				for _, mk := range []string{"allow_multiple", "allowMultiple", "multiSelect", "multi_select"} {
+					if b, ok := qm[mk].(bool); ok && b {
+						multi = true
+						break
+					}
+				}
+				if multi {
+					lines = append(lines, prefix+clipString(prompt, 200)+" (multiple)")
+				} else {
+					lines = append(lines, prefix+clipString(prompt, 200))
+				}
+			}
+			if opts, ok := qm["options"].([]any); ok && len(opts) > 0 {
+				var labels []string
+				for _, o := range opts {
+					om, _ := o.(map[string]any)
+					if om == nil {
+						continue
+					}
+					if l := strings.TrimSpace(firstOf(str(om["label"]), str(om["text"]), str(om["title"]))); l != "" {
+						labels = append(labels, clipString(l, 60))
+					}
+				}
+				if len(labels) > 0 {
+					lines = append(lines, "Options: "+clipString(strings.Join(labels, ", "), 240))
+				}
+			}
+			if len(lines) >= 6 {
+				break
+			}
+		}
+	}
+	if len(lines) == 0 {
+		if q := strings.TrimSpace(firstOf(str(args["prompt"]), str(args["question"]))); q != "" {
+			return "Question: " + clipString(q, 240), clipString(q, 120)
+		}
+		return "Cursor asks a question in this chat.", ""
+	}
+	return strings.Join(lines, "\n"), firstHint
+}
+
+// cursorFormatCreatePlan formats create_plan arguments and optional planUri into a readable summary.
+func cursorFormatCreatePlan(args map[string]any, planURI string) (string, string) {
+	title := strings.TrimSpace(firstOf(str(args["name"]), str(args["title"])))
+	overview := strings.TrimSpace(firstOf(str(args["overview"]), str(args["summary"])))
+	uri := strings.TrimSpace(firstOf(planURI, str(args["planUri"]), str(args["plan_uri"]), str(args["uri"]), str(args["file_path"])))
+	if (title == "" || overview == "") && uri != "" {
+		ft, fo := cursorReadPlanSnippet(uri)
+		if title == "" {
+			title = ft
+		}
+		if overview == "" {
+			overview = fo
+		}
+	}
+	if overview == "" {
+		if plan := strings.TrimSpace(str(args["plan"])); plan != "" {
+			overview = clipString(strings.Join(strings.Fields(plan), " "), 240)
+		}
+	}
+	hint := firstOf(clipString(title, 120), clipString(uri, 120))
+	var lines []string
+	if title != "" {
+		lines = append(lines, "Plan: "+clipString(title, 180))
+	} else {
+		lines = append(lines, "Review plan")
+	}
+	if overview != "" {
+		lines = append(lines, clipString(overview, 260))
+	}
+	if uri != "" {
+		lines = append(lines, clipString(uri, 200))
+	}
+	return strings.Join(lines, "\n"), hint
+}
+
+// cursorFormatSwitchMode formats switch_mode arguments into a readable summary and hint.
+func cursorFormatSwitchMode(args map[string]any) (string, string) {
+	mode := strings.TrimSpace(firstOf(str(args["target_mode_id"]), str(args["targetModeId"]), str(args["targetMode"]), str(args["mode"])))
+	why := strings.TrimSpace(firstOf(str(args["explanation"]), str(args["reason"])))
+	head := "Switch mode"
+	if mode != "" {
+		head = "Switch mode to " + mode
+	}
+	if why != "" {
+		return head + ": " + clipString(why, 220), firstOf(mode, head)
+	}
+	return head, firstOf(mode, head)
+}
+
 // cursorToolItem shows MCP, shell, file, and other Cursor tool calls with their main argument.
 func cursorToolItem(p cursorPart) *OItem {
 	rawArgs := cursorUnwrapJSON(p.Args)
@@ -572,11 +852,33 @@ func cursorToolItem(p cursorPart) *OItem {
 			if cursorIsDelete(p.ToolName) {
 				fk = "delete"
 			}
-			return &OItem{Kind: "fileChange", Status: "started", Text: p.ToolName + " " + path, Files: []OFile{{Path: path, Kind: fk}}}
+			add, del := cursorDiffCounts(rawArgs)
+			return &OItem{Kind: "fileChange", Status: "started", Text: p.ToolName + " " + path, Files: []OFile{{Path: path, Kind: fk, Add: add, Del: del}}}
 		}
 		kind = "other"
 	}
 	switch l {
+	case "ask_question", "askquestion":
+		msg, _ := cursorFormatAskQuestion(args)
+		return &OItem{Kind: "other", Status: "started", Command: "AskQuestion", Text: msg}
+	case "create_plan", "createplan":
+		msg, _ := cursorFormatCreatePlan(args, "")
+		return &OItem{Kind: "plan", Status: "started", Command: "CreatePlan", Text: msg}
+	case "switch_mode", "switchmode":
+		msg, _ := cursorFormatSwitchMode(args)
+		return &OItem{Kind: "other", Status: "started", Command: "SwitchMode", Text: msg}
+	case "mcp_auth", "mcpauth":
+		srv := firstOf(str(args["server"]), str(args["serverName"]), str(args["mcpServerName"]), str(args["url"]))
+		return &OItem{Kind: "mcp", Status: "started", Command: "McpAuth", Text: firstOf("Sign in to MCP "+srv, "McpAuth")}
+	case "connect_scm", "connectscm":
+		prov := firstOf(str(args["provider"]), str(args["repo"]), str(args["url"]))
+		return &OItem{Kind: "other", Status: "started", Command: "ConnectSCM", Text: firstOf("Connect SCM "+prov, "ConnectSCM")}
+	case "computer_use", "computeruse":
+		act := firstOf(str(args["action"]), str(args["app"]), detail)
+		return &OItem{Kind: "other", Status: "started", Command: "ComputerUse", Text: firstOf(act, p.ToolName)}
+	case "generate_image", "generateimage":
+		desc := firstOf(str(args["description"]), str(args["prompt"]), str(args["filename"]), detail)
+		return &OItem{Kind: "other", Status: "started", Command: "GenerateImage", Text: firstOf(desc, p.ToolName)}
 	case "read_file", "read_file_v2", "read":
 		return &OItem{Kind: "other", Status: "started", Command: "Read", Text: firstOf(detail, p.ToolName)}
 	case "ripgrep_raw_search", "grep_search", "grep", "codebase_search":

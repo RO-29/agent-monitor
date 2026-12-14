@@ -6,6 +6,7 @@ import { SecretCards } from "./SecretCards";
 import { settleThread } from "../api/orch";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { setTheme, useTheme } from "../../app/prefs";
+import { showToast } from "../../app/toast";
 import { api } from "../../api/client";
 import { fmtAgo, projectName, shortCwd } from "../../lib/format";
 import { dropPerm, useLive } from "../../lib/ws";
@@ -48,7 +49,7 @@ interface Acts {
   pick?: (n: number) => void;
 }
 
-const SHELL = new Set(["Bash", "shell", "exec_command", "local_shell", "unified_exec"]);
+const SHELL = new Set(["Bash", "shell", "exec_command", "local_shell", "unified_exec", "shell_command", "container.exec", "exec"]);
 const str = (v: unknown) => (typeof v === "string" ? v : Array.isArray(v) ? v.map(String).join(" ") : "");
 const inField = (el: EventTarget | null) => el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 // 409 means another surface answered first; 422 and the rest keep the card with the error.
@@ -442,7 +443,18 @@ function ApprFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<
   const arm = useArm();
   const press = (sel: string) => box.current?.querySelector<HTMLButtonElement>(sel + ":not(:disabled)")?.click();
   acts.current = {
-    primary: () => (a.kind === "plan" ? arm.guard(() => press('[data-k="a"]')) : press('[data-k="a"]')),
+    primary: () => {
+      if (a.kind === "plan") return arm.guard(() => press('[data-k="a"]'));
+      if (a.kind === "question") {
+        const sendBtn = box.current?.querySelector<HTMLButtonElement>('[data-k="a"]:not(:disabled)');
+        if (sendBtn) return sendBtn.click();
+        const qs = box.current?.querySelectorAll(".wq");
+        const opts = qs?.length === 1 ? qs[0].querySelectorAll<HTMLButtonElement>(".wq-o:not(:disabled)") : undefined;
+        if (opts?.length === 1) return opts[0].click();
+        return showToast("Pick an answer", "Pick an option (1-9) or type an answer.");
+      }
+      return press('[data-k="a"]');
+    },
     deny: () => press('[data-k="d"]'),
     pick: (n: number) => {
         // A digit answers the first question without an answer, then the next one.
@@ -616,8 +628,53 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
   const on = it.answerable;
   const [opening, setOpening] = useState(false);
   const [openErr, setOpenErr] = useState("");
+  const [movedCursor, setMovedCursor] = useState(false);
+  const [reply, setReply] = useState("");
+  const [replyBusy, setReplyBusy] = useState(false);
   const meta = promptMeta(it);
-  const yes = () => commit(meta.allowLabel, () => answerPrompt(sid, "yes", it.promptKey));
+  useEffect(() => {
+    setMovedCursor(false);
+    setReply("");
+  }, [it.key, it.promptKey]);
+  const sendKey = async (k: "Up" | "Down") => {
+    if (!sid || !on) return;
+    try {
+      await api.sendKeys(sid, [k]);
+      setMovedCursor(true);
+    } catch (e) {
+      setOpenErr((e as Error).message || "Key not sent");
+    }
+  };
+  const sendReply = () => {
+    const body = reply.trim();
+    if (!body || !sid || !on || replyBusy) return;
+    setReplyBusy(true);
+    commit("Reply sent", async () => {
+      try {
+        await api.sendText(sid, body, true);
+        setReply("");
+        setMovedCursor(false);
+        return "ok";
+      } catch (e) {
+        return resultOf(e);
+      } finally {
+        setReplyBusy(false);
+      }
+    });
+  };
+  const yes = () =>
+    commit(movedCursor && !meta.cursor ? "Enter" : meta.allowLabel, async () => {
+      if (movedCursor && !meta.cursor) {
+        try {
+          await api.sendKeys(sid, ["Enter"]);
+          setMovedCursor(false);
+          return "ok";
+        } catch (e) {
+          return resultOf(e);
+        }
+      }
+      return answerPrompt(sid, "yes", it.promptKey);
+    });
   const no = () => commit(meta.denyLabel, () => answerPrompt(sid, "no", it.promptKey));
   const dismiss = () => commit("Dismissed", () => answerPrompt(sid, "dismiss", it.promptKey));
   const openCursor = async () => {
@@ -652,14 +709,44 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
           ))}
         </div>
       ) : !on ? null : (
-        <div className="apv-acts">
-          <button className="apv-btn yes" onClick={yes}>
-            {meta.allowLabel} <span className="kbd">↵</span>
-          </button>
-          <button className="apv-btn no" onClick={no}>
-            {meta.denyLabel} <span className="kbd">D</span>
-          </button>
-        </div>
+        <>
+          <div className="apv-acts">
+            {!meta.cursor && sid && (
+              <>
+                <button type="button" className="apv-btn wa-navk" onClick={() => void sendKey("Up")} aria-label="Up" title="Move cursor up in terminal">
+                  ↑
+                </button>
+                <button type="button" className="apv-btn wa-navk" onClick={() => void sendKey("Down")} aria-label="Down" title="Move cursor down in terminal">
+                  ↓
+                </button>
+              </>
+            )}
+            <button className="apv-btn yes" onClick={yes}>
+              {movedCursor && !meta.cursor ? "Enter" : meta.allowLabel} <span className="kbd">↵</span>
+            </button>
+            <button className="apv-btn no" onClick={no}>
+              {meta.denyLabel} <span className="kbd">D</span>
+            </button>
+          </div>
+          {!meta.cursor && sid && (
+            <div className="wa-reply">
+              <input
+                className="inp"
+                value={reply}
+                disabled={replyBusy}
+                placeholder="Type a reply to the terminal…"
+                onChange={(e) => setReply(e.target.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing && reply.trim()) sendReply();
+                }}
+              />
+              <button type="button" className="btn sm" disabled={replyBusy || !reply.trim()} onClick={sendReply}>
+                {replyBusy ? "Sending…" : "Send"}
+              </button>
+            </div>
+          )}
+        </>
       )}
       {!on && <div className="apv-note xs">{meta.unanswerableHint}</div>}
       {openErr && <div className="apv-note xs">{openErr}</div>}

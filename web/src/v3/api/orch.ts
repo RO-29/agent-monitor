@@ -395,6 +395,8 @@ export const orchApi = {
   snooze: (id: string, until: number) => req<{ thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/snooze`, { until }),
   pin: (id: string, pinned: boolean) => req<{ thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/pin`, { pinned }),
   rename: (id: string, title: string) => req<{ thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/rename`, { title }),
+  setMode: (id: string, mode: string) => req<{ ok?: boolean; thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/mode`, { mode, value: mode }),
+  setModel: (id: string, model: string) => req<{ ok?: boolean; thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/model`, { model, value: model }),
   children: (id: string) => req<OThreadDetail>("GET", `/api/orch/threads/${enc(id)}`).then((r) => r.children || []),
   close: (id: string) => req<unknown>("POST", `/api/orch/threads/${enc(id)}/close`),
   continue: (sessionId: string, prompt?: string) => req<{ thread?: OThread; terminal?: { session: string } }>("POST", "/api/orch/continue", { sessionId, prompt: prompt || undefined }),
@@ -951,6 +953,12 @@ export function pinThread(id: string, pinned: boolean) {
 }
 export function renameThread(id: string, title: string) {
   return optimistic(id, { title }, () => orchApi.rename(id, title));
+}
+export function setThreadMode(id: string, mode: string) {
+  return optimistic(id, { permissionMode: mode as OPermissionMode }, () => orchApi.setMode(id, mode));
+}
+export function setThreadModel(id: string, model: string) {
+  return optimistic(id, { model }, () => orchApi.setModel(id, model));
 }
 /** Closes a thread; the daemon also closes its descendants (cascade is the default). */
 export async function closeThread(id: string) {

@@ -74,7 +74,7 @@ func transcriptCodeMode(path string) bool {
 	return false
 }
 
-var transcriptPermPattern = regexp.MustCompile(`"permissionMode":"(acceptEdits|plan|auto|default|bypassPermissions)"`)
+var transcriptPermPattern = regexp.MustCompile(`"permissionMode":"(acceptEdits|plan|auto|default|manual|bypassPermissions|dontAsk)"`)
 
 // transcriptPermissionMode is the last permission mode Claude recorded, for a resume flag; "" when none applies.
 func transcriptPermissionMode(path string) string {
@@ -93,8 +93,10 @@ func transcriptPermissionMode(path string) string {
 		return ""
 	}
 	switch m := string(all[len(all)-1][1]); m {
-	case "acceptEdits", "plan", "auto":
+	case "acceptEdits", "plan", "auto", "bypassPermissions", "dontAsk", "manual":
 		return m
+	case "default":
+		return "manual"
 	}
 	return ""
 }

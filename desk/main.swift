@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     var quitting = false
     let notifier = Notifier()
     let cursorAX = CursorAXBridge()
+    let claudeAX = ClaudeAXBridge()
     // Mirrors the page's localStorage settings; the web default with nothing stored is dark.
     var appearance = "dark"
     var approveKeys = true
@@ -92,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         restoreSession()
         approvals.start()
         cursorAX.start()
+        claudeAX.start()
         activateSelf()
         notifier.open = { [weak self] in self?.open($0) }
         notifier.currentPath = { [weak self] in self?.front?.path }
@@ -102,13 +104,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows v: Bool) -> Bool {
         // The Approvals panel counts as a visible window, so the check is on the main windows.
-        if windows.isEmpty { newWindow(path: "/w", tabOf: nil, autosave: "AgentMonitorMain") }
+        if windows.isEmpty {
+            newWindow(path: "/w", tabOf: nil, autosave: "AgentMonitorMain")
+            activateSelf()
+            return true
+        }
+        NSApp.unhide(nil)
+        for w in windows {
+            guard let win = w.window else { continue }
+            if win.isMiniaturized { win.deminiaturize(nil) }
+            let onScreen = NSScreen.screens.contains { $0.visibleFrame.intersects(win.frame) }
+            if !onScreen {
+                if let screen = NSScreen.main ?? NSScreen.screens.first {
+                    let vf = screen.visibleFrame
+                    var f = win.frame
+                    f.size.width = min(f.size.width, vf.width)
+                    f.size.height = min(f.size.height, vf.height)
+                    f.origin.x = vf.midX - f.size.width / 2
+                    f.origin.y = vf.midY - f.size.height / 2
+                    win.setFrame(f, display: true)
+                } else {
+                    win.center()
+                }
+            }
+            win.orderFront(nil)
+        }
+        (front ?? windows.first)?.window?.makeKeyAndOrderFront(nil)
+        activateSelf()
         return true
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ n: Notification) {
         saveSession()
         quitting = true
+        claudeAX.stop()
         cursorAX.stop()
         notifier.stop()
     }

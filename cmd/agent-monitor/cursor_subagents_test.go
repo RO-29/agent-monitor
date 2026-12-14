@@ -774,3 +774,126 @@ func TestCursorSubagentEdgeCasesFromReview(t *testing.T) {
 		t.Fatalf("per-chat dismissed fingerprints unbounded: got %d, want <= 64", nFPS)
 	}
 }
+
+func TestNeedsYouNeverEmitsTerminalPromptForCursorDesktop(t *testing.T) {
+	_, db := makeTempCursorDesktopDB(t)
+	prevStore, prevAppr, prevPerm := store, approvalStore, permStore
+	t.Cleanup(func() {
+		store, approvalStore, permStore = prevStore, prevAppr, prevPerm
+		clearCursorWaitCache()
+	})
+	store, approvalStore, permStore = NewStore(), nil, nil
+
+	now := time.Now().UnixMilli()
+	parID := "par-notp-1"
+	subDBID := "sub-notp-db-1"
+	subJSONLID := "sub-notp-jsonl-1"
+	subHookOnlyID := "sub-notp-hook-1"
+	cliID := "cli-term-ok-1"
+
+	// Create a real agent-transcripts jsonl file for subJSONLID so scanCursorDesktopSeen overwrites cursordb:.
+	subDir := filepath.Join(os.Getenv("HOME"), ".cursor", "projects", "proj-notp", "agent-transcripts", subJSONLID)
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	subJSONLPath := filepath.Join(subDir, subJSONLID+".jsonl")
+	if err := os.WriteFile(subJSONLPath, []byte(`{"role":"assistant","message":{"content":[{"type":"text","text":"working"}]}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	putKV := func(k string, v any) {
+		b, _ := json.Marshal(v)
+		if _, err := db.Exec(`INSERT OR REPLACE INTO cursorDiskKV(key, value) VALUES(?, ?)`, k, string(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO composerHeaders(composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, recency, checkpointAt, value) VALUES
+		(?, '', ?, ?, 0, 0, ?, ?, '{"name":"Parent Glass chat","hasBlockingPendingActions":true}'),
+		(?, '', ?, NULL, 0, 1, ?, NULL, '{"name":"Subagent DB path","hasBlockingPendingActions":true,"subagentInfo":{"parentComposerId":"par-notp-1","rootParentConversationId":"par-notp-1"}}'),
+		(?, '', ?, NULL, 0, 1, ?, NULL, '{"name":"Install updated iOS app via build Mac","hasBlockingPendingActions":true,"subagentInfo":{"parentComposerId":"par-notp-1","rootParentConversationId":"par-notp-1"}}'),
+		(?, '', ?, NULL, 0, 1, ?, NULL, '{"name":"Hook-only subagent","hasBlockingPendingActions":false,"subagentInfo":{"parentComposerId":"par-notp-1","rootParentConversationId":"par-notp-1"}}')`,
+		parID, now-120_000, now-60_000, now-60_000, now-60_000,
+		subDBID, now-90_000, now-90_000,
+		subJSONLID, now-80_000, now-80_000,
+		subHookOnlyID, now-70_000, now-70_000,
+	); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cursorSubs.mu.Lock()
+		delete(cursorSubs.byChild, subDBID)
+		delete(cursorSubs.byChild, subJSONLID)
+		delete(cursorSubs.byChild, subHookOnlyID)
+		cursorSubs.mu.Unlock()
+		cursorDismissed.Lock()
+		delete(cursorDismissed.m, parID)
+		delete(cursorDismissed.at, parID)
+		delete(cursorDismissed.fps, parID)
+		cursorDismissed.Unlock()
+	})
+	for _, id := range []string{subDBID, subJSONLID} {
+		putKV("composerConvHeaders:"+id+":000000", []cursorBubbleHead{{BubbleID: "b-1", Type: 2}})
+		putKV("bubbleId:"+id+":b-1", map[string]any{
+			"type": 2,
+			"toolFormerData": map[string]any{
+				"name":           "run_terminal_command_v2",
+				"status":         "loading",
+				"toolCallId":     "tc-" + id,
+				"rawArgs":        `{"command":"ssh rohit@100.78.154.17 echo hi"}`,
+				"additionalData": map[string]any{"status": "pending", "reviewData": map[string]any{"status": "requested"}},
+			},
+		})
+	}
+	clearCursorWaitCache()
+	if _, err := scanCursorDesktop(store, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Get(sid(ToolCursor, subJSONLID)).TranscriptPath; got != subJSONLPath {
+		t.Fatalf("expected scanCursorDesktop to set .jsonl path, got %q", got)
+	}
+	// Remove subHookOnlyID from in-memory cursorSubs to also prove composerHeaders lookup blocks tp:.
+	cursorSubs.mu.Lock()
+	delete(cursorSubs.byChild, subHookOnlyID)
+	cursorSubs.mu.Unlock()
+	// Mark parent, both waiting subagents, and a hook-only subagent awaiting-permission.
+	store.Upsert(UpsertInput{Tool: ToolCursor, SessionID: parID, State: StateAwaitingPermission, HasState: true, TranscriptPath: cursorDeskPrefix + parID, HasTranscript: true})
+	store.Upsert(UpsertInput{Tool: ToolCursor, SessionID: subDBID, State: StateAwaitingPermission, HasState: true, TranscriptPath: cursorDeskPrefix + subDBID, HasTranscript: true})
+	store.Upsert(UpsertInput{Tool: ToolCursor, SessionID: subJSONLID, State: StateAwaitingPermission, HasState: true, TranscriptPath: subJSONLPath, HasTranscript: true})
+	store.Upsert(UpsertInput{Tool: ToolCursor, SessionID: subHookOnlyID, State: StateAwaitingPermission, HasState: true, TranscriptPath: filepath.Join(os.Getenv("HOME"), ".cursor", "projects", "proj-notp", "agent-transcripts", subHookOnlyID, subHookOnlyID+".jsonl"), HasTranscript: true})
+	// A genuine non-desktop Cursor CLI session (not in state.vscdb, not a subagent) still emits tp:.
+	store.Upsert(UpsertInput{Tool: ToolCursor, SessionID: cliID, State: StateAwaitingPermission, HasState: true, PermissionMessage: "Allow CLI tool?", HasPerm: true, TranscriptPath: "/tmp/cli-term-ok-1.jsonl", HasTranscript: true})
+
+	items := needsYou()
+	cwCount := 0
+	cliTP := false
+	for _, it := range items {
+		if strings.HasPrefix(it.Key, "cw:") {
+			cwCount++
+		}
+		if strings.HasPrefix(it.Key, "tp:") {
+			if it.Key == "tp:cursor:"+cliID {
+				cliTP = true
+				continue
+			}
+			t.Fatalf("unexpected terminal prompt card for Cursor Desktop session: %+v", it)
+		}
+	}
+	if cwCount != 2 {
+		t.Fatalf("expected 2 cw: cards for blocked subagents, got %d (%+v)", cwCount, items)
+	}
+	if !cliTP {
+		t.Fatalf("expected Cursor CLI session to retain tp: card, got %+v", items)
+	}
+
+	// Dismissing both cw: cards must NEVER resurrect fake tp: cards for the parent or subagents.
+	for _, it := range items {
+		if strings.HasPrefix(it.Key, "cw:") {
+			cursorDismissWait(parID, it.PromptKey)
+		}
+	}
+	for _, it := range needsYou() {
+		if strings.HasPrefix(it.Key, "tp:") && it.Key != "tp:cursor:"+cliID {
+			t.Fatalf("dismissed cw: card resurrected terminal prompt card: %+v", it)
+		}
+	}
+}

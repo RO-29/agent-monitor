@@ -7,10 +7,13 @@ export type Risk = "low" | "medium" | "high";
 export type ApprovalState = "pending" | "allowed" | "denied" | "expired" | "auto-allowed" | "auto-denied" | "passed" | "answered-in-terminal";
 
 export interface Question {
+  id?: string;
   question: string;
   header?: string;
   multiSelect?: boolean;
-  options: { label: string; description?: string }[];
+  isOther?: boolean;
+  isSecret?: boolean;
+  options: { label: string; description?: string; preview?: string }[];
 }
 export interface Approval {
   id: string;
@@ -29,6 +32,8 @@ export interface Approval {
   suggestions?: object[];
   questions?: Question[];
   plan?: string;
+  allowedPrompts?: string[];
+  planOptions?: string[];
   notes?: string[]; // facts beside the tool: sandbox escalation, Auto-review reason, a prompt the agent still shows
   createdAt: number;
   holdUntil: number;
@@ -67,6 +72,8 @@ export interface DecideBody {
   surface?: "web" | "mac" | "phone";
   optionId?: string; // ACP: the exact permission option the user picked
   applySuggestions?: boolean; // Claude: also return the CLI's permission_suggestions
+  alwaysScope?: string;
+  planMode?: string;
   forMinutes?: number; // also allow this session's later low and medium requests for this long
 }
 export interface Rule {

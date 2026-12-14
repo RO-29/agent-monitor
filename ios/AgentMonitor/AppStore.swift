@@ -207,7 +207,13 @@ final class AppStore {
     var awaitingSessions: [Session] {
         let held = Set(approvalsByID.values.map { $0.sessionId })
         return sessionsByID.values
-            .filter { ($0.state == .awaitingPermission || $0.state == .awaitingInput) && !held.contains($0.id) }
+            .filter { s in
+                guard (s.state == .awaitingPermission || s.state == .awaitingInput) && !held.contains(s.id) else { return false }
+                if s.tool == "cursor", let p = s.transcriptPath, p.hasPrefix("cursordb:") || p.contains("/subagents/") {
+                    return false
+                }
+                return true
+            }
             .sorted { $0.lastActivityAt > $1.lastActivityAt }
     }
 

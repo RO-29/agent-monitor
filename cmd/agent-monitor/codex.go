@@ -296,6 +296,16 @@ func codexHandleLine(s *Store, fp, line string) {
 			in.EventKind, in.EventText = "task_complete", last
 			s.Upsert(in)
 			return
+		case "turn_aborted":
+			reason, _ := payload["reason"].(string)
+			if reason == "" {
+				reason, _ = payload["message"].(string)
+			}
+			in := base
+			in.State, in.HasState = StateAwaitingInput, true
+			in.EventKind, in.EventText = "turn_aborted", clipString(reason, 240)
+			s.Upsert(in)
+			return
 		case "user_message":
 			txt, _ := payload["message"].(string)
 			in := base

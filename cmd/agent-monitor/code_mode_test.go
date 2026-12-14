@@ -135,7 +135,6 @@ func TestResumeRefusesActiveState(t *testing.T) {
 
 func TestClaudeErrorItems(t *testing.T) {
 	cases := map[string]string{
-		`{"type":"attachment","attachment":{"type":"hook_non_blocking_error","hookName":"SessionStart:startup","stderr":"usage: graph status"}}`:              "SessionStart:startup hook failed: usage: graph status",
 		`{"type":"system","subtype":"stop_hook_summary","level":"suggestion","hookErrors":["Failed with non-blocking status code: no such file"]}`:            "Stop hook failed: Failed with non-blocking status code: no such file",
 		`{"type":"assistant","isApiErrorMessage":true,"message":{"role":"assistant","content":[{"type":"text","text":"Login expired · Please run /login"}]}}`: "Login expired · Please run /login",
 		`{"type":"system","subtype":"informational","level":"error","content":"Could not save the session"}`:                                                  "Could not save the session",
@@ -149,6 +148,14 @@ func TestClaudeErrorItems(t *testing.T) {
 		if it == nil || it.Kind != "error" || it.Text != want {
 			t.Fatalf("%s: got %+v", line, it)
 		}
+	}
+	// Non-blocking hook errors render as muted notices rather than error cards.
+	var nb wClaudeLine
+	if err := json.Unmarshal([]byte(`{"type":"attachment","attachment":{"type":"hook_non_blocking_error","hookName":"SessionStart:startup","stderr":"usage: graph status"}}`), &nb); err != nil {
+		t.Fatal(err)
+	}
+	if it := claudeErrorItem(&nb, 1); it == nil || it.Kind != "other" || it.Status != "completed" || it.Command != "hook" || it.Text != "SessionStart:startup notice: usage: graph status" {
+		t.Fatalf("non-blocking hook: got %+v", it)
 	}
 	for _, line := range []string{
 		`{"type":"system","subtype":"stop_hook_summary","hookErrors":[]}`,

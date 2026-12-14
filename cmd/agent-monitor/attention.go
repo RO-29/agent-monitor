@@ -156,3 +156,30 @@ func isTerminalBundle(b string) bool {
 	}
 	return false
 }
+
+const claudeDesktopBundle = "com.anthropic.claudefordesktop"
+
+var claudeFrontBundleFn = macFrontBundle
+
+// claudeDesktopInFront reports whether the user actively views Claude Desktop on this Mac.
+func claudeDesktopInFront(sessionID string) bool {
+	out, err := claudeFrontBundleFn()
+	if err != nil {
+		return false
+	}
+	b := parseBundleID(out)
+	if b == "" {
+		b = strings.Trim(strings.TrimSpace(out), `"`)
+	}
+	if !strings.EqualFold(b, claudeDesktopBundle) {
+		return false
+	}
+	if macIdle() >= 30*time.Second {
+		return false
+	}
+	raw := strings.TrimPrefix(strings.TrimSpace(sessionID), "claude:")
+	if raw == "" {
+		return true
+	}
+	return !threadOnScreen(sid(ToolClaude, raw), time.Now())
+}

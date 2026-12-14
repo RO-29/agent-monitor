@@ -123,6 +123,9 @@ export function diffLines(tool: string, input: Record<string, unknown>, max = 20
   if (tool === "Write" && input.content !== undefined) {
     return cap([{ k: "h", t: `@@ new content · ${shortCwd(fp)}` }, ...str(input.content).split("\n").map((t) => ({ k: "a" as const, t: "+ " + t }))]);
   }
+  if (tool === "Delete" && fp) {
+    return [{ k: "h", t: `@@ delete · ${shortCwd(fp)}` }, { k: "r", t: `- ${fp}` }];
+  }
   const patch = tool === "apply_patch" || tool === "ApplyPatch" ? str(input.patch || input.input || input.command) : "";
   if (patch) {
     return cap(
@@ -176,7 +179,7 @@ export async function quickDecide(a: Approval, how: "allow" | "always") {
   if (sentToTerminal(a)) return showToast("Sent to the terminal", "Waiting for the terminal to confirm.");
   if (a.kind === "question") return showToast("Pick an answer", "Questions need an option or a typed answer.");
   if (how === "always" && !canAlways(a)) return showToast("No always here", "High-risk, chained or piped commands, questions and plans are answered once.");
-  const b: DecideBody = a.kind === "plan" ? { behavior: "allow", updatedInput: a.input } : { behavior: "allow", always: how === "always" || undefined };
+  const b: DecideBody = a.kind === "plan" ? { behavior: "allow", updatedInput: a.agent === "claude" ? a.input : undefined } : { behavior: "allow", always: how === "always" || undefined };
   quickBusy.add(a.id);
   try {
     const r = await v3.decide(a.id, b);
@@ -253,8 +256,16 @@ export const DenyTarget = createContext<{ id: string | null; clear: () => void }
 /** Old MCP permission request (/api/permissions), answered through the legacy endpoint. */
 export function LegacyPermCard({ p, compact }: { p: PermissionRequest; compact?: boolean }) {
   const [busy, setBusy] = useState(false);
+  const [armed, setArmed] = useState(false);
+  const high = p.risk === "high";
   const one = str(p.input.command || p.input.file_path || p.input.url || p.input.query) || JSON.stringify(p.input, null, 2);
   const go = async (b: "allow" | "deny") => {
+    if (b === "allow" && high && !armed) {
+      setArmed(true);
+      window.setTimeout(() => setArmed(false), 4000);
+      return;
+    }
+    setArmed(false);
     setBusy(true);
     try {
       await api.respondPerm(p.id, b);
@@ -268,16 +279,18 @@ export function LegacyPermCard({ p, compact }: { p: PermissionRequest; compact?:
   return (
     <div className={`appr${compact ? " compact" : ""}`}>
       <div className="why">
-        <span className="risk md">MCP prompt</span>
+        <span className={`risk ${high ? "hi" : "md"}`}>{high ? "High risk" : "MCP prompt"}</span>
         <span>{p.toolName}</span>
         {p.cwd && <span className="muted">in {shortCwd(p.cwd)}</span>}
       </div>
+      {p.riskReason && <div className="wnote-s">{p.riskReason}</div>}
       <pre>{one}</pre>
+      {armed && <div className="warmed" role="status">Click Allow again to allow this high-risk request.</div>}
       <div className="acts">
-        <button className="btn allow" disabled={busy} onClick={() => go("allow")}>
-          Allow
+        <button className="btn allow" disabled={busy} onClick={() => void go("allow")}>
+          {armed ? "Confirm allow" : high ? "Allow once" : "Allow"}
         </button>
-        <button className="btn deny" disabled={busy} onClick={() => go("deny")}>
+        <button className="btn deny" disabled={busy} onClick={() => void go("deny")}>
           Deny
         </button>
       </div>
@@ -375,6 +388,8 @@ export function PromptCard({
   onSent?: (r: "ok" | string) => void;
 }) {
   const [busyAct, setBusyAct] = useState<string | null>(null);
+  const [movedCursor, setMovedCursor] = useState(false);
+  const [reply, setReply] = useState("");
   const busy = busyAct !== null;
   const sid = item.sessionId || "";
   const menu = item.menu?.options.length ? item.menu : undefined;
@@ -382,8 +397,48 @@ export function PromptCard({
   const meta = promptMeta(item);
   const proj = projectName(item.cwd || "");
 
+  const sendKeys = async (keys: string[], label: string) => {
+    if (!item.answerable || !sid) return;
+    setBusyAct(label);
+    try {
+      await api.sendKeys(sid, keys);
+      if (keys[0] === "Up" || keys[0] === "Down") setMovedCursor(true);
+      else if (keys[0] === "Enter") {
+        setMovedCursor(false);
+        dropNeedsYou(item.key, item.promptKey);
+        onSent?.("ok");
+      }
+    } catch (e) {
+      if (onSent) onSent((e as Error).message);
+      else showToast("Not sent", (e as Error).message, { kind: "alert" });
+    } finally {
+      setBusyAct(null);
+      void refreshNeedsYou();
+    }
+  };
+  const sendReply = async () => {
+    const body = reply.trim();
+    if (!body || !item.answerable || !sid) return;
+    setBusyAct("reply");
+    try {
+      await api.sendText(sid, body, true);
+      setReply("");
+      setMovedCursor(false);
+      dropNeedsYou(item.key, item.promptKey);
+      onSent?.("ok");
+    } catch (e) {
+      if (onSent) onSent((e as Error).message);
+      else showToast("Not sent", (e as Error).message, { kind: "alert" });
+    } finally {
+      setBusyAct(null);
+      void refreshNeedsYou();
+    }
+  };
+
   const go = async (answer: "yes" | "no" | "option", option?: string) => {
     if (!item.answerable || !sid) return;
+    if (answer === "yes" && movedCursor && !meta.cursor) return sendKeys(["Enter"], "yes");
+    setMovedCursor(false);
     setBusyAct(option ? `opt:${option}` : answer);
     try {
       await api.answerPrompt(sid, answer, item.promptKey, option);
@@ -454,14 +509,44 @@ export function PromptCard({
           ))}
         </div>
       ) : item.answerable ? (
-        <div className="btns">
-          <button type="button" className="btn allow" disabled={busy} onClick={() => void go("yes")}>
-            {busyAct === "yes" ? meta.allowBusy : meta.allowLabel}
-          </button>
-          <button type="button" className="btn deny" disabled={busy} onClick={() => void go("no")}>
-            {busyAct === "no" ? meta.denyBusy : meta.denyLabel}
-          </button>
-        </div>
+        <>
+          <div className="btns">
+            {!meta.cursor && sid && (
+              <>
+                <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void sendKeys(["Up"], "up")} aria-label="Up" title="Move cursor up in terminal">
+                  ↑
+                </button>
+                <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void sendKeys(["Down"], "down")} aria-label="Down" title="Move cursor down in terminal">
+                  ↓
+                </button>
+              </>
+            )}
+            <button type="button" className="btn allow" disabled={busy} onClick={() => void go("yes")}>
+              {busyAct === "yes" ? meta.allowBusy : movedCursor && !meta.cursor ? "Enter" : meta.allowLabel}
+            </button>
+            <button type="button" className="btn deny" disabled={busy} onClick={() => void go("no")}>
+              {busyAct === "no" ? meta.denyBusy : meta.denyLabel}
+            </button>
+          </div>
+          {!meta.cursor && sid && (
+            <div className="wa-reply">
+              <input
+                className="inp"
+                value={reply}
+                disabled={busy}
+                placeholder="Type a reply to the terminal…"
+                onChange={(e) => setReply(e.target.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing && reply.trim()) void sendReply();
+                }}
+              />
+              <button type="button" className="btn sm" disabled={busy || !reply.trim()} onClick={() => void sendReply()}>
+                {busyAct === "reply" ? "Sending…" : "Send"}
+              </button>
+            </div>
+          )}
+        </>
       ) : null}
       {hasSecondary && (
         <div className="btns-sec">

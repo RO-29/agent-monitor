@@ -55,11 +55,51 @@ async function post(route, body, sig) {
   }
 }
 
+async function runFirstAvailable(candidates) {
+  const all = new Set(await vscode.commands.getCommands(true));
+  let lastErr = null;
+  for (const [name, args] of candidates) {
+    if (!all.has(name)) continue;
+    try {
+      return await vscode.commands.executeCommand(name, ...args);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('no matching Cursor command available');
+}
+
 async function runOp(op) {
   const cmd = (name, ...args) => vscode.commands.executeCommand(name, ...args);
+  const queueArgs = op.index != null ? [op.composerId, op.index] : [op.composerId];
   switch (op.op) {
     case 'accept': return cmd('composer.acceptPendingFromNotification', op.composerId);
     case 'reject': return cmd('composer.rejectPendingFromNotification', op.composerId);
+    case 'allowlist': return cmd('composer.approvePendingShellToolDecisionAllowlist', op.composerId);
+    case 'skip': return cmd('composer.skipPendingShellToolDecision', op.composerId);
+    case 'acceptPlan': return cmd('composer.acceptPlan', op.composerId);
+    case 'acceptAll': return cmd('composer.accept_all', op.composerId);
+    case 'rejectAll': return cmd('composer.reject_all', op.composerId);
+    case 'stop':
+      return runFirstAvailable([
+        ['composer.cancelChat', [op.composerId]],
+        ['composer.cancelComposerStep', [op.composerId]],
+        ['composer.cancelTerminalToolCall', [op.composerId]],
+      ]);
+    case 'send': {
+      const text = String(op.text == null ? '' : op.text);
+      if (!text) throw new Error('empty send text');
+      if (op.composerId) await cmd('composer.openComposer', op.composerId);
+      return runFirstAvailable([
+        ['composer.submitChat', [op.composerId, text]],
+        ['composer.sendChat', [op.composerId, text]],
+        ['composer.submitComposer', [op.composerId, text]],
+        ['workbench.action.chat.submit', [{ inputValue: text }]],
+      ]);
+    }
+    case 'queueSteer': return cmd('composer.queue.steer', ...queueArgs);
+    case 'queueInterrupt': return cmd('composer.queue.interrupt', ...queueArgs);
+    case 'queueMoveToNewChat': return cmd('composer.queue.moveToNewChat', ...queueArgs);
     case 'open': return cmd('composer.openComposer', op.composerId);
     case 'clipboard': return vscode.env.clipboard.writeText(String(op.text == null ? '' : op.text));
     case 'newChat': return cmd('workbench.action.chat.open', { query: op.text });

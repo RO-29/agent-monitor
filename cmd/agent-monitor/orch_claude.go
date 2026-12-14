@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -267,31 +268,40 @@ type claudeTool struct {
 	itemID, name string
 }
 
+type claudeSteer struct {
+	text string
+	imgs []orchImage
+}
+
 type claudeDriver struct {
 	orchBase
 	opMu sync.Mutex
 
-	mu           sync.Mutex
-	proc         *claudeProc
-	starting     *claudeProc // process in its handshake; close kills it
-	nativeID     string
-	runID        string
-	turnLive     bool
-	closing      bool
-	interrupting bool
-	steer        string
-	orphan       string
-	costBase     float64
-	cur          string
-	blocks       map[string][]*claudeBlock
-	tools        map[string]claudeTool
-	denied       map[string]bool
-	waits        map[string]*orchWait
+	mu                 sync.Mutex
+	proc               *claudeProc
+	starting           *claudeProc // process in its handshake; close kills it
+	nativeID           string
+	runID              string
+	turnLive           bool
+	closing            bool
+	interrupting       bool
+	steers             []claudeSteer
+	orphans            []claudeSteer
+	wantThinkingTokens *int
+	costBase           float64
+	curByScope         map[string]string
+	blocks             map[string][]*claudeBlock
+	tools              map[string]claudeTool
+	denied             map[string]bool
+	waits              map[string]*orchWait
 }
 
 func newClaudeDriver(base orchBase, th *OThread) *claudeDriver {
-	return &claudeDriver{orchBase: base, nativeID: th.NativeID, closing: th.Status == "closed",
-		blocks: map[string][]*claudeBlock{}, tools: map[string]claudeTool{}, denied: map[string]bool{}, waits: map[string]*orchWait{}}
+	return &claudeDriver{
+		orchBase: base, nativeID: th.NativeID, closing: th.Status == "closed",
+		curByScope: map[string]string{}, blocks: map[string][]*claudeBlock{},
+		tools: map[string]claudeTool{}, denied: map[string]bool{}, waits: map[string]*orchWait{},
+	}
 }
 
 func (d *claudeDriver) ctx() (context.Context, context.CancelFunc) {
@@ -315,16 +325,22 @@ func (d *claudeDriver) send(text string, imgs []orchImage) (string, error) {
 			d.mu.Unlock()
 			return "", orchConflict("turn is starting; try again in a moment")
 		}
-		d.steer = text
+		entry := claudeSteer{text: text, imgs: append([]orchImage(nil), imgs...)}
+		d.steers = append(d.steers, entry)
 		d.mu.Unlock()
 		if err := proc.writeUser(content); err != nil {
+			d.mu.Lock()
+			if n := len(d.steers); n > 0 {
+				d.steers = d.steers[:n-1]
+			}
+			d.mu.Unlock()
 			return "", orchConflict("steer failed: " + err.Error())
 		}
 		d.addUserItem(runID, text, imgs)
 		return "steer", nil
 	}
 	runID := orchID("or_")
-	d.runID, d.turnLive, d.interrupting, d.steer, d.orphan = runID, false, false, "", ""
+	d.runID, d.turnLive, d.interrupting, d.steers, d.orphans = runID, false, false, nil, nil
 	d.mu.Unlock()
 	if err := d.beginRun(runID, text, imgs); err != nil {
 		d.mu.Lock()
@@ -374,7 +390,7 @@ func (d *claudeDriver) failRun(runID, msg string) {
 
 func claudeArgs(th *OThread, resume bool, extra []string) []string {
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--include-partial-messages", "--permission-prompt-tool", "stdio"}
+		"--include-partial-messages", "--forward-subagent-text", "--permission-prompt-tool", "stdio"}
 	if resume {
 		args = append(args, "--resume", th.NativeID)
 	} else {
@@ -412,9 +428,9 @@ func claudeAskRules(th *OThread, mode string, readOnly bool) []string {
 	var ask []string
 	switch mode {
 	case "default":
-		ask = []string{"Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch"}
+		ask = []string{"Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "CronCreate", "RemoteTrigger", "Monitor", "PowerShell"}
 	case "acceptEdits":
-		ask = []string{"Bash", "WebFetch", "WebSearch"}
+		ask = []string{"Bash", "WebFetch", "WebSearch", "Agent", "CronCreate", "RemoteTrigger", "Monitor", "PowerShell"}
 	default:
 		return nil
 	}
@@ -533,8 +549,15 @@ func (d *claudeDriver) ensureProcess() (*claudeProc, error) {
 	}
 	d.starting = nil
 	d.proc, d.nativeID, d.costBase = proc, th.NativeID, 0
+	d.curByScope = map[string]string{}
 	d.blocks, d.tools, d.denied = map[string][]*claudeBlock{}, map[string]claudeTool{}, map[string]bool{}
+	wantTokens := d.wantThinkingTokens
 	d.mu.Unlock()
+	if wantTokens != nil {
+		tctx, tcancel := d.ctx()
+		_, _ = proc.control(tctx, map[string]any{"subtype": "set_max_thinking_tokens", "max_thinking_tokens": *wantTokens})
+		tcancel()
+	}
 	d.m.setNative(d.id, th.NativeID)
 	_ = d.m.store.write(func(t *orchTx) error {
 		th, err := t.thread(d.id)
@@ -564,6 +587,135 @@ func (d *claudeDriver) interrupt() error {
 	defer cancel()
 	if _, err := proc.control(ctx, map[string]any{"subtype": "interrupt"}); err != nil {
 		return orchConflict("interrupt failed: " + err.Error())
+	}
+	return nil
+}
+
+// SetMode switches permission mode live via set_permission_mode and persists it on the thread.
+func (d *claudeDriver) SetMode(mode string) error {
+	wire := strings.TrimSpace(mode)
+	switch wire {
+	case "manual", "default":
+		wire = "default"
+	case "acceptEdits", "auto", "bypassPermissions", "dontAsk", "plan":
+	default:
+		return orchBadRequest("unsupported Claude permission mode: " + mode)
+	}
+	d.mu.Lock()
+	proc := d.proc
+	d.mu.Unlock()
+	if proc != nil && proc.alive() {
+		ctx, cancel := d.ctx()
+		defer cancel()
+		if _, err := proc.control(ctx, map[string]any{"subtype": "set_permission_mode", "mode": wire}); err != nil {
+			return orchConflict("mode not set: " + err.Error())
+		}
+	}
+	stored := wire
+	if stored == "default" {
+		stored = "manual"
+	}
+	return d.m.store.write(func(t *orchTx) error {
+		th, err := t.thread(d.id)
+		if err != nil {
+			return err
+		}
+		th.PermissionMode = stored
+		d.putThreadTx(t, th)
+		return nil
+	})
+}
+
+func (d *claudeDriver) setMode(mode string) error { return d.SetMode(mode) }
+
+// SetModel switches model live via set_model and persists it on the thread.
+func (d *claudeDriver) SetModel(model string) error {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return orchBadRequest("model is required")
+	}
+	d.mu.Lock()
+	proc := d.proc
+	d.mu.Unlock()
+	if proc != nil && proc.alive() {
+		ctx, cancel := d.ctx()
+		defer cancel()
+		if _, err := proc.control(ctx, map[string]any{"subtype": "set_model", "model": model}); err != nil {
+			return orchConflict("model not set: " + err.Error())
+		}
+	}
+	return d.m.store.write(func(t *orchTx) error {
+		th, err := t.thread(d.id)
+		if err != nil {
+			return err
+		}
+		th.Model = model
+		d.putThreadTx(t, th)
+		return nil
+	})
+}
+
+func (d *claudeDriver) setModel(model string) error { return d.SetModel(model) }
+
+func claudeEffortTokens(effort string) (int, error) {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "off", "none", "0":
+		return 0, nil
+	case "low":
+		return 4096, nil
+	case "medium":
+		return 10240, nil
+	case "high":
+		return 24576, nil
+	case "xhigh":
+		return 49152, nil
+	case "max":
+		return 63999, nil
+	default:
+		n, err := strconv.Atoi(strings.TrimSpace(effort))
+		if err != nil || n < 0 {
+			return 0, orchBadRequest("effort must be low, medium, high, xhigh, max, or a non-negative token budget")
+		}
+		return n, nil
+	}
+}
+
+// SetEffort updates the Claude thinking budget live via set_max_thinking_tokens.
+func (d *claudeDriver) SetEffort(effort string) error {
+	tokens, err := claudeEffortTokens(effort)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.wantThinkingTokens = &tokens
+	proc := d.proc
+	d.mu.Unlock()
+	if proc != nil && proc.alive() {
+		ctx, cancel := d.ctx()
+		defer cancel()
+		if _, err := proc.control(ctx, map[string]any{"subtype": "set_max_thinking_tokens", "max_thinking_tokens": tokens}); err != nil {
+			return orchConflict("effort not set: " + err.Error())
+		}
+	}
+	return nil
+}
+
+// StopTask cancels a running subagent or background task via stop_task.
+func (d *claudeDriver) StopTask(taskID string) error {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return orchBadRequest("task_id is required")
+	}
+	d.mu.Lock()
+	proc := d.proc
+	d.mu.Unlock()
+	if proc == nil || !proc.alive() {
+		return orchConflict("no running claude process")
+	}
+	ctx, cancel := d.ctx()
+	defer cancel()
+	if _, err := proc.control(ctx, map[string]any{"subtype": "stop_task", "task_id": taskID}); err != nil {
+		return orchConflict("stop_task failed: " + err.Error())
 	}
 	return nil
 }
@@ -643,16 +795,17 @@ func (d *claudeDriver) onExit(p *claudeProc) {
 // activeRun returns the running run; output after a run ended (a steer the CLI queued) opens a new one.
 func (d *claudeDriver) activeRun() string {
 	d.mu.Lock()
-	if d.runID != "" || d.orphan == "" || d.closing {
+	if d.runID != "" || len(d.orphans) == 0 || d.closing {
 		r := d.runID
 		d.mu.Unlock()
 		return r
 	}
-	text := d.orphan
+	st := d.orphans[0]
+	d.orphans = d.orphans[1:]
 	runID := orchID("or_")
-	d.runID, d.turnLive, d.orphan, d.steer = runID, true, "", ""
+	d.runID, d.turnLive, d.steers = runID, true, nil
 	d.mu.Unlock()
-	if err := d.beginRun(runID, text, nil); err != nil {
+	if err := d.beginRun(runID, st.text, st.imgs); err != nil {
 		log.Printf("orch: claude adopt run: %v", err)
 	}
 	return runID
@@ -726,20 +879,41 @@ func (d *claudeDriver) onLine(p *claudeProc, line []byte) {
 	case "system":
 		d.onSystem(&l)
 	case "stream_event":
-		if l.ParentToolUseID == nil {
-			d.onStream(l.Event)
-		}
+		d.onStream(claudeParentToolID(l.ParentToolUseID), l.Event)
 	case "assistant":
-		if l.ParentToolUseID == nil {
-			d.onAssistant(l.Message)
-		}
+		d.onAssistant(claudeParentToolID(l.ParentToolUseID), l.Message)
 	case "user":
-		if l.ParentToolUseID == nil {
-			d.onUser(l.Message, l.ToolUseResult)
-		}
+		d.onUser(l.Message, l.ToolUseResult)
 	case "result":
 		d.onResult(&l)
 	}
+}
+
+func claudeParentToolID(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p)
+}
+
+func claudeBlockKey(parentToolID, msgID string) string {
+	if parentToolID == "" {
+		return msgID
+	}
+	return parentToolID + "\x00" + msgID
+}
+
+func (d *claudeDriver) parentItemID(runID, parentToolID string) string {
+	if parentToolID == "" {
+		return ""
+	}
+	d.mu.Lock()
+	t, ok := d.tools[parentToolID]
+	d.mu.Unlock()
+	if ok && t.itemID != "" {
+		return t.itemID
+	}
+	return runID + "." + parentToolID
 }
 
 func (d *claudeDriver) onSystem(l *claudeLine) {
@@ -797,7 +971,7 @@ func (d *claudeDriver) startItem(it *OItem) {
 	})
 }
 
-func (d *claudeDriver) onStream(raw json.RawMessage) {
+func (d *claudeDriver) onStream(parentToolID string, raw json.RawMessage) {
 	var e struct {
 		Type    string `json:"type"`
 		Index   int    `json:"index"`
@@ -819,27 +993,38 @@ func (d *claudeDriver) onStream(raw json.RawMessage) {
 	switch e.Type {
 	case "message_start":
 		d.mu.Lock()
-		d.cur = e.Message.ID
+		if d.curByScope == nil {
+			d.curByScope = map[string]string{}
+		}
+		d.curByScope[parentToolID] = e.Message.ID
 		d.mu.Unlock()
 	case "content_block_start":
 		runID := d.activeRun()
 		if runID == "" {
 			return
 		}
+		parentItem := d.parentItemID(runID, parentToolID)
 		d.mu.Lock()
+		cur := d.curByScope[parentToolID]
+		bk := claudeBlockKey(parentToolID, cur)
 		b := &claudeBlock{index: e.Index, kind: e.ContentBlock.Type}
 		if b.kind == "text" || b.kind == "thinking" {
-			b.itemID = fmt.Sprintf("%s.%s.%d", runID, d.cur, e.Index)
+			if parentToolID == "" {
+				b.itemID = fmt.Sprintf("%s.%s.%d", runID, cur, e.Index)
+			} else {
+				b.itemID = fmt.Sprintf("%s.%s.%s.%d", runID, parentToolID, cur, e.Index)
+			}
 		}
-		d.blocks[d.cur] = append(d.blocks[d.cur], b)
+		d.blocks[bk] = append(d.blocks[bk], b)
 		d.mu.Unlock()
 		if b.kind == "text" {
-			d.startItem(&OItem{ID: b.itemID, ThreadID: d.id, RunID: runID, Kind: "agent"})
+			d.startItem(&OItem{ID: b.itemID, ThreadID: d.id, RunID: runID, ParentID: parentItem, Kind: "agent"})
 		}
 	case "content_block_delta":
 		runID := d.activeRun()
 		d.mu.Lock()
-		b := d.block(d.cur, e.Index)
+		cur := d.curByScope[parentToolID]
+		b := d.block(claudeBlockKey(parentToolID, cur), e.Index)
 		d.mu.Unlock()
 		if b == nil || b.itemID == "" || runID == "" {
 			return
@@ -852,7 +1037,8 @@ func (d *claudeDriver) onStream(raw json.RawMessage) {
 				return
 			}
 			if _, err := d.itemSnapshot(b.itemID); err != nil {
-				d.startItem(&OItem{ID: b.itemID, ThreadID: d.id, RunID: runID, Kind: "reasoning"})
+				parentItem := d.parentItemID(runID, parentToolID)
+				d.startItem(&OItem{ID: b.itemID, ThreadID: d.id, RunID: runID, ParentID: parentItem, Kind: "reasoning"})
 			}
 			d.m.store.AppendDelta(d.id, b.itemID, "text", e.Delta.Thinking)
 		}
@@ -868,6 +1054,9 @@ func (d *claudeDriver) completeItem(it *OItem, status string) {
 			if it.Text == "" {
 				it.Text = prev.Text
 			}
+			if it.ParentID == "" {
+				it.ParentID = prev.ParentID
+			}
 		} else {
 			it.StartedAt = t.now
 			t.emit(d.id, "item.started", map[string]any{"item": it})
@@ -881,7 +1070,7 @@ func (d *claudeDriver) completeItem(it *OItem, status string) {
 	})
 }
 
-func (d *claudeDriver) onAssistant(raw json.RawMessage) {
+func (d *claudeDriver) onAssistant(parentToolID string, raw json.RawMessage) {
 	var msg struct {
 		ID      string          `json:"id"`
 		Content []claudeContent `json:"content"`
@@ -893,6 +1082,8 @@ func (d *claudeDriver) onAssistant(raw json.RawMessage) {
 	if runID == "" {
 		return
 	}
+	parentItem := d.parentItemID(runID, parentToolID)
+	bk := claudeBlockKey(parentToolID, msg.ID)
 	th, _ := d.m.store.Thread(d.id)
 	cwd := ""
 	if th != nil {
@@ -902,7 +1093,7 @@ func (d *claudeDriver) onAssistant(raw json.RawMessage) {
 		c := &msg.Content[i]
 		d.mu.Lock()
 		var b *claudeBlock
-		for _, x := range d.blocks[msg.ID] {
+		for _, x := range d.blocks[bk] {
 			if !x.consumed && x.kind == c.Type {
 				b, x.consumed = x, true
 				break
@@ -914,18 +1105,22 @@ func (d *claudeDriver) onAssistant(raw json.RawMessage) {
 			itemID = b.itemID
 		}
 		if itemID == "" {
-			itemID = fmt.Sprintf("%s.%s.c%d", runID, msg.ID, i)
+			if parentToolID == "" {
+				itemID = fmt.Sprintf("%s.%s.c%d", runID, msg.ID, i)
+			} else {
+				itemID = fmt.Sprintf("%s.%s.%s.c%d", runID, parentToolID, msg.ID, i)
+			}
 		}
 		switch c.Type {
 		case "text":
-			d.completeItem(&OItem{ID: itemID, ThreadID: d.id, RunID: runID, Kind: "agent", Text: c.Text}, "completed")
+			d.completeItem(&OItem{ID: itemID, ThreadID: d.id, RunID: runID, ParentID: parentItem, Kind: "agent", Text: c.Text}, "completed")
 		case "thinking":
 			if _, err := d.itemSnapshot(itemID); err == nil || c.Thinking != "" {
-				d.completeItem(&OItem{ID: itemID, ThreadID: d.id, RunID: runID, Kind: "reasoning", Text: c.Thinking}, "completed")
+				d.completeItem(&OItem{ID: itemID, ThreadID: d.id, RunID: runID, ParentID: parentItem, Kind: "reasoning", Text: c.Thinking}, "completed")
 			}
 		case "tool_use":
 			it := claudeToolItem(c.Name, c.Input, cwd)
-			it.ID, it.ThreadID, it.RunID = runID+"."+c.ID, d.id, runID
+			it.ID, it.ThreadID, it.RunID, it.ParentID = runID+"."+c.ID, d.id, runID, parentItem
 			d.mu.Lock()
 			d.tools[c.ID] = claudeTool{itemID: it.ID, name: c.Name}
 			d.mu.Unlock()
@@ -1019,10 +1214,10 @@ func (d *claudeDriver) onResult(l *claudeLine) {
 		d.mu.Unlock()
 		return
 	}
-	interrupting, steer := d.interrupting, d.steer
-	d.runID, d.turnLive, d.interrupting, d.steer = "", false, false, ""
-	if steer != "" {
-		d.orphan = steer
+	interrupting, steers := d.interrupting, d.steers
+	d.runID, d.turnLive, d.interrupting, d.steers = "", false, false, nil
+	if len(steers) > 0 {
+		d.orphans = append(d.orphans, steers...)
 	}
 	cost := 0.0
 	for _, u := range l.ModelUsage {
@@ -1122,7 +1317,7 @@ func claudeToolItem(name string, in map[string]any, cwd string) *OItem {
 			}
 		}
 	case name == "ExitPlanMode":
-		it.Text = firstLine(claudeStr(in, "plan"))
+		it.Text = firstOf(firstLine(claudeStr(in, "plan")), claudeStr(in, "planFilePath", "plan_file_path"))
 	default:
 		it.Text = claudeSummary(in)
 	}
@@ -1162,6 +1357,129 @@ func claudeRequestKind(tool string) string {
 	return "permissions"
 }
 
+func claudeReadPlanFile(planPath, cwd, cfgDir string) string {
+	if s := readSafePlanFile(planPath, cwd); s != "" {
+		return s
+	}
+	p := strings.TrimSpace(planPath)
+	if p == "" || cfgDir == "" {
+		return ""
+	}
+	if strings.HasPrefix(p, "~/") {
+		if h := homeDir(); h != "" {
+			p = filepath.Join(h, p[2:])
+		}
+	} else if !filepath.IsAbs(p) && cwd != "" {
+		p = filepath.Join(cwd, p)
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Clean(p))
+	if err != nil {
+		return ""
+	}
+	plansDir := filepath.Join(cfgDir, "plans")
+	if rp, err := filepath.EvalSymlinks(plansDir); err == nil {
+		plansDir = rp
+	}
+	if !pathWithin(resolved, plansDir) {
+		return ""
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 512<<10))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func claudeElicitationQuestions(schema map[string]any) ([]map[string]any, map[string]string) {
+	props, _ := schema["properties"].(map[string]any)
+	if len(props) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, 0, len(props))
+	for k := range props {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	types := map[string]string{}
+	qs := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		spec, _ := props[k].(map[string]any)
+		types[k] = claudeStr(spec, "type")
+		q := map[string]any{
+			"question": k,
+			"header":   firstOf(claudeStr(spec, "title"), k),
+		}
+		if desc := claudeStr(spec, "description"); desc != "" {
+			q["description"] = desc
+		}
+		if enums, ok := spec["enum"].([]any); ok && len(enums) > 0 {
+			var opts []any
+			for _, ev := range enums {
+				opts = append(opts, map[string]any{"label": fmt.Sprint(ev)})
+			}
+			q["options"] = opts
+		}
+		qs = append(qs, q)
+	}
+	return qs, types
+}
+
+func coerceElicitationValue(val, typ string) any {
+	switch typ {
+	case "boolean":
+		if b, err := strconv.ParseBool(strings.ToLower(strings.TrimSpace(val))); err == nil {
+			return b
+		}
+	case "integer":
+		if n, err := strconv.ParseInt(strings.TrimSpace(val), 10, 64); err == nil {
+			return n
+		}
+	case "number":
+		if f, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil {
+			return f
+		}
+	}
+	return val
+}
+
+func claudeElicitationResponse(qs []map[string]any, types map[string]string, dec approvalDecision, outcome string) map[string]any {
+	if dec.Behavior != "allow" {
+		if outcome == "expired" || dec.Interrupt || strings.EqualFold(strings.TrimSpace(dec.Message), "cancel") {
+			return map[string]any{"action": "cancel"}
+		}
+		return map[string]any{"action": "decline"}
+	}
+	content := map[string]any{}
+	if dec.UpdatedInput != nil {
+		if nested, ok := dec.UpdatedInput["content"].(map[string]any); ok {
+			for k, v := range nested {
+				content[k] = v
+			}
+		} else {
+			for k, v := range dec.UpdatedInput {
+				content[k] = v
+			}
+		}
+	}
+	if len(qs) > 0 {
+		for k, v := range claudeAnswers(qs, dec.Answers) {
+			content[k] = coerceElicitationValue(v, types[k])
+		}
+	} else {
+		for k, v := range dec.Answers {
+			if _, exists := content[k]; !exists {
+				content[k] = v
+			}
+		}
+	}
+	return map[string]any{"action": "accept", "content": content}
+}
+
 func (d *claudeDriver) onControl(ctx context.Context, cancel context.CancelFunc, p *claudeProc, reqID string, raw json.RawMessage) {
 	defer func() {
 		cancel()
@@ -1170,23 +1488,33 @@ func (d *claudeDriver) onControl(ctx context.Context, cancel context.CancelFunc,
 		d.mu.Unlock()
 	}()
 	var r struct {
-		Subtype     string         `json:"subtype"`
-		ToolName    string         `json:"tool_name"`
-		Input       map[string]any `json:"input"`
-		Suggestions []any          `json:"permission_suggestions"`
-		ToolUseID   string         `json:"tool_use_id"`
+		Subtype            string         `json:"subtype"`
+		ToolName           string         `json:"tool_name"`
+		Input              map[string]any `json:"input"`
+		Suggestions        []any          `json:"permission_suggestions"`
+		ToolUseID          string         `json:"tool_use_id"`
+		MCPServerName      string         `json:"mcp_server_name"`
+		ServerName         string         `json:"server_name"`
+		ServerNameCamel    string         `json:"serverName"`
+		Message            string         `json:"message"`
+		Mode               string         `json:"mode"`
+		URL                string         `json:"url"`
+		RequestedSchema    map[string]any `json:"requested_schema"`
+		RequestedSchemaCml map[string]any `json:"requestedSchema"`
 	}
 	_ = json.Unmarshal(raw, &r)
-	if r.Subtype != "can_use_tool" {
+	if r.Subtype != "can_use_tool" && r.Subtype != "elicitation" {
 		_ = p.respondError(reqID, "agent-monitor does not support "+r.Subtype)
 		return
 	}
-	if r.Input == nil {
-		r.Input = map[string]any{}
-	}
+
 	th, err := d.m.store.Thread(d.id)
 	if err != nil {
-		_ = p.respond(reqID, map[string]any{"behavior": "deny", "message": "thread not found"})
+		if r.Subtype == "elicitation" {
+			_ = p.respond(reqID, map[string]any{"action": "cancel"})
+		} else {
+			_ = p.respond(reqID, map[string]any{"behavior": "deny", "message": "thread not found"})
+		}
 		return
 	}
 	d.mu.Lock()
@@ -1196,7 +1524,84 @@ func (d *claudeDriver) onControl(ctx context.Context, cancel context.CancelFunc,
 	if ctx.Err() != nil {
 		return
 	}
+
+	if r.Subtype == "elicitation" {
+		schema := r.RequestedSchema
+		if len(schema) == 0 {
+			schema = r.RequestedSchemaCml
+		}
+		server := firstOf(r.MCPServerName, r.ServerName, r.ServerNameCamel)
+		qs, types := claudeElicitationQuestions(schema)
+		kind, reqKind := "permission", "permissions"
+		if len(qs) > 0 {
+			kind, reqKind = "question", "question"
+		}
+		in := map[string]any{}
+		if server != "" {
+			in["server"] = server
+		}
+		if r.Message != "" {
+			in["message"] = r.Message
+		}
+		if r.Mode != "" {
+			in["mode"] = r.Mode
+		}
+		if r.URL != "" {
+			in["url"] = r.URL
+		}
+		if len(schema) > 0 {
+			in["requested_schema"] = schema
+		}
+		fallback := "Claude requested input"
+		if server != "" {
+			fallback = server + " requested input"
+		}
+		a := &Approval{
+			ID:          newApprovalID(),
+			Agent:       "claude",
+			SessionID:   "claude:" + th.NativeID,
+			Cwd:         th.Cwd,
+			Kind:        kind,
+			ToolName:    firstOf(server, "Elicitation"),
+			Input:       in,
+			Questions:   qs,
+			Summary:     clipString(firstOf(r.Message, r.URL, fallback), 300),
+			Risk:        "low",
+			CreatedAt:   time.Now().UnixMilli(),
+			State:       "pending",
+			noAutoAllow: true,
+		}
+		if r.URL != "" {
+			a.Notes = append(a.Notes, r.URL)
+		}
+		dec, outcome := d.awaitApproval(ctx, a, runID, itemID, reqKind, func() bool {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return d.runID != ""
+		})
+		if outcome == "canceled" {
+			return
+		}
+		_ = p.respond(reqID, claudeElicitationResponse(qs, types, dec, outcome))
+		return
+	}
+
+	if r.Input == nil {
+		r.Input = map[string]any{}
+	}
 	a := buildApproval(hookClaudePermission, hookPayload{SessionID: th.NativeID, Cwd: th.Cwd, ToolName: r.ToolName, ToolInput: r.Input, PermissionSuggestions: r.Suggestions})
+	if a.ToolName == "ExitPlanMode" && a.Plan == "" {
+		if pf := claudeStr(r.Input, "planFilePath", "plan_file_path"); pf != "" {
+			if plan := claudeReadPlanFile(pf, th.Cwd, claudeDirOfThread(th)); plan != "" {
+				a.Plan = plan
+				if a.Summary == "" || a.Summary == "Plan approval" {
+					if title := firstLine(plan); title != "" {
+						a.Summary = clipString(title, 300)
+					}
+				}
+			}
+		}
+	}
 	if threadReadOnly(th) && r.ToolName == "Bash" && readOnlyBash(claudeStr(r.Input, "command"), th.Cwd) {
 		a.DrivenID, a.RootID = d.id, d.m.store.RootOf(d.id)
 		a.State, a.DecidedBy, a.Message = "auto-allowed", "read-only allowlist", "read-only command"
@@ -1247,8 +1652,19 @@ func claudePermissionResponse(a *Approval, input map[string]any, dec approvalDec
 		upd["answers"] = claudeAnswers(a.Questions, dec.Answers)
 	}
 	out := map[string]any{"behavior": "allow", "updatedInput": upd}
+	var perms []any
 	if dec.Always && dec.AlwaysScope == "claude" && len(a.Suggestions) > 0 {
-		out["updatedPermissions"] = a.Suggestions
+		perms = append(perms, a.Suggestions...)
+	}
+	if a.ToolName == "ExitPlanMode" && dec.PlanMode != "" {
+		mode := dec.PlanMode
+		if mode == "manual" {
+			mode = "default"
+		}
+		perms = append(perms, map[string]any{"type": "setMode", "mode": mode, "destination": "session"})
+	}
+	if len(perms) > 0 {
+		out["updatedPermissions"] = perms
 	}
 	return out
 }
