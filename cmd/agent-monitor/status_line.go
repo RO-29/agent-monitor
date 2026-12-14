@@ -16,9 +16,9 @@ var (
 )
 
 var (
-	// A spinner glyph, then "Thinking… (12s · ↓ 300 tokens)" (Claude) or "Working (8s • esc to interrupt)" (Codex).
-	reWorkingLine  = regexp.MustCompile(`^(?:[·✢✳✶✻✽]\s+(\pL+…(?:\s*\([^)]*\))?)$|\S\s+(\pL+\s+\([^)]*esc to interrupt[^)]*\)))`)
-	reEscInterrupt = regexp.MustCompile(`(?i)\s*[·•]?\s*esc to interrupt`)
+	// A spinner glyph, then "Thinking… (12s · ↓ 300 tokens)" (Claude), "Working (8s • esc to interrupt)" (Codex) or Cursor's Braille/"ctrl+c to stop".
+	reWorkingLine  = regexp.MustCompile(`^(?:[·✢✳✶✻✽]\s+(\pL+…(?:\s*\([^)]*\))?)$|[\x{2800}-\x{28FF}]+\s+(\pL+…?(?:\s*\([^)]*\))?)$|\S\s+(\pL+\s+\([^)]*(?:esc to interrupt|ctrl\+c to stop)[^)]*\))|(\pL+…?\s*\([^)]*ctrl\+c to stop[^)]*\)))`)
+	reEscInterrupt = regexp.MustCompile(`(?i)\s*[·•]?\s*(?:esc to interrupt|ctrl\+c to stop)`)
 	reEmptyParens  = regexp.MustCompile(`\(\s*\)`)
 )
 
@@ -29,10 +29,11 @@ func paneActivity(screen string) string {
 	for i := len(lines) - 1; i >= 0 && i >= len(lines)-30; i-- {
 		t := strings.TrimSpace(lines[i])
 		if m := reWorkingLine.FindStringSubmatch(t); m != nil {
-			return clipRunes(strings.TrimSpace(reEmptyParens.ReplaceAllString(strings.ReplaceAll(reEscInterrupt.ReplaceAllString(m[1]+m[2], ""), "( ", "("), "")), 120)
+			return clipRunes(strings.TrimSpace(reEmptyParens.ReplaceAllString(strings.ReplaceAll(reEscInterrupt.ReplaceAllString(m[1]+m[2]+m[3]+m[4], ""), "( ", "("), "")), 120)
 		}
-		// The footer ("auto mode on · esc to interrupt") only says a turn runs.
-		if strings.Contains(strings.ToLower(t), "esc to interrupt") {
+		// The footer ("auto mode on · esc to interrupt" / "ctrl+c to stop") only says a turn runs.
+		low := strings.ToLower(t)
+		if strings.Contains(low, "esc to interrupt") || strings.Contains(low, "ctrl+c to stop") {
 			busy = true
 		}
 	}
@@ -50,6 +51,8 @@ func paneStatusLine(tool Tool, screen string) []string {
 		return claudeStatusLine(screen)
 	case ToolCodex:
 		return codexStatusLine(screen)
+	case ToolCursor, ToolCursorAgent:
+		return cursorStatusLine(screen)
 	}
 	return nil
 }
@@ -142,4 +145,60 @@ func codexComposer(screen string) string {
 		return "" // no blank line and footer below: a menu row, not the input box
 	}
 	return ""
+}
+
+// cursorStatusLine reads the footer below Cursor CLI's "→ " input line; nil on non-Cursor or prompt screens.
+func cursorStatusLine(screen string) []string {
+	if panePromptOpen(screen) {
+		return nil
+	}
+	lines := strings.Split(strings.TrimRight(screen, " \n\t"), "\n")
+	idx := -1
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-16; i-- {
+		t := strings.TrimSpace(strings.Trim(lines[i], "│┃║ "))
+		if t == "→" || strings.HasPrefix(t, "→ ") {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil
+	}
+	var below []string
+	for _, ln := range lines[idx+1:] {
+		t := strings.TrimSpace(ln)
+		if t == "" || isBoxEdge(t) || strings.HasPrefix(t, "└") || strings.HasPrefix(t, "┌") {
+			continue
+		}
+		below = append(below, t)
+	}
+	return statusClean(below)
+}
+
+// cursorInputBox returns Cursor CLI's "→ ..." input box text when present, or "".
+func cursorInputBox(screen string) string {
+	screen = reStatusANSI.ReplaceAllString(screen, "")
+	if panePromptOpen(screen) || !cursorInputLine(screen) {
+		return ""
+	}
+	lines := strings.Split(lastLines(screen, 8), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		t := strings.TrimSpace(strings.Trim(lines[i], "│┃║ "))
+		if (t == "→" || strings.HasPrefix(t, "→ ")) && !strings.Contains(strings.ToLower(t), "ctrl+c") {
+			return strings.TrimSpace(strings.TrimPrefix(t, "→"))
+		}
+	}
+	return ""
+}
+
+// terminalInputBox returns the text currently inside the agent's terminal composer.
+func terminalInputBox(tool Tool, screen string) string {
+	switch tool {
+	case ToolCodex:
+		return codexComposer(screen)
+	case ToolCursor, ToolCursorAgent:
+		return cursorInputBox(screen)
+	default:
+		return cliInputBox(screen)
+	}
 }

@@ -61,6 +61,10 @@ type queueWatched interface {
 	send(session, text string) error
 }
 
+type queueWatchedAttachments interface {
+	sendWith(session, text string, attachments []string) error
+}
+
 // QueueManager owns the per-thread queues and dispatches them when a thread goes idle.
 type QueueManager struct {
 	store   *OrchStore
@@ -196,12 +200,7 @@ func (q *QueueManager) Add(threadID string, in queueAdd) (*QItem, error) {
 		}
 		it.Attachments = in.Attachments
 	} else {
-		if len(in.Attachments) > 0 {
-			return nil, orchBadRequest("a terminal session takes text only")
-		}
-		if strings.TrimSpace(in.Text) == "" {
-			return nil, orchBadRequest("text is required")
-		}
+		it.Attachments = in.Attachments
 		it.Session = in.Session
 		if it.Session == "" {
 			it.Session = threadID
@@ -378,6 +377,8 @@ func (q *QueueManager) deliver(it *QItem) (string, error) {
 	var err error
 	if isDrivenID(it.ThreadID) {
 		mode, err = q.driven.send(it.ThreadID, it.Text, it.Attachments)
+	} else if wa, ok := q.watched.(queueWatchedAttachments); ok && len(it.Attachments) > 0 {
+		mode, err = "pane", wa.sendWith(it.Session, it.Text, it.Attachments)
 	} else {
 		mode, err = "pane", q.watched.send(it.Session, it.Text)
 	}
@@ -548,12 +549,12 @@ func (q *QueueManager) View(threadID, session string) (*QueueView, error) {
 // ── watched phase ──
 
 var (
-	reTUIBusy   = regexp.MustCompile(`(?im)esc to interrupt|^\s*[\x{2800}-\x{28FF}]+\s+(working|thinking|generating|running)\b`)
+	reTUIBusy   = regexp.MustCompile(`(?im)esc to interrupt|ctrl\+c to stop|^\s*[\x{2800}-\x{28FF}]+\s+(working|thinking|generating|running)\b`)
 	reTUIQueued = regexp.MustCompile(`(?i)(press up to (edit|select) (queued|a queued)|queued messages?)`)
 )
 
 // idleEvents end a turn: the agent waits for the next prompt.
-var idleEvents = map[string]bool{"Stop": true, "task_complete": true, "SessionStart": true, "session_meta": true, "Notification": true}
+var idleEvents = map[string]bool{"Stop": true, "task_complete": true, "turn_aborted": true, "SessionStart": true, "session_meta": true, "Notification": true}
 
 // watchedPhaseOf: "ready" (idle at its prompt), "busy", "prompt" (a question or permission is open) or "off".
 func watchedPhaseOf(s *Session, sendable bool, pane string) string {
@@ -566,8 +567,12 @@ func watchedPhaseOf(s *Session, sendable bool, pane string) string {
 	if panePromptOpen(pane) || (s != nil && s.State == StateAwaitingPermission) {
 		return "prompt"
 	}
-	// The box with no "esc to interrupt" above it is the agent waiting for input; Cursor's box is a "→ " line.
-	if strings.TrimSpace(cliInputBox(pane)) != "" || cursorInputLine(pane) {
+	// An active input box without a busy indicator means the agent is waiting for input.
+	if s != nil && s.Tool != "" {
+		if strings.TrimSpace(terminalInputBox(s.Tool, pane)) != "" || ((s.Tool == ToolCursor || s.Tool == ToolCursorAgent) && cursorInputLine(pane)) {
+			return "ready"
+		}
+	} else if strings.TrimSpace(terminalInputBox(ToolClaude, pane)) != "" || strings.TrimSpace(terminalInputBox(ToolCodex, pane)) != "" || cursorInputLine(pane) {
 		return "ready"
 	}
 	if s == nil {
@@ -586,9 +591,14 @@ func watchedPhaseOf(s *Session, sendable bool, pane string) string {
 	return "busy"
 }
 
-// tuiQueued reads the messages Claude Code holds in its own queue: the lines between the
-// spinner and the input box, shown only while its "press up to edit queued messages" hint is on screen.
+// tuiQueued reads messages queued inside Claude Code, Codex or Cursor CLI's terminal UI.
 func tuiQueued(pane string) []string {
+	if items := cursorFollowUps(pane); len(items) > 0 {
+		return items
+	}
+	if items := codexQueued(pane); len(items) > 0 {
+		return items
+	}
 	lines := strings.Split(lastLines(pane, 40), "\n")
 	if !reTUIQueued.MatchString(strings.Join(lines, "\n")) {
 		return nil
@@ -662,6 +672,11 @@ func (paneQueueWatched) phase(session string) (string, string) {
 // send types through cliSend, the one path every client uses: lock, prompt and box checks, the Cursor pause, ! tracking.
 func (paneQueueWatched) send(session, text string) error {
 	_, err := cliSend(session, text)
+	return err
+}
+
+func (paneQueueWatched) sendWith(session, text string, attachments []string) error {
+	_, err := cliSend(session, text, attachments...)
 	return err
 }
 
@@ -796,9 +811,10 @@ func (m *OrchManager) queueRoutes(mux *http.ServeMux) {
 
 // cursorInputLine is true when Cursor CLI's "→ " input line is near the bottom with no stop hint on it.
 func cursorInputLine(pane string) bool {
-	for _, l := range strings.Split(lastLines(pane, 8), "\n") {
-		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "→ ") && !strings.Contains(t, "ctrl+c") {
+	clean := reStatusANSI.ReplaceAllString(pane, "")
+	for _, l := range strings.Split(lastLines(clean, 8), "\n") {
+		t := strings.TrimSpace(strings.Trim(l, "│┃║ "))
+		if (t == "→" || strings.HasPrefix(t, "→ ")) && !strings.Contains(strings.ToLower(t), "ctrl+c") {
 			return true
 		}
 	}

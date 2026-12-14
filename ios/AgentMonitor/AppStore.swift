@@ -131,9 +131,12 @@ final class AppStore {
     var cardsTick = 0
     /// Per-session Cursor desktop state pushed over /ws, so only the matching composer refreshes.
     @ObservationIgnored private var cursorChats: [String: CursorChatState] = [:]
+    @ObservationIgnored private var claudeDeskChats: [String: ClaudeDeskChatState] = [:]
 
     func cachedCursorChat(_ sid: String) -> CursorChatState? { cursorChats[sid] }
     func cacheCursorChat(_ sid: String, _ state: CursorChatState) { cursorChats[sid] = state }
+    func cachedClaudeDeskChat(_ sid: String) -> ClaudeDeskChatState? { claudeDeskChats[sid] }
+    func cacheClaudeDeskChat(_ sid: String, _ state: ClaudeDeskChatState) { claudeDeskChats[sid] = state }
 
     // New thread sheet, reachable from every tab; `newThreadFolder` preselects a folder.
     var showNewThread = false
@@ -294,9 +297,36 @@ final class AppStore {
         return threadOf[a.sessionId] ?? a.sessionId
     }
 
+    /// Descendant driven ids of a driven thread (direct and nested subagents).
+    func descendantDrivenIDs(of rootID: String) -> Set<String> {
+        var ids: Set<String> = [rootID]
+        var grew = true
+        while grew {
+            grew = false
+            for x in threads where x.isDriven {
+                let xid = (x.drivenId?.isEmpty == false ? x.drivenId! : x.id)
+                if let p = x.parentThread, ids.contains(p), !ids.contains(xid) {
+                    ids.insert(xid)
+                    ids.insert(x.id)
+                    grew = true
+                }
+            }
+        }
+        return ids
+    }
+
     func approvals(forThread t: V3Thread) -> [Approval] {
         let sids = Set(t.sessionIDs)
-        return approvals.filter { threadID(of: $0) == t.id || sids.contains($0.sessionId) }
+        let drivenRoot = t.isDriven ? ((t.drivenId?.isEmpty == false ? t.drivenId! : t.id)) : nil
+        let drivenSet = drivenRoot.map { descendantDrivenIDs(of: $0) } ?? []
+        return approvals.filter { a in
+            if threadID(of: a) == t.id || sids.contains(a.sessionId) { return true }
+            if let root = drivenRoot {
+                if a.rootId == root || a.drivenId == root { return true }
+                if let d = a.drivenId, drivenSet.contains(d) { return true }
+            }
+            return false
+        }
     }
 
     func approvals(forSession sid: String) -> [Approval] {
@@ -356,7 +386,12 @@ final class AppStore {
         for t in threads + peerThreads where (t.parentThread ?? "").isEmpty && (only.isEmpty || (t.machine ?? selfName) == only) {
             out[group(of: t), default: []].append(t)
         }
-        for k in out.keys { out[k]?.sort { $0.lastAt > $1.lastAt } }
+        for k in out.keys {
+            out[k]?.sort {
+                if $0.isPinned != $1.isPinned { return $0.isPinned }
+                return $0.lastAt > $1.lastAt
+            }
+        }
         return out
     }
 
@@ -366,7 +401,10 @@ final class AppStore {
         return (threads + peerThreads).filter { $0.parentThread == nil || $0.parentThread == "" }
             .filter { only.isEmpty || ($0.machine ?? selfName) == only }
             .filter { group(of: $0) == g }
-            .sorted { $0.lastAt > $1.lastAt }
+            .sorted {
+                if $0.isPinned != $1.isPinned { return $0.isPinned }
+                return $0.lastAt > $1.lastAt
+            }
     }
 
     var needsYouThreadCount: Int { threads(in: .need).count }
@@ -1044,8 +1082,16 @@ final class AppStore {
             var info: [String: Any] = ["key": key]
             if let state { info["state"] = state }
             NotificationCenter.default.post(name: .cursorChatUpdated, object: nil, userInfo: info)
+        case .claudeDesk(let key, let state):
+            if !key.isEmpty, let state { claudeDeskChats[key] = state }
+            var info: [String: Any] = ["key": key]
+            if let state { info["state"] = state }
+            NotificationCenter.default.post(name: .claudeDeskUpdated, object: nil, userInfo: info)
         case .unknown(let kind):
             if kind == "login" || kind == "secret" { cardsTick &+= 1 }
+            if kind == "claude-desk" {
+                NotificationCenter.default.post(name: .claudeDeskUpdated, object: nil)
+            }
             if kind == "board" {
                 boardTick &+= 1
                 Task { await loadReviewTasks() }
@@ -1077,6 +1123,8 @@ final class AppStore {
 
 extension Notification.Name {
     static let cursorChatUpdated = Notification.Name("am.cursorChatUpdated")
+    static let claudeDeskUpdated = Notification.Name("am.claudeDeskUpdated")
+    static let drivenQueueUpdated = Notification.Name("am.drivenQueueUpdated")
 }
 
 struct TaskDraft: Identifiable, Equatable {

@@ -290,8 +290,8 @@ func TestClaudeHooksDedupeByScriptPath(t *testing.T) {
 		}
 	}
 	got := e.read(".claude/settings.json")
-	if n := strings.Count(got, "claude-hook.sh"); n != 3+3 {
-		t.Fatalf("claude-hook.sh occurs %d times, want 6:\n%s", n, got)
+	if n := strings.Count(got, "claude-hook.sh"); n != len(claudeEvents) {
+		t.Fatalf("claude-hook.sh occurs %d times, want %d:\n%s", n, len(claudeEvents), got)
 	}
 	if !json.Valid([]byte(got)) || !strings.Contains(got, `"PermissionRequest"`) {
 		t.Fatal("settings broken")
@@ -313,8 +313,8 @@ func TestClaudeHooksNoHooksKeyAndUnwire(t *testing.T) {
 	doc := "{\n  \"model\": \"x\"\n}\n"
 	e.write(".claude/settings.json", doc, 0o600)
 	wantAction(t, e.one("claude", "hook"), "added")
-	if n := strings.Count(e.read(".claude/settings.json"), "claude-hook.sh"); n != 6 {
-		t.Fatalf("hooks = %d", n)
+	if n := strings.Count(e.read(".claude/settings.json"), "claude-hook.sh"); n != len(claudeEvents) {
+		t.Fatalf("hooks = %d, want %d", n, len(claudeEvents))
 	}
 	e.unwire("claude")
 	if e.read(".claude/settings.json") != doc {
@@ -334,8 +334,8 @@ func TestCodexHooksNeedTrustAndLeaveConfigAlone(t *testing.T) {
 		t.Fatal("the writer must never touch trusted_hash")
 	}
 	got := e.read(".codex/hooks.json")
-	if n := strings.Count(got, "codex-hook.sh"); n != 6 {
-		t.Fatalf("codex-hook.sh occurs %d times, want 6:\n%s", n, got)
+	if n := strings.Count(got, "codex-hook.sh"); n != len(codexEvents) {
+		t.Fatalf("codex-hook.sh occurs %d times, want %d:\n%s", n, len(codexEvents), got)
 	}
 	if !strings.HasPrefix(got, "{\n  \"hooks\": {\n    \"Stop\": [\n      {\"hooks\": [{\"command\": \"/x/agent-monitor/bin/codex-hook.sh\", \"timeout\": 2000, \"type\": \"command\"}]}\n    ],") {
 		t.Fatalf("existing entries were reordered or rewritten:\n%s", got)
@@ -772,7 +772,7 @@ func TestDryRunCardListsExactFilesAndEntries(t *testing.T) {
 			cursorHook = &rs[i]
 		}
 	}
-	if claudeHook == nil || claudeHook.File != "~/.claude/settings.json" || len(claudeHook.Entries) != 6 || claudeHook.Entries[0] != "Notification: added" {
+	if claudeHook == nil || claudeHook.File != "~/.claude/settings.json" || len(claudeHook.Entries) != len(claudeEvents) || claudeHook.Entries[0] != "Notification: added" {
 		t.Fatalf("claude hook = %+v", claudeHook)
 	}
 	if cursorHook == nil || cursorHook.File != "~/.cursor/hooks.json" || len(cursorHook.Entries) != 9 || cursorHook.Entries[2] != "preToolUse: added" || cursorHook.Entries[3] != "stop: added" {

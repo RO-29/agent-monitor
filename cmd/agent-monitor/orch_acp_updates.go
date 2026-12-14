@@ -24,7 +24,19 @@ func (d *acpDriver) onNotify(c *codexConn, method string, params json.RawMessage
 	var u struct {
 		SessionUpdate string          `json:"sessionUpdate"`
 		Content       json.RawMessage `json:"content"`
-		Entries       []struct {
+		CurrentModeID string          `json:"currentModeId"`
+		ModeID        string          `json:"modeId"`
+		Title         string          `json:"title"`
+		Info          *struct {
+			Title string `json:"title"`
+		} `json:"info"`
+		ConfigOptions     []acpConfigOption `json:"configOptions"`
+		ConfigOption      *acpConfigOption  `json:"configOption"`
+		ConfigID          string            `json:"configId"`
+		Category          string            `json:"category"`
+		Value             string            `json:"value"`
+		AvailableCommands []acpCommand      `json:"availableCommands"`
+		Entries           []struct {
 			Content string `json:"content"`
 			Status  string `json:"status"`
 		} `json:"entries"`
@@ -49,10 +61,153 @@ func (d *acpDriver) onNotify(c *codexConn, method string, params json.RawMessage
 		d.costLast, d.hasCost = u.Cost.Amount, true
 	}
 	d.mu.Unlock()
+
+	// Session-level updates can arrive outside an active run.
+	switch u.SessionUpdate {
+	case "current_mode_update":
+		mode := firstOf(strings.TrimSpace(u.CurrentModeID), strings.TrimSpace(u.ModeID))
+		if mode == "" {
+			return
+		}
+		d.mu.Lock()
+		d.wantMode = mode
+		d.mu.Unlock()
+		_ = d.m.store.write(func(t *orchTx) error {
+			th, err := t.thread(d.id)
+			if err != nil {
+				return err
+			}
+			if next := acpApplyMode(th.PermissionMode, mode); next != th.PermissionMode {
+				th.PermissionMode = next
+				d.putThreadTx(t, th)
+			}
+			return nil
+		})
+		return
+	case "config_option_update":
+		opts := append([]acpConfigOption(nil), u.ConfigOptions...)
+		if len(opts) == 0 && u.ConfigOption != nil {
+			opts = []acpConfigOption{*u.ConfigOption}
+		}
+		if len(opts) == 0 && u.ConfigID != "" {
+			opts = []acpConfigOption{{ID: u.ConfigID, Category: u.Category, CurrentValue: u.Value}}
+		}
+		for i := range opts {
+			if opts[i].CurrentValue == "" && opts[i].Value != "" {
+				opts[i].CurrentValue = opts[i].Value
+			}
+		}
+		d.mu.Lock()
+		if len(u.ConfigOptions) > 0 {
+			d.configOptions = opts
+		} else {
+			for _, opt := range opts {
+				if opt.ID == "" {
+					continue
+				}
+				replaced := false
+				for i := range d.configOptions {
+					if d.configOptions[i].ID == opt.ID {
+						if opt.Category != "" {
+							d.configOptions[i].Category = opt.Category
+						}
+						if opt.Name != "" {
+							d.configOptions[i].Name = opt.Name
+						}
+						d.configOptions[i].CurrentValue = opt.CurrentValue
+						replaced = true
+						break
+					}
+				}
+				if !replaced {
+					d.configOptions = append(d.configOptions, opt)
+				}
+			}
+		}
+		d.mu.Unlock()
+		var newModel, newMode string
+		for _, opt := range opts {
+			cat := strings.ToLower(firstOf(opt.Category, opt.ID))
+			if cat == "model" && opt.CurrentValue != "" {
+				newModel = opt.CurrentValue
+			} else if cat == "mode" && opt.CurrentValue != "" {
+				newMode = opt.CurrentValue
+			}
+		}
+		if newMode != "" {
+			d.mu.Lock()
+			d.wantMode = newMode
+			d.mu.Unlock()
+		}
+		if newModel != "" || newMode != "" {
+			_ = d.m.store.write(func(t *orchTx) error {
+				th, err := t.thread(d.id)
+				if err != nil {
+					return err
+				}
+				changed := false
+				if newModel != "" && th.Model != newModel {
+					th.Model = newModel
+					changed = true
+				}
+				if newMode != "" {
+					if next := acpApplyMode(th.PermissionMode, newMode); next != th.PermissionMode {
+						th.PermissionMode = next
+						changed = true
+					}
+				}
+				if changed {
+					d.putThreadTx(t, th)
+				}
+				return nil
+			})
+		}
+		return
+	case "session_info_update":
+		title := strings.TrimSpace(u.Title)
+		if title == "" && u.Info != nil {
+			title = strings.TrimSpace(u.Info.Title)
+		}
+		if title == "" {
+			return
+		}
+		next := orchTitle(title)
+		_ = d.m.store.write(func(t *orchTx) error {
+			th, err := t.thread(d.id)
+			if err != nil {
+				return err
+			}
+			if th.Title != next {
+				th.Title = next
+				d.putThreadTx(t, th)
+			}
+			return nil
+		})
+		return
+	case "available_commands_update":
+		d.mu.Lock()
+		d.commands = append([]acpCommand(nil), u.AvailableCommands...)
+		d.mu.Unlock()
+		return
+	}
+
 	if runID == "" {
 		return
 	}
 	switch u.SessionUpdate {
+	case "user_message_chunk":
+		var c struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(u.Content, &c)
+		text := c.Text
+		if c.Type != "" && c.Type != "text" {
+			text = "[" + c.Type + "]"
+		}
+		if strings.TrimSpace(text) != "" {
+			d.chunk(runID, "user", text)
+		}
 	case "agent_message_chunk", "agent_thought_chunk":
 		kind := "agent"
 		if u.SessionUpdate == "agent_thought_chunk" {
@@ -125,10 +280,25 @@ func (d *acpDriver) onNotify(c *codexConn, method string, params json.RawMessage
 	}
 }
 
+// acpApplyMode maps an incoming ACP mode update to the stored thread permissionMode.
+func acpApplyMode(prev, mode string) string {
+	switch mode {
+	case "plan", "ask", "auto", "manual", "acceptEdits":
+		return mode
+	case "agent", "build", "default":
+		if prev == "plan" || prev == "ask" {
+			return "manual"
+		}
+	}
+	return prev
+}
+
 // chunk appends text to the open item of kind, or starts a new item.
 func (d *acpDriver) chunk(runID, kind, text string) {
 	d.mu.Lock()
-	d.sawOutput = true
+	if kind != "user" {
+		d.sawOutput = true
+	}
 	if d.chunkID != "" && d.chunkKind == kind {
 		id := d.chunkID
 		d.mu.Unlock()
@@ -239,10 +409,10 @@ func lineDiffCounts(oldText, newText string) (add, del int) {
 }
 
 func acpStatus(s string) string {
-	switch s {
-	case "completed":
+	switch strings.ToLower(s) {
+	case "completed", "done":
 		return "completed"
-	case "failed":
+	case "failed", "error", "cancelled", "canceled", "rejected":
 		return "failed"
 	}
 	return "started"

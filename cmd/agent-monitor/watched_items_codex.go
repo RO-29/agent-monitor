@@ -10,7 +10,7 @@ import (
 
 // ── codex ──
 
-var codexShellTools = map[string]bool{"exec_command": true, "shell": true, "local_shell": true, "shell_command": true, "container.exec": true}
+var codexShellTools = map[string]bool{"exec": true, "exec_command": true, "shell": true, "local_shell": true, "shell_command": true, "container.exec": true}
 
 func (p *wParser) codexDup(text string, ts int64) bool {
 	k := dupKey(text)
@@ -251,6 +251,8 @@ func (p *wParser) codexResponseItem(off, ts int64, pl *wCodexPayload) {
 			if exit != nil && *exit != 0 {
 				status = "failed"
 			}
+		} else if wi.it.Command == "AskUserQuestion" {
+			out = codexQuestionOutput(out)
 		}
 		// exec_command_end may still follow with the authoritative exit code.
 		p.complete(off, wi, status, ts, out, exit)
@@ -287,8 +289,83 @@ func codexToolOItem(name, args, cwd string) *OItem {
 		it.Kind = "web"
 	case name == "update_plan":
 		it.Kind, it.Command, it.Text = "plan", "", args
+	case name == "request_user_input" || name == "request_user_input_async":
+		it.Kind, it.Command = "other", "AskUserQuestion"
+		it.Text = firstOf(codexQuestionSummary(in), "Question for you")
 	}
 	return it
+}
+
+func codexQuestionSummary(in map[string]any) string {
+	qs, _ := in["questions"].([]any)
+	var parts []string
+	for _, q := range qs {
+		m, ok := q.(map[string]any)
+		if !ok {
+			continue
+		}
+		hdr := strings.TrimSpace(claudeStr(m, "header"))
+		txt := strings.TrimSpace(firstOf(claudeStr(m, "question"), claudeStr(m, "prompt"), hdr))
+		if txt == "" {
+			continue
+		}
+		if hdr != "" && !strings.EqualFold(hdr, txt) {
+			parts = append(parts, hdr+": "+txt)
+		} else {
+			parts = append(parts, txt)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// codexQuestionOutput formats request_user_input JSON answer payloads into readable "key: answer" lines.
+func codexQuestionOutput(raw string) string {
+	var parsed struct {
+		Answers map[string]any `json:"answers"`
+	}
+	if json.Unmarshal([]byte(raw), &parsed) != nil || len(parsed.Answers) == 0 {
+		return raw
+	}
+	keys := make([]string, 0, len(parsed.Answers))
+	for k := range parsed.Answers {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var lines []string
+	for _, k := range keys {
+		switch v := parsed.Answers[k].(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				lines = append(lines, k+": "+strings.TrimSpace(v))
+			}
+		case map[string]any:
+			if arr, ok := v["answers"].([]any); ok {
+				var vals []string
+				for _, item := range arr {
+					if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
+						vals = append(vals, s)
+					}
+				}
+				if len(vals) > 0 {
+					lines = append(lines, k+": "+strings.Join(vals, ", "))
+				}
+			}
+		case []any:
+			var vals []string
+			for _, item := range v {
+				if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
+					vals = append(vals, s)
+				}
+			}
+			if len(vals) > 0 {
+				lines = append(lines, k+": "+strings.Join(vals, ", "))
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return raw
+	}
+	return strings.Join(lines, "\n")
 }
 
 // patchFileStats counts added and removed lines per file of an apply_patch body.

@@ -30,6 +30,7 @@ enum WSEvent {
     case needsYou(threads: Bool)
     case thread(String, machine: String?, [String])
     case cursor(String, CursorChatState?)
+    case claudeDesk(String, ClaudeDeskChatState?)
 
     case unknown(String)
 
@@ -134,6 +135,10 @@ enum WSEvent {
         case "cursor":
             let e = try? dec.decode(CursorEvent.self, from: data)
             self = .cursor(e?.key ?? "", e?.payload)
+        case "claude-desk":
+            struct E: Decodable { let key: String?; let payload: ClaudeDeskChatState? }
+            let e = try? dec.decode(E.self, from: data)
+            self = .claudeDesk(e?.key ?? "", e?.payload)
         default:
             self = .unknown(peek.kind)
         }

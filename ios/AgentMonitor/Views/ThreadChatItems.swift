@@ -200,7 +200,7 @@ struct ChatItemView: View {
             if running { return ("●", Tok.run, name.isEmpty ? "Step" : name, first, "running") }
             if item.failed { return ("✗", Tok.err, name.isEmpty ? "Step" : name, first, item.status == "declined" ? "declined" : "") }
             switch name {
-            case "Task", "Agent": return ("↳", Tok.claude, "Subagent", first, "")
+            case "Task", "Agent", "spawn_agent": return ("↳", Tok.claude, "Subagent", first, "")
             case "Read": return ("○", Tok.muted, "Read", first, "")
             case "Grep", "Glob": return ("⌕", Tok.muted, "Search", first, "")
             default: return ("·", Tok.muted, name.isEmpty ? "Step" : name, first == name ? "" : first, "")
@@ -233,7 +233,7 @@ struct ChatItemView: View {
         return c.isEmpty ? nil : c
     }
 
-    private var isSubagent: Bool { item.kind != "command" && ["Task", "Agent"].contains(item.command ?? "") }
+    private var isSubagent: Bool { item.kind != "command" && ["Task", "Agent", "spawn_agent"].contains(item.command ?? "") }
 
     @ViewBuilder private var copyMenu: some View {
         if let c = copyableCommand {

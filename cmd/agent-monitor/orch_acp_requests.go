@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 )
+
+const acpOldCap = 512 << 10
 
 // ── agent requests ──
 
@@ -23,6 +26,12 @@ func (d *acpDriver) onRequest(c *codexConn, id json.RawMessage, method string, p
 		go d.handleCreatePlan(c, id, params)
 	case "cursor/ask_question":
 		go d.handleAskQuestion(c, id, params)
+	case "cursor/update_todos":
+		go d.handleUpdateTodos(c, id, params)
+	case "cursor/task":
+		go d.handleTask(c, id, params)
+	case "cursor/generate_image":
+		go d.handleGenerateImage(c, id, params)
 	case "fs/read_text_file":
 		go d.handleRead(c, id, params)
 	case "fs/write_text_file":
@@ -171,13 +180,13 @@ func (d *acpDriver) newApproval(th *OThread, tool string, input map[string]any) 
 	return a
 }
 
-// autoAllowed records an approval that acceptEdits answered without the user.
-func (d *acpDriver) autoAllowed(a *Approval) {
+// autoAllowed records an approval that acceptEdits or auto answered without the user.
+func (d *acpDriver) autoAllowed(a *Approval, by string) {
 	if d.m.approvals == nil {
 		return
 	}
 	a.DrivenID, a.RootID = d.id, d.m.store.RootOf(d.id)
-	a.State, a.DecidedBy = "auto-allowed", "acceptEdits"
+	a.State, a.DecidedBy = "auto-allowed", firstOf(by, "acceptEdits")
 	d.m.approvals.recordFinal(a)
 }
 
@@ -230,18 +239,31 @@ func (d *acpDriver) handleWrite(c *codexConn, id json.RawMessage, params json.Ra
 		return
 	}
 	defer root.Close()
-	old, _ := root.ReadFile(rel)
+	var old []byte
+	if rf, rerr := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0); rerr == nil {
+		if st, serr := rf.Stat(); serr == nil && st.Mode().IsRegular() {
+			old, _ = io.ReadAll(io.LimitReader(rf, acpOldCap))
+		}
+		_ = rf.Close()
+	}
 	a, dl := lineDiffCounts(string(old), p.Content)
-	input := map[string]any{"file_path": p.Path, "content": clipString(p.Content, 4000), "add": a, "del": dl}
+	input := map[string]any{
+		"file_path":  p.Path,
+		"content":    clipString(p.Content, 4000),
+		"old_string": string(old),
+		"new_string": clipString(p.Content, acpOldCap),
+		"add":        a,
+		"del":        dl,
+	}
 	appr := d.newApproval(th, "Write", input)
-	if th.PermissionMode == "acceptEdits" {
+	if th.PermissionMode == "acceptEdits" || th.PermissionMode == "auto" {
 		if d.m.approvals != nil {
 			if dec := d.m.approvals.denyDecision(appr); dec != nil {
 				_ = c.respondError(id, acpErrDenied, "agent-monitor: write denied: "+dec.Message)
 				return
 			}
 		}
-		d.autoAllowed(appr)
+		d.autoAllowed(appr, th.PermissionMode)
 	} else {
 		dec, outcome := d.await(appr, "", "fileChange")
 		if outcome == "canceled" {
@@ -326,6 +348,26 @@ func acpRequestKind(kind string) string {
 	return "permissions"
 }
 
+func acpFirstDiff(lists ...[]json.RawMessage) (path, oldText, newText string, ok bool) {
+	for _, list := range lists {
+		for _, raw := range list {
+			var dc struct {
+				Type    string  `json:"type"`
+				Path    string  `json:"path"`
+				OldText *string `json:"oldText"`
+				NewText string  `json:"newText"`
+			}
+			if json.Unmarshal(raw, &dc) == nil && dc.Type == "diff" {
+				if dc.OldText != nil {
+					oldText = *dc.OldText
+				}
+				return dc.Path, oldText, dc.NewText, true
+			}
+		}
+	}
+	return "", "", "", false
+}
+
 func (d *acpDriver) handlePermission(c *codexConn, id json.RawMessage, params json.RawMessage) {
 	var p struct {
 		ToolCall acpToolCall     `json:"toolCall"`
@@ -364,6 +406,7 @@ func (d *acpDriver) handlePermission(c *codexConn, id json.RawMessage, params js
 		d.askQuestion(th, st, itemID, p.Options, respond)
 		return
 	}
+	diffPath, diffOld, diffNew, diffOK := acpFirstDiff(p.ToolCall.Content, st.content)
 	edits := st.kind == "edit" || st.kind == "delete" || st.kind == "move"
 	in := st.rawInput
 	if edits && threadReadOnly(th) {
@@ -375,6 +418,9 @@ func (d *acpDriver) handlePermission(c *codexConn, id json.RawMessage, params js
 		paths := append([]string{}, st.locations...)
 		if path := firstOf(acpStr(in["filePath"]), acpStr(in["file_path"]), acpStr(in["path"])); path != "" {
 			paths = append(paths, path)
+		}
+		if diffOK && diffPath != "" {
+			paths = append(paths, diffPath)
 		}
 		inside := len(paths) > 0
 		for _, path := range paths {
@@ -392,7 +438,7 @@ func (d *acpDriver) handlePermission(c *codexConn, id json.RawMessage, params js
 					}
 				}
 			}
-			d.autoAllowed(d.newApproval(th, "Edit", map[string]any{"title": st.title, "file_path": paths[0]}))
+			d.autoAllowed(d.newApproval(th, "Edit", map[string]any{"title": st.title, "file_path": paths[0]}), "acceptEdits")
 			respond(pickOption(p.Options, "allow_once", "allow_always"))
 			return
 		}
@@ -419,8 +465,38 @@ func (d *acpDriver) handlePermission(c *codexConn, id json.RawMessage, params js
 			input[k] = v
 		}
 	}
+	if diffOK {
+		if st.kind == "" {
+			tool = "Edit"
+		}
+		if diffPath != "" && acpStr(input["file_path"]) == "" {
+			input["file_path"] = diffPath
+		}
+		a, dl := lineDiffCounts(diffOld, diffNew)
+		input["old_string"] = clipString(diffOld, acpOldCap)
+		input["new_string"] = clipString(diffNew, acpOldCap)
+		input["add"], input["del"] = a, dl
+	} else if edits {
+		oldS := firstOf(acpStr(in["old_string"]), acpStr(in["oldString"]), acpStr(in["oldText"]))
+		newS := firstOf(acpStr(in["new_string"]), acpStr(in["newString"]), acpStr(in["newText"]), acpStr(in["content"]))
+		if oldS != "" || newS != "" {
+			input["old_string"] = clipString(oldS, acpOldCap)
+			input["new_string"] = clipString(newS, acpOldCap)
+		}
+	}
 	a := d.newApproval(th, tool, input)
 	a.Options = p.Options
+	if th.PermissionMode == "auto" && !threadReadOnly(th) {
+		if d.m.approvals != nil {
+			if dec := d.m.approvals.denyDecision(a); dec != nil {
+				respond(pickOption(p.Options, "reject_once", "reject_always"))
+				return
+			}
+		}
+		d.autoAllowed(a, "auto")
+		respond(pickOption(p.Options, "allow_once", "allow_always"))
+		return
+	}
 	dec, outcome := d.await(a, itemID, acpRequestKind(st.kind))
 	if outcome == "canceled" {
 		respond("")
@@ -525,10 +601,11 @@ func (d *acpDriver) askQuestion(th *OThread, st *acpTool, itemID string, opts []
 	respond(acpAskSkip)
 }
 
-// acpPickIDs maps an answer string (labels joined by ", ") to option ids; text that matches no label is dropped.
-func acpPickIDs(ans string, labels map[string]string) []string {
+// acpPickIDsAndFreeform splits an answer string into matching option ids and unmatched freeform text.
+func acpPickIDsAndFreeform(ans string, labels map[string]string) ([]string, string) {
 	var ids []string
-	rest := ans
+	var free []string
+	rest := strings.TrimSpace(ans)
 	for rest != "" {
 		best := ""
 		for l := range labels {
@@ -538,15 +615,26 @@ func acpPickIDs(ans string, labels map[string]string) []string {
 		}
 		if best != "" {
 			ids = append(ids, labels[best])
-			rest = strings.TrimPrefix(strings.TrimPrefix(rest, best), ", ")
+			rest = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(rest, best), ", "))
 			continue
 		}
-		_, after, ok := strings.Cut(rest, ", ")
+		head, after, ok := strings.Cut(rest, ", ")
 		if !ok {
+			if s := strings.TrimSpace(rest); s != "" {
+				free = append(free, s)
+			}
 			break
 		}
-		rest = after
+		if s := strings.TrimSpace(head); s != "" {
+			free = append(free, s)
+		}
+		rest = strings.TrimSpace(after)
 	}
+	return ids, strings.Join(free, ", ")
+}
+
+func acpPickIDs(ans string, labels map[string]string) []string {
+	ids, _ := acpPickIDsAndFreeform(ans, labels)
 	return ids
 }
 
@@ -554,13 +642,23 @@ func acpPickIDs(ans string, labels map[string]string) []string {
 func (d *acpDriver) handleAskQuestion(c *codexConn, id json.RawMessage, params json.RawMessage) {
 	var p struct {
 		Questions []struct {
-			ID      string `json:"id"`
-			Prompt  string `json:"prompt"`
-			Options []struct {
-				ID    string `json:"id"`
-				Label string `json:"label"`
+			ID       string `json:"id"`
+			Header   string `json:"header"`
+			Prompt   string `json:"prompt"`
+			Question string `json:"question"`
+			Options  []struct {
+				ID          string `json:"id"`
+				Label       string `json:"label"`
+				Description string `json:"description"`
+				Preview     string `json:"preview"`
+				Markdown    string `json:"markdown"`
 			} `json:"options"`
-			AllowMultiple bool `json:"allowMultiple"`
+			AllowMultiple bool  `json:"allowMultiple"`
+			MultiSelect   bool  `json:"multiSelect"`
+			IsOther       *bool `json:"isOther"`
+			IsOtherSnake  *bool `json:"is_other"`
+			IsSecret      bool  `json:"isSecret"`
+			IsSecretSnake bool  `json:"is_secret"`
 		} `json:"questions"`
 	}
 	reply := func(o map[string]any) { _ = c.respond(id, map[string]any{"outcome": o}) }
@@ -576,9 +674,30 @@ func (d *acpDriver) handleAskQuestion(c *codexConn, id json.RawMessage, params j
 	for _, q := range p.Questions {
 		var choices []any
 		for _, o := range q.Options {
-			choices = append(choices, map[string]any{"label": o.Label, "description": ""})
+			om := map[string]any{"label": o.Label, "description": o.Description}
+			if o.ID != "" {
+				om["id"] = o.ID
+			}
+			if prev := firstOf(o.Preview, o.Markdown); prev != "" {
+				om["preview"] = prev
+			}
+			choices = append(choices, om)
 		}
-		qs = append(qs, map[string]any{"id": q.ID, "header": "", "question": q.Prompt, "options": choices, "multiSelect": q.AllowMultiple})
+		prompt := firstOf(q.Prompt, q.Question)
+		multi := q.AllowMultiple || q.MultiSelect
+		qm := map[string]any{"id": q.ID, "header": q.Header, "question": prompt, "options": choices, "multiSelect": multi}
+		if q.IsOther != nil {
+			qm["isOther"] = *q.IsOther
+		} else if q.IsOtherSnake != nil {
+			qm["isOther"] = *q.IsOtherSnake
+		} else if len(choices) > 0 {
+			// Cursor ACP's AskQuestion decoder reads selectedOptionIds only; default isOther off when options exist.
+			qm["isOther"] = false
+		}
+		if q.IsSecret || q.IsSecretSnake {
+			qm["isSecret"] = true
+		}
+		qs = append(qs, qm)
 	}
 	a := d.newApproval(th, "AskUserQuestion", map[string]any{"questions": qs})
 	dec, outcome := d.await(a, "", "question")
@@ -591,40 +710,345 @@ func (d *acpDriver) handleAskQuestion(c *codexConn, id json.RawMessage, params j
 		return
 	}
 	answers := []any{}
+	var freeformNotes []string
 	for _, q := range p.Questions {
+		prompt := firstOf(q.Prompt, q.Question)
 		ans, ok := dec.Answers[q.ID]
 		if !ok {
-			ans, ok = dec.Answers[q.Prompt]
+			ans, ok = dec.Answers[prompt]
 		}
-		if !ok {
+		if !ok || strings.TrimSpace(ans) == "" {
 			continue
 		}
 		labels := map[string]string{}
 		for _, o := range q.Options {
 			labels[o.Label] = o.ID
 		}
-		ids := acpPickIDs(ans, labels)
-		if !q.AllowMultiple && len(ids) > 1 {
-			ids = ids[:1]
+		for _, o := range q.Options {
+			if o.ID != "" {
+				if _, exists := labels[o.ID]; !exists {
+					labels[o.ID] = o.ID
+				}
+			}
 		}
-		if len(ids) > 0 {
-			answers = append(answers, map[string]any{"questionId": q.ID, "selectedOptionIds": ids})
+		multi := q.AllowMultiple || q.MultiSelect
+		var ids []string
+		var freeform string
+		if !multi {
+			trimmed := strings.TrimSpace(ans)
+			if oid, matched := labels[trimmed]; matched {
+				ids = []string{oid}
+			} else {
+				freeform = trimmed
+			}
+		} else {
+			ids, freeform = acpPickIDsAndFreeform(ans, labels)
 		}
+		if freeform != "" {
+			freeformNotes = append(freeformNotes, firstOf(q.Header, q.ID, prompt)+": "+freeform)
+		}
+		// Cursor ACP ignores freeformText and decodes selectedOptionIds only; never send an empty selection as answered.
+		if len(ids) == 0 {
+			continue
+		}
+		answers = append(answers, map[string]any{"questionId": q.ID, "selectedOptionIds": ids})
 	}
 	if len(answers) == 0 {
-		reply(map[string]any{"outcome": "skipped", "reason": "User skipped questions"})
+		reason := "User skipped questions"
+		if len(freeformNotes) > 0 {
+			reason = strings.Join(freeformNotes, "; ")
+		}
+		reply(map[string]any{"outcome": "skipped", "reason": reason})
 		return
 	}
 	reply(map[string]any{"outcome": "answered", "answers": answers})
 }
 
+// finishItem transitions a started item to its final status and emits item.completed.
+func (d *acpDriver) finishItem(id, status string) {
+	if id == "" {
+		return
+	}
+	d.m.store.flushDeltas(id)
+	_ = d.m.store.write(func(t *orchTx) error {
+		it, err := t.item(id)
+		if err != nil || it.Status != "started" {
+			return nil
+		}
+		it.Status, it.EndedAt = status, t.now
+		if err := t.putItem(it); err != nil {
+			return err
+		}
+		t.emit(d.id, "item.completed", map[string]any{"item": it})
+		return nil
+	})
+}
+
+// handleUpdateTodos merges Cursor's cursor/update_todos request into the run's plan item.
+func (d *acpDriver) handleUpdateTodos(c *codexConn, id json.RawMessage, params json.RawMessage) {
+	var p struct {
+		Todos []acpTodo `json:"todos"`
+		Merge bool      `json:"merge"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		_ = c.respondError(id, acpErrParams, "invalid todos payload")
+		return
+	}
+	d.mu.Lock()
+	runID := d.runID
+	if p.Merge {
+		byID := map[string]int{}
+		for i, t := range d.todos {
+			if t.ID != "" {
+				byID[t.ID] = i
+			}
+		}
+		for _, nt := range p.Todos {
+			if nt.ID != "" {
+				if idx, ok := byID[nt.ID]; ok {
+					if nt.Content != "" {
+						d.todos[idx].Content = nt.Content
+					}
+					if nt.Status != "" {
+						d.todos[idx].Status = nt.Status
+					}
+					continue
+				}
+				byID[nt.ID] = len(d.todos)
+			}
+			d.todos = append(d.todos, nt)
+		}
+	} else {
+		d.todos = append([]acpTodo(nil), p.Todos...)
+	}
+	todos := append([]acpTodo(nil), d.todos...)
+	if runID != "" && len(todos) > 0 {
+		d.sawNonText, d.sawOutput = true, true
+	}
+	d.mu.Unlock()
+	if runID != "" && len(todos) > 0 {
+		var b strings.Builder
+		for _, td := range todos {
+			mark := " "
+			switch strings.ToLower(td.Status) {
+			case "completed":
+				mark = "x"
+			case "in_progress":
+				mark = "~"
+			case "cancelled", "canceled":
+				mark = "-"
+			}
+			fmt.Fprintf(&b, "- [%s] %s\n", mark, td.Content)
+		}
+		d.closeChunk()
+		d.mu.Lock()
+		planID, first := d.planItem, d.planItem == ""
+		if first {
+			planID = runID + ".plan"
+			d.planItem = planID
+		}
+		d.mu.Unlock()
+		_ = d.m.store.write(func(t *orchTx) error {
+			it := &OItem{ID: planID, ThreadID: d.id, RunID: runID, Kind: "plan", Status: "completed", Text: strings.TrimRight(b.String(), "\n"), StartedAt: t.now, EndedAt: t.now}
+			if prev, err := t.item(planID); err == nil {
+				it.StartedAt = prev.StartedAt
+			}
+			if err := t.putItem(it); err != nil {
+				return err
+			}
+			if first {
+				t.emit(d.id, "item.started", map[string]any{"item": it})
+			}
+			t.emit(d.id, "item.completed", map[string]any{"item": it})
+			return nil
+		})
+	}
+	_ = c.respond(id, map[string]any{})
+}
+
+// handleTask records Cursor's cursor/task subagent request and enforces read-only, deny, and approval rules.
+func (d *acpDriver) handleTask(c *codexConn, id json.RawMessage, params json.RawMessage) {
+	var p struct {
+		ToolCallID   string          `json:"toolCallId"`
+		Description  string          `json:"description"`
+		Prompt       string          `json:"prompt"`
+		SubagentType string          `json:"subagentType"`
+		SubTypeSnake string          `json:"subagent_type"`
+		Model        string          `json:"model"`
+		Readonly     bool            `json:"readonly"`
+		Status       string          `json:"status"`
+		Result       string          `json:"result"`
+		Options      []acpPermOption `json:"options"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		_ = c.respondError(id, acpErrParams, "invalid task payload")
+		return
+	}
+	th, err := d.m.store.Thread(d.id)
+	if err != nil {
+		_ = c.respondError(id, acpErrDenied, "thread not found")
+		return
+	}
+	d.mu.Lock()
+	runID := d.runID
+	d.mu.Unlock()
+	if p.Status == "" && p.Result == "" {
+		if threadReadOnly(th) && !p.Readonly {
+			if opt := pickOption(p.Options, "reject_once", "reject_always"); opt != "" {
+				_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": opt}})
+				return
+			}
+			_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "rejected", "reason": "this thread is read-only"}})
+			return
+		}
+		if d.m.approvals != nil {
+			a := d.newApproval(th, "Task", map[string]any{
+				"description":  p.Description,
+				"prompt":       clipString(p.Prompt, 2000),
+				"subagentType": firstOf(p.SubagentType, p.SubTypeSnake),
+			})
+			if dec := d.m.approvals.denyDecision(a); dec != nil {
+				if opt := pickOption(p.Options, "reject_once", "reject_always"); opt != "" {
+					_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": opt}})
+					return
+				}
+				_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "rejected", "reason": dec.Message}})
+				return
+			}
+		}
+	}
+	itemID := ""
+	if runID != "" {
+		d.mu.Lock()
+		d.sawNonText, d.sawOutput = true, true
+		d.mu.Unlock()
+		d.closeChunk()
+		itemID = runID + ".task." + firstOf(p.ToolCallID, orchID("tk_"))
+		st := acpStatus(p.Status)
+		if p.Status == "" && p.Result != "" {
+			st = "completed"
+		}
+		label := firstOf(p.Description, clipString(p.Prompt, 200), "Subagent task")
+		if sub := firstOf(p.SubagentType, p.SubTypeSnake); sub != "" {
+			label = sub + ": " + label
+		}
+		_ = d.m.store.write(func(t *orchTx) error {
+			it := &OItem{
+				ID: itemID, ThreadID: d.id, RunID: runID, Kind: "other", Command: "Task",
+				Status: st, Text: label, Output: clipString(p.Result, orchOutputCap), StartedAt: t.now,
+			}
+			prev, perr := t.item(itemID)
+			isNew := perr != nil
+			if !isNew {
+				it.StartedAt = prev.StartedAt
+				if p.Description == "" && p.Prompt == "" && prev.Text != "" {
+					it.Text = prev.Text
+				}
+				if p.Result == "" && prev.Output != "" {
+					it.Output = prev.Output
+				}
+			}
+			if it.Status != "started" {
+				it.EndedAt = t.now
+			}
+			if err := t.putItem(it); err != nil {
+				return err
+			}
+			if isNew {
+				t.emit(d.id, "item.started", map[string]any{"item": it})
+			}
+			if it.Status != "started" {
+				t.emit(d.id, "item.completed", map[string]any{"item": it})
+			}
+			return nil
+		})
+	}
+	if len(p.Options) > 0 && runID != "" && d.m.approvals != nil {
+		a := d.newApproval(th, "Task", map[string]any{
+			"description":  p.Description,
+			"prompt":       clipString(p.Prompt, 2000),
+			"subagentType": firstOf(p.SubagentType, p.SubTypeSnake),
+		})
+		a.Options = p.Options
+		if th.PermissionMode == "auto" && !threadReadOnly(th) {
+			d.autoAllowed(a, "auto")
+			_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": pickOption(p.Options, "allow_once", "allow_always")}})
+			return
+		}
+		dec, outcome := d.await(a, itemID, "permissions")
+		if outcome == "canceled" {
+			d.finishItem(itemID, "failed")
+			_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
+			return
+		}
+		if dec.Behavior != "allow" {
+			d.finishItem(itemID, "failed")
+		}
+		opt := acpChoice(a, p.Options, dec)
+		if opt == "" {
+			_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
+			return
+		}
+		_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": opt}})
+		return
+	}
+	_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "accepted"}})
+}
+
+// handleGenerateImage records Cursor's post-completion cursor/generate_image notification cleanly.
+func (d *acpDriver) handleGenerateImage(c *codexConn, id json.RawMessage, params json.RawMessage) {
+	var p struct {
+		ToolCallID          string   `json:"toolCallId"`
+		Description         string   `json:"description"`
+		Prompt              string   `json:"prompt"`
+		FilePath            string   `json:"filePath"`
+		Filename            string   `json:"filename"`
+		Path                string   `json:"path"`
+		ReferenceImagePaths []string `json:"referenceImagePaths"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		_ = c.respondError(id, acpErrParams, "invalid generate_image payload")
+		return
+	}
+	d.mu.Lock()
+	runID := d.runID
+	d.mu.Unlock()
+	if runID != "" {
+		d.mu.Lock()
+		d.sawNonText, d.sawOutput = true, true
+		d.mu.Unlock()
+		d.closeChunk()
+		target := firstOf(p.FilePath, p.Path, p.Filename)
+		label := firstOf(p.Description, p.Prompt, target, "GenerateImage")
+		itemID := runID + ".img." + firstOf(p.ToolCallID, orchID("gi_"))
+		var files []OFile
+		if target != "" {
+			files = []OFile{{Path: target, Kind: "add"}}
+		}
+		_ = d.m.store.write(func(t *orchTx) error {
+			it := &OItem{ID: itemID, ThreadID: d.id, RunID: runID, Kind: "other", Command: "GenerateImage", Status: "completed", Text: clipString(label, 400), Output: target, Files: files, StartedAt: t.now, EndedAt: t.now}
+			if err := t.putItem(it); err != nil {
+				return err
+			}
+			t.emit(d.id, "item.completed", map[string]any{"item": it})
+			return nil
+		})
+	}
+	_ = c.respond(id, map[string]any{})
+}
+
 // handleCreatePlan answers Cursor's cursor/create_plan extension with the user's verdict on a Claude-style plan card.
 func (d *acpDriver) handleCreatePlan(c *codexConn, id json.RawMessage, params json.RawMessage) {
 	var p struct {
-		Name     string `json:"name"`
-		Overview string `json:"overview"`
-		Plan     string `json:"plan"`
-		Todos    []struct {
+		Name                string `json:"name"`
+		Overview            string `json:"overview"`
+		Plan                string `json:"plan"`
+		PlanFilePath        string `json:"planFilePath"`
+		PlanFilePathSnake   string `json:"plan_file_path"`
+		AllowedPrompts      []any  `json:"allowedPrompts"`
+		AllowedPromptsSnake []any  `json:"allowed_prompts"`
+		PlanOptions         []any  `json:"planOptions"`
+		Todos               []struct {
 			Content string `json:"content"`
 			Status  string `json:"status"`
 		} `json:"todos"`
@@ -645,6 +1069,9 @@ func (d *acpDriver) handleCreatePlan(c *codexConn, id json.RawMessage, params js
 		return
 	}
 	plan := p.Plan
+	if pf := firstOf(p.PlanFilePath, p.PlanFilePathSnake); strings.TrimSpace(plan) == "" && pf != "" {
+		plan = readSafePlanFile(pf, th.Cwd)
+	}
 	if strings.TrimSpace(plan) == "" {
 		var b strings.Builder
 		b.WriteString(firstOf(p.Name, "Plan"))
@@ -656,30 +1083,60 @@ func (d *acpDriver) handleCreatePlan(c *codexConn, id json.RawMessage, params js
 		}
 		plan = b.String()
 	}
-	a := d.newApproval(th, "ExitPlanMode", map[string]any{"plan": plan})
+	input := map[string]any{"plan": plan}
+	if len(p.AllowedPrompts) > 0 {
+		input["allowedPrompts"] = p.AllowedPrompts
+	} else if len(p.AllowedPromptsSnake) > 0 {
+		input["allowedPrompts"] = p.AllowedPromptsSnake
+	}
+	if len(p.PlanOptions) > 0 {
+		input["planOptions"] = p.PlanOptions
+	}
+	a := d.newApproval(th, "ExitPlanMode", input)
 	dec, outcome := d.await(a, "", "plan")
 	switch {
 	case outcome == "canceled":
 		verdict("cancelled", "")
 	case dec.Behavior == "allow":
+		if !threadReadOnly(th) && (dec.PlanMode == "manual" || dec.PlanMode == "acceptEdits" || dec.PlanMode == "auto") {
+			_ = d.m.store.write(func(t *orchTx) error {
+				cur, err := t.thread(d.id)
+				if err != nil {
+					return err
+				}
+				if cur.PermissionMode != dec.PlanMode {
+					cur.PermissionMode = dec.PlanMode
+					d.putThreadTx(t, cur)
+				}
+				return nil
+			})
+		}
 		verdict("accepted", "")
 	default:
 		verdict("rejected", firstOf(dec.Message, "User rejected plan"))
 	}
 }
 
-// setMode switches the live session to an ACP mode (agent, plan, ask); without a live session it is applied at the next start.
-func (d *acpDriver) setMode(mode string) error {
+// SetMode switches the live session to an ACP mode (agent, plan, ask) or permission mode; without a live session it applies at next start.
+func (d *acpDriver) SetMode(mode string) error {
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		return orchBadRequest("mode is required")
+	}
 	d.mu.Lock()
 	conn, sid, ids := d.conn, d.sessionID, d.modeIDs
 	d.mu.Unlock()
-	if len(ids) > 0 && !contains(ids, mode) {
-		return orchBadRequest("mode must be one of " + strings.Join(ids, ", "))
+	wire, ok := acpSessionModeID(mode, ids)
+	if !ok {
+		if len(ids) > 0 {
+			return orchBadRequest("mode must be one of " + strings.Join(ids, ", "))
+		}
+		return orchBadRequest("unsupported ACP mode: " + mode)
 	}
 	if conn != nil && conn.alive() && sid != "" {
 		ctx, cancel := d.ctx()
 		defer cancel()
-		if _, err := conn.call(ctx, "session/set_mode", map[string]any{"sessionId": sid, "modeId": mode}); err != nil {
+		if _, err := conn.call(ctx, "session/set_mode", map[string]any{"sessionId": sid, "modeId": wire}); err != nil {
 			return orchConflict("mode not set: " + acpErrText(err))
 		}
 	}
@@ -691,19 +1148,33 @@ func (d *acpDriver) setMode(mode string) error {
 		if err != nil {
 			return err
 		}
-		switch {
-		case mode == "plan":
-			th.PermissionMode = "plan"
-		case th.PermissionMode == "plan":
-			th.PermissionMode = "manual"
+		switch mode {
+		case "manual", "acceptEdits", "plan", "ask", "auto":
+			th.PermissionMode = mode
+		case "agent", "build", "default":
+			if th.PermissionMode == "plan" || th.PermissionMode == "ask" {
+				th.PermissionMode = "manual"
+			}
+		default:
+			if wire == "plan" {
+				th.PermissionMode = "plan"
+			} else if th.PermissionMode == "plan" {
+				th.PermissionMode = "manual"
+			}
 		}
 		d.putThreadTx(t, th)
 		return nil
 	})
 }
 
-// setModel switches the live session to another model; without a live session the thread keeps it for the next start.
-func (d *acpDriver) setModel(model string) error {
+func (d *acpDriver) setMode(mode string) error { return d.SetMode(mode) }
+
+// SetModel switches the live session to another model; without a live session the thread keeps it for the next start.
+func (d *acpDriver) SetModel(model string) error {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return orchBadRequest("model is required")
+	}
 	d.mu.Lock()
 	conn, sid := d.conn, d.sessionID
 	d.mu.Unlock()
@@ -724,3 +1195,5 @@ func (d *acpDriver) setModel(model string) error {
 		return nil
 	})
 }
+
+func (d *acpDriver) setModel(model string) error { return d.SetModel(model) }

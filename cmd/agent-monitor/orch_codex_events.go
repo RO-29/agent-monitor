@@ -4,36 +4,61 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
 // ── notifications ──
 
+type codexFileChange struct {
+	Path string `json:"path"`
+	Kind struct {
+		Type string `json:"type"`
+	} `json:"kind"`
+	Diff string `json:"diff"`
+}
+
 type codexItem struct {
-	Type             string          `json:"type"`
-	ID               string          `json:"id"`
-	Text             string          `json:"text"`
-	Command          string          `json:"command"`
-	Cwd              string          `json:"cwd"`
-	ExitCode         *int            `json:"exitCode"`
-	AggregatedOutput *string         `json:"aggregatedOutput"`
-	Status           string          `json:"status"`
-	Summary          []string        `json:"summary"`
-	Content          json.RawMessage `json:"content"`
-	Changes          []struct {
-		Path string `json:"path"`
-		Kind struct {
-			Type string `json:"type"`
-		} `json:"kind"`
-		Diff string `json:"diff"`
-	} `json:"changes"`
-	Server string          `json:"server"`
-	Tool   string          `json:"tool"`
-	Result json.RawMessage `json:"result"`
-	Error  json.RawMessage `json:"error"`
-	Query  string          `json:"query"`
-	Path   string          `json:"path"`
+	Type             string            `json:"type"`
+	ID               string            `json:"id"`
+	Text             string            `json:"text"`
+	Command          string            `json:"command"`
+	Cwd              string            `json:"cwd"`
+	ExitCode         *int              `json:"exitCode"`
+	AggregatedOutput *string           `json:"aggregatedOutput"`
+	Status           string            `json:"status"`
+	Summary          []string          `json:"summary"`
+	Content          json.RawMessage   `json:"content"`
+	Changes          []codexFileChange `json:"changes"`
+	Server           string            `json:"server"`
+	Tool             string            `json:"tool"`
+	Result           json.RawMessage   `json:"result"`
+	Error            json.RawMessage   `json:"error"`
+	Query            string            `json:"query"`
+	Path             string            `json:"path"`
+}
+
+func codexChangesPatch(changes []codexFileChange) string {
+	var patch strings.Builder
+	for _, ch := range changes {
+		verb := "Update"
+		switch ch.Kind.Type {
+		case "add":
+			verb = "Add"
+		case "delete":
+			verb = "Delete"
+		}
+		fmt.Fprintf(&patch, "*** %s File: %s\n", verb, ch.Path)
+		if ch.Diff != "" {
+			patch.WriteString(ch.Diff)
+			if !strings.HasSuffix(ch.Diff, "\n") {
+				patch.WriteByte('\n')
+			}
+		}
+	}
+	return patch.String()
 }
 
 func diffCounts(kind, diff string) (add, del int) {
@@ -168,6 +193,14 @@ func (d *codexDriver) onNotify(c *codexConn, method string, params json.RawMessa
 			return
 		}
 		if method == "item/started" {
+			if ci.Type == "fileChange" && len(ci.Changes) > 0 {
+				d.mu.Lock()
+				if d.fileChanges == nil {
+					d.fileChanges = map[string][]codexFileChange{}
+				}
+				d.fileChanges[it.ID] = append([]codexFileChange(nil), ci.Changes...)
+				d.mu.Unlock()
+			}
 			it.StartedAt = time.Now().UnixMilli()
 			_ = store.write(func(t *orchTx) error {
 				if err := t.putItem(it); err != nil {
@@ -177,6 +210,11 @@ func (d *codexDriver) onNotify(c *codexConn, method string, params json.RawMessa
 				return nil
 			})
 			return
+		}
+		if ci.Type == "fileChange" {
+			d.mu.Lock()
+			delete(d.fileChanges, it.ID)
+			d.mu.Unlock()
 		}
 		store.flushDeltas(it.ID)
 		_ = store.write(func(t *orchTx) error {
@@ -359,16 +397,40 @@ type codexQuestion struct {
 	ID       string `json:"id"`
 	Header   string `json:"header"`
 	Question string `json:"question"`
+	IsOther  *bool  `json:"isOther,omitempty"`
+	IsSecret bool   `json:"isSecret,omitempty"`
 	Options  []struct {
 		Label       string `json:"label"`
 		Description string `json:"description"`
 	} `json:"options"`
 }
 
+type codexApprovalParams struct {
+	ThreadID                        string            `json:"threadId"`
+	TurnID                          string            `json:"turnId"`
+	ItemID                          string            `json:"itemId"`
+	Command                         string            `json:"command"`
+	Cwd                             string            `json:"cwd"`
+	Reason                          string            `json:"reason"`
+	GrantRoot                       string            `json:"grantRoot"`
+	Changes                         []codexFileChange `json:"changes"`
+	Permissions                     json.RawMessage   `json:"permissions"`
+	AdditionalPermissions           any               `json:"additionalPermissions"`
+	NetworkApprovalContext          map[string]any    `json:"networkApprovalContext"`
+	ProposedExecpolicyAmendment     []string          `json:"proposedExecpolicyAmendment"`
+	ProposedNetworkPolicyAmendments []map[string]any  `json:"proposedNetworkPolicyAmendments"`
+	Questions                       []codexQuestion   `json:"questions"`
+	ServerName                      string            `json:"serverName"`
+	Message                         string            `json:"message"`
+	URL                             string            `json:"url"`
+	Mode                            string            `json:"mode"`
+	RequestedSchema                 any               `json:"requestedSchema"`
+}
+
 func (d *codexDriver) onRequest(c *codexConn, id json.RawMessage, method string, params json.RawMessage) {
 	switch method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
-		"item/permissions/requestApproval", "item/tool/requestUserInput":
+		"item/permissions/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request":
 		// The wait exists before a serverRequest/resolved for it can be read.
 		var t struct {
 			TurnID string `json:"turnId"`
@@ -380,8 +442,6 @@ func (d *codexDriver) onRequest(c *codexConn, id json.RawMessage, method string,
 		d.waits[string(id)] = &orchWait{cancel: cancel, runID: runID}
 		d.mu.Unlock()
 		go d.handleApproval(ctx, cancel, runID, c, id, method, params)
-	case "mcpServer/elicitation/request":
-		_ = c.respond(id, map[string]any{"action": "decline"})
 	default:
 		_ = c.respondError(id, -32601, "agent-monitor does not support "+method)
 	}
@@ -395,17 +455,7 @@ func (d *codexDriver) handleApproval(ctx context.Context, cancel context.CancelF
 		delete(d.waits, key)
 		d.mu.Unlock()
 	}()
-	var p struct {
-		ThreadID    string          `json:"threadId"`
-		TurnID      string          `json:"turnId"`
-		ItemID      string          `json:"itemId"`
-		Command     string          `json:"command"`
-		Cwd         string          `json:"cwd"`
-		Reason      string          `json:"reason"`
-		GrantRoot   string          `json:"grantRoot"`
-		Permissions json.RawMessage `json:"permissions"`
-		Questions   []codexQuestion `json:"questions"`
-	}
+	var p codexApprovalParams
 	_ = json.Unmarshal(params, &p)
 	itemID := ""
 	if runID != "" && p.ItemID != "" {
@@ -419,81 +469,305 @@ func (d *codexDriver) handleApproval(ctx context.Context, cancel context.CancelF
 	if ctx.Err() != nil {
 		return
 	}
-	if threadReadOnly(th) && (method == "item/fileChange/requestApproval" || method == "item/permissions/requestApproval") {
-		_ = c.respond(rpcID, codexApprovalResponse(method, approvalDecision{Behavior: "deny"}, p.Permissions, p.Questions))
-		return
-	}
 	cwd := firstOf(p.Cwd, th.Cwd)
 	input := map[string]any{}
 	if p.Reason != "" {
 		input["reason"] = p.Reason
 	}
+	if p.AdditionalPermissions != nil {
+		input["additionalPermissions"] = p.AdditionalPermissions
+	}
+	if len(p.NetworkApprovalContext) > 0 {
+		input["networkApprovalContext"] = p.NetworkApprovalContext
+	}
 	var kind, tool string
+	var opts []acpPermOption
 	switch method {
 	case "item/commandExecution/requestApproval":
 		kind, tool = "command", "shell"
 		input["command"], input["cwd"] = p.Command, cwd
+		opts = []acpPermOption{
+			{OptionID: "accept", Name: "Allow once", Kind: "allow_once"},
+			{OptionID: "acceptForSession", Name: "Allow for session", Kind: "allow_always"},
+		}
+		if len(p.ProposedExecpolicyAmendment) > 0 {
+			opts = append(opts, acpPermOption{OptionID: "acceptWithExecpolicyAmendment", Name: "Allow and update exec policy", Kind: "allow_always"})
+		}
+		if len(p.ProposedNetworkPolicyAmendments) > 0 {
+			opts = append(opts, acpPermOption{OptionID: "applyNetworkPolicyAmendment", Name: "Allow and update network policy", Kind: "allow_always"})
+		}
+		opts = append(opts, acpPermOption{OptionID: "decline", Name: "Decline", Kind: "reject_once"})
 	case "item/fileChange/requestApproval":
 		kind, tool = "fileChange", "apply_patch"
-		var patch strings.Builder
-		if it, err := d.itemSnapshot(itemID); err == nil {
-			for _, f := range it.Files {
-				verb := "Update"
-				switch f.Kind {
-				case "add":
-					verb = "Add"
-				case "delete":
-					verb = "Delete"
-				}
-				fmt.Fprintf(&patch, "*** %s File: %s\n", verb, f.Path)
-			}
+		changes := p.Changes
+		if len(changes) == 0 {
+			d.mu.Lock()
+			changes = append([]codexFileChange(nil), d.fileChanges[itemID]...)
+			d.mu.Unlock()
 		}
-		input["patch"] = patch.String()
+		if len(changes) > 0 {
+			input["patch"] = codexChangesPatch(changes)
+			input["file_path"] = changes[0].Path
+			chList := make([]map[string]any, 0, len(changes))
+			for _, ch := range changes {
+				chList = append(chList, map[string]any{"path": ch.Path, "kind": ch.Kind.Type, "diff": ch.Diff})
+			}
+			input["changes"] = chList
+		} else {
+			var patch strings.Builder
+			if it, err := d.itemSnapshot(itemID); err == nil {
+				if len(it.Files) > 0 {
+					input["file_path"] = it.Files[0].Path
+				}
+				for _, f := range it.Files {
+					verb := "Update"
+					switch f.Kind {
+					case "add":
+						verb = "Add"
+					case "delete":
+						verb = "Delete"
+					}
+					fmt.Fprintf(&patch, "*** %s File: %s\n", verb, f.Path)
+				}
+			}
+			input["patch"] = patch.String()
+		}
 		if p.GrantRoot != "" {
 			input["grantRoot"] = p.GrantRoot
+		}
+		opts = []acpPermOption{
+			{OptionID: "accept", Name: "Allow once", Kind: "allow_once"},
+			{OptionID: "acceptForSession", Name: "Allow for session", Kind: "allow_always"},
+			{OptionID: "decline", Name: "Decline", Kind: "reject_once"},
 		}
 	case "item/permissions/requestApproval":
 		kind, tool = "permissions", "request_permissions"
 		var perms any
 		_ = json.Unmarshal(p.Permissions, &perms)
 		input["permissions"], input["cwd"] = perms, cwd
+		opts = []acpPermOption{
+			{OptionID: "turn", Name: "Allow for turn", Kind: "allow_once"},
+			{OptionID: "session", Name: "Allow for session", Kind: "allow_always"},
+			{OptionID: "decline", Name: "Decline", Kind: "reject_once"},
+		}
 	case "item/tool/requestUserInput":
 		kind, tool = "question", "AskUserQuestion"
 		qs := []any{}
 		for _, q := range p.Questions {
-			opts := []any{}
+			qOpts := []any{}
 			for _, o := range q.Options {
-				opts = append(opts, map[string]any{"label": o.Label, "description": o.Description})
+				qOpts = append(qOpts, map[string]any{"label": o.Label, "description": o.Description})
 			}
-			qs = append(qs, map[string]any{"id": q.ID, "header": q.Header, "question": q.Question, "options": opts, "multiSelect": false})
+			qm := map[string]any{"id": q.ID, "header": q.Header, "question": q.Question, "options": qOpts, "multiSelect": false}
+			if q.IsOther != nil {
+				qm["isOther"] = *q.IsOther
+			}
+			if q.IsSecret {
+				qm["isSecret"] = true
+			}
+			qs = append(qs, qm)
 		}
 		input["questions"] = qs
+	case "mcpServer/elicitation/request":
+		kind, tool = "permissions", "mcp__"+firstOf(p.ServerName, "elicitation")+"__elicitation"
+		if p.Message != "" {
+			input["description"] = p.Message
+		}
+		if p.URL != "" {
+			input["url"] = p.URL
+		}
+		if p.Mode != "" {
+			input["mode"] = p.Mode
+		}
+		if p.RequestedSchema != nil {
+			input["requestedSchema"] = p.RequestedSchema
+		}
+		if qs := codexElicitationQuestions(p.RequestedSchema); len(qs) > 0 {
+			kind = "question"
+			input["questions"] = qs
+		} else {
+			opts = []acpPermOption{
+				{OptionID: "accept", Name: "Accept", Kind: "allow_once"},
+				{OptionID: "decline", Name: "Decline", Kind: "reject_once"},
+				{OptionID: "cancel", Name: "Cancel", Kind: "reject_once"},
+			}
+		}
 	}
 	a := buildApproval(hookCodex, hookPayload{SessionID: th.NativeID, Cwd: cwd, ToolName: tool, ToolInput: input})
+	if method == "mcpServer/elicitation/request" && kind == "question" {
+		a.Kind = "question"
+		a.Questions = normalizeQuestions(input["questions"])
+		a.AlwaysOK, a.Group, a.GroupPattern = false, "", ""
+		if p.Message != "" {
+			a.Summary = clipString(p.Message, 300)
+		}
+	}
+	if len(opts) > 0 {
+		a.Options = opts
+	}
+	if threadReadOnly(th) && (method == "item/fileChange/requestApproval" || method == "item/permissions/requestApproval") {
+		a.DrivenID, a.RootID = d.id, d.m.store.RootOf(d.id)
+		a.State, a.DecidedBy, a.Message = "auto-denied", "read-only", "Blocked: workspace is read-only"
+		if d.m.approvals != nil {
+			d.m.approvals.recordFinal(a)
+		}
+		_ = c.respond(rpcID, codexApprovalResponse(method, approvalDecision{Behavior: "deny", Message: a.Message}, p))
+		return
+	}
 	dec, outcome := d.awaitApproval(ctx, a, runID, itemID, kind, func() bool {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		return d.runID != ""
 	})
 	if outcome != "canceled" {
-		_ = c.respond(rpcID, codexApprovalResponse(method, dec, p.Permissions, p.Questions))
+		_ = c.respond(rpcID, codexApprovalResponse(method, dec, p))
 	}
 }
 
+// codexElicitationQuestions maps JSON Schema properties from an MCP elicitation request into Approval questions.
+func codexElicitationQuestions(schema any) []any {
+	sm, ok := schema.(map[string]any)
+	if !ok {
+		return nil
+	}
+	props, ok := sm["properties"].(map[string]any)
+	if !ok || len(props) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(props))
+	for k := range props {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	qs := make([]any, 0, len(keys))
+	for _, name := range keys {
+		pm, _ := props[name].(map[string]any)
+		header := firstOf(str(pm["title"]), name)
+		question := firstOf(str(pm["description"]), str(pm["title"]), name)
+		var qOpts []any
+		if enums, ok := pm["enum"].([]any); ok {
+			enumNames, _ := pm["enumNames"].([]any)
+			for i, ev := range enums {
+				lbl := fmt.Sprint(ev)
+				desc := ""
+				if i < len(enumNames) && str(enumNames[i]) != "" && str(enumNames[i]) != lbl {
+					desc = str(enumNames[i])
+				}
+				qOpts = append(qOpts, map[string]any{"label": lbl, "description": desc})
+			}
+		} else if oneOf, ok := pm["oneOf"].([]any); ok {
+			for _, item := range oneOf {
+				om, _ := item.(map[string]any)
+				if lbl := firstOf(str(om["const"]), str(om["title"])); lbl != "" {
+					desc := ""
+					if t := str(om["title"]); t != "" && t != lbl {
+						desc = t
+					}
+					qOpts = append(qOpts, map[string]any{"label": lbl, "description": desc})
+				}
+			}
+		} else if str(pm["type"]) == "boolean" {
+			qOpts = []any{
+				map[string]any{"label": "true", "description": ""},
+				map[string]any{"label": "false", "description": ""},
+			}
+		}
+		isOther := len(qOpts) == 0
+		if v, ok := firstBool(pm, "isOther", "is_other"); ok {
+			isOther = v
+		}
+		isSecret := strings.EqualFold(str(pm["format"]), "password")
+		if v, ok := firstBool(pm, "writeOnly", "isSecret", "is_secret", "x-secret"); ok && v {
+			isSecret = true
+		}
+		qm := map[string]any{"id": name, "header": header, "question": question, "options": qOpts, "multiSelect": false, "isOther": isOther}
+		if isSecret {
+			qm["isSecret"] = true
+		}
+		qs = append(qs, qm)
+	}
+	return qs
+}
+
+func codexElicitationContent(schema any, answers map[string]string) map[string]any {
+	content := map[string]any{}
+	if len(answers) == 0 {
+		return content
+	}
+	used := map[string]bool{}
+	if sm, ok := schema.(map[string]any); ok {
+		if props, ok := sm["properties"].(map[string]any); ok {
+			for name, raw := range props {
+				pm, _ := raw.(map[string]any)
+				header := firstOf(str(pm["title"]), name)
+				question := firstOf(str(pm["description"]), str(pm["title"]), name)
+				var val string
+				var found bool
+				for _, k := range []string{name, question, header} {
+					if v, ok := answers[k]; ok {
+						val, found, used[k] = v, true, true
+						break
+					}
+				}
+				if !found {
+					continue
+				}
+				switch str(pm["type"]) {
+				case "boolean":
+					if b, err := strconv.ParseBool(strings.TrimSpace(val)); err == nil {
+						content[name] = b
+						continue
+					}
+				case "integer":
+					if n, err := strconv.ParseInt(strings.TrimSpace(val), 10, 64); err == nil {
+						content[name] = n
+						continue
+					}
+				case "number":
+					if f, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil {
+						content[name] = f
+						continue
+					}
+				}
+				content[name] = val
+			}
+		}
+	}
+	for k, v := range answers {
+		if !used[k] {
+			content[k] = v
+		}
+	}
+	return content
+}
+
+func pickNetworkPolicyAmendment(amendments []map[string]any) map[string]any {
+	for _, am := range amendments {
+		if strings.EqualFold(str(am["action"]), "allow") {
+			return am
+		}
+	}
+	return amendments[0]
+}
+
 // codexApprovalResponse renders a decision in the response shape of each server request.
-func codexApprovalResponse(method string, dec approvalDecision, perms json.RawMessage, qs []codexQuestion) any {
+func codexApprovalResponse(method string, dec approvalDecision, p codexApprovalParams) any {
 	allow := dec.Behavior == "allow"
 	switch method {
 	case "item/permissions/requestApproval":
 		granted := json.RawMessage(`{}`)
-		if allow && len(perms) > 0 && string(perms) != "null" {
-			granted = perms
+		if allow && len(p.Permissions) > 0 && string(p.Permissions) != "null" {
+			granted = p.Permissions
 		}
-		return map[string]any{"permissions": granted, "scope": "turn"}
+		scope := "turn"
+		if allow && (dec.Always || dec.OptionID == "session" || dec.OptionID == "acceptForSession") {
+			scope = "session"
+		}
+		return map[string]any{"permissions": granted, "scope": scope}
 	case "item/tool/requestUserInput":
 		answers := map[string]any{}
 		if allow {
-			for _, q := range qs {
+			for _, q := range p.Questions {
 				ans, ok := dec.Answers[q.ID]
 				if !ok {
 					ans, ok = dec.Answers[q.Question]
@@ -504,8 +778,28 @@ func codexApprovalResponse(method string, dec approvalDecision, perms json.RawMe
 			}
 		}
 		return map[string]any{"answers": answers}
+	case "mcpServer/elicitation/request":
+		if allow {
+			content := map[string]any{}
+			if dec.UpdatedInput != nil {
+				content = dec.UpdatedInput
+			} else if len(dec.Answers) > 0 {
+				content = codexElicitationContent(p.RequestedSchema, dec.Answers)
+			}
+			return map[string]any{"action": "accept", "content": content}
+		}
+		if dec.Interrupt || dec.OptionID == "cancel" {
+			return map[string]any{"action": "cancel"}
+		}
+		return map[string]any{"action": "decline"}
 	default:
 		switch {
+		case allow && method == "item/commandExecution/requestApproval" && len(p.ProposedExecpolicyAmendment) > 0 && (dec.OptionID == "acceptWithExecpolicyAmendment" || (dec.Always && dec.OptionID == "")):
+			return map[string]any{"decision": map[string]any{"acceptWithExecpolicyAmendment": map[string]any{"execpolicy_amendment": p.ProposedExecpolicyAmendment}}}
+		case allow && method == "item/commandExecution/requestApproval" && len(p.ProposedNetworkPolicyAmendments) > 0 && (dec.OptionID == "applyNetworkPolicyAmendment" || (dec.Always && dec.OptionID == "")):
+			return map[string]any{"decision": map[string]any{"applyNetworkPolicyAmendment": map[string]any{"network_policy_amendment": pickNetworkPolicyAmendment(p.ProposedNetworkPolicyAmendments)}}}
+		case allow && (dec.OptionID == "acceptForSession" || dec.Always):
+			return map[string]any{"decision": "acceptForSession"}
 		case allow:
 			return map[string]any{"decision": "accept"}
 		case dec.Interrupt:

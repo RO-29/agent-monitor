@@ -126,6 +126,7 @@ const (
 	hookClaudePermission = "claude-permission"
 	hookClaudePretool    = "claude-pretool"
 	hookCodex            = "codex"
+	hookCodexPretool     = "codex-pretool"
 	hookCursor           = "cursor" // beforeShellExecution and beforeMCPExecution
 )
 
@@ -388,7 +389,7 @@ func cursorPayload(p hookPayload) hookPayload {
 
 func buildApproval(hook string, p hookPayload) *Approval {
 	agent := "claude"
-	if hook == hookCodex {
+	if hook == hookCodex || hook == hookCodexPretool {
 		agent = "codex"
 	} else if hook == hookCursor {
 		agent = "cursor"
@@ -537,9 +538,21 @@ func hookResponse(hook string, a *Approval, d approvalDecision) map[string]any {
 			out["updatedPermissions"] = []any{map[string]any{"type": "setMode", "mode": d.PlanMode, "destination": "session"}}
 		}
 		return map[string]any{"hookSpecificOutput": out}
+	case hookCodexPretool:
+		out := map[string]any{"hookEventName": "PreToolUse", "permissionDecision": d.Behavior}
+		if d.Behavior == "deny" {
+			out["permissionDecisionReason"] = msg
+		} else if d.UpdatedInput != nil {
+			out["updatedInput"] = d.UpdatedInput
+		}
+		return map[string]any{"hookSpecificOutput": out}
 	case hookCodex:
 		dec := map[string]any{"behavior": d.Behavior}
-		if d.Behavior == "deny" {
+		if d.Behavior == "allow" {
+			if d.UpdatedInput != nil {
+				dec["updatedInput"] = d.UpdatedInput
+			}
+		} else {
 			dec["message"] = msg
 			if d.Interrupt {
 				dec["interrupt"] = true
@@ -680,6 +693,9 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 	}
 	if hook == hookCodex {
 		_ = json.Unmarshal(body, &p.raw)
+		if p.HookEventName == "PreToolUse" {
+			hook = hookCodexPretool
+		}
 	}
 	if hook == hookCursor {
 		_ = json.Unmarshal(body, &p.raw)
@@ -731,6 +747,11 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 	s.mu.Lock()
 	holdAll := s.settings.ApprovalsMode == approvalsModeHold && s.settings.ModeSet
 	s.mu.Unlock()
+	// Codex PreToolUse passes normal tools through unless a deny rule, question/plan, or hold-all applies.
+	if hook == hookCodexPretool && a.Kind == "permission" && !holdAll {
+		passHook(w, hook)
+		return
+	}
 	// Cursor runs this hook for every command: what its own lists already decide passes through unchanged.
 	// In Desktop fullAutoRun (Hook-Gate mode), agent-monitor holds the decision instead of auto-allowing.
 	if hook == hookCursor && !holdAll {
@@ -1030,7 +1051,8 @@ func (s *ApprovalStore) decide(id string, d approvalDecision) (*Approval, int, e
 	if !ok {
 		return nil, http.StatusConflict, fmt.Errorf("approval is not pending")
 	}
-	if d.Always && d.Behavior == "allow" && a.Kind == "permission" && d.AlwaysScope != "claude" {
+	// Codex native options (session / exec-policy / network) stay inside Codex and do not create a global rule.
+	if d.Always && d.Behavior == "allow" && a.Kind == "permission" && d.AlwaysScope != "claude" && !(a.Agent == "codex" && d.OptionID != "") {
 		s.addAlwaysRule(a)
 	}
 	if d.ForMinutes > 0 {
@@ -1368,7 +1390,7 @@ func applyOption(a *Approval, d *approvalDecision) error {
 		switch o.Kind {
 		case "allow_once", "allow_always":
 			d.Behavior = "allow"
-			d.Always = o.Kind == "allow_always" && a.AlwaysOK
+			d.Always = o.Kind == "allow_always" && a.AlwaysOK && a.Agent != "codex"
 		default:
 			d.Behavior = "deny"
 			d.Always = false

@@ -14,6 +14,7 @@ struct Lossy<T: Decodable>: Decodable {
 struct ApprovalOption: Hashable {
     var label: String
     var description: String?
+    var preview: String? = nil
 }
 
 struct ApprovalQuestion: Hashable {
@@ -21,6 +22,12 @@ struct ApprovalQuestion: Hashable {
     var header: String?
     var multiSelect: Bool
     var options: [ApprovalOption]
+    var id: String? = nil
+    var isOther: Bool? = nil
+    var isSecret: Bool? = nil
+
+    var key: String { (id?.isEmpty == false ? id! : nil) ?? question }
+    var allowOther: Bool { isOther != false }
 }
 
 /// An ACP agent's permission option (allow_once, allow_always, reject_once, reject_always).
@@ -71,6 +78,10 @@ struct Approval: Codable, Identifiable, Hashable {
     var sentAt: Int64?
     var choice: String?
     var notes: [String]? = nil
+    var rootId: String? = nil
+    var toolUseId: String? = nil
+    var allowedPrompts: [String]? = nil
+    var planOptions: [String]? = nil
 
     var isPending: Bool { state == "pending" }
     var project: String { (cwd as NSString).lastPathComponent }
@@ -93,8 +104,12 @@ struct Approval: Codable, Identifiable, Hashable {
         case "question": return "\(who) asks"
         case "plan": return "\(who) has a plan ready"
         default:
-            if ["Bash", "shell", "exec_command", "local_shell", "unified_exec"].contains(toolName) { return "\(who) wants to run" }
-            if ["Edit", "MultiEdit", "Write", "NotebookEdit", "StrReplace"].contains(toolName) { return "\(who) wants to edit a file" }
+            if ["Bash", "shell", "shell_command", "exec_command", "local_shell", "unified_exec", "container.exec", "exec"].contains(toolName) {
+                return "\(who) wants to run"
+            }
+            if ["Edit", "MultiEdit", "Write", "NotebookEdit", "StrReplace", "apply_patch", "ApplyPatch", "Delete"].contains(toolName) {
+                return "\(who) wants to edit a file"
+            }
             return "\(who) wants to use \(displayTool)"
         }
     }
@@ -111,6 +126,74 @@ struct Approval: Codable, Identifiable, Hashable {
         return summary
     }
 
+    /// Readable summary of Claude permission suggestions for "Always (Claude rule)".
+    var suggestionTexts: [String] {
+        (suggestions ?? []).compactMap { v in
+            switch v {
+            case .string(let s): return s.isEmpty ? nil : s
+            case .object(let o):
+                if case .array(let rules)? = o["rules"] {
+                    let parts: [String] = rules.compactMap { r in
+                        guard case .object(let ro) = r else { return nil }
+                        let tn: String = { if case .string(let s)? = ro["toolName"] { return s }; return "" }()
+                        let rc: String = { if case .string(let s)? = ro["ruleContent"] { return s }; return "" }()
+                        return rc.isEmpty ? (tn.isEmpty ? nil : tn) : (tn.isEmpty ? rc : "\(tn)(\(rc))")
+                    }
+                    if !parts.isEmpty { return parts.joined(separator: ", ") }
+                }
+                if case .array(let dirs)? = o["directories"] {
+                    let ds: [String] = dirs.compactMap { if case .string(let s) = $0, !s.isEmpty { return "directory \(s)" }; return nil }
+                    if !ds.isEmpty { return ds.joined(separator: ", ") }
+                }
+                if case .string(let m)? = o["mode"], !m.isEmpty { return "mode \(m)" }
+                let tn: String = { if case .string(let s)? = o["toolName"] { return s }; return "" }()
+                let rc: String = { if case .string(let s)? = o["ruleContent"] { return s }; return "" }()
+                if !tn.isEmpty || !rc.isEmpty { return rc.isEmpty ? tn : (tn.isEmpty ? rc : "\(tn)(\(rc))") }
+                let d = v.display
+                return d.isEmpty ? nil : d
+            default:
+                let d = v.display
+                return d.isEmpty ? nil : d
+            }
+        }
+    }
+
+    /// Pre-authorized prompts carried on ExitPlanMode approvals.
+    var parsedAllowedPrompts: [String] {
+        if let ap = allowedPrompts, !ap.isEmpty { return ap }
+        guard case .array(let arr)? = input?["allowedPrompts"] else { return [] }
+        return arr.compactMap { v in
+            switch v {
+            case .string(let s): return s.isEmpty ? nil : s
+            case .object(let o):
+                if case .string(let p)? = o["prompt"], !p.isEmpty { return p }
+                return v.display
+            default: return v.display
+            }
+        }
+    }
+
+    /// Human preview of the rule that "Always allow" adds (mirrors WsApproval alwaysRule).
+    var alwaysRuleSummary: String {
+        let shellTools = ["Bash", "shell", "shell_command", "exec_command", "local_shell", "unified_exec", "container.exec", "exec"]
+        let writeTools = ["Edit", "MultiEdit", "Write", "NotebookEdit", "StrReplace", "apply_patch", "ApplyPatch", "Delete"]
+        var pat = ""
+        if shellTools.contains(toolName) {
+            var keep: [String] = []
+            for tok in summary.split(whereSeparator: \.isWhitespace).map(String.init) {
+                if keep.count == 3 || tok.hasPrefix("-") || tok.rangeOfCharacter(from: CharacterSet(charactersIn: "/=$'\"&|;")) != nil { break }
+                keep.append(tok)
+            }
+            pat = keep.isEmpty ? summary : "\(keep.joined(separator: " "))*"
+        } else if writeTools.contains(toolName), summary.hasPrefix("/"), !summary.contains(" ") {
+            let dir = (summary as NSString).deletingLastPathComponent
+            pat = "\(dir.isEmpty ? "/" : dir)/*"
+        }
+        let loc = project.isEmpty ? cwd : project
+        let cond = pat.isEmpty ? " with any input" : " when the input matches \"\(pat)\""
+        return "allow \(agentName(agent)) \(displayTool)\(cond), in \(loc) and below"
+    }
+
     var parsedQuestions: [ApprovalQuestion] {
         (questions ?? []).compactMap { q in
             guard case .object(let o) = q, case .string(let text)? = o["question"] else { return nil }
@@ -118,16 +201,25 @@ struct Approval: Codable, Identifiable, Hashable {
             if case .string(let h)? = o["header"] { header = h }
             var multi = false
             if case .bool(let b)? = o["multiSelect"] { multi = b }
+            var qid: String?
+            if case .string(let s)? = o["id"], !s.isEmpty { qid = s }
+            var isOther: Bool?
+            if case .bool(let b)? = o["isOther"] { isOther = b }
+            var isSecret: Bool?
+            if case .bool(let b)? = o["isSecret"] { isSecret = b }
             var opts: [ApprovalOption] = []
             if case .array(let arr)? = o["options"] {
                 for x in arr {
                     guard case .object(let oo) = x, case .string(let label)? = oo["label"] else { continue }
                     var d: String?
                     if case .string(let s)? = oo["description"] { d = s }
-                    opts.append(ApprovalOption(label: label, description: d))
+                    var prev: String?
+                    if case .string(let s)? = oo["preview"], !s.isEmpty { prev = s }
+                    opts.append(ApprovalOption(label: label, description: d, preview: prev))
                 }
             }
-            return ApprovalQuestion(question: text, header: header, multiSelect: multi, options: opts)
+            return ApprovalQuestion(question: text, header: header, multiSelect: multi, options: opts,
+                                    id: qid, isOther: isOther, isSecret: isSecret)
         }
     }
 
@@ -158,6 +250,9 @@ struct DecideBody: Encodable {
     var optionId: String?
     /// Also allows the session's later low and medium requests for this many minutes.
     var forMinutes: Int?
+    var applySuggestions: Bool? = nil
+    var alwaysScope: String? = nil
+    var planMode: String? = nil
 
     static func allow() -> DecideBody { DecideBody(behavior: "allow") }
     static func deny(_ msg: String? = nil, interrupt: Bool = false) -> DecideBody {
@@ -200,6 +295,12 @@ struct AlertsResponse: Decodable {
 
 // MARK: - Threads (Workspace)
 
+struct V3ThreadMark: Codable, Hashable {
+    var pinned: Bool?
+    var settledAt: Int64?
+    var snoozedUntil: Int64?
+}
+
 struct V3Thread: Decodable, Identifiable, Hashable {
     var id: String
     var title: String
@@ -232,7 +333,20 @@ struct V3Thread: Decodable, Identifiable, Hashable {
     var machine: String?
     var level: String?
     var peerID: String?
+    var mark: V3ThreadMark? = nil
+    var handover: String? = nil
+    var terminalSession: String? = nil
+    var pinned: Bool? = nil
+    var settledAt: Int64? = nil
+    var snoozedUntil: Int64? = nil
     var canAct: Bool { machine == nil || level == "control" || level == "full" }
+
+    var isPinned: Bool { pinned == true || mark?.pinned == true }
+    var activeSnoozeUntil: Int64? {
+        let u = snoozedUntil ?? mark?.snoozedUntil ?? 0
+        return u > Int64(Date().timeIntervalSince1970 * 1000) ? u : nil
+    }
+    var isMarkedSettled: Bool { (settledAt ?? mark?.settledAt ?? 0) > 0 }
 
     var sessionIDs: [String] { sessions ?? [] }
     var latestSession: String? { sessions?.last }
@@ -438,9 +552,34 @@ struct CLIQueueView: Decodable {
 
 // MARK: - Terminal question (a question or plan shown in the Claude Code pane)
 
+struct DaemonQueueItem: Codable, Identifiable, Hashable {
+    var id: String
+    var threadId: String
+    var text: String
+    var attachments: [String]?
+    var session: String?
+    var createdAt: Int64
+    var state: String
+    var error: String?
+    var mode: String?
+}
+
+struct QueueResponse: Decodable {
+    var items: [DaemonQueueItem]?
+    var paused: String?
+    var terminal: [String]?
+    var cli: CLIQueueView?
+    var statusLine: [String]?
+    var activity: String?
+}
+
+typealias DrivenQueueItem = DaemonQueueItem
+typealias DrivenQueueView = QueueResponse
+
 struct TermOption: Codable, Hashable {
     var label: String
     var description: String?
+    var preview: String? = nil
 }
 
 struct TermQuestionItem: Codable, Hashable {
@@ -448,6 +587,11 @@ struct TermQuestionItem: Codable, Hashable {
     var header: String?
     var multiSelect: Bool?
     var options: [TermOption]
+    var id: String? = nil
+    var isOther: Bool? = nil
+    var isSecret: Bool? = nil
+
+    var allowOther: Bool { isOther != false }
 }
 
 struct TermPlanOption: Codable, Hashable {
@@ -470,9 +614,11 @@ struct TermQuestion: Decodable {
     var sentAt: Int64?
     /// The question the terminal shows now; earlier ones were answered there.
     var step: Int?
+    var reviewTab: Bool? = nil
+    var chatOption: Bool? = nil
 
     var isPlan: Bool { tool == "ExitPlanMode" }
-    var shown: Bool { pending && !(held ?? false) && (!(questions ?? []).isEmpty || isPlan) }
+    var shown: Bool { pending && !(held ?? false) && (!(questions ?? []).isEmpty || isPlan || reviewTab == true) }
 }
 
 struct TermAnswer: Encodable {
@@ -486,6 +632,10 @@ struct TermAnswerBody: Encodable {
     var answers: [TermAnswer]?
     var text: String?
     var planOption: Int?
+    var action: String? = nil
+    var submit: Bool? = nil
+    var cancel: Bool? = nil
+    var chat: Bool? = nil
 }
 
 // MARK: - Subagents (children.go)
@@ -716,7 +866,7 @@ struct OAgentInfo: Decodable, Hashable, Identifiable {
     var installed: Bool
     var version: String?
     var modelRows: [ModelOption]?
-    var canTerminal: Bool { kind == "claude" || kind == "codex" }
+    var canTerminal: Bool { kind == "claude" || kind == "codex" || id == "cursor" || id == "cursor-agent" }
 }
 
 /// The driven thread fields the phone reads.
@@ -732,6 +882,14 @@ struct ODriven: Decodable, Hashable {
     /// The CLI session this thread continued ("Continue here"); its earlier turns show above the driven ones.
     var nativeId: String?
     var createdAt: Int64?
+    var model: String? = nil
+    var permissionMode: String? = nil
+    var sandbox: String? = nil
+    var profile: String? = nil
+    var updatedAt: Int64? = nil
+    var pinned: Bool? = nil
+    var settledAt: Int64? = nil
+    var snoozedUntil: Int64? = nil
     /// The daemon's activeStatus (orch_groups.go): a waiting child still runs.
     static func active(_ s: String?) -> Bool { s == "starting" || s == "running" || s == "waiting" }
 }
@@ -760,7 +918,9 @@ struct OEvent: Decodable {
         var itemId: String?
         var text: String?
         var field: String?
-        private enum K: String, CodingKey { case thread, item, itemId, text, field }
+        var items: [DaemonQueueItem]?
+        var paused: String?
+        private enum K: String, CodingKey { case thread, item, itemId, text, field, items, paused }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: K.self)
             thread = try? c.decodeIfPresent(ODriven.self, forKey: .thread)
@@ -768,6 +928,8 @@ struct OEvent: Decodable {
             itemId = try? c.decodeIfPresent(String.self, forKey: .itemId)
             text = try? c.decodeIfPresent(String.self, forKey: .text)
             field = try? c.decodeIfPresent(String.self, forKey: .field)
+            items = (try? c.decodeIfPresent([Lossy<DaemonQueueItem>].self, forKey: .items))?.compactMap(\.value)
+            paused = try? c.decodeIfPresent(String.self, forKey: .paused)
         }
     }
 }

@@ -469,7 +469,7 @@ func cursorChatState(raw string) map[string]any {
 	deskConn, deskTrusted, cursorRunning, deskReady := deskAXStatus(now)
 	fullAuto := cursorDesktopFullAuto()
 	s := sessionFor(sid(ToolCursor, raw))
-	running := s != nil && s.State == StateRunning
+	running := (s != nil && s.State == StateRunning) || cursorActiveWakelock(raw)
 	meta := cursorDesktopRunMeta(raw)
 	archived, subagent := meta.archived, meta.subagent
 	unsendable := cursorIsDraftID(raw) || archived || subagent
@@ -902,10 +902,14 @@ func cursorAfterResume(raw string) {
 }
 
 // cursorResumeChat resumes a stopped Cursor chat via desk AX (clicking Resume/Try again) or cursor-ext.
-func cursorResumeChat(raw string) (int, error) {
+func cursorResumeChat(raw string) (int, bool, error) {
 	archived, subagent := cursorDesktopChatFlags(raw)
 	if cursorIsDraftID(raw) || archived || subagent {
-		return http.StatusConflict, errors.New("cannot resume an archived chat, empty draft, or subagent")
+		return http.StatusConflict, false, errors.New("cannot resume an archived chat, empty draft, or subagent")
+	}
+	if cursorActiveWakelock(raw) {
+		cursorMarkAlreadyRunning(raw)
+		return http.StatusOK, true, nil
 	}
 	now := time.Now()
 	s := sessionFor(sid(ToolCursor, raw))
@@ -918,23 +922,27 @@ func cursorResumeChat(raw string) (int, error) {
 	if deskAXReady(now) {
 		if err := deskAXRunOp(deskAXOp{Op: "resume", ComposerID: raw, Title: title}, 15*time.Second); err == nil {
 			cursorAfterResume(raw)
-			return http.StatusOK, nil
+			return http.StatusOK, false, nil
 		} else {
+			if strings.Contains(strings.ToLower(err.Error()), "already running") {
+				cursorMarkAlreadyRunning(raw)
+				return http.StatusOK, true, nil
+			}
 			lastErr = err
 		}
 	}
 	if cursorExtWindows(now) > 0 {
 		if err := cursorExtRun("resume", raw, "", cwd, true, 10*time.Second); err == nil {
 			cursorAfterResume(raw)
-			return http.StatusOK, nil
+			return http.StatusOK, false, nil
 		} else if lastErr == nil {
 			lastErr = err
 		}
 	}
 	if lastErr != nil {
-		return http.StatusBadGateway, lastErr
+		return http.StatusBadGateway, false, lastErr
 	}
-	return http.StatusBadGateway, errCursorBridgeOff
+	return http.StatusBadGateway, false, errCursorBridgeOff
 }
 
 // cursorNativeQueueAction steers, edits, removes, or moves a native queued item in Cursor.
@@ -1025,18 +1033,20 @@ func cursorContinueACP(raw, followUp string) (*OThread, int, error) {
 	if cwd == "" {
 		cwd = homeDir()
 	}
-	if s != nil && cursorCLIChat(s) {
+	if !strings.HasPrefix(raw, cursorDeskPrefix) && ((s != nil && cursorCLIChat(s)) || (s == nil && cursorChatExists(raw))) {
 		if existing := orchMgr.DrivenID(raw); existing != "" {
-			if strings.TrimSpace(followUp) != "" {
-				if _, err := orchMgr.Send(existing, strings.TrimSpace(followUp)); err != nil {
+			if th, err := orchMgr.store.Thread(existing); err == nil && th.Status != "closed" {
+				if strings.TrimSpace(followUp) != "" {
+					if _, err := orchMgr.Send(existing, strings.TrimSpace(followUp)); err != nil {
+						return nil, http.StatusBadGateway, err
+					}
+				}
+				th, err := orchMgr.store.Thread(existing)
+				if err != nil {
 					return nil, http.StatusBadGateway, err
 				}
+				return th, http.StatusOK, nil
 			}
-			th, err := orchMgr.store.Thread(existing)
-			if err != nil {
-				return nil, http.StatusBadGateway, err
-			}
-			return th, http.StatusOK, nil
 		}
 		if err := orchMgr.spendGate(""); err != nil {
 			return nil, http.StatusPaymentRequired, err
@@ -1213,12 +1223,12 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 			}
 			writeJSON(w, map[string]any{"ok": true})
 		case "resume":
-			code, err := cursorResumeChat(raw)
+			code, alreadyRunning, err := cursorResumeChat(raw)
 			if err != nil {
 				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 				return
 			}
-			writeJSON(w, map[string]any{"ok": true})
+			writeJSON(w, map[string]any{"ok": true, "alreadyRunning": alreadyRunning})
 		case "dismiss-stop":
 			cursorDismissStopped(raw)
 			writeJSON(w, map[string]any{"ok": true})

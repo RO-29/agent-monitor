@@ -1,9 +1,22 @@
 import Foundation
 
+struct SpendBlock: Decodable, Equatable {
+    var error: String?
+    var spent: Double
+    var limit: Double
+    var scope: String?
+}
+
 struct APIError: LocalizedError {
     let message: String
     var status: Int = 0
+    var rawBody: Data? = nil
     var errorDescription: String? { message }
+
+    var spendBlock: SpendBlock? {
+        guard status == 402, let rawBody else { return nil }
+        return try? JSONDecoder().decode(SpendBlock.self, from: rawBody)
+    }
 }
 
 /// Thin async wrapper over the daemon's REST endpoints. Reads Config.baseURL on
@@ -82,6 +95,28 @@ struct APIClient {
         return data
     }
 
+    @discardableResult
+    func patch(_ path: String, body: [String: Any]) async throws -> Data {
+        var req = URLRequest(url: try url(path))
+        req.httpMethod = "PATCH"
+        authorize(&req)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, resp) = try await perform(req)
+        try Self.check(resp, data)
+        return data
+    }
+
+    @discardableResult
+    func delete(_ path: String) async throws -> Data {
+        var req = URLRequest(url: try url(path))
+        req.httpMethod = "DELETE"
+        authorize(&req)
+        let (data, resp) = try await perform(req)
+        try Self.check(resp, data)
+        return data
+    }
+
     /// A background write that never asks for Face ID; returns the HTTP status, 0 on a network error.
     func postQuiet(_ path: String, body: [String: Any]) async -> Int {
         guard var req = try? URLRequest(url: url(path)) else { return 0 }
@@ -129,9 +164,9 @@ struct APIClient {
         guard (200..<300).contains(http.statusCode) else {
             if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let msg = obj["error"] as? String {
-                throw APIError(message: plain(msg, http.statusCode), status: http.statusCode)
+                throw APIError(message: plain(msg, http.statusCode), status: http.statusCode, rawBody: data)
             }
-            throw APIError(message: plain("", http.statusCode), status: http.statusCode)
+            throw APIError(message: plain("", http.statusCode), status: http.statusCode, rawBody: data)
         }
     }
 
@@ -216,12 +251,15 @@ struct APIClient {
         let d = try await post("/api/session/end/\(enc(id))", timeout: 30)
         return ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["ended"] as? Bool ?? false
     }
-    /// Resumes an ended session in a new terminal; prompt is its first message.
-    func resumeSession(_ id: String, prompt: String = "") async throws {
-        _ = try await post("/api/session/resume/\(enc(id))", body: ["prompt": prompt])
+    /// Resumes an ended session in a new terminal; prompt and attachments seed its first message.
+    func resumeSession(_ id: String, prompt: String = "", attachments: [String] = []) async throws {
+        var body: [String: Any] = ["prompt": prompt]
+        if !attachments.isEmpty { body["attachments"] = attachments }
+        _ = try await post("/api/session/resume/\(enc(id))", body: body)
     }
-    func cancel(_ id: String) async throws {
-        try await post("/api/session/cancel/\(enc(id))")
+    func cancel(_ id: String, signal: String? = nil) async throws {
+        let q = signal.flatMap { $0.isEmpty ? nil : "?signal=\(enc($0))" } ?? ""
+        try await post("/api/session/cancel/\(enc(id))\(q)")
     }
 
     // MARK: Approve / reply a native TUI prompt over the pane bridge

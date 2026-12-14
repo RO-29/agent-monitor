@@ -544,10 +544,14 @@ func (s *Store) tick() {
 	s.mu.Lock()
 	now := time.Now().UnixMilli()
 	needBlockers := false
+	needWakelocks := false
 	for _, v := range s.sessions {
-		if v.State == StateAwaitingPermission && time.Duration(now-v.LastActivityAt)*time.Millisecond > completedAfter {
+		dt := time.Duration(now-v.LastActivityAt) * time.Millisecond
+		if v.State == StateAwaitingPermission && dt > completedAfter {
 			needBlockers = true
-			break
+		}
+		if v.Tool == ToolCursor && (v.State == StateRunning || v.State == StateIdle) && dt > idleAfter {
+			needWakelocks = true
 		}
 	}
 	s.mu.Unlock()
@@ -555,6 +559,10 @@ func (s *Store) tick() {
 	var blockers map[string]bool
 	if needBlockers {
 		blockers = activePermissionBlockers()
+	}
+	var wakelocks map[string]int64
+	if needWakelocks {
+		wakelocks = cursorActiveWakelocks()
 	}
 
 	s.mu.Lock()
@@ -565,8 +573,14 @@ func (s *Store) tick() {
 		var next State
 		switch {
 		case v.State == StateRunning && dt > idleAfter && !(toolCallOpen(v) && dt <= completedAfter):
+			if v.Tool == ToolCursor && wakelocks[v.SessionID] > 0 {
+				continue
+			}
 			next = StateIdle
 		case v.State == StateIdle && dt > completedAfter:
+			if v.Tool == ToolCursor && wakelocks[v.SessionID] > 0 {
+				continue
+			}
 			next = StateCompleted
 		case v.State == StateAwaitingPermission && dt > completedAfter:
 			if blockers[k] || blockers[v.SessionID] {

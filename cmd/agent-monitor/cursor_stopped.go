@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -149,14 +150,40 @@ func cursorDismissStopped(raw string) {
 	if meta.unfinishedRunAt > 0 {
 		cursorStopped.dismissedUnf[raw] = meta.unfinishedRunAt
 	}
+	if _, _, endAt, ok := cursorTranscriptTailStop(raw); ok && endAt > 0 {
+		cursorStopped.dismissedUnf[raw] = endAt
+	}
 	saveCursorStoppedLocked()
 	cursorStopped.Unlock()
 	publishCursorChat(raw)
 	publishV3("needs-you", "", nil)
 }
 
-// cursorEffectiveStop resolves a chat's active stopped notice from hook state or an idle unfinished DB run.
+func cursorMarkAlreadyRunning(raw string) {
+	if raw == "" {
+		return
+	}
+	meta := cursorDesktopRunMeta(raw)
+	cursorStopped.Lock()
+	loadCursorStoppedLocked()
+	delete(cursorStopped.items, raw)
+	if meta.unfinishedRunAt > 0 {
+		cursorStopped.dismissedUnf[raw] = meta.unfinishedRunAt
+	}
+	saveCursorStoppedLocked()
+	cursorStopped.Unlock()
+	if store != nil && !claudeOwnsID(raw) {
+		store.SetState(ToolCursor, raw, StateRunning, "")
+	}
+	publishCursorChat(raw)
+	publishV3("needs-you", "", nil)
+}
+
+// cursorEffectiveStop resolves a chat's active stopped notice from hook state, transcript turn_ended, or idle DB fallback.
 func cursorEffectiveStop(raw string, running, subRunning, listening bool, meta cursorDeskMeta) (cursorStopInfo, bool, bool) {
+	if running || cursorActiveWakelock(raw) {
+		return cursorStopInfo{}, false, false
+	}
 	cursorStopped.Lock()
 	loadCursorStoppedLocked()
 	info, hasHook := cursorStopped.items[raw]
@@ -173,13 +200,27 @@ func cursorEffectiveStop(raw string, running, subRunning, listening bool, meta c
 	cursorStopped.Unlock()
 
 	if hasHook {
-		if info.Dismissed || running {
+		if info.Dismissed {
 			return cursorStopInfo{}, false, false
 		}
 		return info, true, info.Status == "error"
 	}
-	idleLongEnough := time.Now().UnixMilli()-max(meta.lastUpdatedAt, meta.unfinishedRunAt) >= 2*60*1000
-	if !running && !subRunning && !listening && idleLongEnough && meta.status == "aborted" && meta.unfinishedRunAt > 0 {
+	if subRunning || listening || meta.status == "completed" {
+		return cursorStopInfo{}, false, false
+	}
+	if st, errMsg, endAt, ok := cursorTranscriptTailStop(raw); ok {
+		if dismissedUnf == endAt {
+			return cursorStopInfo{}, false, false
+		}
+		return cursorStopInfo{
+			Status: st,
+			Reason: firstOf(errMsg, "Turn did not finish"),
+			At:     endAt,
+		}, true, false
+	}
+	// Passive DB fallback waits 15m because long-thinking Cursor turns leave state.vscdb quiet for 5-15m.
+	idleLongEnough := time.Now().UnixMilli()-max(meta.lastUpdatedAt, meta.unfinishedRunAt) >= 15*60*1000
+	if idleLongEnough && meta.status == "aborted" && meta.unfinishedRunAt > 0 {
 		if dismissedUnf == meta.unfinishedRunAt {
 			return cursorStopInfo{}, false, false
 		}
@@ -224,6 +265,9 @@ func cursorActiveStoppedErrors() []cursorStoppedEntry {
 			continue
 		}
 		if s := sessionFor(sid(ToolCursor, e.Raw)); s != nil && s.State == StateRunning {
+			continue
+		}
+		if cursorActiveWakelock(e.Raw) {
 			continue
 		}
 		out = append(out, e)
@@ -327,49 +371,162 @@ func parseCursorLogTime(line string) (time.Time, bool) {
 	return t, true
 }
 
-func latestCursorLogDir(root string) string {
-	ents, err := os.ReadDir(root)
-	if err != nil || len(ents) == 0 {
-		return ""
+var reWakelockLine = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.\d+)?\s.*\[ComposerWakelockManager\]\s+(Acquired|Released) wakelock\b.*composerId=([0-9A-Za-z_-]+)`)
+
+var wakelockCache = struct {
+	sync.Mutex
+	root  string
+	stamp string
+	at    time.Time
+	held  map[string]int64
+}{}
+
+// cursorActiveWakelocks returns composer IDs currently holding a Cursor renderer agent-loop wakelock.
+func cursorActiveWakelocks() map[string]int64 {
+	now := time.Now()
+	if cursorDesktopConfirmedStopped(now) {
+		return nil
 	}
-	type dirMod struct {
-		path string
-		mod  time.Time
+	root := cursorLogsRoot()
+	if root == "" {
+		return nil
 	}
-	var dirs []dirMod
-	for _, e := range ents {
-		if !e.IsDir() {
+	files, _ := filepath.Glob(filepath.Join(root, "*", "window*", "renderer.log"))
+	if len(files) == 0 {
+		return nil
+	}
+	sortFilesByMtimeDesc(files)
+	const maxFiles = 6
+	const maxFileAge = 2 * time.Hour
+	const maxHoldAge = 45 * time.Minute
+	var activeFiles []string
+	var sb strings.Builder
+	for _, f := range files {
+		if len(activeFiles) >= maxFiles {
+			break
+		}
+		fi, err := os.Stat(f)
+		if err != nil || now.Sub(fi.ModTime()) > maxFileAge {
 			continue
 		}
-		fi, err := e.Info()
-		if err != nil {
-			continue
+		activeFiles = append(activeFiles, f)
+		fmt.Fprintf(&sb, "%s:%d:%d;", f, fi.Size(), fi.ModTime().UnixNano())
+	}
+	if len(activeFiles) == 0 {
+		return nil
+	}
+	stamp := sb.String()
+	wakelockCache.Lock()
+	if wakelockCache.root == root && wakelockCache.stamp == stamp && now.Sub(wakelockCache.at) < 2*time.Second {
+		out := wakelockCache.held
+		wakelockCache.Unlock()
+		return out
+	}
+	wakelockCache.Unlock()
+
+	type wlEvent struct {
+		ts       time.Time
+		acquired bool
+	}
+	latest := map[string]wlEvent{}
+	for _, fp := range activeFiles {
+		txt := readFileTail(fp, 512<<10)
+		for _, line := range strings.Split(txt, "\n") {
+			if !strings.Contains(line, "ComposerWakelockManager") || !strings.Contains(line, "composerId=") {
+				continue
+			}
+			m := reWakelockLine.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			ts, err := time.ParseInLocation("2006-01-02 15:04:05", m[1], time.Local)
+			if err != nil {
+				continue
+			}
+			acq := m[2] == "Acquired"
+			cid := m[3]
+			prev, ok := latest[cid]
+			if !ok || ts.After(prev.ts) || (ts.Equal(prev.ts) && !acq) {
+				latest[cid] = wlEvent{ts: ts, acquired: acq}
+			}
 		}
-		dirs = append(dirs, dirMod{path: filepath.Join(root, e.Name()), mod: fi.ModTime()})
 	}
-	if len(dirs) == 0 {
-		return ""
+	held := map[string]int64{}
+	for cid, ev := range latest {
+		if ev.acquired && now.Sub(ev.ts) <= maxHoldAge && ev.ts.Sub(now) <= 5*time.Minute {
+			held[cid] = ev.ts.UnixMilli()
+		}
 	}
-	sort.Slice(dirs, func(i, j int) bool { return dirs[i].mod.After(dirs[j].mod) })
-	return dirs[0].path
+	wakelockCache.Lock()
+	wakelockCache.root = root
+	wakelockCache.stamp = stamp
+	wakelockCache.at = now
+	wakelockCache.held = held
+	wakelockCache.Unlock()
+	return held
 }
 
-// cursorRecentErrorDetails reads Cursor's recent structured and composer logs for the banner title, detail and request ID.
+func cursorActiveWakelock(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	return cursorActiveWakelocks()[raw] > 0
+}
+
+// cursorTranscriptTailStop reports when a chat's transcript JSONL ends with an explicit error or aborted turn_ended.
+func cursorTranscriptTailStop(raw string) (status, errMsg string, endedAt int64, ok bool) {
+	p := cursorSubTranscript(raw)
+	if p == "" {
+		return "", "", 0, false
+	}
+	fi, err := os.Stat(p)
+	if err != nil || fi.Size() == 0 {
+		return "", "", 0, false
+	}
+	lines := strings.Split(readFileTail(p, 64<<10), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		var rec struct {
+			Type   string `json:"type"`
+			Role   string `json:"role"`
+			Status string `json:"status"`
+			Error  string `json:"error"`
+		}
+		if json.Unmarshal([]byte(line), &rec) != nil {
+			continue
+		}
+		if rec.Type == "turn_ended" {
+			if rec.Status == "error" || rec.Status == "aborted" {
+				return rec.Status, strings.TrimSpace(rec.Error), fi.ModTime().UnixMilli(), true
+			}
+			return "", "", 0, false
+		}
+		if rec.Role == "user" || rec.Role == "assistant" {
+			return "", "", 0, false
+		}
+	}
+	return "", "", 0, false
+}
+
+// cursorRecentErrorDetails reads Cursor's recent structured and composer logs across active log dirs.
 func cursorRecentErrorDetails(raw string, now time.Time) (reason, detail, reqID string) {
-	dir := latestCursorLogDir(cursorLogsRoot())
-	if dir == "" {
+	root := cursorLogsRoot()
+	if root == "" {
 		return "", "", ""
 	}
 	const tailBytes = 64 << 10
 	const window = 60 * time.Second
 
 	// Pass 1: find the newest matching composerId error in Cursor Structured Logs to pin requestId and message.
-	structFiles, _ := filepath.Glob(filepath.Join(dir, "window*", "exthost", "anysphere.cursor-always-local", "Cursor Structured Logs*.log"))
+	structFiles, _ := filepath.Glob(filepath.Join(root, "*", "window*", "exthost", "anysphere.cursor-always-local", "Cursor Structured Logs*.log"))
 	sortFilesByMtimeDesc(structFiles)
 	var fallbackMsg string
 	var matchedAt time.Time
 	for i, fp := range structFiles {
-		if i >= 4 {
+		if i >= 6 {
 			break
 		}
 		lines := strings.Split(readFileTail(fp, tailBytes), "\n")
@@ -406,11 +563,11 @@ func cursorRecentErrorDetails(raw string, now time.Time) (reason, detail, reqID 
 	}
 
 	// Pass 2: read displayInfo.title and detail from composer.log (matches requestId or very recent timestamp).
-	compFiles, _ := filepath.Glob(filepath.Join(dir, "window*", "composer.log"))
+	compFiles, _ := filepath.Glob(filepath.Join(root, "*", "window*", "composer.log"))
 	sortFilesByMtimeDesc(compFiles)
 	const marker = "Error in AI response:"
 	for i, fp := range compFiles {
-		if i >= 2 {
+		if i >= 4 {
 			break
 		}
 		lines := strings.Split(readFileTail(fp, tailBytes), "\n")

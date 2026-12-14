@@ -342,18 +342,24 @@ func acpCommandFor(a acpAgent) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-// setAcpSetting changes the model or mode of a thread that an ACP agent drives.
+// setAcpSetting changes the model or mode of a live Claude or ACP driven thread.
 func (m *OrchManager) setAcpSetting(id, field, value string) error {
 	d, err := m.driver(id)
 	if err != nil {
 		return err
 	}
-	ad, ok := d.(*acpDriver)
-	if !ok {
-		return orchBadRequest("only an ACP agent switches " + field + " while the thread lives")
+	switch drv := d.(type) {
+	case *acpDriver:
+		if field == "mode" {
+			return drv.setMode(value)
+		}
+		return drv.setModel(value)
+	case *claudeDriver:
+		if field == "mode" {
+			return drv.setMode(value)
+		}
+		return drv.setModel(value)
+	default:
+		return orchBadRequest("this agent does not support switching " + field + " while the thread lives")
 	}
-	if field == "mode" {
-		return ad.setMode(value)
-	}
-	return ad.setModel(value)
 }

@@ -82,9 +82,37 @@ extension APIClient {
         try await post("/api/orch/threads/\(enc(id))/messages", body: body)
     }
 
-    /// Stops the running turn of a driven thread.
-    func drivenInterrupt(_ id: String) async throws {
-        try await post("/api/orch/threads/\(enc(id))/interrupt")
+    /// Stops the running turn of a driven thread; cascade stops subagents too.
+    func drivenInterrupt(_ id: String, cascade: Bool = false) async throws {
+        try await post("/api/orch/threads/\(enc(id))/interrupt", body: cascade ? ["cascade": true] : nil)
+    }
+
+    func drivenMode(_ id: String, mode: String) async throws {
+        try await post("/api/orch/threads/\(enc(id))/mode", body: ["mode": mode, "value": mode])
+    }
+
+    func drivenSetMode(thread: String, mode: String) async throws {
+        try await drivenMode(thread, mode: mode)
+    }
+
+    func drivenModel(_ id: String, model: String) async throws {
+        try await post("/api/orch/threads/\(enc(id))/model", body: ["model": model, "value": model])
+    }
+
+    func drivenSetModel(thread: String, model: String) async throws {
+        try await drivenModel(thread, model: model)
+    }
+
+    func drivenClose(_ id: String) async throws {
+        try await post("/api/orch/threads/\(enc(id))/close", body: [:])
+    }
+
+    func drivenAllowOnce(_ id: String) async throws {
+        try await post("/api/orch/threads/\(enc(id))/allow-once", body: [:])
+    }
+
+    func drivenUnblockSpend(thread: String) async throws {
+        try await drivenAllowOnce(thread)
     }
 
     /// Adds a message to a driven thread's queue: it goes when the running turn ends.
@@ -92,6 +120,44 @@ extension APIClient {
         var body: [String: Any] = ["text": text]
         if !attachments.isEmpty { body["attachments"] = attachments }
         try await post("/api/queue/\(enc(id))", body: body)
+    }
+
+    func drivenQueue(thread: String) async throws -> DrivenQueueView {
+        try await threadQueue(thread)
+    }
+
+    func threadQueue(_ threadID: String, session: String? = nil, cliAll: Bool = false) async throws -> QueueResponse {
+        var items: [URLQueryItem] = []
+        if let session, !session.isEmpty { items.append(URLQueryItem(name: "session", value: session)) }
+        if cliAll { items.append(URLQueryItem(name: "cliAll", value: "1")) }
+        var c = URLComponents()
+        c.queryItems = items.isEmpty ? nil : items
+        let q = (c.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+        return try await get("/api/queue/\(enc(threadID))" + (q.isEmpty ? "" : "?" + q), as: QueueResponse.self)
+    }
+
+    func queueSendNow(_ threadID: String, itemID: String, steer: Bool = false) async throws {
+        try await post("/api/queue/\(enc(threadID))/\(enc(itemID))/send-now", body: steer ? ["steer": true] : [:])
+    }
+
+    func drivenQueueSendNow(thread: String, id: String, steer: Bool = false) async throws {
+        try await queueSendNow(thread, itemID: id, steer: steer)
+    }
+
+    func queueDelete(_ threadID: String, itemID: String) async throws {
+        try await delete("/api/queue/\(enc(threadID))/\(enc(itemID))")
+    }
+
+    func drivenQueueRemove(thread: String, id: String) async throws {
+        try await queueDelete(thread, itemID: id)
+    }
+
+    func queueEdit(_ threadID: String, itemID: String, text: String) async throws {
+        try await patch("/api/queue/\(enc(threadID))/\(enc(itemID))", body: ["text": text])
+    }
+
+    func drivenQueueEdit(thread: String, id: String, text: String) async throws {
+        try await queueEdit(thread, itemID: id, text: text)
     }
 
     /// Renames a driven thread.
@@ -104,9 +170,17 @@ extension APIClient {
         try await post("/api/session-title", body: ["id": id, "title": title])
     }
 
-    /// Settles a driven thread: it leaves "needs you" until it changes again.
-    func drivenSettle(_ id: String) async throws {
-        try await post("/api/orch/threads/\(enc(id))/settle", body: ["settled": true])
+    /// Settles or unsettles a driven thread.
+    func drivenSettle(_ id: String, settled: Bool = true) async throws {
+        try await post("/api/orch/threads/\(enc(id))/settle", body: ["settled": settled])
+    }
+
+    func drivenPin(_ id: String, pinned: Bool) async throws {
+        try await post("/api/orch/threads/\(enc(id))/pin", body: ["pinned": pinned])
+    }
+
+    func drivenSnooze(_ id: String, until: Int64) async throws {
+        try await post("/api/orch/threads/\(enc(id))/snooze", body: ["until": until])
     }
 
     /// Types the message into the CLI with optional upload ids; answers whether the busy CLI queued it.

@@ -371,19 +371,26 @@ func scanCursorDesktopSeen(s *Store, since int64, seen map[string]int64) (int64,
 
 	newest := int64(0)
 	now := time.Now().UnixMilli()
+	wakelocks := cursorActiveWakelocks()
 	for _, r := range hdrs {
 		id, ws, val, subType := r.id, r.ws, r.val, r.subType
 		created, updated, isSub := r.created, r.updated, r.isSub
 		if updated == 0 {
 			updated = created
 		}
+		wakeAt := wakelocks[id]
 		if seen != nil {
 			if prevUpd, ok := seen[id]; ok && updated <= prevUpd {
-				if !waitingSet[id] {
+				if !waitingSet[id] && wakeAt == 0 {
 					continue
 				}
-				if prev := s.Get(sid(ToolCursor, id)); prev != nil && prev.State == StateAwaitingPermission {
-					continue
+				if prev := s.Get(sid(ToolCursor, id)); prev != nil {
+					if waitingSet[id] && prev.State == StateAwaitingPermission {
+						continue
+					}
+					if wakeAt > 0 && !waitingSet[id] && prev.State == StateRunning {
+						continue
+					}
 				}
 			}
 		}
@@ -403,6 +410,12 @@ func scanCursorDesktopSeen(s *Store, since int64, seen map[string]int64) (int64,
 		state := ClassifyAge(now - updated)
 		hasState := true
 		lastActivity := updated
+		if wakeAt > 0 {
+			state = StateRunning
+			if wakeAt > lastActivity {
+				lastActivity = wakeAt
+			}
+		}
 		prev := s.Get(sid(ToolCursor, id))
 		if waitingSet[id] && (state == StateIdle || state == StateCompleted) {
 			if prev != nil && (prev.State == StateAwaitingPermission || prev.State == StateRunning) {
@@ -413,11 +426,11 @@ func scanCursorDesktopSeen(s *Store, since int64, seen map[string]int64) (int64,
 		}
 		if prev != nil {
 			hookAuth := prev.State == StateRunning || prev.State == StateAwaitingPermission || prev.State == StateIdle || prev.State == StateCompleted
-			if hookAuth && updated <= prev.LastActivityAt {
+			if hookAuth && updated <= prev.LastActivityAt && wakeAt == 0 {
 				hasState = false
 				lastActivity = prev.LastActivityAt
 			}
-			if state == StateRunning && recentlyStopped(prev, now) {
+			if state == StateRunning && recentlyStopped(prev, now) && wakeAt == 0 {
 				hasState = false
 			}
 			if waitingSet[id] && prev.State == StateAwaitingPermission && state != StateAwaitingPermission {

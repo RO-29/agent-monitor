@@ -45,7 +45,16 @@ func bucketElem(timeout func(ev string) int) func(ev, cmd string) any {
 	}
 }
 
-var claudeEvents = []string{"Notification", "Stop", "SubagentStop", "SessionStart", "SessionEnd", "UserPromptSubmit"}
+var claudeEvents = []string{
+	"Notification", "Stop", "StopFailure", "SubagentStart", "SubagentStop",
+	"SessionStart", "SessionEnd", "UserPromptSubmit",
+	"PostToolUse", "PostToolUseFailure", "Elicitation", "ElicitationResult", "PermissionDenied",
+}
+
+var codexEvents = []string{
+	"PermissionRequest", "PreToolUse", "PostToolUse",
+	"Stop", "SubagentStart", "SubagentStop", "SessionStart", "SessionEnd", "UserPromptSubmit",
+}
 
 func plainMCP(agent, file string, path ...string) wireStep {
 	return mcpStep(mcpJSON{agent: agent, file: file, path: path, unverified: true, build: buildCommandArgs, read: readCommandArgs})
@@ -62,9 +71,9 @@ var agentRegistry = []agentKind{
 		textStep(textMCP{agent: "codex", file: ".codex/config.toml", entry: tomlEntry,
 			elsewhere: tomlNamed, block: tomlMCPBlock, cliName: "codex", unverified: true}),
 		hookStep(hookJSON{agent: "codex", file: ".codex/hooks.json", codex: true, script: "codex-hook.sh", fresh: "{\n}\n",
-			events: append([]string{"PermissionRequest"}, claudeEvents[1:]...),
+			events: codexEvents,
 			elem: bucketElem(func(ev string) int {
-				if ev == "PermissionRequest" {
+				if ev == "PermissionRequest" || ev == "PreToolUse" {
 					return 150
 				}
 				return 2000

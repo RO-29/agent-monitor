@@ -267,6 +267,9 @@ func killProc(stdin io.Closer, wmu *sync.Mutex, cmd *exec.Cmd, done <-chan struc
 		return
 	case <-time.After(grace):
 	}
+	if cmd == nil {
+		return
+	}
 	if p := cmd.Process; p != nil {
 		_ = syscall.Kill(-p.Pid, syscall.SIGTERM)
 		select {

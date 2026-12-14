@@ -205,6 +205,10 @@ func registerCursorDeskAXRoutes(mux *http.ServeMux) {
 			}
 			ops := c.ops
 			c.ops = nil
+			select {
+			case <-c.wake:
+			default:
+			}
 			deskAX.Unlock()
 			return c, ops, prevReady != nextReady
 		}

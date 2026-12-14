@@ -337,6 +337,15 @@ struct WorkspaceView: View {
             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 16))
             .swipeActions(edge: .trailing) {
                 if t.machine == nil {
+                    let settled = g == .settled && t.activeSnoozeUntil == nil && (t.isDriven || t.isMarkedSettled)
+                    Button { Task { await toggleSettle(t, settle: !settled) } } label: {
+                        Label(settled ? "Unsettle" : "Settle", systemImage: settled ? "arrow.uturn.backward" : "checkmark.circle")
+                    }
+                    .tint(Tok.muted)
+                    Button { Task { await snoozeThread(t, hours: 1) } } label: {
+                        Label(t.activeSnoozeUntil != nil ? "Unsnooze" : "Snooze 1h", systemImage: "moon.zzz")
+                    }
+                    .tint(Tok.need)
                     Button {
                         store.taskDraft = TaskDraft(title: t.name, body: "Follow-up of the thread \"\(t.name)\" (\(t.id)).", cwd: t.cwd)
                         store.showTasks = true
@@ -350,11 +359,34 @@ struct WorkspaceView: View {
                 }
             }
             .swipeActions(edge: .leading) {
+                if t.machine == nil {
+                    Button { Task { await togglePin(t) } } label: {
+                        Label(t.isPinned ? "Unpin" : "Pin", systemImage: t.isPinned ? "pin.slash" : "pin")
+                    }
+                    .tint(Tok.accent)
+                }
                 Button { store.newThread(in: t.cwd) } label: { Label("New Here", systemImage: "square.and.pencil") }
                     .tint(Tok.ok)
             }
             .contextMenu {
                 Button { store.workspacePath = [t.id] } label: { Label("Open", systemImage: "bubble.left") }
+                if t.machine == nil {
+                    let settled = g == .settled && t.activeSnoozeUntil == nil && (t.isDriven || t.isMarkedSettled)
+                    Button { Task { await togglePin(t) } } label: {
+                        Label(t.isPinned ? "Unpin" : "Pin", systemImage: t.isPinned ? "pin.slash" : "pin")
+                    }
+                    Button { Task { await toggleSettle(t, settle: !settled) } } label: {
+                        Label(settled ? "Unsettle" : "Settle", systemImage: settled ? "arrow.uturn.backward" : "checkmark.circle")
+                    }
+                    if t.activeSnoozeUntil != nil {
+                        Button { Task { await unsnoozeThread(t) } } label: { Label("Unsnooze", systemImage: "bell") }
+                    } else {
+                        Menu {
+                            Button("1 hour") { Task { await snoozeThread(t, hours: 1) } }
+                            Button("Tomorrow 9 AM") { Task { await snoozeThread(t, tomorrow9: true) } }
+                        } label: { Label("Snooze", systemImage: "moon.zzz") }
+                    }
+                }
                 Button { store.newThread(in: t.cwd) } label: { Label("New Thread in \(t.repoName)", systemImage: "square.and.pencil") }
                 if let resume {
                     Button { copyToPasteboard(resume, label: "Resume command copied") } label: { Label("Copy Resume Command", systemImage: "terminal") }
@@ -365,6 +397,69 @@ struct WorkspaceView: View {
             } preview: {
                 ThreadRow(t: t, group: g).environment(store).padding(8).frame(width: 340).background(Tok.bg)
             }
+    }
+
+    private func markIDs(_ t: V3Thread) -> [String] {
+        Array(Set([t.id] + t.sessionIDs))
+    }
+
+    private func drivenKey(_ t: V3Thread) -> String {
+        (t.drivenId?.isEmpty == false ? t.drivenId! : nil) ?? t.id
+    }
+
+    private func togglePin(_ t: V3Thread) async {
+        let next = !t.isPinned
+        do {
+            if t.isDriven { try await APIClient.shared.drivenPin(drivenKey(t), pinned: next) }
+            else { try await APIClient.shared.markThread(ids: markIDs(t), pinned: next) }
+            ToastCenter.shared.show(next ? "Pinned" : "Unpinned", icon: next ? "pin.fill" : "pin.slash")
+            await store.loadThreads()
+        } catch {
+            ToastCenter.shared.show("Could not update pin: \(error.localizedDescription)", icon: "xmark.octagon")
+        }
+    }
+
+    private func toggleSettle(_ t: V3Thread, settle: Bool) async {
+        do {
+            if t.isDriven { try await APIClient.shared.drivenSettle(drivenKey(t), settled: settle) }
+            else { try await APIClient.shared.markThread(ids: markIDs(t), settled: settle) }
+            ToastCenter.shared.show(settle ? "Settled" : "Unsettled", icon: settle ? "checkmark.circle" : "arrow.uturn.backward")
+            await store.loadThreads()
+        } catch {
+            ToastCenter.shared.show("Could not update thread: \(error.localizedDescription)", icon: "xmark.octagon")
+        }
+    }
+
+    private func snoozeThread(_ t: V3Thread, hours: Int = 1, tomorrow9: Bool = false) async {
+        if t.activeSnoozeUntil != nil && !tomorrow9 { await unsnoozeThread(t); return }
+        let until: Int64
+        if tomorrow9 {
+            let cal = Calendar.current
+            let base = cal.date(byAdding: .day, value: 1, to: Date()) ?? Date().addingTimeInterval(86400)
+            let d = cal.date(bySettingHour: 9, minute: 0, second: 0, of: base) ?? base
+            until = Int64(d.timeIntervalSince1970 * 1000)
+        } else {
+            until = Int64((Date().timeIntervalSince1970 + Double(hours) * 3600) * 1000)
+        }
+        do {
+            if t.isDriven { try await APIClient.shared.drivenSnooze(drivenKey(t), until: until) }
+            else { try await APIClient.shared.markThread(ids: markIDs(t), snoozedUntil: until) }
+            ToastCenter.shared.show(tomorrow9 ? "Snoozed until tomorrow 9 AM" : "Snoozed for \(hours)h", icon: "moon.zzz")
+            await store.loadThreads()
+        } catch {
+            ToastCenter.shared.show("Could not snooze: \(error.localizedDescription)", icon: "xmark.octagon")
+        }
+    }
+
+    private func unsnoozeThread(_ t: V3Thread) async {
+        do {
+            if t.isDriven { try await APIClient.shared.drivenSnooze(drivenKey(t), until: 0) }
+            else { try await APIClient.shared.markThread(ids: markIDs(t), snoozedUntil: 0) }
+            ToastCenter.shared.show("Unsnoozed", icon: "bell")
+            await store.loadThreads()
+        } catch {
+            ToastCenter.shared.show("Could not unsnooze: \(error.localizedDescription)", icon: "xmark.octagon")
+        }
     }
 
     private func nativeID(_ t: V3Thread) -> String {
@@ -482,7 +577,11 @@ struct ThreadRow: View {
             }
             .frame(width: 12)
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    if t.isPinned {
+                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Tok.accent)
+                            .accessibilityLabel("Pinned")
+                    }
                     Text(t.name)
                         .font(.body.weight(group == .settled ? .regular : .medium))
                         .foregroundStyle(group == .settled ? Tok.fg2 : Tok.fg)

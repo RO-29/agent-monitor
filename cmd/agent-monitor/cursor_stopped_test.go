@@ -225,7 +225,8 @@ func TestCursorStopAbortedAndDismissAndAutoClear(t *testing.T) {
 	defer func() { store = oldStore }()
 
 	oldLogsRoot := cursorLogsRoot
-	cursorLogsRoot = func() string { return filepath.Join(home, "no-logs") }
+	logsDir := filepath.Join(home, "no-logs")
+	cursorLogsRoot = func() string { return logsDir }
 	defer func() { cursorLogsRoot = oldLogsRoot }()
 
 	cid := "aborted-chat-1"
@@ -285,5 +286,126 @@ func TestCursorStopAbortedAndDismissAndAutoClear(t *testing.T) {
 	writeCursorStoppedTestDB(t, home, cid2, "aborted", 1700000005000, 1700000005000)
 	if cursorChatState(cid2)["stopped"] != false {
 		t.Fatal("expected hook error auto-cleared after newer DB update")
+	}
+
+	// Active Cursor renderer wakelock suppresses false passive DB stop, keeps running-queue, and blocks Store decay.
+	cid3 := "wakelock-live-1"
+	writeCursorStoppedTestDB(t, home, cid3, "aborted", 1700000000000, 1700000000000)
+	olderLogWin := filepath.Join(logsDir, "20261210T061822", "window1_wb1")
+	newerEmptyWin := filepath.Join(logsDir, "20261214T170336", "window1_wb0")
+	if err := os.MkdirAll(olderLogWin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(newerEmptyWin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rendererLog := filepath.Join(olderLogWin, "renderer.log")
+	wlNow := time.Now().Format("2006-01-02 15:04:05.000")
+	if err := os.WriteFile(rendererLog, []byte(wlNow+` [info] [ComposerWakelockManager] Acquired wakelock id=708 reason="agent-loop" composerId=`+cid3+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wakelockCache.Lock()
+	wakelockCache.stamp = ""
+	wakelockCache.Unlock()
+	st3 := cursorChatState(cid3)
+	if st3["stopped"] != false || st3["deliveryMode"] != "running-queue" {
+		t.Fatalf("expected active wakelock to suppress stopped banner and keep running-queue, got %+v", st3)
+	}
+	store.Upsert(UpsertInput{
+		Tool: ToolCursor, SessionID: cid3, State: StateRunning, HasState: true,
+		LastActivityAtOverride: time.Now().Add(-10 * time.Minute).UnixMilli(),
+	})
+	store.tick()
+	if s := store.Get(sid(ToolCursor, cid3)); s == nil || s.State != StateRunning {
+		t.Fatalf("expected Store.tick() to keep wakelock-held session running, got %+v", s)
+	}
+	// Releasing wakelock restores normal stop detection.
+	relLine := time.Now().Add(time.Second).Format("2006-01-02 15:04:05.000") + ` [info] [ComposerWakelockManager] Released wakelock id=708 reason="generation-ended" composerId=` + cid3 + "\n"
+	if err := os.WriteFile(rendererLog, []byte(wlNow+` [info] [ComposerWakelockManager] Acquired wakelock id=708 reason="agent-loop" composerId=`+cid3+"\n"+relLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wakelockCache.Lock()
+	wakelockCache.stamp = ""
+	wakelockCache.Unlock()
+	if cursorActiveWakelock(cid3) {
+		t.Fatal("expected wakelock false after Released wakelock")
+	}
+
+	// Transcript tail turn_ended error surfaces exact error text, and clears once a newer user turn starts.
+	cid4 := "transcript-stop-1"
+	writeCursorStoppedTestDB(t, home, cid4, "aborted", 0, time.Now().Add(-5*time.Minute).UnixMilli())
+	trDir := filepath.Join(home, ".cursor", "projects", "proj-a", "agent-transcripts", cid4)
+	if err := os.MkdirAll(trDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	trPath := filepath.Join(trDir, cid4+".jsonl")
+	if err := os.WriteFile(trPath, []byte(`{"role":"user","message":{"content":[{"type":"text","text":"hi"}]}}`+"\n"+
+		`{"type":"turn_ended","status":"error","error":"Agent turn stopped after repeated resume attempts made no progress"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st4 := cursorChatState(cid4)
+	if st4["stopped"] != true || st4["stopStatus"] != "error" || !strings.Contains(str(st4["stopReason"]), "repeated resume attempts") {
+		t.Fatalf("expected transcript turn_ended error stop, got %+v", st4)
+	}
+	if err := os.WriteFile(trPath, []byte(`{"type":"turn_ended","status":"error","error":"old err"}`+"\n"+
+		`{"role":"user","message":{"content":[{"type":"text","text":"next turn"}]}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if cursorChatState(cid4)["stopped"] != false {
+		t.Fatal("expected newer user turn after turn_ended to clear transcript tail stop")
+	}
+
+	// Resume reconciles "already running" from Cursor AX without erroring, clears stopped state, and marks running.
+	cid5 := "resume-already-running-1"
+	writeCursorStoppedTestDB(t, home, cid5, "aborted", 1700000000000, 1700000000000)
+	store.Upsert(UpsertInput{Tool: ToolCursor, SessionID: cid5, State: StateCompleted, HasState: true})
+	cursorSetStopped(cid5, cursorStopInfo{Status: "error", Reason: "Agent stopped retrying", At: 1700000000000})
+	registerCursorDeskAXRoutes(mux)
+	deskAX.Lock()
+	deskAX.clients = map[string]*deskAXClient{}
+	deskAX.waiters = map[string]chan deskAXResult{}
+	deskAX.Unlock()
+	defer func() {
+		deskAX.Lock()
+		deskAX.clients = map[string]*deskAXClient{}
+		deskAX.waiters = map[string]chan deskAXResult{}
+		deskAX.Unlock()
+	}()
+	pollAlready := make(chan struct{})
+	go func() {
+		defer close(pollAlready)
+		body := bytes.NewBufferString(`{"appId":"test-already","axTrusted":true,"cursorRunning":true,"proto":2,"wait":5}`)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/desk/bridge/poll", body))
+		var resp struct {
+			Ops []deskAXOp `json:"ops"`
+		}
+		if json.Unmarshal(rec.Body.Bytes(), &resp) == nil && len(resp.Ops) > 0 {
+			resBody, _ := json.Marshal(map[string]any{"id": resp.Ops[0].ID, "ok": false, "error": "Cursor chat is already running"})
+			resRec := httptest.NewRecorder()
+			mux.ServeHTTP(resRec, httptest.NewRequest("POST", "/api/desk/bridge/result", bytes.NewReader(resBody)))
+		}
+	}()
+	for i := 0; i < 100 && !deskAXReady(time.Now()); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !deskAXReady(time.Now()) {
+		t.Fatal("desk AX client did not register")
+	}
+	rrAlready := httptest.NewRecorder()
+	mux.ServeHTTP(rrAlready, httptest.NewRequest("POST", "/api/cursor/chat/cursor:"+cid5+"/resume", strings.NewReader("{}")))
+	<-pollAlready
+	if rrAlready.Code != http.StatusOK {
+		t.Fatalf("expected 200 when Cursor AX reports already running, got %d: %s", rrAlready.Code, rrAlready.Body.String())
+	}
+	var respAlready map[string]any
+	if err := json.Unmarshal(rrAlready.Body.Bytes(), &respAlready); err != nil || respAlready["alreadyRunning"] != true {
+		t.Fatalf("expected alreadyRunning=true, got %s", rrAlready.Body.String())
+	}
+	if cursorChatState(cid5)["stopped"] != false {
+		t.Fatal("expected stopped=false after alreadyRunning reconciliation")
+	}
+	if s := store.Get(sid(ToolCursor, cid5)); s == nil || s.State != StateRunning {
+		t.Fatalf("expected StateRunning after alreadyRunning reconciliation, got %+v", s)
 	}
 }

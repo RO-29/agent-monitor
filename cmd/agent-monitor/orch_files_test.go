@@ -176,13 +176,13 @@ func TestCLISendAttachments(t *testing.T) {
 	f.sess = &Session{State: StateAwaitingInput, RecentEvents: []RecentEvent{{Kind: "Stop"}}}
 	body, _ := json.Marshal(map[string]any{"text": "look at these\n", "attachments": []string{pdf.ID, png.ID}})
 	code, out := cliPost(id, "send", string(body))
-	want := withFilePaths("look at these\n", []orchImage{*pdf, *png}) + "⏎"
+	want := withClaudeFilePaths("look at these\n", []orchImage{*pdf, *png}) + "⏎"
 	if code != 200 || len(f.typed) != 1 || f.typed[0] != want {
 		t.Fatalf("claude attach: %d %v %q", code, out, f.typed)
 	}
 	f.screens, f.n = []string{scrIdle}, 0
 	body, _ = json.Marshal(map[string]any{"attachments": []string{pdf.ID}})
-	if code, _ := cliPost(id, "send", string(body)); code != 200 || f.typed[1] != withFilePaths("", []orchImage{*pdf})+"⏎" {
+	if code, _ := cliPost(id, "send", string(body)); code != 200 || f.typed[1] != withClaudeFilePaths("", []orchImage{*pdf})+"⏎" {
 		t.Fatalf("attachment without text: %d %q", code, f.typed)
 	}
 	f.screens, f.n = []string{scrIdle}, 0

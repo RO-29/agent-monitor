@@ -20,7 +20,16 @@ struct QuickApprovalCard: View {
             .buttonStyle(.plain)
             .accessibilityHint("Opens the thread")
 
-            if let p = pending {
+            if a.sentToTerminal {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Tok.ok)
+                        Text("Sent to the terminal").font(.subheadline.weight(.semibold)).foregroundStyle(Tok.fg)
+                    }
+                    Text(a.command ?? a.summary)
+                        .font(.footnote.monospaced()).foregroundStyle(Tok.fg2).lineLimit(2)
+                }
+            } else if let p = pending {
                 DecisionBar(p: p) { withAnimation(.snappy) { store.undoDecision(a.id) } }
             } else {
                 switch a.kind {
@@ -34,7 +43,6 @@ struct QuickApprovalCard: View {
             }
         }
         .askCard(tint)
-        .disabled(a.sentToTerminal)
         .contextMenu {
             Button(action: open) { Label("Open Thread", systemImage: "bubble.left") }
             if let c = a.command {
@@ -72,6 +80,14 @@ struct QuickApprovalCard: View {
             if let diff = EditDiff.lines(tool: a.toolName, input: a.input) {
                 EditDiffView(lines: diff, limit: 16)
             }
+            if let notes = a.notes?.filter({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }), !notes.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                        Label(note, systemImage: "info.circle")
+                            .font(.footnote).foregroundStyle(Tok.fg2)
+                    }
+                }
+            }
             if a.highRisk, !a.riskReason.isEmpty {
                 Label(a.riskReason, systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote).foregroundStyle(Tok.err)
@@ -95,6 +111,12 @@ struct QuickApprovalCard: View {
                         .buttonStyle(.am(.allow, big: true, full: true))
                 }
             }
+            if a.passable == true {
+                Button { send(DecideBody(behavior: "terminal"), label: "Answer in terminal") } label: {
+                    Label("Answer in terminal", systemImage: "terminal")
+                }
+                .buttonStyle(.am(.ghost, big: true, full: true))
+            }
         }
     }
 
@@ -109,13 +131,13 @@ struct QuickApprovalCard: View {
                     Button {
                         if oneTap {
                             var b = DecideBody.allow()
-                            b.answers = [q.question: o.label]
+                            b.answers = [q.key: o.label]
                             send(b, label: o.label)
                         } else {
                             store.approvalSheet = a.id
                         }
                     } label: {
-                        AskOption(label: o.label, detail: o.description, on: false, multi: q.multiSelect)
+                        AskOption(label: o.label, detail: o.description, preview: o.preview, on: false, multi: q.multiSelect)
                     }
                     .buttonStyle(.plain)
                 }
@@ -124,6 +146,12 @@ struct QuickApprovalCard: View {
                 }
                 .buttonStyle(.am(.pri, big: true, full: true))
                 .padding(.top, 5)
+                if a.passable == true {
+                    Button { send(DecideBody(behavior: "terminal"), label: "Answer in terminal") } label: {
+                        Label("Answer in terminal", systemImage: "terminal")
+                    }
+                    .buttonStyle(.am(.ghost, big: true, full: true))
+                }
             }
         } else {
             Text(a.summary).font(.body).foregroundStyle(Tok.fg)
@@ -151,10 +179,22 @@ struct QuickApprovalCard: View {
                     .buttonStyle(.am(.normal, big: true, full: true))
                 Button {
                     var b = DecideBody.allow()
-                    b.updatedInput = a.input ?? [:]
+                    if a.agent == "claude" { b.updatedInput = a.input ?? [:] }
                     send(b, label: "Approve plan")
                 } label: { Text("Approve") }
                     .buttonStyle(.am(.allow, big: true, full: true))
+            }
+            ActionRow {
+                Button { send(.deny("Keep planning. Do not start yet."), label: "Keep planning") } label: {
+                    Text("Keep planning")
+                }
+                .buttonStyle(.am(.ghost, big: true, full: true))
+                if a.passable == true {
+                    Button { send(DecideBody(behavior: "terminal"), label: "Answer in terminal") } label: {
+                        Label("Terminal", systemImage: "terminal")
+                    }
+                    .buttonStyle(.am(.ghost, big: true, full: true))
+                }
             }
         }
     }

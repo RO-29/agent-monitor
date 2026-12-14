@@ -13,6 +13,9 @@ struct Composer: View {
     var cwd: String = ""
     var nativeID: String = ""
     var closed = false
+    var drivenStatus: String? = nil
+    var drivenMode: String? = nil
+    var onSpendBlock: ((SpendBlock) -> Void)? = nil
     /// Opens the command history sheet (Claude terminal threads).
     var onHistory: (() -> Void)? = nil
     /// The thread id: drafts follow the thread, not the session it is on now.
@@ -49,6 +52,16 @@ struct Composer: View {
     @State private var cursorIdle = false
     @State private var cursorNotFound = false
     @State private var cursorStateGen = 0
+    @State private var claudeDesk: ClaudeDeskChatState?
+    @State private var claudeDeskNotFound = false
+    @State private var cliAll = false
+    @State private var daemonQueue: [DaemonQueueItem] = []
+    @State private var queuePaused: String? = nil
+    @State private var editingQueueItem: DaemonQueueItem? = nil
+    @State private var editingQueueThread = ""
+    @State private var editingQueueText = ""
+    @State private var pickedModel: String? = nil
+    @State private var pickedMode: String? = nil
     @State private var queueExpanded = false
 
     private var sessionID: String? { if case .watched(let s) = target { return s } else { return nil } }
@@ -79,7 +92,17 @@ struct Composer: View {
     }
     /// A Cursor desktop chat whose daemon state has loaded.
     private var cursorDesktop: Bool { isCursorDesktopSession && cursorChat != nil }
-    private var reachable: Bool { drivenID != nil ? !closed : isCursorDesktopSession ? true : (pane?.sendable ?? true) }
+    /// True for a local Claude Code Desktop chat with no tmux pane.
+    private var isClaudeDesktopSession: Bool {
+        guard api.via == nil, sessionID != nil, agentKey(agent) == "claude", !hasKnownPane, !claudeDeskNotFound else { return false }
+        return session?.entrypoint == "claude-desktop" || session?.entrypoint == "local-agent"
+    }
+    private var claudeDesktop: Bool { isClaudeDesktopSession && claudeDesk != nil }
+    private var claudeDeskActive: Bool { busyCLI || (claudeDesk?.running == true) }
+    private var claudeDeskSendBlocked: Bool { claudeDesktop && claudeDesk?.canSend == false }
+    private var reachable: Bool {
+        drivenID != nil ? !closed : (isCursorDesktopSession || isClaudeDesktopSession) ? true : (pane?.sendable ?? true)
+    }
     private var cursorDirectReady: Bool {
         guard let c = cursorChat, c.canSend else { return false }
         return c.deliveryMode == "desk-ax" || c.deliveryMode == "official-bridge"
@@ -88,9 +111,20 @@ struct Composer: View {
     private var cursorSendBlocked: Bool { cursorDesktop && cursorChat?.canSend == false }
     private var cursorIdleActive: Bool { cursorIdle }
     private var showContinuePrimary: Bool { cursorDesktop && (cursorSendBlocked || cursorIdleActive) && cursorChat?.canContinueAcp == true }
+    private var showOpenPrimary: Bool { cursorDesktop && cursorSendBlocked && !(cursorChat?.canContinueAcp ?? false) }
     private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !tray.ids.isEmpty }
     private var canSend: Bool {
-        reachable && !cursorSendBlocked && !(isCursorDesktopSession && cursorChat == nil) && !sending && !tray.uploading && hasContent
+        reachable
+            && !cursorSendBlocked && !claudeDeskSendBlocked
+            && !(isCursorDesktopSession && cursorChat == nil)
+            && !(isClaudeDesktopSession && claudeDesk == nil)
+            && !sending && !tray.uploading && hasContent
+    }
+    private var canStopNow: Bool {
+        if drivenID != nil { return !closed && (busyCLI || drivenStatus == "waiting") }
+        if cursorDesktop { return cursorActive }
+        if claudeDesktop { return claudeDeskActive }
+        return busyCLI && sessionID != nil && !isCursorDesktopSession && !isClaudeDesktopSession && reachable
     }
     private var draftKey: String { "chat:" + (draftID ?? sessionID ?? drivenID ?? "") }
     /// Claude Code and Codex run a line that starts with ! as a shell command in their terminal.
@@ -115,124 +149,147 @@ struct Composer: View {
         return all.filter { q.isEmpty || $0.0.lowercased().contains(q) }.filter { seen.insert($0.0).inserted }.prefix(8).map { $0 }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if reachable, let a = queue?.activity, !a.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "circle.fill").amIcon(7).foregroundStyle(Tok.accent)
-                        .symbolEffect(.pulse, options: .repeating)
-                    Text(a).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .combine)
+    @ViewBuilder
+    private var composerTopStatus: some View {
+        if reachable, let a = queue?.activity, !a.isEmpty {
+            HStack(spacing: 6) {
+                Image(systemName: "circle.fill").amIcon(7).foregroundStyle(Tok.accent)
+                    .symbolEffect(.pulse, options: .repeating)
+                Text(a).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            let sl = (reachable ? queue?.statusLine ?? [] : []) + (credits.map { [$0] } ?? [])
-            // One line by default and none while typing; a tap shows every line.
-            if !sl.isEmpty, !focused {
-                Button { withAnimation(.snappy) { statusOpen.toggle() } } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(statusOpen ? sl.joined(separator: "\n") : sl[0])
-                            .font(.caption2.monospaced()).foregroundStyle(.secondary)
-                            .lineLimit(statusOpen ? 6 : 1).truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if sl.count > 1 {
-                            Image(systemName: statusOpen ? "chevron.up" : "chevron.down")
-                                .font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(statusOpen ? "Hide the status lines" : "Show all status lines")
-            }
-            if let d = queue?.draft, !d.isEmpty, reachable {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("IN THE TERMINAL BOX").font(Typo.ui(10.5, .semibold)).tracking(0.5).foregroundStyle(Tok.muted)
-                    Text(d).font(Typo.mono(13)).foregroundStyle(Tok.fg).lineLimit(4)
-                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                    HStack(spacing: 8) {
-                        Spacer()
-                        Button("Edit here") {
-                            Task {
-                                if await act("clear-draft", nil) { text = withInsert(text, d) }
-                            }
-                        }.buttonStyle(.am(.ghost)).disabled(acting)
-                        Button("Clear") { Task { _ = await act("clear-draft", nil) } }.buttonStyle(.am(.ghost)).disabled(acting)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        }
+        let sl = (reachable ? queue?.statusLine ?? [] : []) + (credits.map { [$0] } ?? [])
+        // One line by default and none while typing; a tap shows every line.
+        if !sl.isEmpty, !focused {
+            Button { withAnimation(.snappy) { statusOpen.toggle() } } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(statusOpen ? sl.joined(separator: "\n") : sl[0])
+                        .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        .lineLimit(statusOpen ? 6 : 1).truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if sl.count > 1 {
+                        Image(systemName: statusOpen ? "chevron.up" : "chevron.down")
+                            .font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
                     }
                 }
-                .padding(10)
-                .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Tok.line2, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 14)
+                .contentShape(Rectangle())
             }
-            if let q = queue, q.supported, let qi = q.items, !qi.isEmpty {
-                queueBox(q, qi)
-            }
-            if !reachable && error == nil && status == nil {
-                Label(closed ? "This thread is closed." : "This session runs in a terminal agent-monitor cannot reach.",
-                      systemImage: closed ? "lock" : "terminal")
-                    .font(.footnote).foregroundStyle(Tok.muted).padding(.horizontal, 6)
-            }
-            if cursorDesktop, let c = cursorChat { cursorBar(c) }
-            if cursorDesktop, (cursorIdleActive || cursorSendBlocked) {
+            .buttonStyle(.plain)
+            .accessibilityLabel(statusOpen ? "Hide the status lines" : "Show all status lines")
+        }
+        if let d = queue?.draft, !d.isEmpty, reachable {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("IN THE TERMINAL BOX").font(Typo.ui(10.5, .semibold)).tracking(0.5).foregroundStyle(Tok.muted)
+                Text(d).font(Typo.mono(13)).foregroundStyle(Tok.fg).lineLimit(4)
+                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                 HStack(spacing: 8) {
-                    if cursorChat?.canContinueAcp == true && !showContinuePrimary {
-                        Button { Task { await continueInBackground() } } label: {
-                            Label("Continue in background", systemImage: "arrow.triangle.branch")
+                    Spacer()
+                    Button("Edit here") {
+                        Task {
+                            if await act("clear-draft", nil) { text = withInsert(text, d) }
                         }
-                        .buttonStyle(.am(.pri)).disabled(acting)
+                    }.buttonStyle(.am(.ghost)).disabled(acting)
+                    Button("Clear") { Task { _ = await act("clear-draft", nil) } }.buttonStyle(.am(.ghost)).disabled(acting)
+                }
+            }
+            .padding(10)
+            .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Tok.line2, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            .padding(.horizontal, 4)
+        }
+    }
+
+    @ViewBuilder
+    private var composerQueueSections: some View {
+        if let q = queue, ((q.items?.isEmpty == false) || (q.supported && ((q.hidden ?? 0) > 0 || cliAll))) {
+            queueBox(q, q.items ?? [])
+        }
+        if let qKey = drivenID ?? draftID, (!daemonQueue.isEmpty || queuePaused == "terminal") {
+            daemonQueueBox(qKey)
+        }
+        if !reachable && error == nil && status == nil {
+            Label(closed ? "This thread is closed." : "This session runs in a terminal agent-monitor cannot reach.",
+                  systemImage: closed ? "lock" : "terminal")
+                .font(.footnote).foregroundStyle(Tok.muted).padding(.horizontal, 6)
+        }
+    }
+
+    @ViewBuilder
+    private var composerDesktopAndControls: some View {
+        if cursorDesktop, let c = cursorChat { cursorBar(c) }
+        if claudeDesktop, let cd = claudeDesk { claudeDeskBar(cd) }
+        if cursorDesktop, (cursorIdleActive || cursorSendBlocked) {
+            HStack(spacing: 8) {
+                if cursorChat?.canContinueAcp == true && !showContinuePrimary {
+                    Button { Task { await continueInBackground() } } label: {
+                        Label("Continue in background", systemImage: "arrow.triangle.branch")
                     }
+                    .buttonStyle(.am(.pri)).disabled(acting)
+                }
+                if !showOpenPrimary {
                     Button { Task { await openInCursor() } } label: {
                         Label("Open in Cursor", systemImage: "macwindow")
                     }
                     .buttonStyle(.am(.ghost)).disabled(acting)
                 }
-                .padding(.horizontal, 6)
             }
-            if let error {
-                Text(error).font(.footnote).foregroundStyle(Tok.err).lineLimit(4).padding(.horizontal, 6)
-            } else if let status {
-                Text(status).font(.footnote).foregroundStyle(Tok.muted).lineLimit(3).padding(.horizontal, 6)
-            }
-            if !tray.isEmpty {
-                AttachmentChips(tray: tray).padding(.horizontal, 4)
-            }
-            if busyCLI, let t = draftID, reachable {
-                DoneBellChip(threadID: t).padding(.horizontal, 6)
-            }
-            DictationBar(dictation: dictation, text: $text)
-            if bashMode || (focused && (text.isEmpty || histIdx >= 0)) {
-                HStack(spacing: 8) {
-                    if bashMode {
-                        Text("BASH").font(Typo.mono(11, .bold)).tracking(0.5)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Tok.needSoft, in: RoundedRectangle(cornerRadius: 4))
-                            .foregroundStyle(Tok.need)
-                        Text("in the terminal").font(.footnote).foregroundStyle(Tok.fg2).lineLimit(1)
-                    } else {
-                        Text("Earlier prompts").font(.footnote).foregroundStyle(Tok.fg2).lineLimit(1)
-                    }
-                    Spacer()
-                    // Up and Down walk earlier ! commands like a shell; Down past the newest restores what was typed.
-                    Button { walkHistory(1) } label: { Image(systemName: "chevron.up") }
-                        .buttonStyle(.am(.ghost)).accessibilityLabel("Older command")
-                        .disabled(histIdx + 1 >= histList.count)
-                    Button { walkHistory(-1) } label: { Image(systemName: "chevron.down") }
-                        .buttonStyle(.am(.ghost)).accessibilityLabel("Newer command")
-                        .disabled(histIdx < 0)
-                    if bashMode, let onHistory {
-                        Button(action: onHistory) { Image(systemName: "clock.arrow.circlepath") }
-                            .buttonStyle(.am(.ghost)).accessibilityLabel("Command history")
-                    } else if !bashMode {
-                        Button { showPrompts = true } label: { Image(systemName: "clock.arrow.circlepath") }
-                            .buttonStyle(.am(.ghost)).accessibilityLabel("Earlier prompts")
-                    }
+            .padding(.horizontal, 6)
+        }
+        if let d = drivenID, !closed, agentKey(agent) != "codex" {
+            drivenPickerBar(d)
+        } else if let sid = sessionID, !isCursorDesktopSession, !isClaudeDesktopSession, reachable {
+            watchedControlBar(sid)
+        }
+        if let error {
+            Text(error).font(.footnote).foregroundStyle(Tok.err).lineLimit(4).padding(.horizontal, 6)
+        } else if let status {
+            Text(status).font(.footnote).foregroundStyle(Tok.muted).lineLimit(3).padding(.horizontal, 6)
+        }
+    }
+
+    @ViewBuilder
+    private var composerAuxBars: some View {
+        if !tray.isEmpty {
+            AttachmentChips(tray: tray).padding(.horizontal, 4)
+        }
+        if busyCLI, let t = draftID, reachable {
+            DoneBellChip(threadID: t).padding(.horizontal, 6)
+        }
+        DictationBar(dictation: dictation, text: $text)
+        if bashMode || (focused && (text.isEmpty || histIdx >= 0)) {
+            HStack(spacing: 8) {
+                if bashMode {
+                    Text("BASH").font(Typo.mono(11, .bold)).tracking(0.5)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Tok.needSoft, in: RoundedRectangle(cornerRadius: 4))
+                        .foregroundStyle(Tok.need)
+                    Text("in the terminal").font(.footnote).foregroundStyle(Tok.fg2).lineLimit(1)
+                } else {
+                    Text("Earlier prompts").font(.footnote).foregroundStyle(Tok.fg2).lineLimit(1)
                 }
-                .padding(.horizontal, 6)
+                Spacer()
+                // Up and Down walk earlier ! commands like a shell; Down past the newest restores what was typed.
+                Button { walkHistory(1) } label: { Image(systemName: "chevron.up") }
+                    .buttonStyle(.am(.ghost)).accessibilityLabel("Older command")
+                    .disabled(histIdx + 1 >= histList.count)
+                Button { walkHistory(-1) } label: { Image(systemName: "chevron.down") }
+                    .buttonStyle(.am(.ghost)).accessibilityLabel("Newer command")
+                    .disabled(histIdx < 0)
+                if bashMode, let onHistory {
+                    Button(action: onHistory) { Image(systemName: "clock.arrow.circlepath") }
+                        .buttonStyle(.am(.ghost)).accessibilityLabel("Command history")
+                } else if !bashMode {
+                    Button { showPrompts = true } label: { Image(systemName: "clock.arrow.circlepath") }
+                        .buttonStyle(.am(.ghost)).accessibilityLabel("Earlier prompts")
+                }
             }
-            if !slashHits.isEmpty {
-                ScrollView {
+            .padding(.horizontal, 6)
+        }
+        if !slashHits.isEmpty {
+            ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(slashHits, id: \.0) { c in
                         Button { text = "/\(c.0) " } label: {
@@ -246,138 +303,95 @@ struct Composer: View {
                         .buttonStyle(.plain)
                     }
                 }
-                }
-                .frame(maxHeight: 180)
-                .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.line, lineWidth: 1))
-                .padding(.horizontal, 4)
-                .task(id: agent + cwd) {
-                    guard skillCmds.isEmpty, !cwd.isEmpty,
-                          let list = try? await api.skills(agent: agentKey(agent), cwd: cwd) else { return }
-                    skillCmds = list.compactMap { s in
-                        let name = (s.insert ?? "/" + s.name).trimmingCharacters(in: CharacterSet(charactersIn: "/$ "))
-                        return name.isEmpty ? nil : (name, s.description ?? "skill")
-                    }
+            }
+            .frame(maxHeight: 180)
+            .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.line, lineWidth: 1))
+            .padding(.horizontal, 4)
+            .task(id: agent + cwd) {
+                guard skillCmds.isEmpty, !cwd.isEmpty,
+                      let list = try? await api.skills(agent: agentKey(agent), cwd: cwd) else { return }
+                skillCmds = list.compactMap { s in
+                    let name = (s.insert ?? "/" + s.name).trimmingCharacters(in: CharacterSet(charactersIn: "/$ "))
+                    return name.isEmpty ? nil : (name, s.description ?? "skill")
                 }
             }
-            if text.isEmpty, clearedText == nil, focused || editingReplies, slashHits.isEmpty, reachable {
-                SavedRepliesBar(text: $text, editing: $editingReplies)
-            }
-            if !text.isEmpty || clearedText != nil {
-                HStack(spacing: 8) {
-                    Spacer()
-                    if text.isEmpty, let c = clearedText {
-                        Button("Undo clear") { text = c; clearedText = nil }.buttonStyle(.am(.ghost))
-                    } else {
-                        Button { copyToPasteboard(text) } label: { Label("Copy", systemImage: "doc.on.doc") }
-                            .buttonStyle(.am(.ghost))
-                        Button {
-                            let c = text
-                            clearedText = c; text = ""
-                            Task { try? await Task.sleep(for: .seconds(5)); if clearedText == c { clearedText = nil } }
-                        } label: { Label("Clear", systemImage: "xmark.circle") }
-                            .buttonStyle(.am(.ghost))
-                    }
-                }
-                .font(.footnote).padding(.horizontal, 6)
-            }
-            HStack(alignment: .bottom, spacing: 6) {
-                // The peer proxy passes JSON only, so files cannot reach another Mac.
-                if focused {
-                    Button { focused = false } label: {
-                        Image(systemName: "keyboard.chevron.compact.down").amIcon(17, .medium)
-                            .foregroundStyle(Tok.fg2).frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Hide keyboard")
-                } else if api.via == nil {
-                    AttachButton(tray: tray)
-                        .disabled(!reachable || isCursorDesktopSession)
-                }
-                HStack(alignment: .bottom, spacing: 0) {
-                    TextField(placeholder, text: $text, axis: .vertical)
-                        .font(bashMode ? .body.monospaced() : .body)
-                        .foregroundStyle(Tok.fg)
-                        .lineLimit(1...(typeSize.isAccessibilitySize ? 3 : 6))
-                        .focused($focused)
-                        .disabled(!reachable)
-                        .padding(.leading, 14).padding(.vertical, 10)
-                        .frame(minHeight: 44)
-                    if reachable && (focused || !text.isEmpty) {
-                        Button { focused = false; fullEditor = true } label: {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right").amIcon(14, .semibold)
-                                .foregroundStyle(Tok.fg2).frame(width: 32, height: 44).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Open full editor")
-                    }
-                    MicButton(dictation: dictation, text: $text, size: 40)
-                        .disabled(!reachable)
-                        .padding(.trailing, 2).padding(.bottom, 2)
-                }
-                .background(bashMode ? Tok.needSoft : Tok.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(bashMode ? Tok.need : focused ? Tok.accent : Tok.line2, lineWidth: 1))
-                if busyCLI, (drivenID != nil || (sessionID != nil && !isCursorDesktopSession)), reachable {
-                    // A driven turn stops through the daemon; Esc in the terminal stops a watched one.
-                    Button { Task { if let d = drivenID { await stopDriven(d) } else { await pressEsc() } } } label: {
-                        Image(systemName: "stop.fill").amIcon(14, .bold)
-                            .foregroundStyle(Tok.err)
-                            .frame(width: 36, height: 36)
-                            .background(Tok.err.opacity(0.15), in: Circle())
-                            .overlay(Circle().stroke(Tok.err.opacity(0.35), lineWidth: 1).frame(width: 36, height: 36))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, 8)
-                    .disabled(acting)
-                    .accessibilityLabel(drivenID != nil ? "Stop the turn" : "Stop with Esc")
-                }
-                if showContinuePrimary {
-                    Button { Task { await continueInBackground() } } label: {
-                        HStack(spacing: 5) {
-                            if acting {
-                                ProgressView().controlSize(.small).tint(Tok.onAccent)
-                            } else {
-                                Image(systemName: "arrow.triangle.branch").amIcon(13, .semibold)
-                            }
-                            Text(acting ? "Starting…" : "Continue in background")
-                                .font(Typo.ui(13, .semibold)).lineLimit(1)
-                        }
-                        .foregroundStyle(Tok.onAccent)
-                        .padding(.horizontal, 12).frame(height: 36)
-                        .background(Tok.accent, in: Capsule())
-                        .frame(minHeight: 44)
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(acting)
-                    .hoverEffect(.lift)
-                    .accessibilityLabel("Continue in background")
+        }
+        if text.isEmpty, clearedText == nil, focused || editingReplies, slashHits.isEmpty, reachable {
+            SavedRepliesBar(text: $text, editing: $editingReplies)
+        }
+        if !text.isEmpty || clearedText != nil {
+            HStack(spacing: 8) {
+                Spacer()
+                if text.isEmpty, let c = clearedText {
+                    Button("Undo clear") { text = c; clearedText = nil }.buttonStyle(.am(.ghost))
                 } else {
-                    Button { Task { await send() } } label: {
-                        ZStack {
-                            Circle().fill(canSend ? Tok.accent : Tok.panel3)
-                            if sending {
-                                ProgressView().controlSize(.small).tint(Tok.onAccent)
-                            } else {
-                                Image(systemName: "arrow.up").amIcon(17, .bold)
-                                    .foregroundStyle(canSend ? Tok.onAccent : Tok.muted)
-                            }
-                        }
-                        .frame(width: 36, height: 36)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .hoverEffect(.lift)
-                    .accessibilityLabel(busyCLI && drivenID == nil ? "Queue" : "Send")
+                    Button { copyToPasteboard(text) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                        .buttonStyle(.am(.ghost))
+                    Button {
+                        let c = text
+                        clearedText = c; text = ""
+                        Task { try? await Task.sleep(for: .seconds(5)); if clearedText == c { clearedText = nil } }
+                    } label: { Label("Clear", systemImage: "xmark.circle") }
+                        .buttonStyle(.am(.ghost))
                 }
             }
-            .opacity(reachable ? 1 : 0.6)
+            .font(.footnote).padding(.horizontal, 6)
+        }
+    }
+
+    @ViewBuilder
+    private var composerInputRow: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            // The peer proxy passes JSON only, so files cannot reach another Mac.
+            if focused {
+                Button { focused = false } label: {
+                    Image(systemName: "keyboard.chevron.compact.down").amIcon(17, .medium)
+                        .foregroundStyle(Tok.fg2).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Hide keyboard")
+            } else if api.via == nil {
+                AttachButton(tray: tray)
+                    .disabled(!reachable || isCursorDesktopSession || isClaudeDesktopSession)
+            }
+            HStack(alignment: .bottom, spacing: 0) {
+                TextField(placeholder, text: $text, axis: .vertical)
+                    .font(bashMode ? .body.monospaced() : .body)
+                    .foregroundStyle(Tok.fg)
+                    .lineLimit(1...(typeSize.isAccessibilitySize ? 3 : 6))
+                    .focused($focused)
+                    .disabled(!reachable)
+                    .padding(.leading, 14).padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                if reachable && (focused || !text.isEmpty) {
+                    Button { focused = false; fullEditor = true } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right").amIcon(14, .semibold)
+                            .foregroundStyle(Tok.fg2).frame(width: 32, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open full editor")
+                }
+                MicButton(dictation: dictation, text: $text, size: 40)
+                    .disabled(!reachable)
+                    .padding(.trailing, 2).padding(.bottom, 2)
+            }
+            .background(bashMode ? Tok.needSoft : Tok.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(bashMode ? Tok.need : focused ? Tok.accent : Tok.line2, lineWidth: 1))
+            if canStopNow { stopActionButton }
+            primaryActionButton
+        }
+        .opacity(reachable ? 1 : 0.6)
+    }
+
+    private var composerLayout: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            composerTopStatus
+            composerQueueSections
+            composerDesktopAndControls
+            composerAuxBars
+            composerInputRow
         }
         .padding(.horizontal, 10)
         .padding(.top, 8).padding(.bottom, 6)
@@ -387,114 +401,300 @@ struct Composer: View {
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: sentCount)
         .sensoryFeedback(.selection, trigger: bashMode)
-        .task(id: bashMode) { if bashMode { await loadHistory() } else if histBash { histIdx = -1 } }
-        .task(id: focused) { if focused { await loadPrompts() } }
-        .sheet(isPresented: $fullEditor) {
-            FullEditor(text: $text, title: placeholder, mono: bashMode, canSend: canSend) {
-                fullEditor = false
-                Task { await send() }
-            }
-            .amSheet()
-        }
-        .sheet(item: $slashPanel) { p in
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if p.menu { Text("A menu is open in the terminal. Answer it there.").font(.callout).foregroundStyle(.secondary) }
-                        Text(p.text).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
+    }
+
+    private var composerSheets: some View {
+        composerLayout
+            .sheet(isPresented: $fullEditor) {
+                FullEditor(text: $text, title: placeholder, mono: bashMode, canSend: canSend) {
+                    fullEditor = false
+                    Task { await send() }
                 }
-                .navigationTitle(p.command)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { slashPanel = nil } } }
+                .amSheet()
             }
-            .presentationDetents([.medium, .large])
-        }
-        .sheet(isPresented: $showPrompts) {
-            PromptHistorySheet(session: sessionID) { picked in
-                text = picked
-                histIdx = -1
+            .sheet(item: $slashPanel) { p in
+                NavigationStack {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if p.menu { Text("A menu is open in the terminal. Answer it there.").font(.callout).foregroundStyle(.secondary) }
+                            Text(p.text).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                    }
+                    .navigationTitle(p.command)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { slashPanel = nil } } }
+                }
+                .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showPrompts) {
+                PromptHistorySheet(session: sessionID) { picked in
+                    text = picked
+                    histIdx = -1
+                    focused = true
+                }
+            }
+            .alert("Edit queued message", isPresented: Binding(get: { editingQueueItem != nil }, set: { if !$0 { editingQueueItem = nil } })) {
+                TextField("Message", text: $editingQueueText)
+                Button("Save") {
+                    if let it = editingQueueItem {
+                        let tk = editingQueueThread
+                        let edited = editingQueueText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        editingQueueItem = nil
+                        if !edited.isEmpty { Task { await saveDaemonQueueEdit(tk, item: it, text: edited) } }
+                    }
+                }
+                Button("Cancel", role: .cancel) { editingQueueItem = nil }
+            }
+    }
+
+    private var composerDraftBindings: some View {
+        composerSheets
+            .task(id: bashMode) { if bashMode { await loadHistory() } else if histBash { histIdx = -1 } }
+            .task(id: focused) { if focused { await loadPrompts() } }
+            .onChange(of: text) { _, _ in saveDraft() }
+            .onReceive(NotificationCenter.default.publisher(for: .amFillComposer)) { n in
+                guard reachable, let code = n.userInfo?["code"] as? String else { return }
+                text = insertFor(code, lang: n.userInfo?["lang"] as? String ?? "", bash: bashCapable, cur: text)
                 focused = true
             }
-        }
-        .onChange(of: text) { _, _ in saveDraft() }
-        .onReceive(NotificationCenter.default.publisher(for: .amFillComposer)) { n in
-            guard reachable, let code = n.userInfo?["code"] as? String else { return }
-            text = insertFor(code, lang: n.userInfo?["lang"] as? String ?? "", bash: bashCapable, cur: text)
-            focused = true
-        }
-        .onChange(of: tray.ids) { _, _ in saveDraft() }
-        // A status line is news, not state: the queue panel keeps what stays true.
-        .task(id: status) {
-            guard status != nil else { return }
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
-            if !Task.isCancelled { status = nil }
-        }
-        .task(id: target) {
-            status = nil
-            error = nil
-            pane = nil
-            queue = nil
-            cursorIdle = false
-            cursorNotFound = false
-            cursorChat = api.via == nil ? sessionID.flatMap { store.cachedCursorChat($0) } : nil
-            tray.threadID = drivenID
-            #if DEBUG
-            if DebugRoute.sample {
-                let s = DebugRoute.screen ?? ""
-                text = s.contains("bash") ? "!git status --short" : "Use the screenshot for the spacing."
-                if s.contains("voice") { dictation.sample(s.contains("clean") ? .review : .listening); text = dictation.joined }
-                if s.contains("status") {
-                    queue = try? JSONDecoder().decode(CLIQueueView.self, from: Data(#"{"supported":true,"reachable":true,"canRemove":false,"statusLine":["claude-opus-4-5 | ctx 42% | main* ~/agent-monitor-v3 | plan mode on"," 5h 42% resets 2h | wk 76% resets 50h"]}"#.utf8))
-                    credits = "Credits 12.40 of 50.00 USD (25%)"
-                    statusOpen = s.contains("open")
-                    text = ""
-                } else if s.contains("slash") { text = "/" }
-                if !s.contains("bash") && !s.contains("voice") && !s.contains("status") && !s.contains("slash") { tray.addSamples() }
-                return
+            .onChange(of: tray.ids) { _, _ in saveDraft() }
+            // A status line is news, not state: the queue panel keeps what stays true.
+            .task(id: status) {
+                guard status != nil else { return }
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                if !Task.isCancelled { status = nil }
             }
-            #endif
-            restoreDraft()
-        }
-        // Only watched terminal sessions poll /pane and /cli-queue; Cursor desktop chats skip both.
-        .task(id: "\(sessionID ?? "")|\(isCursorDesktopSession)") {
-            #if DEBUG
-            if DebugRoute.sample { return }
-            #endif
-            guard let sid = sessionID, !isCursorDesktopSession else { return }
-            await refreshLoop(sid)
-        }
-        .task(id: "\(sessionID ?? "")|\(cursorCliChat)|\(api.via ?? "")") {
-            guard api.via == nil, let sid = sessionID, sid.hasPrefix("cursor:"), !cursorCliChat else { return }
-            cursorStateGen += 1
-            if cursorChat == nil, let cached = store.cachedCursorChat(sid) { cursorChat = cached }
-            while !Task.isCancelled {
-                await loadCursor(sid)
-                if cursorNotFound { return }
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+            .task(id: target) {
+                await resetTargetState()
             }
+    }
+
+    private func resetTargetState() async {
+        status = nil
+        error = nil
+        pane = nil
+        queue = nil
+        cursorIdle = false
+        cursorNotFound = false
+        cursorChat = api.via == nil ? sessionID.flatMap { store.cachedCursorChat($0) } : nil
+        claudeDesk = nil
+        claudeDeskNotFound = false
+        cliAll = false
+        daemonQueue = []
+        queuePaused = nil
+        pickedModel = nil
+        pickedMode = nil
+        tray.threadID = drivenID
+        #if DEBUG
+        if DebugRoute.sample {
+            let s = DebugRoute.screen ?? ""
+            text = s.contains("bash") ? "!git status --short" : "Use the screenshot for the spacing."
+            if s.contains("voice") { dictation.sample(s.contains("clean") ? .review : .listening); text = dictation.joined }
+            if s.contains("status") {
+                queue = try? JSONDecoder().decode(CLIQueueView.self, from: Data(#"{"supported":true,"reachable":true,"canRemove":false,"statusLine":["claude-opus-4-5 | ctx 42% | main* ~/agent-monitor-v3 | plan mode on"," 5h 42% resets 2h | wk 76% resets 50h"]}"#.utf8))
+                credits = "Credits 12.40 of 50.00 USD (25%)"
+                statusOpen = s.contains("open")
+                text = ""
+            } else if s.contains("slash") { text = "/" }
+            if !s.contains("bash") && !s.contains("voice") && !s.contains("status") && !s.contains("slash") { tray.addSamples() }
+            return
         }
-        .onReceive(NotificationCenter.default.publisher(for: .cursorChatUpdated)) { n in
-            guard api.via == nil, let sid = sessionID, sid.hasPrefix("cursor:"), !cursorCliChat else { return }
-            let key = n.userInfo?["key"] as? String ?? ""
-            guard key.isEmpty || key == sid else { return }
-            if let state = n.userInfo?["state"] as? CursorChatState {
+        #endif
+        restoreDraft()
+    }
+
+    private var composerPollingTasks: some View {
+        composerDraftBindings
+            // Only watched terminal sessions poll /pane and /cli-queue; desktop bridge chats skip both.
+            .task(id: "\(sessionID ?? "")|\(isCursorDesktopSession)|\(isClaudeDesktopSession)") {
+                #if DEBUG
+                if DebugRoute.sample { return }
+                #endif
+                guard let sid = sessionID, !isCursorDesktopSession, !isClaudeDesktopSession else { return }
+                await refreshLoop(sid)
+            }
+            .task(id: drivenID ?? "") {
+                guard let d = drivenID else { return }
+                if store.orchAgents == nil { await store.loadOrchAgents() }
+                await loadDrivenQueue(d)
+            }
+            .task(id: "\(sessionID ?? "")|\(isClaudeDesktopSession)") {
+                guard let sid = sessionID, isClaudeDesktopSession else { return }
+                if claudeDesk == nil, let cached = store.cachedClaudeDeskChat(sid) { claudeDesk = cached }
+                while !Task.isCancelled {
+                    await loadClaudeDesk(sid)
+                    if claudeDeskNotFound { return }
+                    try? await Task.sleep(nanoseconds: 15_000_000_000)
+                }
+            }
+            .task(id: "\(sessionID ?? "")|\(cursorCliChat)|\(api.via ?? "")") {
+                guard api.via == nil, let sid = sessionID, sid.hasPrefix("cursor:"), !cursorCliChat else { return }
                 cursorStateGen += 1
-                cursorNotFound = false
-                cursorChat = state
-                if state.canSend { cursorIdle = false }
-            } else {
-                Task { await loadCursor(sid) }
+                if cursorChat == nil, let cached = store.cachedCursorChat(sid) { cursorChat = cached }
+                while !Task.isCancelled {
+                    await loadCursor(sid)
+                    if cursorNotFound { return }
+                    try? await Task.sleep(nanoseconds: 15_000_000_000)
+                }
             }
+    }
+
+    var body: some View {
+        composerPollingTasks
+            .onReceive(NotificationCenter.default.publisher(for: .drivenQueueUpdated)) { n in
+                guard let d = drivenID, (n.userInfo?["threadId"] as? String) == d else { return }
+                if let qitems = n.userInfo?["items"] as? [DaemonQueueItem] {
+                    daemonQueue = qitems.filter { $0.state != "sent" }
+                    if let p = n.userInfo?["paused"] as? String { queuePaused = p.isEmpty ? nil : p }
+                } else {
+                    Task { await loadDrivenQueue(d) }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .claudeDeskUpdated)) { n in
+                guard isClaudeDesktopSession, let sid = sessionID else { return }
+                let key = n.userInfo?["key"] as? String ?? ""
+                guard key.isEmpty || key == sid else { return }
+                if let st = n.userInfo?["state"] as? ClaudeDeskChatState {
+                    claudeDeskNotFound = false
+                    claudeDesk = st
+                } else {
+                    Task { await loadClaudeDesk(sid) }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .cursorChatUpdated)) { n in
+                guard api.via == nil, let sid = sessionID, sid.hasPrefix("cursor:"), !cursorCliChat else { return }
+                let key = n.userInfo?["key"] as? String ?? ""
+                guard key.isEmpty || key == sid else { return }
+                if let state = n.userInfo?["state"] as? CursorChatState {
+                    cursorStateGen += 1
+                    cursorNotFound = false
+                    cursorChat = state
+                    if state.canSend { cursorIdle = false }
+                } else {
+                    Task { await loadCursor(sid) }
+                }
+            }
+            .onChange(of: busyCLI) { _, _ in
+                if isCursorDesktopSession, let sid = sessionID { Task { await loadCursor(sid) } }
+                if isClaudeDesktopSession, let sid = sessionID { Task { await loadClaudeDesk(sid) } }
+                if let d = drivenID { Task { await loadDrivenQueue(d) } }
+            }
+            .onChange(of: hasRunningSubagents) { _, _ in
+                if isCursorDesktopSession, let sid = sessionID { Task { await loadCursor(sid) } }
+            }
+    }
+
+    private var stopActionButton: some View {
+        Button {
+            Task {
+                if let d = drivenID { await stopDriven(d) }
+                else if cursorDesktop, let sid = sessionID { await stopCursor(sid) }
+                else if claudeDesktop, let sid = sessionID { await stopClaudeDesk(sid) }
+                else { await pressStopKey() }
+            }
+        } label: {
+            Image(systemName: "stop.fill").amIcon(14, .bold)
+                .foregroundStyle(Tok.err)
+                .frame(width: 36, height: 36)
+                .background(Tok.err.opacity(0.15), in: Circle())
+                .overlay(Circle().stroke(Tok.err.opacity(0.35), lineWidth: 1).frame(width: 36, height: 36))
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
         }
-        .onChange(of: busyCLI) { _, _ in
-            if isCursorDesktopSession, let sid = sessionID { Task { await loadCursor(sid) } }
+        .buttonStyle(.plain)
+        .padding(.trailing, 8)
+        .disabled(acting)
+        .accessibilityLabel(drivenID != nil || cursorDesktop || claudeDesktop ? "Stop the turn" : (cursorCliChat || agentKey(agent) == "cursor") ? "Stop with Ctrl+C" : "Stop with Esc")
+    }
+
+    @ViewBuilder private var primaryActionButton: some View {
+        if showContinuePrimary {
+            Button { Task { await continueInBackground() } } label: {
+                HStack(spacing: 5) {
+                    if acting {
+                        ProgressView().controlSize(.small).tint(Tok.onAccent)
+                    } else {
+                        Image(systemName: "arrow.triangle.branch").amIcon(13, .semibold)
+                    }
+                    Text(acting ? "Starting…" : "Continue in background")
+                        .font(Typo.ui(13, .semibold)).lineLimit(1)
+                }
+                .foregroundStyle(Tok.onAccent)
+                .padding(.horizontal, 12).frame(height: 36)
+                .background(Tok.accent, in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(acting)
+            .hoverEffect(.lift)
+            .accessibilityLabel("Continue in background")
+        } else if showOpenPrimary {
+            Button { Task { await openInCursor() } } label: {
+                HStack(spacing: 5) {
+                    if acting {
+                        ProgressView().controlSize(.small).tint(Tok.onAccent)
+                    } else {
+                        Image(systemName: "macwindow").amIcon(13, .semibold)
+                    }
+                    Text("Open in Cursor")
+                        .font(Typo.ui(13, .semibold)).lineLimit(1)
+                }
+                .foregroundStyle(Tok.onAccent)
+                .padding(.horizontal, 12).frame(height: 36)
+                .background(Tok.accent, in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(acting)
+            .hoverEffect(.lift)
+            .accessibilityLabel("Open in Cursor")
+        } else {
+            Button { Task { await send() } } label: {
+                ZStack {
+                    Circle().fill(canSend ? Tok.accent : Tok.panel3)
+                    if sending {
+                        ProgressView().controlSize(.small).tint(Tok.onAccent)
+                    } else {
+                        Image(systemName: "arrow.up").amIcon(17, .bold)
+                            .foregroundStyle(canSend ? Tok.onAccent : Tok.muted)
+                    }
+                }
+                .frame(width: 36, height: 36)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .keyboardShortcut(.return, modifiers: .command)
+            .hoverEffect(.lift)
+            .accessibilityLabel(busyCLI && drivenID == nil ? "Queue" : "Send")
         }
-        .onChange(of: hasRunningSubagents) { _, _ in
-            if isCursorDesktopSession, let sid = sessionID { Task { await loadCursor(sid) } }
+    }
+
+    private func loadClaudeDesk(_ sid: String) async {
+        do {
+            let c = try await api.claudeDeskChat(sid)
+            guard sid == sessionID else { return }
+            claudeDeskNotFound = false
+            claudeDesk = c
+            if api.via == nil { store.cacheClaudeDeskChat(sid, c) }
+        } catch let e as APIError where [403, 404, 405, 501].contains(e.status) {
+            guard sid == sessionID else { return }
+            claudeDeskNotFound = true
+            claudeDesk = nil
+        } catch {
+            // Keep the last known state across transient network blips.
         }
+    }
+
+    private func loadDrivenQueue(_ d: String) async {
+        guard let r = try? await api.threadQueue(d) else { return }
+        daemonQueue = (r.items ?? []).filter { $0.state != "sent" }
+        queuePaused = (r.paused?.isEmpty == false) ? r.paused : nil
     }
 
     private func loadCursor(_ sid: String) async {
@@ -520,24 +720,63 @@ struct Composer: View {
         VStack(alignment: .leading, spacing: 6) {
             if c.listening {
                 cursorRow("Cursor waits for your message", "End turn") { try await api.cursorRelease($0) }
+            } else if c.stopped {
+                HStack(spacing: 8) {
+                    Text(c.stopReason.isEmpty ? "Cursor stopped" : "Cursor stopped · \(c.stopReason)")
+                        .font(.caption).foregroundStyle(Tok.err).lineLimit(2)
+                    Spacer(minLength: 4)
+                    if c.canResume {
+                        Button("Resume") {
+                            guard let sid = sessionID else { return }
+                            Task {
+                                acting = true
+                                defer { acting = false }
+                                do { _ = try await api.cursorResume(sid); error = nil; status = "Resumed in Cursor." }
+                                catch { self.error = error.localizedDescription }
+                                await loadCursor(sid)
+                            }
+                        }.buttonStyle(.am(.ghost)).disabled(acting)
+                    }
+                    Button("Dismiss") {
+                        guard let sid = sessionID else { return }
+                        Task {
+                            acting = true
+                            defer { acting = false }
+                            do { try await api.cursorDismissStop(sid); error = nil }
+                            catch { self.error = error.localizedDescription }
+                            await loadCursor(sid)
+                        }
+                    }.buttonStyle(.am(.ghost)).disabled(acting)
+                }
             }
             if !c.cursorQueued.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Eyebrow(text: "Queued in Cursor · \(c.cursorQueued.count)")
                     ForEach(Array(c.cursorQueued.enumerated()), id: \.offset) { i, it in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(i == 0 ? "next" : "#\(i + 1)")
-                                .font(Typo.mono(11)).foregroundStyle(Tok.muted).fixedSize()
-                            Text(it.text.isEmpty
-                                 ? (it.images > 0 ? "(\(it.images) \(it.images == 1 ? "image" : "images"))" : "(empty)")
-                                 : it.text)
-                                .font(Typo.mono(13)).foregroundStyle(Tok.fg)
-                                .lineLimit(3).truncationMode(.tail)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
-                            if it.images > 0 && !it.text.isEmpty {
-                                Text("\(it.images) img")
-                                    .font(Typo.xs).foregroundStyle(Tok.muted).fixedSize()
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(i == 0 ? "next" : "#\(i + 1)")
+                                    .font(Typo.mono(11)).foregroundStyle(Tok.muted).fixedSize()
+                                Text(it.text.isEmpty
+                                     ? (it.images > 0 ? "(\(it.images) \(it.images == 1 ? "image" : "images"))" : "(empty)")
+                                     : it.text)
+                                    .font(Typo.mono(13)).foregroundStyle(Tok.fg)
+                                    .lineLimit(3).truncationMode(.tail)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                                if it.images > 0 && !it.text.isEmpty {
+                                    Text("\(it.images) img")
+                                        .font(Typo.xs).foregroundStyle(Tok.muted).fixedSize()
+                                }
+                            }
+                            HStack(spacing: 6) {
+                                Spacer(minLength: 0)
+                                Button("Steer") { Task { await cursorNativeAct("steer", index: i, text: it.text) } }
+                                    .buttonStyle(.am(.ghost)).disabled(acting)
+                                Button("Send now") { Task { await cursorNativeAct("send_now", index: i, text: it.text) } }
+                                    .buttonStyle(.am(.ghost)).disabled(acting)
+                                Button("Remove") { Task { await cursorNativeAct("remove", index: i, text: it.text) } }
+                                    .buttonStyle(.am(.ghost)).disabled(acting)
                             }
                         }
                         .padding(.horizontal, 10).padding(.vertical, 6)
@@ -563,7 +802,7 @@ struct Composer: View {
                         .buttonStyle(.am(.ghost)).disabled(acting)
                     }
                     ForEach(Array(c.queued.enumerated()), id: \.offset) { i, body in
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
                             Text(i == 0 && c.cursorQueued.isEmpty ? "next" : "#\(i + 1)")
                                 .font(Typo.mono(11)).foregroundStyle(Tok.muted).fixedSize()
                             Text(body)
@@ -571,6 +810,25 @@ struct Composer: View {
                                 .lineLimit(3).truncationMode(.tail)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .textSelection(.enabled)
+                            Button {
+                                guard let sid = sessionID else { return }
+                                Task {
+                                    acting = true
+                                    defer { acting = false }
+                                    do {
+                                        try await api.cursorRemove(sid, index: i, text: body)
+                                        text = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? body : "\(text)\n\(body)"
+                                        focused = true
+                                        error = nil
+                                    } catch { self.error = error.localizedDescription }
+                                    await loadCursor(sid)
+                                }
+                            } label: {
+                                Image(systemName: "pencil").font(.caption2.weight(.semibold)).foregroundStyle(Tok.fg2)
+                                    .frame(width: 32, height: 32).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).disabled(acting)
+                            .accessibilityLabel("Edit queued message")
                             Button {
                                 guard let sid = sessionID else { return }
                                 Task {
@@ -649,6 +907,341 @@ struct Composer: View {
             }
         }
         .padding(.horizontal, 6)
+    }
+
+    private func cursorNativeAct(_ action: String, index: Int, text: String) async {
+        guard let sid = sessionID else { return }
+        acting = true
+        defer { acting = false }
+        do {
+            try await api.cursorNativeQueue(sid, action: action, index: index, text: text)
+            error = nil
+            status = action == "remove" ? "Removed from Cursor queue." : action == "steer" ? "Steered in Cursor." : "Sent now in Cursor."
+        } catch {
+            self.error = error.localizedDescription
+        }
+        await loadCursor(sid)
+    }
+
+    private func claudeDeskBar(_ cd: ClaudeDeskChatState) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                StatusDot(color: cd.bridgeReady ? Tok.ok : cd.appRunning ? Tok.need : Tok.muted, size: 7)
+                Text(cd.bridgeReady ? "Claude Desktop bridge ready"
+                     : !cd.appRunning ? "Claude Desktop is not running on your Mac"
+                     : cd.deskConnected && !cd.axTrusted ? "Enable Accessibility for agent-monitor on your Mac"
+                     : "Claude Desktop connected")
+                    .font(.caption).foregroundStyle(Tok.fg2).lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    guard let sid = sessionID else { return }
+                    let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task {
+                        acting = true
+                        defer { acting = false }
+                        do {
+                            try await api.claudeDeskOpen(sid, text: body)
+                            error = nil
+                            status = "Opened in Claude Desktop on the Mac."
+                        } catch { self.error = error.localizedDescription }
+                    }
+                } label: {
+                    Label("Open", systemImage: "macwindow")
+                }
+                .buttonStyle(.am(.ghost)).disabled(acting)
+            }
+            let chips = [cd.model, cd.effort, cd.mode].filter { !$0.isEmpty }
+            if !chips.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(chips, id: \.self) { chip in
+                            Text(chip)
+                                .font(Typo.mono(11)).foregroundStyle(Tok.fg2)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(Tok.panel2, in: Capsule())
+                        }
+                    }
+                }
+            }
+            if !cd.queued.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Eyebrow(text: "Queued in Claude Desktop · \(cd.queued.count)")
+                        Spacer()
+                        Button("Clear") {
+                            guard let sid = sessionID else { return }
+                            Task {
+                                acting = true
+                                defer { acting = false }
+                                do { try await api.claudeDeskClear(sid); error = nil } catch { self.error = error.localizedDescription }
+                                await loadClaudeDesk(sid)
+                            }
+                        }
+                        .buttonStyle(.am(.ghost)).disabled(acting)
+                    }
+                    ForEach(Array(cd.queued.enumerated()), id: \.offset) { i, body in
+                        HStack(spacing: 8) {
+                            Text(i == 0 ? "next" : "#\(i + 1)")
+                                .font(Typo.mono(11)).foregroundStyle(Tok.muted).fixedSize()
+                            Text(body)
+                                .font(Typo.mono(13)).foregroundStyle(Tok.fg)
+                                .lineLimit(2).truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Tok.panel3, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Tok.line2, lineWidth: 1))
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 6)
+    }
+
+    private func daemonQueueBox(_ threadKey: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if queuePaused == "terminal" {
+                Label("Queue paused while this session runs in a terminal.", systemImage: "pause.circle")
+                    .font(.caption).foregroundStyle(Tok.need)
+                    .padding(.horizontal, 6)
+            }
+            if !daemonQueue.isEmpty {
+                Eyebrow(text: "Queued · \(daemonQueue.count)")
+                ForEach(Array(daemonQueue.enumerated()), id: \.element.id) { i, it in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(i == 0 ? "next" : "#\(i + 1)")
+                                .font(Typo.mono(11)).foregroundStyle(Tok.muted).fixedSize()
+                            Text(it.text.isEmpty ? "(attachment)" : it.text)
+                                .font(Typo.mono(13)).foregroundStyle(Tok.fg)
+                                .lineLimit(3).truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        HStack(spacing: 6) {
+                            Spacer(minLength: 0)
+                            let canSteer = drivenID != nil && busyCLI
+                            Button(canSteer || it.mode == "steer" ? "Steer" : "Send now") {
+                                Task { await daemonQueueSendNow(threadKey, item: it, steer: canSteer) }
+                            }
+                            .buttonStyle(.am(.ghost)).disabled(acting)
+                            Button("Edit") {
+                                editingQueueThread = threadKey
+                                editingQueueText = it.text
+                                editingQueueItem = it
+                            }
+                            .buttonStyle(.am(.ghost)).disabled(acting)
+                            Button("Remove") {
+                                Task { await daemonQueueRemove(threadKey, item: it) }
+                            }
+                            .buttonStyle(.am(.ghost)).disabled(acting)
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(Tok.panel3, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Tok.run.opacity(0.35), lineWidth: 1))
+                }
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func daemonQueueSendNow(_ threadKey: String, item: DaemonQueueItem, steer: Bool = false) async {
+        acting = true
+        defer { acting = false }
+        do {
+            try await api.queueSendNow(threadKey, itemID: item.id, steer: steer)
+            error = nil
+            status = steer ? "Steered into the running turn." : "Sent now."
+        } catch { self.error = error.localizedDescription }
+        if let d = drivenID { await loadDrivenQueue(d) } else if let sid = sessionID { await loadQueue(sid) }
+    }
+
+    private func saveDaemonQueueEdit(_ threadKey: String, item: DaemonQueueItem, text newText: String) async {
+        acting = true
+        defer { acting = false }
+        do {
+            try await api.queueEdit(threadKey, itemID: item.id, text: newText)
+            error = nil
+            status = "Queued message updated."
+        } catch { self.error = error.localizedDescription }
+        if let d = drivenID { await loadDrivenQueue(d) } else if let sid = sessionID { await loadQueue(sid) }
+    }
+
+    private func daemonQueueRemove(_ threadKey: String, item: DaemonQueueItem) async {
+        acting = true
+        defer { acting = false }
+        do {
+            try await api.queueDelete(threadKey, itemID: item.id)
+            error = nil
+        } catch { self.error = error.localizedDescription }
+        if let d = drivenID { await loadDrivenQueue(d) } else if let sid = sessionID { await loadQueue(sid) }
+    }
+
+    private var drivenModelChoices: [ModelOption] {
+        let key = agentKey(agent)
+        var base: [ModelOption] = []
+        if key == "claude", let login = store.claudeLogins.first(where: { (profile ?? "").isEmpty ? $0.isDefault : $0.name == profile }), !login.models.isEmpty {
+            base = login.models
+        } else if let info = store.orchAgents?.first(where: { $0.id == agent || agentKey($0.id) == key }), let rows = info.modelRows {
+            base = rows
+        }
+        let cur = pickedModel ?? model ?? ""
+        if !cur.isEmpty && !base.contains(where: { $0.id == cur }) {
+            base.insert(ModelOption(id: cur, label: cur), at: 0)
+        }
+        return base
+    }
+
+    private var drivenModeChoices: [(id: String, label: String)] {
+        let key = agentKey(agent)
+        if key == "codex" { return [("read-only", "Read only"), ("workspace-write", "Workspace write")] }
+        if key == "cursor" { return [("agent", "Agent"), ("plan", "Plan"), ("ask", "Ask")] }
+        return [("manual", "Ask each time"), ("acceptEdits", "Accept edits"), ("plan", "Plan first"), ("auto", "Auto")]
+    }
+
+    private func drivenPickerBar(_ d: String) -> some View {
+        let curModel = pickedModel ?? model ?? ""
+        let curMode = pickedMode ?? drivenMode ?? (agentKey(agent) == "codex" ? "read-only" : agentKey(agent) == "cursor" ? "agent" : "manual")
+        let modeLabel = drivenModeChoices.first(where: { $0.id == curMode })?.label ?? curMode
+        let modelLabel = drivenModelChoices.first(where: { $0.id == curModel })?.shown ?? (curModel.isEmpty ? "Default model" : curModel)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                if !drivenModelChoices.isEmpty {
+                    Menu {
+                        ForEach(drivenModelChoices, id: \.id) { m in
+                            Button {
+                                Task { await setDrivenModel(d, model: m.id) }
+                            } label: {
+                                if m.id == curModel { Label(m.shown, systemImage: "checkmark") } else { Text(m.shown) }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(modelLabel).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }
+                        .font(Typo.xs.weight(.medium)).foregroundStyle(Tok.fg2)
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(Tok.panel2, in: Capsule())
+                        .overlay(Capsule().stroke(Tok.line, lineWidth: 0.75))
+                    }
+                    .disabled(acting)
+                }
+                Menu {
+                    ForEach(drivenModeChoices, id: \.id) { m in
+                        Button {
+                            Task { await setDrivenMode(d, mode: m.id) }
+                        } label: {
+                            if m.id == curMode { Label(m.label, systemImage: "checkmark") } else { Text(m.label) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(modeLabel).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }
+                    .font(Typo.xs.weight(.medium)).foregroundStyle(Tok.fg2)
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(Tok.panel2, in: Capsule())
+                    .overlay(Capsule().stroke(Tok.line, lineWidth: 0.75))
+                }
+                .disabled(acting)
+            }
+            .padding(.horizontal, 6)
+        }
+    }
+
+    private func setDrivenModel(_ d: String, model m: String) async {
+        acting = true
+        defer { acting = false }
+        let prev = pickedModel
+        pickedModel = m
+        do {
+            try await api.drivenModel(d, model: m)
+            error = nil
+            status = "Model set to \(m)."
+        } catch {
+            pickedModel = prev
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func setDrivenMode(_ d: String, mode m: String) async {
+        acting = true
+        defer { acting = false }
+        let prev = pickedMode
+        pickedMode = m
+        do {
+            try await api.drivenMode(d, mode: m)
+            error = nil
+            status = "Mode set to \(drivenModeChoices.first(where: { $0.id == m })?.label ?? m)."
+        } catch {
+            pickedMode = prev
+            self.error = error.localizedDescription
+        }
+    }
+
+    @ViewBuilder private func watchedControlBar(_ sid: String) -> some View {
+        let mode = agentKey(agent) == "claude" ? (session?.mode ?? "") : ""
+        if !mode.isEmpty || busyCLI {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if !mode.isEmpty {
+                        Button {
+                            Task {
+                                acting = true
+                                defer { acting = false }
+                                do {
+                                    try await api.keys(sid, ["BTab"])
+                                    error = nil
+                                    status = "Sent Shift+Tab to cycle permission mode."
+                                } catch { self.error = error.localizedDescription }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "shield").font(.caption2)
+                                Text(mode).lineLimit(1)
+                            }
+                            .font(Typo.xs.weight(.medium)).foregroundStyle(Tok.fg2)
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(Tok.panel2, in: Capsule())
+                            .overlay(Capsule().stroke(Tok.line, lineWidth: 0.75))
+                        }
+                        .buttonStyle(.plain).disabled(acting)
+                        .accessibilityLabel("Cycle Claude permission mode")
+                    }
+                    if busyCLI {
+                        Button("Ctrl+C") {
+                            Task {
+                                acting = true
+                                defer { acting = false }
+                                do {
+                                    try await api.cancel(sid, signal: "sigint")
+                                    error = nil
+                                    status = "Ctrl+C sent."
+                                } catch { self.error = error.localizedDescription }
+                            }
+                        }
+                        .buttonStyle(.am(.ghost)).disabled(acting)
+                        if agentKey(agent) == "claude" {
+                            Button("Ctrl+B") {
+                                Task {
+                                    acting = true
+                                    defer { acting = false }
+                                    do {
+                                        try await api.keys(sid, ["C-b"])
+                                        error = nil
+                                        status = "Sent Ctrl+B to background the running task."
+                                    } catch { self.error = error.localizedDescription }
+                                }
+                            }
+                            .buttonStyle(.am(.ghost)).disabled(acting)
+                        }
+                    }
+                }
+                .padding(.horizontal, 6)
+            }
+        }
     }
 
     private func cursorRow(_ label: String, _ button: String, _ call: @escaping (String) async throws -> Void) -> some View {
@@ -758,7 +1351,10 @@ struct Composer: View {
     private var placeholder: String {
         if !reachable { return closed ? "Thread closed" : "Type in the terminal on the Mac" }
         if isCursorDesktopSession && cursorChat == nil { return "Checking Cursor chat…" }
+        if isClaudeDesktopSession && claudeDesk == nil { return "Checking Claude Desktop…" }
+        if claudeDesktop { return claudeDeskActive ? "Queue a message for Claude Desktop" : "Message Claude Desktop" }
         if showContinuePrimary { return "Optional message to continue in background" }
+        if showOpenPrimary { return "Optional text to open in Cursor" }
         if cursorDesktop {
             return (cursorActive && !(cursorChat?.listening ?? false) && !cursorDirectReady)
                 ? "Queue a message for Cursor"
@@ -792,7 +1388,7 @@ struct Composer: View {
             HStack {
                 Eyebrow(text: queueTitle(qi))
                 Spacer()
-                if qi.contains(where: { $0.kind != "bash" }) {
+                if q.supported && qi.contains(where: { $0.kind != "bash" }) {
                     Button("Send now") { Task { await act("send-now", nil) } }
                         .buttonStyle(.am(.ghost))
                         .disabled(acting || !q.reachable)
@@ -809,11 +1405,20 @@ struct Composer: View {
                         .foregroundStyle(Tok.fg)
                         .lineLimit(queueExpanded ? 4 : 1).truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if it.kind != "bash" && q.canRemove {
+                        Button { Task { await act("edit", it.id) } } label: {
+                            Image(systemName: "pencil").font(.caption2.weight(.semibold)).foregroundStyle(Tok.fg2)
+                                .frame(width: 36, height: 36).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(acting)
+                        .accessibilityLabel("Edit queued message")
+                    }
                     if it.kind == "bash" || q.canRemove {
                         // A sent ! command is only forgotten here; a queued message is removed from the CLI queue.
                         Button { Task { await act(it.kind == "bash" ? "forget" : "remove", it.id) } } label: {
                             Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
-                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                                .frame(width: 36, height: 36).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(acting)
@@ -833,6 +1438,7 @@ struct Composer: View {
                     Text(it.text)
                     if it.kind != "bash" {
                         if q.canRemove {
+                            Button("Edit") { Task { await act("edit", it.id) } }.disabled(acting)
                             Button("Remove", role: .destructive) { Task { await act("remove", it.id) } }.disabled(acting)
                         } else {
                             Text(removeWhy(q, count: qi.count))
@@ -847,6 +1453,15 @@ struct Composer: View {
                 .buttonStyle(.plain)
                 .font(Typo.xs.weight(.medium))
                 .foregroundStyle(Tok.accent)
+            }
+            if (q.hidden ?? 0) > 0 || cliAll {
+                Button(cliAll ? "Hide system notices" : "Show \(q.hidden ?? 0) hidden") {
+                    cliAll.toggle()
+                    if let sid = sessionID { Task { await loadQueue(sid) } }
+                }
+                .buttonStyle(.plain)
+                .font(Typo.xs.weight(.medium))
+                .foregroundStyle(Tok.muted)
             }
             if let note = q.note, !note.isEmpty {
                 Text(note).font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
@@ -871,16 +1486,44 @@ struct Composer: View {
     private func stopDriven(_ id: String) async {
         acting = true
         defer { acting = false }
+        let cascade = drivenStatus == "waiting" || hasRunningSubagents
         do {
-            try await api.drivenInterrupt(id)
-            ToastCenter.shared.show("Stopped", icon: "stop.circle")
+            try await api.drivenInterrupt(id, cascade: cascade)
+            ToastCenter.shared.show(cascade ? "Stopped thread and subagents" : "Stopped", icon: "stop.circle")
         } catch {
             self.error = "Could not stop: \(error.localizedDescription)"
         }
     }
 
+    private func stopCursor(_ sid: String) async {
+        acting = true
+        defer { acting = false }
+        do {
+            try await api.cursorStop(sid)
+            error = nil
+            status = "Stop sent to Cursor."
+        } catch {
+            self.error = "Could not stop Cursor: \(error.localizedDescription)"
+        }
+        await loadCursor(sid)
+    }
+
+    private func stopClaudeDesk(_ sid: String) async {
+        acting = true
+        defer { acting = false }
+        do {
+            try await api.claudeDeskStop(sid)
+            error = nil
+            status = "Stop sent to Claude Desktop."
+        } catch {
+            self.error = "Could not stop Claude Desktop: \(error.localizedDescription)"
+        }
+        await loadClaudeDesk(sid)
+    }
+
     private func send() async {
         var refreshSid: String?
+        var refreshDriven: String?
         guard !sending else { return }
         sending = true
         await dictation.settle(into: $text)
@@ -897,13 +1540,26 @@ struct Composer: View {
             if let d = drivenID, now {
                 try await api.drivenSend(d, text: body, attachments: [])
                 status = body.hasPrefix("/side ") ? "Side question sent: a read-only agent answers it." : nil
-            } else if let d = drivenID, busyCLI {
-                // The web queues too: a message never jumps into a running turn.
+            } else if let d = drivenID, busyCLI || drivenStatus == "waiting" || !daemonQueue.isEmpty {
+                // The web queues too: a message never jumps into a running turn or ahead of queued turns.
                 try await api.drivenQueue(d, text: body, attachments: ids)
                 status = "Queued: it goes when the turn ends."
+                refreshDriven = d
             } else if let d = drivenID {
                 try await api.drivenSend(d, text: body, attachments: ids)
                 status = nil
+            } else if let sid = sessionID, claudeDesktop {
+                guard ids.isEmpty else {
+                    error = "Claude Desktop takes text only from the phone. Remove the files and send again."
+                    return
+                }
+                let queued = try await api.claudeDeskSend(sid, text: body)
+                status = queued ? "Queued in Claude Desktop." : "Sent to Claude Desktop."
+                NotificationCenter.default.post(name: .chatSent, object: nil,
+                                                userInfo: ["sid": sid, "text": body, "queued": queued])
+                await loadClaudeDesk(sid)
+            } else if isClaudeDesktopSession {
+                return
             } else if let sid = sessionID, cursorDesktop {
                 guard ids.isEmpty else {
                     error = "Cursor takes text only from the phone. Remove the files and send again."
@@ -945,6 +1601,11 @@ struct Composer: View {
             error = nil
             // The box clears first; the queue refresh must not hold the sent text on screen.
             if let refreshSid { await loadQueue(refreshSid) }
+            if let refreshDriven { await loadDrivenQueue(refreshDriven) }
+        } catch let e as APIError where e.status == 402 {
+            if let b = e.spendBlock { onSpendBlock?(b) }
+            error = e.message
+            status = nil
         } catch let e as APIError where !ids.isEmpty && (e.status == 400 || e.status == 415) {
             error = "This daemon did not take the attachments (\(e.message)). Update agent-monitor on the Mac, or send text only."
             status = nil
@@ -962,14 +1623,19 @@ struct Composer: View {
         }
     }
 
-    private func pressEsc() async {
+    private func pressStopKey() async {
         guard let sessionID else { return }
         acting = true
         defer { acting = false }
         do {
-            try await api.keys(sessionID, ["Escape"])
+            if cursorCliChat || agentKey(agent) == "cursor" {
+                try await api.cancel(sessionID)
+                status = "Ctrl+C sent. Cursor stops its turn."
+            } else {
+                try await api.keys(sessionID, ["Escape"])
+                status = "Esc sent. \(cliName) stops its turn."
+            }
             error = nil
-            status = "Esc sent. \(cliName) stops its turn."
         } catch {
             self.error = error.localizedDescription
         }
@@ -982,11 +1648,17 @@ struct Composer: View {
         defer { acting = false }
         var ok = false
         do {
-            try await api.cliQueueAction(sessionID, action: action, itemID: id)
+            let edited = try await api.cliQueueAction(sessionID, action: action, itemID: id)
             error = nil
             ok = true
             switch action {
             case "send-now": status = "\(cliName) stops the turn and sends the queue."
+            case "edit":
+                if let edited, !edited.isEmpty {
+                    text = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? edited : "\(text)\n\(edited)"
+                    focused = true
+                }
+                status = "Moved back to the input box."
             case "forget", "clear-draft": status = "Cleared."
             default: status = "Removed from the queue."
             }
@@ -1001,7 +1673,19 @@ struct Composer: View {
     private func loadQueue(_ sid: String) async {
         queueSeq += 1
         let seq = queueSeq
-        guard let q = try? await api.cliQueue(sid), seq == queueSeq else { return }
+        if api.via == nil, let tid = draftID, let r = try? await api.threadQueue(tid, session: sid, cliAll: cliAll), seq == queueSeq {
+            if var c = r.cli {
+                if c.statusLine == nil { c.statusLine = r.statusLine }
+                if c.activity == nil { c.activity = r.activity }
+                queue = c
+            } else if let q = try? await api.cliQueue(sid, cliAll: cliAll), seq == queueSeq {
+                queue = q
+            }
+            daemonQueue = (r.items ?? []).filter { $0.state != "sent" }
+            queuePaused = (r.paused?.isEmpty == false) ? r.paused : nil
+            return
+        }
+        guard let q = try? await api.cliQueue(sid, cliAll: cliAll), seq == queueSeq else { return }
         queue = q
     }
 
@@ -1041,6 +1725,9 @@ struct TermQuestionCard: View {
     let sessionID: String
     /// From the needs-you list: the card then shows that question and does not poll.
     var item: NeedsYouItem? = nil
+    var agent: String = "claude"
+
+    private var who: String { agentName(item?.agent ?? agent) }
 
     @State private var polled: TermQuestion?
     private var q: TermQuestion? { item?.question ?? polled }
@@ -1098,12 +1785,18 @@ struct TermQuestionCard: View {
             }
             HStack(spacing: 8) {
                 Pill(text: "Needs you", tone: .need)
-                Text(q.isPlan ? "Plan ready in the terminal" : "\(agentName(item?.agent ?? "claude")) asks in the terminal")
+                Text(q.isPlan ? "Plan ready in the terminal" : q.reviewTab == true ? "Review answers in the terminal" : "\(who) asks in the terminal")
                     .font(Typo.ui(13, .medium)).foregroundStyle(Tok.fg)
             }
-            if q.isPlan { planBody(q, off: off) } else { questionsBody(q, off: off) }
+            if q.isPlan {
+                planBody(q, off: off)
+            } else if q.reviewTab == true {
+                reviewBody(q, off: off)
+            } else {
+                questionsBody(q, off: off)
+            }
             if sent {
-                Text("Sent to the terminal. This card closes when \(agentName(item?.agent ?? "claude")) takes the answer.")
+                Text("Sent to the terminal. This card closes when \(who) takes the answer.")
                     .font(Typo.ui(12.5)).foregroundStyle(Tok.ok)
                 SentLate(sentAt: q.sentAt ?? sentAtLocal, retry: { reopened = q.toolUseId ?? "?"; sentFor = nil }, look: { showScreen = true })
             } else if !canSend {
@@ -1115,11 +1808,36 @@ struct TermQuestionCard: View {
         .askCard()
     }
 
+    private func reviewBody(_ q: TermQuestion, off: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("The terminal is on the final review step. Submit or cancel your answers.")
+                .font(.subheadline).foregroundStyle(Tok.fg2)
+            ActionRow {
+                Button("Submit answers") {
+                    send(q, TermAnswerBody(action: "submit", submit: true))
+                }
+                .buttonStyle(.am(.allow, big: true, full: true))
+                Button("Cancel") {
+                    send(q, TermAnswerBody(action: "cancel", cancel: true))
+                }
+                .buttonStyle(.am(.normal, big: true, full: true))
+            }
+            .disabled(off)
+            if q.chatOption == true {
+                Button("Chat about this") {
+                    send(q, TermAnswerBody(action: "chat", chat: true))
+                }
+                .buttonStyle(.am(.ghost, big: true, full: true))
+                .disabled(off)
+            }
+        }
+    }
+
     private func questionsBody(_ q: TermQuestion, off: Bool) -> some View {
         let qs = q.questions ?? []
         let step = min(q.step ?? 0, max(qs.count - 1, 0))
         let rest = qs.count - step
-        let single = rest == 1 && !(qs.last?.multiSelect ?? false)
+        let single = rest == 1 && !(qs.last?.multiSelect ?? false) && !(qs.last?.options.isEmpty ?? true)
         return VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(qs.enumerated()), id: \.offset) { i, x in
                 let multi = x.multiSelect ?? false
@@ -1142,26 +1860,35 @@ struct TermQuestionCard: View {
                             } else {
                                 cur = [j]
                                 other[i] = ""
+                                DraftStore.shared.clear(termKey(q, i))
                             }
                             picked[i] = cur
                             if single { submit(q) }
                         } label: {
-                            AskOption(label: o.label, detail: o.description, on: on, multi: multi)
+                            AskOption(label: o.label, detail: o.description, preview: o.preview, on: on, multi: multi)
                         }
                         .buttonStyle(.plain)
                         .disabled(off)
                     }
-                    if multi {
-                        Text("To type your own answer to this question, use the terminal.")
-                            .font(Typo.sm).foregroundStyle(Tok.muted)
-                    } else {
-                        VoiceField(placeholder: "Other: type or say an answer", text: Binding(
-                            get: { other[i] ?? DraftStore.shared.text(termKey(q, i)) },
-                            set: {
-                                other[i] = $0
-                                DraftStore.shared.set(termKey(q, i), text: $0)
-                                if !$0.isEmpty { picked[i] = [] }
-                            }), disabled: off) { submit(q) }
+                    if x.allowOther || x.options.isEmpty {
+                        let binding = Binding(
+                            get: { other[i] ?? (x.isSecret == true ? "" : DraftStore.shared.text(termKey(q, i))) },
+                            set: { v in
+                                other[i] = v
+                                if x.isSecret != true { DraftStore.shared.set(termKey(q, i), text: v) }
+                                if !multi && !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { picked[i] = [] }
+                            })
+                        if x.isSecret == true {
+                            SecureField("Other: enter secret", text: binding)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .amField()
+                                .disabled(off)
+                                .onSubmit { submit(q) }
+                        } else {
+                            VoiceField(placeholder: multi ? "Other: add your own answer" : "Other: type or say an answer",
+                                       text: binding, disabled: off) { submit(q) }
+                        }
                     }
                     }
                 }
@@ -1175,6 +1902,13 @@ struct TermQuestionCard: View {
                 .buttonStyle(.am(.pri, big: true, full: true))
                 .disabled(off || done < rest)
             }
+            if q.chatOption == true {
+                Button("Chat about this") {
+                    send(q, TermAnswerBody(action: "chat", chat: true))
+                }
+                .buttonStyle(.am(.ghost, big: true, full: true))
+                .disabled(off)
+            }
         }
     }
 
@@ -1183,9 +1917,13 @@ struct TermQuestionCard: View {
     /// Answers for the questions from the terminal's current step on; earlier ones were answered there.
     private func answers(_ q: TermQuestion) -> [TermAnswer?] {
         (q.questions ?? []).enumerated().dropFirst(q.step ?? 0).map { i, x in
-            let t = (other[i] ?? DraftStore.shared.text(termKey(q, i))).trimmingCharacters(in: .whitespacesAndNewlines)
+            let saved = x.isSecret == true ? "" : DraftStore.shared.text(termKey(q, i))
+            let t = (other[i] ?? saved).trimmingCharacters(in: .whitespacesAndNewlines)
             let p = picked[i] ?? []
-            if x.multiSelect ?? false { return p.isEmpty ? nil : TermAnswer(options: p) }
+            if x.multiSelect ?? false {
+                guard !p.isEmpty || !t.isEmpty else { return nil }
+                return TermAnswer(options: p.isEmpty ? nil : p, text: t.isEmpty ? nil : t)
+            }
             if !t.isEmpty { return TermAnswer(text: t) }
             return p.first.map { TermAnswer(option: $0) }
         }

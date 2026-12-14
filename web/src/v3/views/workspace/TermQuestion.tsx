@@ -121,10 +121,16 @@ export type TermBody = { q: TermQuestion; busy: boolean; canSend: boolean; send:
 export function QuestionsBody({ q, busy, canSend, send }: TermBody) {
   const qs = q.questions || [];
   const [picked, setPicked] = useState<Record<number, number[]>>({});
+  const [secretOther, setSecretOther] = useState<Record<number, string>>({});
   const [otherOf, setOtherOf, clearOther] = useDraftMap(`apvt:${q.toolUseId || qs[0]?.question || ""}`);
-  const other = Object.fromEntries(qs.map((_, i) => [i, otherOf(i)])) as Record<number, string>;
+  const other = Object.fromEntries(qs.map((x, i) => [i, x.isSecret ? secretOther[i] || "" : otherOf(i)])) as Record<number, string>;
+  const setOtherVal = (i: number, v: string) => {
+    if (qs[i]?.isSecret) setSecretOther((prev) => ({ ...prev, [i]: v }));
+    else setOtherOf(i, v);
+  };
   useEffect(() => {
     setPicked({});
+    setSecretOther({});
   }, [q.toolUseId]);
   const off = busy || !canSend;
 
@@ -169,6 +175,7 @@ export function QuestionsBody({ q, busy, canSend, send }: TermBody) {
     const a = all(p, clearIdx);
     if (!a.every(Boolean)) return;
     clearOther();
+    setSecretOther({});
     void send({ answers: a as TermAnswer[] });
   };
   return (
@@ -201,7 +208,7 @@ export function QuestionsBody({ q, busy, canSend, send }: TermBody) {
                           const next = x.multiSelect ? (on ? cur.filter((k) => k !== j) : [...cur, j].sort((a, b) => a - b)) : [j];
                           const p = { ...picked, [i]: next };
                           setPicked(p);
-                          if (!x.multiSelect) setOtherOf(i, "");
+                          if (!x.multiSelect) setOtherVal(i, "");
                           if (single) submit(p, i);
                         }}
                       >
@@ -229,7 +236,7 @@ export function QuestionsBody({ q, busy, canSend, send }: TermBody) {
                       disabled={off}
                       onChange={(e) => {
                         const v = e.target.value;
-                        setOtherOf(i, v);
+                        setOtherVal(i, v);
                         if (!x.multiSelect && v.trim()) setPicked({ ...picked, [i]: [] });
                       }}
                       onKeyDown={(e) => {

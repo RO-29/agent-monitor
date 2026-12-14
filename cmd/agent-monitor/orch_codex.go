@@ -21,18 +21,20 @@ type codexDriver struct {
 
 	opMu sync.Mutex // serializes process start
 
-	mu        sync.Mutex
-	conn      *codexConn
-	starting  *codexConn // process in its handshake; close kills it
-	nativeID  string
-	runID     string
-	turnID    string
-	turnRuns  map[string]string
-	closing   bool
-	lastTotal *OUsage
-	runBase   *OUsage
-	runErr    bool
-	waits     map[string]*orchWait
+	mu          sync.Mutex
+	conn        *codexConn
+	starting    *codexConn // process in its handshake; close kills it
+	startCancel context.CancelFunc
+	nativeID    string
+	runID       string
+	turnID      string
+	turnRuns    map[string]string
+	fileChanges map[string][]codexFileChange
+	closing     bool
+	lastTotal   *OUsage
+	runBase     *OUsage
+	runErr      bool
+	waits       map[string]*orchWait
 }
 
 func (d *codexDriver) ctx() (context.Context, context.CancelFunc) {
@@ -76,8 +78,29 @@ func (d *codexDriver) send(text string, imgs []orchImage) (string, error) {
 }
 
 func (d *codexDriver) runTurn(runID, text string, imgs []orchImage) {
-	conn, native, err := d.ensureProcess()
+	startCtx, startCancel := context.WithCancel(context.Background())
+	d.mu.Lock()
+	if d.runID != runID || d.closing {
+		d.mu.Unlock()
+		startCancel()
+		return
+	}
+	d.startCancel = startCancel
+	d.mu.Unlock()
+	defer func() {
+		startCancel()
+		d.mu.Lock()
+		if d.runID == runID {
+			d.startCancel = nil
+		}
+		d.mu.Unlock()
+	}()
+
+	conn, native, err := d.ensureProcess(startCtx)
 	if err != nil {
+		if startCtx.Err() != nil {
+			return
+		}
 		d.failRun(runID, err.Error(), true)
 		return
 	}
@@ -87,9 +110,12 @@ func (d *codexDriver) runTurn(runID, text string, imgs []orchImage) {
 	if !mine {
 		return // closed or ended while the process started: never send the prompt
 	}
-	ctx, cancel := d.ctx()
+	ctx, cancel := context.WithTimeout(startCtx, d.m.rpcTimeout)
 	defer cancel()
 	res, err := conn.call(ctx, "turn/start", map[string]any{"threadId": native, "input": codexInput(text, imgs)})
+	if startCtx.Err() != nil {
+		return
+	}
 	if errors.Is(err, errCodexExited) {
 		return // the exit handler records the failure with stderr
 	}
@@ -135,13 +161,17 @@ func (d *codexDriver) failRun(runID, msg string, threadErr bool) {
 }
 
 // ensureProcess spawns codex app-server, runs the handshake and starts or resumes the native thread.
-func (d *codexDriver) ensureProcess() (*codexConn, string, error) {
+func (d *codexDriver) ensureProcess(parentCtx context.Context) (*codexConn, string, error) {
 	d.opMu.Lock()
 	defer d.opMu.Unlock()
 	d.mu.Lock()
 	if d.closing {
 		d.mu.Unlock()
 		return nil, "", errOrchClosed
+	}
+	if parentCtx.Err() != nil {
+		d.mu.Unlock()
+		return nil, "", parentCtx.Err()
 	}
 	if d.conn != nil && d.conn.alive() {
 		c, n := d.conn, d.nativeID
@@ -185,11 +215,11 @@ func (d *codexDriver) ensureProcess() (*codexConn, string, error) {
 	if closing {
 		return fail(errOrchClosed)
 	}
-	ctx, cancel := d.ctx()
+	ctx, cancel := context.WithTimeout(parentCtx, d.m.rpcTimeout)
 	defer cancel()
 	if _, err := conn.call(ctx, "initialize", map[string]any{
 		"clientInfo":   map[string]any{"name": "agent-monitor", "title": "agent-monitor", "version": "0.1.0"},
-		"capabilities": map[string]any{"experimentalApi": false},
+		"capabilities": map[string]any{"experimentalApi": true},
 	}); err != nil {
 		return fail(err)
 	}
@@ -255,15 +285,47 @@ func (d *codexDriver) ensureProcess() (*codexConn, string, error) {
 
 func (d *codexDriver) interrupt() error {
 	d.mu.Lock()
-	conn, turnID, native := d.conn, d.turnID, d.nativeID
-	d.mu.Unlock()
-	if conn == nil || turnID == "" {
+	conn, turnID, native, runID, starting, startCancel := d.conn, d.turnID, d.nativeID, d.runID, d.starting, d.startCancel
+	if conn != nil && turnID != "" {
+		d.mu.Unlock()
+		ctx, cancel := d.ctx()
+		defer cancel()
+		if _, err := conn.call(ctx, "turn/interrupt", map[string]any{"threadId": native, "turnId": turnID}); err != nil {
+			return orchConflict("interrupt failed: " + err.Error())
+		}
+		return nil
+	}
+	if runID == "" && starting == nil {
+		d.mu.Unlock()
 		return orchConflict("no running turn")
 	}
-	ctx, cancel := d.ctx()
-	defer cancel()
-	if _, err := conn.call(ctx, "turn/interrupt", map[string]any{"threadId": native, "turnId": turnID}); err != nil {
-		return orchConflict("interrupt failed: " + err.Error())
+	// Clear d.conn too when interrupting an in-flight turn/start so the remote turn cannot keep running.
+	d.runID, d.turnID, d.startCancel = "", "", nil
+	if conn != nil {
+		d.conn = nil
+	}
+	var waits []*orchWait
+	for k, w := range d.waits {
+		if w.runID == runID {
+			waits = append(waits, w)
+			delete(d.waits, k)
+		}
+	}
+	d.mu.Unlock()
+	if startCancel != nil {
+		startCancel()
+	}
+	for _, w := range waits {
+		w.cancel()
+	}
+	if conn != nil {
+		go conn.kill()
+	}
+	if starting != nil && starting != conn {
+		go starting.kill()
+	}
+	if runID != "" {
+		d.writeRunEnd(runID, "interrupted", "", nil)
 	}
 	return nil
 }
@@ -271,11 +333,14 @@ func (d *codexDriver) interrupt() error {
 func (d *codexDriver) close() {
 	d.mu.Lock()
 	d.closing = true
-	conn, starting, runID := d.conn, d.starting, d.runID
-	d.runID, d.turnID = "", ""
+	conn, starting, runID, startCancel := d.conn, d.starting, d.runID, d.startCancel
+	d.runID, d.turnID, d.startCancel = "", "", nil
 	waits := d.waits
 	d.waits = map[string]*orchWait{}
 	d.mu.Unlock()
+	if startCancel != nil {
+		startCancel()
+	}
 	for _, w := range waits {
 		w.cancel()
 	}

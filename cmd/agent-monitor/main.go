@@ -441,12 +441,13 @@ func runServer() {
 		if drivenSessionAction(w, id, "cancel", "") {
 			return
 		}
-		rt, code, err := withTerminal(id, func(t string) error { return targetKeys(t, []string{"C-c"}) })
+		key := cancelKeyFor(id, r.URL.Query().Get("signal"))
+		rt, code, err := withTerminal(id, func(t string) error { return targetKeys(t, []string{key}) })
 		if err != nil {
 			writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(w, map[string]any{"ok": true, "pane": rt.PaneID, "host": rt.HostID})
+		writeJSON(w, map[string]any{"ok": true, "pane": rt.PaneID, "host": rt.HostID, "key": key})
 	})
 	// The registered pane for a session; no heuristic fallback.
 	mux.HandleFunc("/api/session/pane/", func(w http.ResponseWriter, r *http.Request) {
@@ -1235,4 +1236,28 @@ func cursorChatIDs(maxAge time.Duration) map[string]bool {
 	}
 	cursorIDCache.at, cursorIDCache.dir, cursorIDCache.ids = time.Now(), root, ids
 	return ids
+}
+
+// cancelKeyFor picks Escape for Claude turns by default (?signal=sigint -> C-c, ?signal=background -> C-b) and C-c for Codex/Cursor CLI.
+func cancelKeyFor(id, signal string) string {
+	sig := strings.ToLower(strings.TrimSpace(signal))
+	if sig == "sigint" {
+		return "C-c"
+	}
+	tool := resolveWatched(id).Tool
+	if tool == "" && store != nil {
+		if s := store.Get(id); s != nil {
+			tool = s.Tool
+		}
+	}
+	if tool == "" && strings.HasPrefix(id, "claude:") {
+		tool = ToolClaude
+	}
+	if tool == ToolClaude {
+		if sig == "background" {
+			return "C-b"
+		}
+		return "Escape"
+	}
+	return "C-c"
 }

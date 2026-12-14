@@ -423,8 +423,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     if (resumeCurBusy) return;
     setResumeCurBusy(true);
     try {
-      await cursorApi.resume(sid);
-      showToast("Resumed in Cursor");
+      const res = await cursorApi.resume(sid);
+      showToast(res?.alreadyRunning ? "Cursor chat is already running" : "Resumed in Cursor");
     } catch (e) {
       showToast("Could not resume Cursor", (e as Error).message, { kind: "alert" });
     } finally {

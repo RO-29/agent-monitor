@@ -8,6 +8,8 @@ struct HookApprovalCard: View {
     var showHeader = true
     /// The needs-you item's title (the session title), as the web card uses.
     var title: String? = nil
+    /// Non-empty when shown on a parent thread for a descendant subagent approval.
+    var fromTitle: String? = nil
     var onOpen: (() -> Void)? = nil
     @State private var decided: String?
     private var isFirstCard: Bool { store.needsYouItems.first?.key == a.id }
@@ -17,6 +19,7 @@ struct HookApprovalCard: View {
     @State private var denyMsg = ""
     @State private var picked: [String: [String]] = [:]
     @State private var other: [String: String] = [:]
+    @State private var planMode = ""
     @State private var confirmBody: DecideBody?
     @State private var showInput = false
     @State private var groupOpen = false
@@ -34,25 +37,35 @@ struct HookApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
+            if let from = fromTitle, !from.isEmpty {
+                Label("Subagent: \(from)", systemImage: "point.3.connected.trianglepath.dotted")
+                    .font(Typo.xs.weight(.semibold))
+                    .foregroundStyle(Tok.accent)
+                    .lineLimit(1)
+            }
             if showHeader { header }
-            if a.terminalShown {
-                HStack(spacing: 6) {
-                    Image(systemName: "terminal").font(.caption2)
-                    Text(a.sentToTerminal ? "Sent to the terminal" : "Also shown in the terminal")
-                }
-                .font(Typo.sm).foregroundStyle(Tok.fg2)
-            }
-            if let p = store.pendingDecisions[a.id] {
-                // The same 3 s Undo as the Home card, the web and the Mac panel.
-                DecisionBar(p: p) { withAnimation(.snappy) { store.undoDecision(a.id) } }
+            if a.sentToTerminal {
+                sentToTerminalBody
             } else {
-                switch a.kind {
-                case "question": questionBody
-                case "plan": planBody
-                default: permissionBody
+                if a.terminalShown {
+                    HStack(spacing: 6) {
+                        Image(systemName: "terminal").font(.caption2)
+                        Text("Also shown in the terminal")
+                    }
+                    .font(Typo.sm).foregroundStyle(Tok.fg2)
                 }
+                if let p = store.pendingDecisions[a.id] {
+                    // The same 3 s Undo as the Home card, the web and the Mac panel.
+                    DecisionBar(p: p) { withAnimation(.snappy) { store.undoDecision(a.id) } }
+                } else {
+                    switch a.kind {
+                    case "question": questionBody
+                    case "plan": planBody
+                    default: permissionBody
+                    }
+                }
+                if denyOpen && a.kind != "plan" { denyBox }
             }
-            if denyOpen && a.kind != "plan" { denyBox }
             if let error = error ?? store.decisionErrors[a.id] {
                 Text(error).font(Typo.ui(12.5)).foregroundStyle(Tok.err)
             }
@@ -69,9 +82,20 @@ struct HookApprovalCard: View {
         }
         .confirmationDialog("High-risk request", isPresented: Binding(get: { confirmBody != nil }, set: { if !$0 { confirmBody = nil } }),
                             titleVisibility: .visible, presenting: confirmBody) { b in
-            Button(b.always == true ? "Always Allow" : "Allow", role: .destructive) { send(b, confirmed: true) }
+            Button(b.always == true || b.applySuggestions == true ? "Always Allow" : "Allow", role: .destructive) { send(b, confirmed: true) }
         } message: { _ in
             Text(a.riskReason.isEmpty ? "Allow this high-risk call?" : a.riskReason)
+        }
+    }
+
+    private var sentToTerminalBody: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Tok.ok)
+                Text("Sent to the terminal").font(Typo.ui(13, .semibold)).foregroundStyle(Tok.fg)
+            }
+            Text(a.command ?? a.summary)
+                .font(Typo.mono(12)).foregroundStyle(Tok.fg2).lineLimit(2)
         }
     }
 
@@ -139,7 +163,7 @@ struct HookApprovalCard: View {
                 .tint(Tok.muted)
             }
             if let opts = a.options, !opts.isEmpty {
-                // ACP agents offer their own option list.
+                // ACP agents offer their own option list; keep secondary deny and terminal controls.
                 VStack(spacing: Tok.s2) {
                     ForEach(opts) { o in
                         Button {
@@ -150,6 +174,11 @@ struct HookApprovalCard: View {
                         .buttonStyle(.am(o.allows ? .allow : .deny, big: true, full: true))
                         .disabled(locked)
                     }
+                    Button { withAnimation(.snappy) { denyOpen.toggle() } } label: {
+                        Text("Deny with reason…")
+                    }
+                    .buttonStyle(.am(.ghost, big: true, full: true))
+                    .disabled(locked)
                 }
             } else {
                 ActionRow {
@@ -171,21 +200,43 @@ struct HookApprovalCard: View {
                     .buttonStyle(.am(.normal, big: true, full: true))
                     .disabled(locked)
                 }
+                if a.agent == "claude", !a.highRisk, !a.suggestionTexts.isEmpty {
+                    let preview = a.suggestionTexts.joined(separator: "; ")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button {
+                            var b = DecideBody.allow()
+                            b.always = true
+                            b.alwaysScope = "claude"
+                            b.applySuggestions = true
+                            send(b)
+                        } label: {
+                            Text("Always (Claude rule)")
+                        }
+                        .buttonStyle(.am(.normal, big: true, full: true))
+                        .disabled(locked)
+                        Text("Claude rule: \(preview)")
+                            .font(Typo.mono(11.5)).foregroundStyle(Tok.muted).lineLimit(3)
+                    }
+                }
                 if a.canAlways {
-                    Button { send(DecideBody(behavior: "allow", always: true)) } label: {
-                        Text("Always allow")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button { send(DecideBody(behavior: "allow", always: true)) } label: {
+                            Text("Always allow")
+                        }
+                        .buttonStyle(.am(.normal, big: true, full: true))
+                        .disabled(locked)
+                        Text("Rule: \(a.alwaysRuleSummary)")
+                            .font(Typo.xs).foregroundStyle(Tok.muted).lineLimit(2)
                     }
-                    .buttonStyle(.am(.normal, big: true, full: true))
-                    .disabled(locked)
                 }
-                if a.passable == true {
-                    Button { send(DecideBody(behavior: "terminal")) } label: {
-                        Label("Answer in terminal", systemImage: "terminal")
-                    }
-                    .buttonStyle(.am(.ghost, big: true, full: true))
-                    .disabled(locked)
-                    .accessibilityHint("The agent shows its own prompt in its terminal on the Mac")
+            }
+            if a.passable == true {
+                Button { send(DecideBody(behavior: "terminal")) } label: {
+                    Label("Answer in terminal", systemImage: "terminal")
                 }
+                .buttonStyle(.am(.ghost, big: true, full: true))
+                .disabled(locked)
+                .accessibilityHint("The agent shows its own prompt in its terminal on the Mac")
             }
         }
     }
@@ -194,11 +245,11 @@ struct HookApprovalCard: View {
 
     private var questionBody: some View {
         let qs = a.parsedQuestions
-        let single = qs.count == 1 && !qs[0].multiSelect
+        let single = qs.count == 1 && !qs[0].multiSelect && !qs[0].options.isEmpty
         let typed = other.values.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         return VStack(alignment: .leading, spacing: Tok.s3) {
             if qs.isEmpty { Text(a.summary).font(Typo.prose).foregroundStyle(Tok.fg) }
-            ForEach(qs, id: \.question) { q in
+            ForEach(qs, id: \.key) { q in
                 VStack(alignment: .leading, spacing: 7) {
                     QuestionTitle(q: q)
                     VStack(spacing: 5) {
@@ -206,10 +257,29 @@ struct HookApprovalCard: View {
                             optionButton(q, o, single: single)
                         }
                     }
-                    VoiceField(placeholder: "Other: type or say an answer", text: Binding(
-                        get: { other[q.question] ?? "" },
-                        set: { other[q.question] = $0; DraftStore.shared.set(draftKey(q.question), text: $0) }),
-                        disabled: locked) { submitAnswers(qs) }
+                    if q.allowOther || q.options.isEmpty {
+                        let binding = Binding(
+                            get: { other[q.key] ?? "" },
+                            set: { v in
+                                other[q.key] = v
+                                if !q.multiSelect && !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    picked[q.key] = []
+                                }
+                                if q.isSecret != true { DraftStore.shared.set(draftKey(q.key), text: v) }
+                            })
+                        if q.isSecret == true {
+                            SecureField("Other: enter secret", text: binding)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .amField()
+                                .disabled(locked)
+                                .onSubmit { submitAnswers(qs) }
+                        } else {
+                            VoiceField(placeholder: "Other: type or say an answer", text: binding, disabled: locked) {
+                                submitAnswers(qs)
+                            }
+                        }
+                    }
                 }
             }
             ActionRow {
@@ -222,35 +292,50 @@ struct HookApprovalCard: View {
                     .buttonStyle(.am(.deny, big: true, full: true))
             }
             .disabled(locked)
+            if a.passable == true {
+                Button { send(DecideBody(behavior: "terminal")) } label: {
+                    Label("Answer in terminal", systemImage: "terminal")
+                }
+                .buttonStyle(.am(.ghost, big: true, full: true))
+                .disabled(locked)
+            }
         }
     }
 
     private func optionButton(_ q: ApprovalQuestion, _ o: ApprovalOption, single: Bool) -> some View {
-        let on = (picked[q.question] ?? []).contains(o.label)
+        let on = (picked[q.key] ?? []).contains(o.label)
         return Button {
-            var cur = picked[q.question] ?? []
+            var cur = picked[q.key] ?? []
             if q.multiSelect {
                 if on { cur.removeAll { $0 == o.label } } else { cur.append(o.label) }
             } else {
                 cur = [o.label]
+                other[q.key] = ""
+                DraftStore.shared.clear(draftKey(q.key))
             }
-            picked[q.question] = cur
+            picked[q.key] = cur
             if single { submitAnswers(a.parsedQuestions) }
         } label: {
-            AskOption(label: o.label, detail: o.description, on: on, multi: q.multiSelect)
+            AskOption(label: o.label, detail: o.description, preview: o.preview, on: on, multi: q.multiSelect)
         }
         .buttonStyle(.plain)
         .disabled(locked)
     }
 
-    /// Answers keyed by question text; picked labels and the typed "Other" text join with ", ".
+    /// Answers keyed by question id (or text); multi-select joins picked labels and typed Other text.
     private func answers(_ qs: [ApprovalQuestion]) -> [String: String] {
         var out: [String: String] = [:]
         for q in qs {
-            var p = picked[q.question] ?? []
-            let t = (other[q.question] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !t.isEmpty { p.append(t) }
-            if !p.isEmpty { out[q.question] = p.joined(separator: ", ") }
+            let t = (other[q.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if q.multiSelect {
+                var p = picked[q.key] ?? []
+                if !t.isEmpty { p.append(t) }
+                if !p.isEmpty { out[q.key] = p.joined(separator: ", ") }
+            } else if !t.isEmpty {
+                out[q.key] = t
+            } else if let first = picked[q.key]?.first {
+                out[q.key] = first
+            }
         }
         return out
     }
@@ -265,25 +350,92 @@ struct HookApprovalCard: View {
 
     // MARK: plan
 
+    private var planChoices: [(id: String, label: String)] {
+        if let opts = a.planOptions, !opts.isEmpty {
+            return opts.map { ($0, $0) }
+        }
+        return [("manual", "Manual edits"), ("acceptEdits", "Auto-accept edits"), ("auto", "Auto mode")]
+    }
+
+    private var activePlanMode: String {
+        planMode.isEmpty ? (planChoices.first?.id ?? "manual") : planMode
+    }
+
     private var planBody: some View {
         VStack(alignment: .leading, spacing: 9) {
             PlanBox(text: a.planText)
+            let prompts = a.parsedAllowedPrompts
+            if !prompts.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Requested permissions").font(Typo.xs.weight(.semibold)).foregroundStyle(Tok.fg2)
+                    ForEach(Array(prompts.enumerated()), id: \.offset) { _, p in
+                        Text("• \(p)").font(Typo.mono(12)).foregroundStyle(Tok.fg)
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))
+                .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(Tok.line, lineWidth: 1))
+            }
             TextField("Optional: what should change in the plan?",
                       text: Binding(get: { denyMsg }, set: { denyMsg = $0; DraftStore.shared.set(draftKey("deny"), text: $0) }),
                       axis: .vertical)
                 .lineLimit(1...4)
                 .amField()
-            ActionRow {
-                Button {
-                    var b = DecideBody.allow()
-                    b.updatedInput = a.input ?? [:]
-                    send(b)
-                } label: { Text("Approve plan") }
-                    .buttonStyle(.am(.allow, big: true, full: true))
-                Button { send(.deny(trimmed(denyMsg) ?? "Keep planning. Do not start yet.")) } label: { Text("Keep planning") }
-                    .buttonStyle(.am(.normal, big: true, full: true))
+            if let opts = a.options, !opts.isEmpty {
+                VStack(spacing: Tok.s2) {
+                    ForEach(opts) { o in
+                        Button {
+                            var b = DecideBody(behavior: o.allows ? "allow" : "deny")
+                            b.optionId = o.optionId
+                            if !o.allows { b.message = trimmed(denyMsg) }
+                            if o.allows && a.agent == "claude" { b.updatedInput = a.input ?? [:] }
+                            send(b)
+                        } label: { Text(o.name) }
+                        .buttonStyle(.am(o.allows ? .allow : .normal, big: true, full: true))
+                        .disabled(locked)
+                    }
+                    Button { send(.deny(trimmed(denyMsg) ?? "Keep planning. Do not start yet.")) } label: { Text("Keep planning") }
+                        .buttonStyle(.am(.ghost, big: true, full: true))
+                        .disabled(locked)
+                }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(planChoices, id: \.id) { c in
+                            let on = activePlanMode == c.id
+                            Button { planMode = c.id } label: {
+                                Text(c.label)
+                                    .font(Typo.xs.weight(.semibold))
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                                    .foregroundStyle(on ? Tok.onAccent : Tok.fg2)
+                                    .background(on ? Tok.accent : Tok.panel2, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(locked)
+                        }
+                    }
+                }
+                ActionRow {
+                    Button {
+                        var b = DecideBody.allow()
+                        if a.agent == "claude" { b.updatedInput = a.input ?? [:] }
+                        b.planMode = activePlanMode
+                        send(b)
+                    } label: { Text("Approve plan") }
+                        .buttonStyle(.am(.allow, big: true, full: true))
+                    Button { send(.deny(trimmed(denyMsg) ?? "Keep planning. Do not start yet.")) } label: { Text("Keep planning") }
+                        .buttonStyle(.am(.normal, big: true, full: true))
+                }
+                .disabled(locked)
             }
-            .disabled(locked)
+            if a.passable == true {
+                Button { send(DecideBody(behavior: "terminal")) } label: {
+                    Label("Answer in terminal", systemImage: "terminal")
+                }
+                .buttonStyle(.am(.ghost, big: true, full: true))
+                .disabled(locked)
+            }
         }
     }
 
@@ -301,7 +453,7 @@ struct HookApprovalCard: View {
                     Text(a.kind == "plan" ? "Send" : "Deny")
                 }
                 .buttonStyle(.am(.deny, big: true, full: true))
-                if a.agent == "claude" && a.kind == "permission" {
+                if (a.agent == "claude" || a.agent == "codex") && a.kind == "permission" {
                     Button { send(.deny(trimmed(denyMsg), interrupt: true)) } label: { Text("Deny and stop") }
                         .buttonStyle(.am(.deny, big: true, full: true))
                 }
@@ -313,9 +465,9 @@ struct HookApprovalCard: View {
     private func draftKey(_ field: String) -> String { "ask:\(a.id):\(field)" }
 
     private func restoreDrafts() {
-        for q in a.parsedQuestions where other[q.question] == nil {
-            let t = DraftStore.shared.text(draftKey(q.question))
-            if !t.isEmpty { other[q.question] = t }
+        for q in a.parsedQuestions where q.isSecret != true && other[q.key] == nil {
+            let t = DraftStore.shared.text(draftKey(q.key))
+            if !t.isEmpty { other[q.key] = t }
         }
         if denyMsg.isEmpty {
             denyMsg = DraftStore.shared.text(draftKey("deny"))
@@ -375,12 +527,15 @@ struct HookApprovalCard: View {
     }
 
     private func decisionLabel(_ b: DecideBody) -> String {
-        if let ans = b.answers, !ans.isEmpty { return ans.values.sorted().joined(separator: ", ") }
+        if let ans = b.answers, !ans.isEmpty {
+            if a.parsedQuestions.contains(where: { $0.isSecret == true }) { return "Answered" }
+            return ans.values.sorted().joined(separator: ", ")
+        }
         switch (a.kind, b.behavior) {
         case ("plan", "allow"): return "Approve plan"
         case ("plan", _): return "Keep planning"
         case ("question", _): return "Decline"
-        case (_, "allow"): return b.always == true ? "Always allow" : "Allow"
+        case (_, "allow"): return b.applySuggestions == true ? "Always (Claude rule)" : b.always == true ? "Always allow" : "Allow"
         case (_, "terminal"): return "Answer in terminal"
         default: return "Deny"
         }

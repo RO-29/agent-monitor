@@ -164,8 +164,12 @@ func TestQueueSendNowRemovePatch(t *testing.T) {
 	a := mustAdd(t, q, th, queueAdd{Text: "a", Session: th})
 	b := mustAdd(t, q, th, queueAdd{Text: "b", Session: th})
 	c := mustAdd(t, q, th, queueAdd{Text: "c", Session: th})
-	if _, err := q.Add(th, queueAdd{Text: "img", Session: th, Attachments: []string{"up_1"}}); err == nil {
-		t.Fatal("a watched session must refuse attachments")
+	attItem, err := q.Add(th, queueAdd{Text: "img", Session: th, Attachments: []string{"up_1"}})
+	if err != nil || len(attItem.Attachments) != 1 || attItem.Attachments[0] != "up_1" {
+		t.Fatalf("watched session must accept attachments: item=%+v err=%v", attItem, err)
+	}
+	if err := q.Remove(th, attItem.ID); err != nil {
+		t.Fatal(err)
 	}
 	two := 0
 	if err := q.Patch(th, c.ID, queuePatch{Index: &two}); err != nil {

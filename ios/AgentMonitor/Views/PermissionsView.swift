@@ -43,7 +43,7 @@ struct NeedsCards: View {
         default:
             if let sid = it.sessionId {
                 // The older daemon sends no question items, so its card polls for one as before.
-                if it.legacy == true, agentKey(it.agent ?? "") == "claude" { TermQuestionCard(sessionID: sid) }
+                if it.legacy == true, ["claude", "codex", "cursor"].contains(agentKey(it.agent ?? "")) { TermQuestionCard(sessionID: sid, agent: it.agent ?? "claude") }
                 PromptNeedCard(item: it)
             }
         }

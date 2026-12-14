@@ -74,6 +74,8 @@ struct RunningWorkBar: View {
     let kids: [SessionChild]
     let drivenKids: [ODriven]
     let bgRuns: [BgRun]
+    var waitingParent = false
+    var onStopAll: (() -> Void)? = nil
     let openThread: (String) -> Void
 
     @State private var showList = false
@@ -123,6 +125,9 @@ struct RunningWorkBar: View {
     private func summary(_ live: [RunningWorkItem]) -> String {
         let subs = live.filter { !$0.isTask }.count
         let tasks = live.count - subs
+        if waitingParent && subs > 0 && tasks == 0 {
+            return subs == 1 ? "Waiting on 1 subagent" : "Waiting on \(subs) subagents"
+        }
         var parts: [String] = []
         if subs > 0 { parts.append(subs == 1 ? "1 subagent" : "\(subs) subagents") }
         if tasks > 0 { parts.append(tasks == 1 ? "1 task" : "\(tasks) tasks") }
@@ -132,33 +137,47 @@ struct RunningWorkBar: View {
     private func pill(_ live: [RunningWorkItem]) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let longest = live.filter(\.hasStart).min { $0.startedAt < $1.startedAt }?.elapsed(ctx.date) ?? ""
-            Button { showList = true } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "circle.fill").amIcon(7).foregroundStyle(Tok.accent)
-                        .symbolEffect(.pulse, options: .repeating)
-                    // Keyboard open: a count only, so the chat keeps its room.
-                    Text(keyboard ? "\(live.count) running" : summary(live))
-                        .font(.footnote.weight(.semibold)).foregroundStyle(Tok.fg)
-                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1).minimumScaleFactor(0.85)
-                        .multilineTextAlignment(.leading)
-                    if keyboard {
-                        Image(systemName: "chevron.up").font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
-                    } else {
-                        Spacer(minLength: 4)
-                        if !longest.isEmpty {
-                            Text(longest).font(.caption.monospacedDigit()).foregroundStyle(Tok.muted).lineLimit(1).fixedSize()
+            HStack(spacing: 6) {
+                Button { showList = true } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "circle.fill").amIcon(7).foregroundStyle(waitingParent ? Tok.need : Tok.accent)
+                            .symbolEffect(.pulse, options: .repeating)
+                        // Keyboard open: a count only, so the chat keeps its room.
+                        Text(keyboard ? "\(live.count) running" : summary(live))
+                            .font(.footnote.weight(.semibold)).foregroundStyle(Tok.fg)
+                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1).minimumScaleFactor(0.85)
+                            .multilineTextAlignment(.leading)
+                        if keyboard {
+                            Image(systemName: "chevron.up").font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
+                        } else {
+                            Spacer(minLength: 4)
+                            if !longest.isEmpty {
+                                Text(longest).font(.caption.monospacedDigit()).foregroundStyle(Tok.muted).lineLimit(1).fixedSize()
+                            }
+                            Image(systemName: "chevron.up").font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
                         }
-                        Image(systemName: "chevron.up").font(.caption2.weight(.semibold)).foregroundStyle(Tok.muted)
                     }
+                    .padding(.horizontal, keyboard ? 10 : 12).padding(.vertical, keyboard ? 4 : 8)
+                    .frame(minHeight: keyboard ? 28 : 36)
+                    .frame(maxWidth: keyboard ? nil : .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, keyboard ? 10 : 12).padding(.vertical, keyboard ? 4 : 8)
-                .frame(minHeight: keyboard ? 28 : 36)
-                .frame(maxWidth: keyboard ? nil : .infinity, alignment: .leading)
-                .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.card))
-                .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Tok.line, lineWidth: 1))
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                if let onStopAll, !keyboard {
+                    Button { onStopAll() } label: {
+                        Text("Stop")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Tok.err)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(Tok.err.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 8)
+                    .accessibilityLabel("Stop thread and subagents")
+                }
             }
-            .buttonStyle(.plain)
+            .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.card))
+            .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Tok.line, lineWidth: 1))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
             .accessibilityLabel(summary(live) + (longest.isEmpty ? "" : ", the longest for \(longest)"))

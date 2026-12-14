@@ -700,6 +700,7 @@ func riskColor(_ risk: String) -> Color {
 struct AskOption: View {
     let label: String
     var detail: String?
+    var preview: String? = nil
     var on: Bool
     var multi: Bool
 
@@ -721,6 +722,13 @@ struct AskOption: View {
                 Text(label).font(.body.weight(.medium)).foregroundStyle(Tok.fg)
                 if let d = detail, !d.isEmpty {
                     Text(d).font(.subheadline).foregroundStyle(Tok.fg2).lineSpacing(1)
+                }
+                if let p = preview, !p.isEmpty {
+                    Prose(text: p, size: 12.5)
+                        .padding(.horizontal, 8).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 6))
+                        .padding(.top, 4)
                 }
             }
             Spacer(minLength: 0)

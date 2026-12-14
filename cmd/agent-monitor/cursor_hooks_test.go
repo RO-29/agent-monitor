@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -309,9 +311,143 @@ func TestCursorHookScriptRepliesAtOnce(t *testing.T) {
 		t.Skip("script not found")
 	}
 	src := string(b)
-	for _, want := range []string{`'{"continue":true}'`, `'{"permission":"allow"}'`, "cursor-event", `"hook_event_name":"sessionEnd"`} {
+	for _, want := range []string{
+		`'{"continue":true}'`, `'{"permission":"allow"}'`, "cursor-event", `"hook_event_name":"sessionEnd"`,
+		"/api/approvals/hook/cursor?ppid=$PPID", "updated_input", "additional_context", `if [ "$HOOK_GATE" != "1" ]`,
+	} {
 		if !strings.Contains(src, want) {
 			t.Fatalf("script lacks %s", want)
 		}
+	}
+}
+
+func TestCursorPreToolMatcherAndOutWriterPassthrough(t *testing.T) {
+	for _, want := range []string{
+		"Write", "StrReplace", "Delete", "Read", "WebFetch", "WebSearch", "Task",
+		"EditNotebook", "ApplyPatch", "AskQuestion", "SwitchMode", "CreatePlan",
+		"ComputerUse", "GenerateImage", "CallMcpTool",
+	} {
+		if !strings.Contains("|"+cursorPreToolMatcher+"|", "|"+want+"|") {
+			t.Fatalf("cursorPreToolMatcher lacks %q: %s", want, cursorPreToolMatcher)
+		}
+	}
+	if name, _ := cursorToolOf("CallMcpTool", map[string]any{"server": "gh", "toolName": "list_prs"}); name != "mcp__gh__list_prs" {
+		t.Fatalf("CallMcpTool mapped to %q", name)
+	}
+	if _, in := cursorToolOf("EditNotebook", map[string]any{"target_notebook": "/w/a.ipynb"}); in["file_path"] != "/w/a.ipynb" {
+		t.Fatalf("EditNotebook input: %+v", in)
+	}
+	rec := httptest.NewRecorder()
+	w := cursorOutWriter{rec}
+	_, err := w.Write([]byte(`{"permission":"allow","updated_input":{"command":"ls -la"},"additional_context":"checked"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal: %v (%s)", err, rec.Body.String())
+	}
+	if got["decision"] != "allow" || got["additional_context"] != "checked" {
+		t.Fatalf("cursorOutWriter dropped fields: %+v", got)
+	}
+	ui, _ := got["updated_input"].(map[string]any)
+	if ui["command"] != "ls -la" {
+		t.Fatalf("updated_input lost: %+v", got)
+	}
+}
+
+func TestCursorDesktopPolicyWebFetchReadAndMergedConfigs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	prevRules := cursorDesktopRulesFn
+	t.Cleanup(func() { cursorDesktopRulesFn = prevRules })
+
+	ws := filepath.Join(home, "proj")
+	if err := os.MkdirAll(filepath.Join(ws, ".cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wsPayload := hookPayload{Cwd: ws, WorkspaceRoots: []string{ws}}
+
+	rules := &cursorDesktopRules{
+		Modes4:                       []cursorDesktopModeEntry{{ID: "agent", AutoRun: true, FullAutoRun: false}},
+		AutoAcceptWebSearchTool:      true,
+		WebFetchDomainAllowlist:      nil,
+		YoloDotFilesDisabled:         true,
+		YoloOutsideWorkspaceDisabled: true,
+		YoloCommandAllowlist:         []string{"git status"},
+	}
+	cursorDesktopRulesFn = func() *cursorDesktopRules { return rules }
+
+	// Empty WebFetch allowlist must not auto-allow.
+	if got := cursorDesktopPolicyForPayload("WebFetch", map[string]any{"url": "https://example.com/a"}, wsPayload); got != "" {
+		t.Fatalf("WebFetch with empty allowlist returned %q, want empty", got)
+	}
+	rules.WebFetchDomainAllowlist = []string{"docs.example.com"}
+	if got := cursorDesktopPolicyForPayload("WebFetch", map[string]any{"url": "https://docs.example.com/a"}, wsPayload); got != "allow" {
+		t.Fatalf("WebFetch allowlisted domain returned %q, want allow", got)
+	}
+	if got := cursorDesktopPolicyForPayload("WebFetch", map[string]any{"url": "https://other.example.com/a"}, wsPayload); got != "" {
+		t.Fatalf("WebFetch non-allowlisted domain returned %q, want empty", got)
+	}
+
+	// Read respects YoloDotFilesDisabled and YoloOutsideWorkspaceDisabled.
+	if got := cursorDesktopPolicyForPayload("Read", map[string]any{"file_path": filepath.Join(ws, "main.go")}, wsPayload); got != "allow" {
+		t.Fatalf("Read inside workspace returned %q, want allow", got)
+	}
+	for _, dot := range []string{
+		filepath.Join(ws, ".env"),
+		filepath.Join(ws, ".git", "config"),
+		filepath.Join(home, ".ssh", "id_rsa"),
+		filepath.Join(home, ".aws", "credentials"),
+	} {
+		if got := cursorDesktopPolicyForPayload("Read", map[string]any{"file_path": dot}, wsPayload); got != "" {
+			t.Fatalf("Read dotfile %q returned %q, want empty", dot, got)
+		}
+	}
+	if got := cursorDesktopPolicyForPayload("Read", map[string]any{"file_path": "/etc/hosts"}, wsPayload); got != "" {
+		t.Fatalf("Read outside workspace returned %q, want empty", got)
+	}
+
+	// Merge ~/.cursor/permissions.json into desktop and CLI policy.
+	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".cursor", "permissions.json"),
+		[]byte(`{"terminalAllowlist":["npm test"],"mcpAllowlist":["grafana:query"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := cursorDesktopPolicyForPayload("Bash", map[string]any{"command": "npm test"}, wsPayload); got != "allow" {
+		t.Fatalf("permissions.json terminalAllowlist desktop got %q, want allow", got)
+	}
+	if got := cursorDesktopPolicyForPayload("mcp__grafana__query", map[string]any{}, wsPayload); got != "allow" {
+		t.Fatalf("permissions.json mcpAllowlist desktop got %q, want allow", got)
+	}
+	if got := cursorPolicy("Bash", map[string]any{"command": "npm test"}); got != "allow" {
+		t.Fatalf("permissions.json terminalAllowlist CLI got %q, want allow", got)
+	}
+	if got := cursorPolicy("mcp__grafana__query", map[string]any{}); got != "allow" {
+		t.Fatalf("permissions.json mcpAllowlist CLI got %q, want allow", got)
+	}
+
+	// Merge project .cursor/cli.json allow and deny rules.
+	if err := os.WriteFile(filepath.Join(ws, ".cursor", "cli.json"),
+		[]byte(`{"permissions":{"allow":["WebFetch(api.internal.test)"],"deny":["Bash(rm *)","Shell(rm *)","Read(**/secret.txt)"]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := cursorDesktopPolicyForPayload("WebFetch", map[string]any{"url": "https://api.internal.test/v1"}, wsPayload); got != "allow" {
+		t.Fatalf("project cli.json allow got %q, want allow", got)
+	}
+	if got := cursorDesktopPolicyForPayload("Read", map[string]any{"file_path": filepath.Join(ws, "secret.txt")}, wsPayload); got != "deny" {
+		t.Fatalf("project cli.json deny got %q, want deny", got)
+	}
+	if got := cursorPolicy("Read", map[string]any{"file_path": filepath.Join(ws, "secret.txt")}); got != "deny" {
+		t.Fatalf("project cli.json CLI deny got %q, want deny", got)
+	}
+
+	// fullAutoRun still allows WebFetch even with empty allowlist.
+	rules.WebFetchDomainAllowlist = nil
+	rules.Modes4 = []cursorDesktopModeEntry{{ID: "agent", AutoRun: true, FullAutoRun: true}}
+	if got := cursorDesktopPolicyForPayload("WebFetch", map[string]any{"url": "https://example.com/a"}, wsPayload); got != "allow" {
+		t.Fatalf("WebFetch under fullAutoRun got %q, want allow", got)
 	}
 }

@@ -1206,12 +1206,17 @@ func answersToTerm(qs []tqQuestion, m map[string]string) ([]tqAnswer, error) {
 			if idx(v) < 0 {
 				labels = strings.Split(v, ", ")
 			}
+			var extras []string
 			for _, l := range labels {
-				j := idx(strings.TrimSpace(l))
-				if j < 0 {
-					return nil, fmt.Errorf("question %d: typed answers to a multi-select question need the terminal", i+1)
+				l = strings.TrimSpace(l)
+				if j := idx(l); j >= 0 {
+					out[i].Options = append(out[i].Options, j)
+				} else if l != "" {
+					extras = append(extras, l)
 				}
-				out[i].Options = append(out[i].Options, j)
+			}
+			if len(extras) > 0 {
+				out[i].Text = strings.Join(extras, ", ")
 			}
 			continue
 		}

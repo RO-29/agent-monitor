@@ -236,7 +236,7 @@ fn claude() -> i32 {
     let (ct, tt) = (Duration::from_millis(500), Duration::from_secs(5));
     let events = cat(&[&base, b"/events/claude", &host_query()]);
     let _ = send("POST", &events, Some(&payload), ct, tt);
-    // The shell exits here (set -e with pipefail) when a field is missing.
+    // Match bin/claude-hook.sh (Cargo.toml has no serde_json; shell tests assert byte parity).
     let Some(event) = grep_field(&payload, "hook_event_name") else { return 0 };
     let Some(sid) = grep_field(&payload, "session_id") else { return 0 };
     match event.as_slice() {
@@ -405,21 +405,48 @@ fn hold_max_time() -> Option<u64> {
     Some(t as u64)
 }
 
-/// Prints the daemon's answer only when it is a well-formed Codex PermissionRequest decision.
+/// Prints the daemon's answer only when it is a well-formed Codex PermissionRequest or PreToolUse decision.
 fn valid_decision(body: &[u8]) -> Option<String> {
     let d = pyjson::loads(body).ok()?;
-    let h = d.get("hookSpecificOutput")?;
-    if !matches!(h, Py::Dict(_)) || h.get("hookEventName")? != &Py::Str(pyjson::s("PermissionRequest")) {
+    if !matches!(d, Py::Dict(_)) {
         return None;
     }
-    let b = h.get("decision")?;
-    if !matches!(b, Py::Dict(_)) {
+    if let Some(h @ Py::Dict(_)) = d.get("hookSpecificOutput") {
+        let ev = match h.get("hookEventName")? {
+            Py::Str(v) => v,
+            _ => return None,
+        };
+        if *ev == pyjson::s("PermissionRequest") {
+            let b = h.get("decision")?;
+            if !matches!(b, Py::Dict(_)) {
+                return None;
+            }
+            return match b.get("behavior")? {
+                Py::Str(v) if *v == pyjson::s("allow") || *v == pyjson::s("deny") => Some(d.dumps()),
+                _ => None,
+            };
+        }
+        if *ev == pyjson::s("PreToolUse") {
+            if let Some(Py::Str(v)) = h.get("permissionDecision") {
+                if *v == pyjson::s("allow") || *v == pyjson::s("deny") || *v == pyjson::s("ask") {
+                    return Some(d.dumps());
+                }
+            }
+            if let Some(b @ Py::Dict(_)) = h.get("decision") {
+                if let Some(Py::Str(v)) = b.get("behavior") {
+                    if *v == pyjson::s("allow") || *v == pyjson::s("deny") {
+                        return Some(d.dumps());
+                    }
+                }
+            }
+            return None;
+        }
         return None;
     }
-    match b.get("behavior")? {
-        Py::Str(v) if *v == pyjson::s("allow") || *v == pyjson::s("deny") => Some(d.dumps()),
-        _ => None,
+    if d.get("decision") == Some(&Py::Str(pyjson::s("block"))) || d.get("continue") == Some(&Py::Bool(false)) {
+        return Some(d.dumps());
     }
+    None
 }
 
 fn codex() -> i32 {
@@ -430,15 +457,12 @@ fn codex() -> i32 {
     let sid = py_field(&parsed, "session_id");
     let (ct, tt) = (Duration::from_millis(200), Duration::from_millis(500));
 
-    let forward = match (&parsed, event.as_slice()) {
-        (Some(p), b"PermissionRequest") => permission_notification(p).into_bytes(),
-        _ => payload.clone(),
-    };
+    // Forward raw event without flipping PermissionRequest to Notification before the approval hook decides.
     let events = cat(&[&base, b"/events/codex", &host_query()]);
-    let _ = send("POST", &events, Some(&forward), ct, tt);
+    let _ = send("POST", &events, Some(&payload), ct, tt);
 
     match event.as_slice() {
-        b"SessionStart" | b"UserPromptSubmit" | b"Stop" | b"PermissionRequest" => {
+        b"SessionStart" | b"UserPromptSubmit" | b"Stop" | b"PermissionRequest" | b"PreToolUse" => {
             if !sid.is_empty() {
                 if let (Some(pane), Some(p)) = (resolve_pane(&sid), &parsed) {
                     let empty = || Py::Str(Vec::new());
@@ -463,18 +487,28 @@ fn codex() -> i32 {
         _ => {}
     }
 
-    if event == b"PermissionRequest" {
-        let Some(max) = hold_max_time() else { return 0 };
-        let url = cat(&[&base, b"/api/approvals/hook/codex"]);
-        if let Some(r) = send("POST", &url, Some(&payload), Duration::from_millis(500), Duration::from_secs(max)) {
-            let body = shell_capture_body(r.body);
-            if r.complete && r.status == 200 && !body.is_empty() {
-                if let Some(out) = valid_decision(&body) {
-                    let mut so = std::io::stdout().lock();
-                    let _ = so.write_all(out.as_bytes());
-                    let _ = so.write_all(b"\n");
-                    let _ = so.flush();
+    if event == b"PermissionRequest" || event == b"PreToolUse" {
+        let mut decided = false;
+        if let Some(max) = hold_max_time() {
+            let url = cat(&[&base, b"/api/approvals/hook/codex"]);
+            if let Some(r) = send("POST", &url, Some(&payload), Duration::from_millis(500), Duration::from_secs(max)) {
+                let body = shell_capture_body(r.body);
+                if r.complete && r.status == 200 && !body.is_empty() {
+                    if let Some(out) = valid_decision(&body) {
+                        let mut so = std::io::stdout().lock();
+                        let _ = so.write_all(out.as_bytes());
+                        let _ = so.write_all(b"\n");
+                        let _ = so.flush();
+                        decided = true;
+                    }
                 }
+            }
+        }
+        // Emit Notification/permission_prompt only after the approval hook falls back to the terminal.
+        if !decided && event == b"PermissionRequest" {
+            if let Some(p) = &parsed {
+                let notif = permission_notification(p);
+                let _ = send("POST", &events, Some(notif.as_bytes()), ct, tt);
             }
         }
     }
@@ -541,8 +575,16 @@ mod tests {
     #[test]
     fn decisions() {
         assert_eq!(
-            valid_decision(br#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"no"}}}"#).unwrap(),
-            r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"no"}}}"#
+            valid_decision(br#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"no","interrupt":true}}}"#).unwrap(),
+            r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"no","interrupt":true}}}"#
+        );
+        assert_eq!(
+            valid_decision(br#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"blocked"}}"#).unwrap(),
+            r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"blocked"}}"#
+        );
+        assert_eq!(
+            valid_decision(br#"{"decision":"block","reason":"stop"}"#).unwrap(),
+            r#"{"decision":"block","reason":"stop"}"#
         );
         assert!(valid_decision(br#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"ask"}}}"#).is_none());
         assert!(valid_decision(b"<html>").is_none());

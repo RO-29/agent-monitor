@@ -51,6 +51,9 @@ struct ThreadChatView: View {
     @State private var showHistory = false
     @State private var showScreen = false
     @State private var confirmEnd = false
+    @State private var confirmClose = false
+    @State private var spendBlock: SpendBlock?
+    @State private var allowOnceBusy = false
     /// Messages sent from the app that the transcript does not show yet.
     @State private var pending: [PendingMsg] = []
     /// The first item that arrived after the last visit; a "New" line shows above it.
@@ -100,8 +103,18 @@ struct ThreadChatView: View {
     private var agent: String { thread?.agent ?? driven?.agent ?? session?.tool ?? "claude" }
     private var asks: [Approval] {
         if let t = thread { return store.approvals(forThread: t) }
-        if let d = drivenID { return store.approvals.filter { $0.drivenId == d } }
+        if let d = drivenID {
+            let ids = store.descendantDrivenIDs(of: d)
+            return store.approvals.filter { $0.drivenId == d || $0.rootId == d || ($0.drivenId.map { ids.contains($0) } ?? false) }
+        }
         return sessionID.map { store.approvals(forSession: $0) } ?? []
+    }
+
+    private func approvalFromTitle(_ a: Approval) -> String? {
+        guard let d = drivenID, let ad = a.drivenId, ad != d else { return nil }
+        if let kid = drivenKids.first(where: { $0.id == ad }), let t = kid.title, !t.isEmpty { return t }
+        if let th = store.threads.first(where: { $0.drivenId == ad || $0.id == ad }) { return th.name }
+        return "Subagent"
     }
     /// Prompt cards (including Cursor desktop approvals) belonging to this open chat.
     private var sessionPrompts: [NeedsYouItem] {
@@ -290,7 +303,13 @@ struct ThreadChatView: View {
     }
 
     private var userIDs: [String] { sorted.filter { $0.kind == "user" }.map(\.id) }
+    private var cursorCliChat: Bool {
+        guard let s = session, s.tool == "cursor" else { return false }
+        if let p = s.transcriptPath, !p.isEmpty, !p.hasPrefix("cursordb:"), !p.contains("/subagents/") { return true }
+        return false
+    }
     private var canRunBash: Bool { drivenID == nil && ["claude", "codex"].contains(agentKey(agent)) }
+    private var canTerminalTools: Bool { canRunBash || (drivenID == nil && cursorCliChat) }
 
     private func runBash(_ sid: String, _ cmd: String) async {
         do {
@@ -475,14 +494,17 @@ struct ThreadChatView: View {
             ThreadAction(title: "Select Messages", icon: "checkmark.circle") { withAnimation(.snappy) { selecting = true; selected = [] } },
             ThreadAction(title: n == 0 ? "Linked Agents" : "Linked Agents (\(n))", icon: "point.3.connected.trianglepath.dotted") { showLinked = true },
         ]
-        if sessionID != nil, canRunBash, peer == nil {
+        if sessionID != nil, canTerminalTools, peer == nil {
             a.append(ThreadAction(title: "Command History", icon: "clock.arrow.circlepath") { showHistory = true })
             a.append(ThreadAction(title: "Terminal Screen", icon: "terminal") { showScreen = true })
         }
         if peer == nil, drivenID != nil || session != nil {
             a.append(ThreadAction(title: "Rename", icon: "pencil") { renameText = title; renaming = true })
         }
-        if let sid = sessionID, canRunBash, peer == nil {
+        if drivenID != nil, driven?.status != "closed", peer == nil {
+            a.append(ThreadAction(title: "Close Thread", icon: "xmark.circle", destructive: true) { confirmClose = true })
+        }
+        if let sid = sessionID, canTerminalTools, peer == nil {
             if sessionLive {
                 a.append(ThreadAction(title: "End Session", icon: "stop.circle", destructive: true) { confirmEnd = true })
             } else {
@@ -504,6 +526,33 @@ struct ThreadChatView: View {
             Button("End Session", role: .destructive) { if let sid = sessionID { Task { await end(sid) } } }
         } message: {
             Text("This stops the current turn and exits the agent. You can resume it later.")
+        }
+        .confirmationDialog("Close this thread?", isPresented: $confirmClose, titleVisibility: .visible) {
+            Button("Close Thread", role: .destructive) { if let d = drivenID { Task { await closeDriven(d) } } }
+        } message: {
+            Text("Closing stops further messages to this driven thread.")
+        }
+    }
+
+    private func closeDriven(_ id: String) async {
+        do {
+            try await api.drivenClose(id)
+            ToastCenter.shared.show("Thread closed", icon: "xmark.circle")
+            await store.loadThreads()
+        } catch {
+            ToastCenter.shared.show("Could not close: \(error.localizedDescription)", icon: "xmark.octagon")
+        }
+    }
+
+    private func allowSpendOnce(_ id: String) async {
+        allowOnceBusy = true
+        defer { allowOnceBusy = false }
+        do {
+            try await api.drivenAllowOnce(id)
+            spendBlock = nil
+            ToastCenter.shared.show("One more turn allowed", icon: "checkmark.circle.fill")
+        } catch {
+            ToastCenter.shared.show("Could not allow turn: \(error.localizedDescription)", icon: "xmark.octagon")
         }
     }
 
@@ -530,8 +579,13 @@ struct ThreadChatView: View {
     }
 
     private func resume(_ sid: String) async {
+        let key = "chat:" + threadID
+        let draft = DraftStore.shared.get(key)
+        let prompt = draft?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let files = draft?.attachments.map(\.id) ?? []
         do {
-            try await api.resumeSession(sid)
+            try await api.resumeSession(sid, prompt: prompt, attachments: files)
+            if !prompt.isEmpty || !files.isEmpty { DraftStore.shared.clear(key) }
             ToastCenter.shared.show("Resumed in a terminal", icon: "play.circle")
         } catch { ToastCenter.shared.show("Could not resume: \(error.localizedDescription)", icon: "xmark.octagon") }
         await store.loadThreads()
@@ -666,7 +720,43 @@ struct ThreadChatView: View {
         if let e = driven?.error, !e.isEmpty, driven?.status == "error" {
             InlineError(message: e)
         }
-        ForEach(asks) { a in HookApprovalCard(a: a, showHeader: false) }
+        if let d = drivenID, thread?.handover == "terminal" {
+            HStack(spacing: 8) {
+                Image(systemName: "terminal").foregroundStyle(Tok.accent)
+                Text("Continued in a terminal. A message here takes the session back.")
+                    .font(.footnote).foregroundStyle(Tok.fg2)
+                Spacer(minLength: 4)
+                if let native = driven?.nativeId, !native.isEmpty {
+                    let sid = "\(driven?.agent ?? agent):\(native)"
+                    Button("Open") { store.openThread(store.resolveThreadID(sid)) }
+                        .buttonStyle(.am(.ghost))
+                }
+            }
+            .padding(10)
+            .background(Tok.panel2, in: RoundedRectangle(cornerRadius: Radius.row))
+            .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(Tok.line, lineWidth: 1))
+            .id("handover-\(d)")
+        }
+        if let d = drivenID, let b = spendBlock, driven?.status != "closed" {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(b.scope == "day" ? "Today's spend limit is reached" : "This thread reached its spend limit",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Tok.err)
+                Text(String(format: "$%.2f of $%.2f spent. agent-monitor holds new turns.", b.spent, b.limit))
+                    .font(.footnote).foregroundStyle(Tok.fg2)
+                Button {
+                    Task { await allowSpendOnce(d) }
+                } label: {
+                    Text(allowOnceBusy ? "Allowing…" : "Allow this thread once more")
+                }
+                .buttonStyle(.am(.pri, big: true, full: true))
+                .disabled(allowOnceBusy)
+            }
+            .padding(12)
+            .background(Tok.panel2, in: RoundedRectangle(cornerRadius: Radius.card))
+            .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Tok.err.opacity(0.45), lineWidth: 1))
+        }
+        ForEach(asks) { a in HookApprovalCard(a: a, showHeader: false, fromTitle: approvalFromTitle(a)) }
         let visiblePrompts = asks.isEmpty
             ? sessionPrompts
             : sessionPrompts.filter { ($0.promptKey ?? "").hasPrefix("cursor-wait:") }
@@ -675,8 +765,8 @@ struct ThreadChatView: View {
         }
         // The card polls /question itself and shows only while a question is open in the terminal.
         if let rh = resumeHostID { HostWaitCard(hostID: rh, resumed: true) }
-        if case .watched(let sid) = target, asks.isEmpty, agent == "claude", hostID == nil {
-            TermQuestionCard(api: api, sessionID: sid)
+        if case .watched(let sid) = target, asks.isEmpty, ["claude", "codex", "cursor"].contains(agentKey(agent)), hostID == nil {
+            TermQuestionCard(api: api, sessionID: sid, agent: agent)
         }
         if loaded, let feedError {
             InlineError(message: feedError)
@@ -697,14 +787,33 @@ struct ThreadChatView: View {
             VStack(spacing: 6) {
                 RunningWorkBar(api: api, sessionID: drivenID == nil ? sessionID : nil, kids: drivenID == nil ? kids : [],
                                drivenKids: drivenID == nil ? [] : drivenKids,
-                               bgRuns: drivenID == nil ? runningBg : []) { store.workspacePath.append(store.resolveThreadID($0)) }
+                               bgRuns: drivenID == nil ? runningBg : [],
+                               waitingParent: driven?.status == "waiting",
+                               onStopAll: drivenID.map { id in
+                                   {
+                                       Task {
+                                           do {
+                                               try await api.drivenInterrupt(id, cascade: true)
+                                               ToastCenter.shared.show("Stopped thread and subagents", icon: "stop.circle")
+                                           } catch {
+                                               ToastCenter.shared.show("Could not stop: \(error.localizedDescription)", icon: "xmark.octagon")
+                                           }
+                                       }
+                                   }
+                               }) { store.workspacePath.append(store.resolveThreadID($0)) }
                 Composer(target: target, agent: agent,
                          busyCLI: running || session?.state == .awaitingPermission,
-                         hasRunningSubagents: drivenID == nil && kids.contains { $0.status == "running" && $0.endedAt == nil },
-                         model: session?.model ?? thread?.model, profile: thread?.profile, cwd: session?.cwd ?? thread?.cwd ?? driven?.cwd ?? "",
+                         hasRunningSubagents: drivenID != nil
+                            ? drivenKids.contains { ODriven.active($0.status) }
+                            : kids.contains { $0.status == "running" && $0.endedAt == nil },
+                         model: driven?.model ?? session?.model ?? thread?.model, profile: driven?.profile ?? thread?.profile,
+                         cwd: session?.cwd ?? thread?.cwd ?? driven?.cwd ?? "",
                          nativeID: session?.sessionId ?? String((sessionID ?? "").split(separator: ":", maxSplits: 1).last ?? ""),
                          closed: driven?.status == "closed",
-                         onHistory: canRunBash && sessionID != nil ? { showHistory = true } : nil,
+                         drivenStatus: driven?.status,
+                         drivenMode: driven.map { $0.agent == "codex" ? ($0.sandbox ?? "read-only") : ($0.permissionMode ?? "manual") },
+                         onSpendBlock: { spendBlock = $0 },
+                         onHistory: canTerminalTools && sessionID != nil ? { showHistory = true } : nil,
                          draftID: threadID, api: api)
                 // The queue panel or an error makes the composer taller: keep a reader who was at the bottom there.
                 .background(GeometryReader { g in
@@ -920,7 +1029,7 @@ struct ThreadChatView: View {
 
     /// Reads the newest page of the continued CLI session, keeping only turns from before the thread was made.
     private func loadPrior(_ t: ODriven) async {
-        guard priorSID == nil, let native = t.nativeId, !native.isEmpty, ["claude", "codex"].contains(t.agent) else { return }
+        guard priorSID == nil, let native = t.nativeId, !native.isEmpty, ["claude", "codex", "cursor"].contains(t.agent) else { return }
         let sid = "\(t.agent):\(native)"
         guard let r = try? await api.watchedItems(sid) else { return }
         let cut = t.createdAt ?? .max
@@ -1020,6 +1129,11 @@ struct ThreadChatView: View {
             if d.field == "output" { x.output = String(((x.output ?? "") + text).suffix(8192)) } else { x.text += text }
             items[iid] = x
             patchItem(x)
+        case "queue.updated":
+            var info: [String: Any] = ["threadId": ev.threadId]
+            if let qitems = d.items { info["items"] = qitems }
+            if let paused = d.paused { info["paused"] = paused }
+            NotificationCenter.default.post(name: .drivenQueueUpdated, object: nil, userInfo: info)
         default:
             break
         }

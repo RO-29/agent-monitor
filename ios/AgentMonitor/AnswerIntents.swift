@@ -4,7 +4,7 @@ import WidgetKit
 
 /// Reads and answers approvals with the same APIClient and Config (server, token) the app uses. Never logs the token.
 enum AnswerCore {
-    struct Waiting { var id: String; var title: String; var at: Int64 }
+    struct Waiting { var id: String; var title: String; var at: Int64; var approval: Approval }
 
     /// Waiting approvals, oldest first, plus the daemon's Needs you count.
     static func waiting() async throws -> (items: [Waiting], count: Int) {
@@ -15,19 +15,23 @@ enum AnswerCore {
         } catch {
             // An older daemon has no /api/needs-you: fall back to the hook approvals list.
             let p = try await APIClient.shared.approvals().pending ?? []
-            let items = p.filter(\.isPending).map { Waiting(id: $0.id, title: title($0), at: $0.createdAt) }
+            let items = p.filter(\.isPending).map { Waiting(id: $0.id, title: title($0), at: $0.createdAt, approval: $0) }
             return (items.sorted { $0.at < $1.at }, items.count)
         }
     }
 
     private static func waiting(_ it: NeedsYouItem) -> Waiting {
         let a = it.approval!
-        return Waiting(id: a.id, title: it.title ?? title(a), at: it.at)
+        return Waiting(id: a.id, title: it.title ?? title(a), at: it.at, approval: a)
     }
 
     private static func title(_ a: Approval) -> String {
         let s = a.summary.isEmpty ? a.toolName : a.summary
         return s.isEmpty ? ((a.cwd as NSString).lastPathComponent) : s
+    }
+
+    private static func requiresApp(_ a: Approval) -> Bool {
+        a.highRisk || a.kind == "question" || a.kind == "plan" || !(a.options ?? []).isEmpty
     }
 
     /// Answers `id`, or the oldest waiting approval when nil. Returns a short result line.
@@ -36,10 +40,25 @@ enum AnswerCore {
         do {
             var target = id
             var name = ""
-            if target == nil {
-                guard let first = try await waiting().items.first else { return "Nothing is waiting for you." }
+            var approval: Approval?
+            let list = try await waiting().items
+            if let t = target {
+                if let match = list.first(where: { $0.id == t }) {
+                    name = match.title
+                    approval = match.approval
+                }
+            } else {
+                guard let first = list.first else { return "Nothing is waiting for you." }
                 target = first.id
                 name = first.title
+                approval = first.approval
+            }
+            if allow, let a = approval, requiresApp(a) {
+                let what = a.highRisk ? "High-risk request" : a.kind == "question" ? "Question" : a.kind == "plan" ? "Plan" : "Choice"
+                return "\(what): open Agent Monitor to review and answer."
+            }
+            if allow, approval == nil {
+                return "Open Agent Monitor to review and answer this request."
             }
             _ = try await APIClient.shared.decide(target!, allow ? .allow() : .deny())
             await refresh(answered: target!)

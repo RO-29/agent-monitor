@@ -460,8 +460,13 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
   const qs = ask.questions || [];
   const qKey = (q: Question) => q.id || q.question;
   const [picked, setPicked] = useState<Record<string, string[]>>({});
+  const [secretOther, setSecretOther] = useState<Record<string, string>>({});
   const [otherOf, setOtherOf, clearOther] = useDraftMap(`apv:${ask.approvalId}`);
-  const other = Object.fromEntries(qs.map((q, i) => [qKey(q), otherOf(i)])) as Record<string, string>;
+  const other = Object.fromEntries(qs.map((q, i) => [qKey(q), q.isSecret ? secretOther[qKey(q)] || "" : otherOf(i)])) as Record<string, string>;
+  const setOtherVal = (q: Question, i: number, v: string) => {
+    if (q.isSecret) setSecretOther((prev) => ({ ...prev, [qKey(q)]: v }));
+    else setOtherOf(i, v);
+  };
   const d = useDecide();
   const single = qs.length === 1 && !qs[0].multiSelect && qs[0].options.length > 0;
 
@@ -481,6 +486,7 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
     });
     if (!Object.keys(out).length) return;
     clearOther();
+    setSecretOther({});
     const masked = qs.some((q) => q.isSecret);
     void d.run(() => decideAskBody(ask, { behavior: "allow", answers: out }, mock, d.hasHook), masked ? "Answered" : "Answered: " + Object.values(out).join(", "), "allow");
   };
@@ -519,7 +525,7 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
                         const next = q.multiSelect ? (on ? cur.filter((x) => x !== o.label) : [...cur, o.label]) : [o.label];
                         const all = { ...picked, [k]: next };
                         setPicked(all);
-                        if (!q.multiSelect) setOtherOf(idx, "");
+                        if (!q.multiSelect) setOtherVal(q, idx, "");
                         if (single) submit(all, idx);
                       }}
                     >
@@ -548,7 +554,7 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
                   disabled={d.busy}
                   onChange={(e) => {
                     const v = e.target.value;
-                    setOtherOf(idx, v);
+                    setOtherVal(q, idx, v);
                     if (!q.multiSelect && v.trim()) setPicked((prev) => ({ ...prev, [k]: [] }));
                   }}
                   onKeyDown={(e) => {

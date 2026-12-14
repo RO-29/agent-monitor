@@ -65,7 +65,7 @@ func endSession(id string) (bool, int, error) {
 		if col, err := targetCapture(t, 0, false); err == nil {
 			scr = dropDim(col)
 		}
-		if s.Tool != ToolCursor && boxDraft(scr) { // the Cursor input box layout is not read yet
+		if boxDraftFor(s.Tool, scr) {
 			return errBoxDraft
 		}
 		if s.State == StateRunning {
@@ -107,8 +107,11 @@ var (
 
 // boxDraft is true when Claude's input box holds typed text (not empty, not its "Try ..." placeholder).
 func boxDraft(screen string) bool {
-	b := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(cliInputBox(screen)), "❯>›"))
-	return b != "" && !strings.HasPrefix(b, `Try "`) && !strings.Contains(strings.ToLower(b), cliHint)
+	return boxDraftFor(ToolClaude, screen)
+}
+
+func boxDraftFor(tool Tool, screen string) bool {
+	return draftOfFor(tool, screen) != ""
 }
 
 // cursorCLIChat is a Cursor chat of the cursor-agent CLI; desktop chats (state.vscdb) cannot be resumed by it.

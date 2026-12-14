@@ -43,40 +43,6 @@ resolve_pane() {
   printf '%s\n' "$match"
 }
 
-forward_payload=$PAYLOAD
-if [ "$event" = "PermissionRequest" ]; then
-  forward_payload=$(printf '%s' "$PAYLOAD" | /usr/bin/python3 -c '
-import json
-import sys
-
-p = json.load(sys.stdin)
-tool_input = p.get("tool_input")
-detail = ""
-if isinstance(tool_input, dict):
-    detail = tool_input.get("command") or tool_input.get("description") or ""
-if not detail and tool_input not in (None, {}, []):
-    detail = json.dumps(tool_input, separators=(",", ":"))
-detail = " ".join(str(detail).split())
-if len(detail) > 200:
-    detail = detail[:197] + "..."
-tool_name = str(p.get("tool_name") or "tool")
-message = "Permission required"
-if detail:
-    message += ": " + detail
-else:
-    message += " for " + tool_name
-print(json.dumps({
-    "session_id": p.get("session_id", ""),
-    "transcript_path": p.get("transcript_path"),
-    "cwd": p.get("cwd", ""),
-    "hook_event_name": "Notification",
-    "notification_type": "permission_prompt",
-    "message": message,
-    "tool_name": tool_name,
-}, separators=(",", ":")))
-' 2>/dev/null) || forward_payload='{}'
-fi
-
 # Under `agent-monitor run`, name the session host so the daemon links this session to it.
 events_url="$MONITOR_URL/events/codex"
 case "${AM_HOST_ID:-}" in
@@ -84,13 +50,14 @@ case "${AM_HOST_ID:-}" in
   *) events_url="${events_url}?host=${AM_HOST_ID}&ppid=${PPID}" ;;
 esac
 
+# Forward raw event without flipping PermissionRequest to Notification before the approval hook decides.
 curl -fsS --connect-timeout 0.2 --max-time 0.5 -H @"$AM_LOCAL_HDR" \
   -H 'Content-Type: application/json' \
-  --data-binary "$forward_payload" \
+  --data-binary "$PAYLOAD" \
   "$events_url" >/dev/null 2>&1 || true
 
 case "$event" in
-  SessionStart|UserPromptSubmit|Stop|PermissionRequest)
+  SessionStart|UserPromptSubmit|Stop|PermissionRequest|PreToolUse)
     pane_id=$(resolve_pane) || pane_id=''
     if [ -n "$pane_id" ] && [ -n "$session_id" ]; then
       body=$(printf '%s' "$PAYLOAD" | /usr/bin/python3 -c '
@@ -124,7 +91,7 @@ print(json.dumps({
 esac
 
 # Ask the daemon for a decision; print it only on HTTP 200 so any failure falls back to the terminal prompt.
-if [ "$event" = "PermissionRequest" ]; then
+if [ "$event" = "PermissionRequest" ] || [ "$event" = "PreToolUse" ]; then
   settings_file="${AGENT_MONITOR_HOME:-$HOME/.agent-monitor}/approval-settings.json"
   hold=$(/usr/bin/python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("holdSeconds") or 120))' "$settings_file" 2>/dev/null) || hold=120
   case "$hold" in ''|*[!0-9]*) hold=120 ;; esac
@@ -135,15 +102,72 @@ if [ "$event" = "PermissionRequest" ]; then
     "$MONITOR_URL/api/approvals/hook/codex" 2>/dev/null) || resp=''
   status=${resp##*$'\n'}
   body=${resp%$'\n'*}
+  decision_out=''
   if [ "$status" = "200" ] && [ -n "$body" ]; then
-    # Print only a well-formed Codex decision; anything else (an old daemon's HTML) prints nothing.
-    printf '%s' "$body" | /usr/bin/python3 -c '
+    # Accept well-formed PermissionRequest (with interrupt/updatedInput/etc.) and PreToolUse decisions.
+    decision_out=$(printf '%s' "$body" | /usr/bin/python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-h = d["hookSpecificOutput"]
-assert h["hookEventName"] == "PermissionRequest" and h["decision"]["behavior"] in ("allow", "deny")
+assert isinstance(d, dict)
+h = d.get("hookSpecificOutput")
+if isinstance(h, dict):
+    ev = h.get("hookEventName")
+    if ev == "PermissionRequest":
+        dec = h.get("decision")
+        assert isinstance(dec, dict) and dec.get("behavior") in ("allow", "deny")
+    elif ev == "PreToolUse":
+        pd = h.get("permissionDecision")
+        dec = h.get("decision")
+        assert pd in ("allow", "deny", "ask") or (isinstance(dec, dict) and dec.get("behavior") in ("allow", "deny"))
+    else:
+        raise AssertionError("unsupported hookEventName")
+elif d.get("decision") == "block" or d.get("continue") is False:
+    pass
+else:
+    raise AssertionError("unsupported decision")
 print(json.dumps(d, separators=(",", ":")))
-' 2>/dev/null || true
+' 2>/dev/null) || decision_out=''
+  fi
+  if [ -n "$decision_out" ]; then
+    printf '%s\n' "$decision_out"
+  elif [ "$event" = "PermissionRequest" ]; then
+    # Emit Notification/permission_prompt only after the approval hook falls back to the terminal.
+    notif_payload=$(printf '%s' "$PAYLOAD" | /usr/bin/python3 -c '
+import json
+import sys
+
+p = json.load(sys.stdin)
+tool_input = p.get("tool_input")
+detail = ""
+if isinstance(tool_input, dict):
+    detail = tool_input.get("command") or tool_input.get("description") or ""
+if not detail and tool_input not in (None, {}, []):
+    detail = json.dumps(tool_input, separators=(",", ":"))
+detail = " ".join(str(detail).split())
+if len(detail) > 200:
+    detail = detail[:197] + "..."
+tool_name = str(p.get("tool_name") or "tool")
+message = "Permission required"
+if detail:
+    message += ": " + detail
+else:
+    message += " for " + tool_name
+print(json.dumps({
+    "session_id": p.get("session_id", ""),
+    "transcript_path": p.get("transcript_path"),
+    "cwd": p.get("cwd", ""),
+    "hook_event_name": "Notification",
+    "notification_type": "permission_prompt",
+    "message": message,
+    "tool_name": tool_name,
+}, separators=(",", ":")))
+' 2>/dev/null) || notif_payload=''
+    if [ -n "$notif_payload" ]; then
+      curl -fsS --connect-timeout 0.2 --max-time 0.5 -H @"$AM_LOCAL_HDR" \
+        -H 'Content-Type: application/json' \
+        --data-binary "$notif_payload" \
+        "$events_url" >/dev/null 2>&1 || true
+    fi
   fi
 fi
 

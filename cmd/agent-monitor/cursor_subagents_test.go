@@ -897,3 +897,469 @@ func TestNeedsYouNeverEmitsTerminalPromptForCursorDesktop(t *testing.T) {
 		}
 	}
 }
+
+func TestCursorPendingBubbleAllTypesAndToolCallDedup(t *testing.T) {
+	_, db := makeTempCursorDesktopDB(t)
+	prevStore, prevAppr := store, approvalStore
+	t.Cleanup(func() {
+		store, approvalStore = prevStore, prevAppr
+		clearCursorWaitCache()
+	})
+	store = NewStore()
+	now := time.Now().UnixMilli()
+	cid := "multi-prompt-chat"
+	if _, err := db.Exec(`INSERT INTO composerHeaders(composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, recency, checkpointAt, value) VALUES (?, '', ?, ?, 0, 0, ?, ?, '{"name":"All Prompt Types","hasBlockingPendingActions":true}')`,
+		cid, now-60_000, now, now, now); err != nil {
+		t.Fatal(err)
+	}
+	putKV := func(k string, v any) {
+		b, _ := json.Marshal(v)
+		if _, err := db.Exec(`INSERT OR REPLACE INTO cursorDiskKV(key, value) VALUES(?, ?)`, k, string(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heads := []cursorBubbleHead{
+		{BubbleID: "b1", Type: 2},
+		{BubbleID: "b2", Type: 2},
+		{BubbleID: "b3", Type: 2},
+		{BubbleID: "b4", Type: 2},
+		{BubbleID: "b5", Type: 2},
+		{BubbleID: "b6", Type: 2},
+		{BubbleID: "b7", Type: 2},
+		{BubbleID: "b8", Type: 2},
+	}
+	putKV("composerConvHeaders:"+cid+":000000", heads)
+	// b1: ask_question waiting (empty result).
+	putKV("bubbleId:"+cid+":b1", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name":       "ASK_QUESTION",
+			"status":     "loading",
+			"toolCallId": "tc-ask-wait",
+			"rawArgs":    `{"questions":[{"id":"q1","prompt":"Pick region?","allowMultiple":true,"options":[{"id":"us","label":"US"},{"id":"au","label":"AU"}]}]}`,
+		},
+	})
+	// b2: ask_question already submitted (must be ignored).
+	putKV("bubbleId:"+cid+":b2", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name":           "ask_question",
+			"status":         "loading",
+			"toolCallId":     "tc-ask-done",
+			"rawArgs":        `{"questions":[{"id":"q2","prompt":"Old?"}]}`,
+			"additionalData": map[string]any{"status": "submitted"},
+		},
+	})
+	// b3: create_plan completed with reviewData.status == requested.
+	putKV("bubbleId:"+cid+":b3", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name":       "CREATE_PLAN",
+			"status":     "completed",
+			"toolCallId": "tc-plan",
+			"rawArgs":    `{"name":"Migrate DB","overview":"Zero downtime switch"}`,
+			"additionalData": map[string]any{
+				"status":     "completed",
+				"planUri":    "file:///tmp/migrate.plan.md",
+				"reviewData": map[string]any{"status": "requested"},
+			},
+		},
+	})
+	// b4: switch_mode waiting.
+	putKV("bubbleId:"+cid+":b4", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name":       "SWITCH_MODE",
+			"status":     "loading",
+			"toolCallId": "tc-mode",
+			"rawArgs":    `{"target_mode_id":"agent","explanation":"Ready to implement"}`,
+		},
+	})
+	// b5: mcp_auth waiting.
+	putKV("bubbleId:"+cid+":b5", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name":       "MCP_AUTH",
+			"status":     "pending",
+			"toolCallId": "tc-mcp-auth",
+			"rawArgs":    `{"server":"linear"}`,
+		},
+	})
+	// b6: connect_scm waiting.
+	putKV("bubbleId:"+cid+":b6", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name":       "CONNECT_SCM",
+			"status":     "pending",
+			"toolCallId": "tc-scm",
+			"rawArgs":    `{"provider":"github"}`,
+		},
+	})
+	// b7: computer_use waiting with metadata.
+	putKV("bubbleId:"+cid+":b7", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name":       "computer_use",
+			"status":     "loading",
+			"toolCallId": "tc-cu",
+			"rawArgs":    `{"action":"click Submit"}`,
+			"additionalData": map[string]any{
+				"status":                  "pending",
+				"computerUseApp":          "Safari",
+				"smartModeApprovalReason": "Interacts with browser",
+				"blockReason":             "Hook requested approval • requires confirmation",
+				"candidatesForAllowlist":  []string{"Safari"},
+			},
+		},
+	})
+	// b8: shell command waiting.
+	putKV("bubbleId:"+cid+":b8", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name":           "run_terminal_command_v2",
+			"status":         "loading",
+			"toolCallId":     "tc-sh",
+			"rawArgs":        `{"command":"go test ./..."}`,
+			"additionalData": map[string]any{"status": "pending"},
+		},
+	})
+
+	infos := cursorPendingBubbleInfo(db, cid)
+	if len(infos) != 7 {
+		t.Fatalf("expected 7 pending bubbles (excluding submitted ask_question), got %d: %+v", len(infos), infos)
+	}
+	byID := map[string]cursorPendingInfo{}
+	for _, inf := range infos {
+		byID[inf.toolCallID] = inf
+	}
+	if !strings.Contains(byID["tc-ask-wait"].msg, "Pick region?") || !strings.Contains(byID["tc-ask-wait"].msg, "US, AU") || !strings.Contains(byID["tc-ask-wait"].msg, "(multiple)") {
+		t.Fatalf("ask_question summary mismatch: %+v", byID["tc-ask-wait"])
+	}
+	if !strings.Contains(byID["tc-plan"].msg, "Migrate DB") || byID["tc-plan"].planURI != "file:///tmp/migrate.plan.md" {
+		t.Fatalf("create_plan summary mismatch: %+v", byID["tc-plan"])
+	}
+	if !strings.Contains(byID["tc-mode"].msg, "Switch mode to agent") {
+		t.Fatalf("switch_mode summary mismatch: %+v", byID["tc-mode"])
+	}
+	if !strings.Contains(byID["tc-mcp-auth"].msg, "linear") || !strings.Contains(byID["tc-scm"].msg, "github") {
+		t.Fatalf("mcp_auth/connect_scm mismatch: %+v %+v", byID["tc-mcp-auth"], byID["tc-scm"])
+	}
+	if !strings.Contains(byID["tc-cu"].msg, "Safari") || !strings.Contains(byID["tc-cu"].msg, "Interacts with browser") || len(byID["tc-cu"].allowlistCandidates) != 1 {
+		t.Fatalf("computer_use mismatch: %+v", byID["tc-cu"])
+	}
+
+	// Deduplicate only the held (composerId, toolCallId) pair, keeping the other 6 prompts visible.
+	clearCursorWaitCache()
+	approvalStore = newApprovalStore(t.TempDir())
+	approvalStore.mu.Lock()
+	approvalStore.pending["ap_sh"] = &pendingApproval{a: &Approval{
+		ID: "ap_sh", SessionID: sid(ToolCursor, cid), ToolName: "Bash", ToolUseID: "tc-sh",
+		Input: map[string]any{"command": "go test ./..."}, CreatedAt: now,
+	}}
+	approvalStore.mu.Unlock()
+	items := needsYouCursor(map[string]bool{sid(ToolCursor, cid): true})
+	if len(items) != 6 {
+		t.Fatalf("expected 6 non-deduplicated prompts when only tc-sh is held, got %d: %+v", len(items), items)
+	}
+	seenKeys := map[string]bool{}
+	for _, it := range items {
+		if seenKeys[it.Key] {
+			t.Fatalf("duplicate NeedsYouItem key %q across parallel prompts", it.Key)
+		}
+		seenKeys[it.Key] = true
+	}
+
+	// Verify cursorAnswerWait accepts allowlist, always, accept_plan, accept_all and passes Mode to deskAX.
+	approvalStore = nil
+	mux := http.NewServeMux()
+	registerCursorDeskAXRoutes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	t.Cleanup(func() {
+		deskAX.Lock()
+		delete(deskAX.clients, "modes-bridge")
+		deskAX.Unlock()
+		cursorDismissed.Lock()
+		delete(cursorDismissed.m, cid)
+		delete(cursorDismissed.at, cid)
+		delete(cursorDismissed.fps, cid)
+		cursorDismissed.Unlock()
+	})
+	var gotOps []deskAXOp
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for len(gotOps) < 4 {
+			resp, err := http.Post(srv.URL+"/api/desk/bridge/poll", "application/json",
+				strings.NewReader(`{"appId":"modes-bridge","axTrusted":true,"cursorRunning":true,"proto":2,"wait":5}`))
+			if err != nil {
+				return
+			}
+			var out struct {
+				Ops []deskAXOp `json:"ops"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&out)
+			resp.Body.Close()
+			for _, op := range out.Ops {
+				gotOps = append(gotOps, op)
+				resBody, _ := json.Marshal(map[string]any{"id": op.ID, "ok": true})
+				r2, err := http.Post(srv.URL+"/api/desk/bridge/result", "application/json", bytes.NewReader(resBody))
+				if err == nil {
+					r2.Body.Close()
+				}
+			}
+		}
+	}()
+	for i := 0; i < 100 && !deskAXReady(time.Now()); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	waits := cursorWaiting(true)
+	ansModes := []struct {
+		tc   string
+		ans  string
+		mode string
+	}{
+		{"tc-sh", "allowlist", "allowlist"},
+		{"tc-cu", "always", "always"},
+		{"tc-plan", "accept_plan", "accept_plan"},
+		{"tc-mode", "accept_all", "accept_all"},
+	}
+	for _, am := range ansModes {
+		var target cursorWait
+		for _, w := range waits {
+			if w.ToolCallID == am.tc {
+				target = w
+				break
+			}
+		}
+		key := "cursor-wait:" + cid + ":" + cursorWaitFP(target)
+		if code, err := cursorAnswerWait(sid(ToolCursor, cid), am.ans, key); code != http.StatusOK || err != nil {
+			t.Fatalf("cursorAnswerWait(%s): code=%d err=%v", am.ans, code, err)
+		}
+	}
+	<-done
+	if len(gotOps) != 4 {
+		t.Fatalf("expected 4 deskAX ops, got %d", len(gotOps))
+	}
+	for i, am := range ansModes {
+		if gotOps[i].Op != "accept" || gotOps[i].Mode != am.mode {
+			t.Fatalf("op[%d]: got op=%q mode=%q want accept/%q", i, gotOps[i].Op, gotOps[i].Mode, am.mode)
+		}
+	}
+}
+
+func TestCursorItemsDiffAndBubbleRendering(t *testing.T) {
+	_, db := makeTempCursorDesktopDB(t)
+	cid := "diff-render-chat"
+	putKV := func(k string, v any) {
+		b, _ := json.Marshal(v)
+		if _, err := db.Exec(`INSERT OR REPLACE INTO cursorDiskKV(key, value) VALUES(?, ?)`, k, string(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heads := []cursorBubbleHead{
+		{BubbleID: "u1", Type: 1},
+		{BubbleID: "t1", Type: 2},
+		{BubbleID: "t2", Type: 2},
+		{BubbleID: "t3", Type: 2},
+		{BubbleID: "t4", Type: 2},
+	}
+	putKV("bubbleId:"+cid+":u1", map[string]any{"type": 1, "text": "update file"})
+	putKV("bubbleId:"+cid+":t1", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name":       "edit_file_v2",
+			"status":     "completed",
+			"rawArgs":    `{"relativeWorkspacePath":"app.go"}`,
+			"diffString": "--- a/app.go\n+++ b/app.go\n@@ -1,2 +1,3 @@\n keep\n-old line\n+new line 1\n+new line 2\n",
+		},
+	})
+	putKV("bubbleId:"+cid+":t2", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name":    "ask_question",
+			"status":  "completed",
+			"rawArgs": `{"questions":[{"prompt":"Deploy now?","options":[{"label":"Yes"},{"label":"No"}]}]}`,
+		},
+	})
+	putKV("bubbleId:"+cid+":t3", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name":           "create_plan",
+			"status":         "completed",
+			"rawArgs":        `{"name":"Rollout Plan","overview":"Two stages"}`,
+			"additionalData": map[string]any{"planUri": "file:///tmp/rollout.md"},
+		},
+	})
+	putKV("bubbleId:"+cid+":t4", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name":    "switch_mode",
+			"status":  "completed",
+			"rawArgs": `{"target_mode_id":"plan","explanation":"Design first"}`,
+		},
+	})
+	items, _ := cursorBubbleItems(db, "cursor:"+cid, cid, heads, time.Now().UnixMilli())
+	var fileIt, askIt, planIt, modeIt *OItem
+	for _, it := range items {
+		switch {
+		case it.Kind == "fileChange":
+			fileIt = it
+		case it.Command == "AskQuestion":
+			askIt = it
+		case it.Command == "CreatePlan":
+			planIt = it
+		case it.Command == "SwitchMode":
+			modeIt = it
+		}
+	}
+	if fileIt == nil || len(fileIt.Files) != 1 || fileIt.Files[0].Add != 2 || fileIt.Files[0].Del != 1 {
+		t.Fatalf("fileChange diff counts mismatch: %+v", fileIt)
+	}
+	if askIt == nil || !strings.Contains(askIt.Text, "Deploy now?") {
+		t.Fatalf("AskQuestion item mismatch: %+v", askIt)
+	}
+	if planIt == nil || planIt.Kind != "plan" || !strings.Contains(planIt.Text, "Rollout Plan") {
+		t.Fatalf("CreatePlan item mismatch: %+v", planIt)
+	}
+	if modeIt == nil || !strings.Contains(modeIt.Text, "Switch mode to plan") {
+		t.Fatalf("SwitchMode item mismatch: %+v", modeIt)
+	}
+}
+
+func TestCursorQueuePersistenceAbortedKeepAndRoutes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AGENT_MONITOR_HOME", filepath.Join(home, "am"))
+	prevStore := store
+	t.Cleanup(func() {
+		store = prevStore
+		cursorMsgs.Lock()
+		cursorMsgs.q = map[string][]string{}
+		cursorMsgs.loadedDir = ""
+		cursorMsgs.Unlock()
+	})
+	store = NewStore()
+
+	raw := "persist-chat-1"
+	cursorMsgs.Lock()
+	cursorMsgs.q = map[string][]string{}
+	cursorMsgs.loadedDir = ""
+	cursorMsgs.Unlock()
+
+	cursorQueue(raw, "keep after restart")
+	if _, err := os.Stat(filepath.Join(stateDir(), "cursor-queue.json")); err != nil {
+		t.Fatalf("cursor-queue.json not written: %v", err)
+	}
+	// Simulate daemon restart by clearing memory and resetting loadedDir.
+	cursorMsgs.Lock()
+	cursorMsgs.q = map[string][]string{}
+	cursorMsgs.loadedDir = ""
+	cursorMsgs.Unlock()
+	st := cursorChatState(raw)
+	qs, _ := st["queued"].([]string)
+	if len(qs) != 1 || qs[0] != "keep after restart" {
+		t.Fatalf("queue did not reload from disk: %+v", qs)
+	}
+
+	// Aborted stop hook must NOT drop queued messages.
+	mux := http.NewServeMux()
+	registerCursorSendRoutes(mux)
+	registerCursorDeskAXRoutes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/api/approvals/hook/cursor-stop", "application/json",
+		strings.NewReader(`{"conversation_id":"`+raw+`","status":"aborted","cursor_version":"3.30.14"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got := cursorChatState(raw)["queued"].([]string); len(got) != 1 || got[0] != "keep after restart" {
+		t.Fatalf("aborted stop dropped queued messages: %+v", got)
+	}
+
+	// Test /stop, /native-queue, and /send deliveryMode through deskAX bridge.
+	t.Cleanup(func() {
+		deskAX.Lock()
+		delete(deskAX.clients, "routes-bridge")
+		deskAX.Unlock()
+	})
+	var gotOps []deskAXOp
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for len(gotOps) < 3 {
+			r, err := http.Post(srv.URL+"/api/desk/bridge/poll", "application/json",
+				strings.NewReader(`{"appId":"routes-bridge","axTrusted":true,"cursorRunning":true,"proto":2,"wait":5}`))
+			if err != nil {
+				return
+			}
+			var out struct {
+				Ops []deskAXOp `json:"ops"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&out)
+			r.Body.Close()
+			for _, op := range out.Ops {
+				gotOps = append(gotOps, op)
+				resBody, _ := json.Marshal(map[string]any{"id": op.ID, "ok": true})
+				r2, err := http.Post(srv.URL+"/api/desk/bridge/result", "application/json", bytes.NewReader(resBody))
+				if err == nil {
+					r2.Body.Close()
+				}
+			}
+		}
+	}()
+	for i := 0; i < 100 && !deskAXReady(time.Now()); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 1) POST /api/cursor/chat/{id}/stop
+	r1, err := http.Post(srv.URL+"/api/cursor/chat/"+raw+"/stop", "application/json", strings.NewReader(`{}`))
+	if err != nil || r1.StatusCode != http.StatusOK {
+		t.Fatalf("/stop failed: err=%v resp=%v", err, r1)
+	}
+	r1.Body.Close()
+
+	// 2) POST /api/cursor/chat/{id}/native-queue
+	r2, err := http.Post(srv.URL+"/api/cursor/chat/"+raw+"/native-queue", "application/json",
+		strings.NewReader(`{"action":"edit","index":0,"text":"updated queued prompt"}`))
+	if err != nil || r2.StatusCode != http.StatusOK {
+		t.Fatalf("/native-queue failed: err=%v resp=%v", err, r2)
+	}
+	r2.Body.Close()
+
+	// 3) POST /api/cursor/chat/{id}/send with deliveryMode=steer
+	r3, err := http.Post(srv.URL+"/api/cursor/chat/"+raw+"/send", "application/json",
+		strings.NewReader(`{"text":"urgent fix","deliveryMode":"steer"}`))
+	if err != nil || r3.StatusCode != http.StatusOK {
+		t.Fatalf("/send steer failed: err=%v resp=%v", err, r3)
+	}
+	r3.Body.Close()
+
+	<-done
+	if len(gotOps) != 3 {
+		t.Fatalf("expected 3 bridge ops, got %d: %+v", len(gotOps), gotOps)
+	}
+	if gotOps[0].Op != "stop" {
+		t.Fatalf("op[0] want stop, got %+v", gotOps[0])
+	}
+	if gotOps[1].Op != "queueAction" || gotOps[1].Action != "edit" || gotOps[1].Index == nil || *gotOps[1].Index != 0 || gotOps[1].Text != "updated queued prompt" {
+		t.Fatalf("op[1] queueAction mismatch: %+v", gotOps[1])
+	}
+	if gotOps[2].Op != "send" || gotOps[2].DeliveryMode != "steer" || gotOps[2].Text != "urgent fix" {
+		t.Fatalf("op[2] send steer mismatch: %+v", gotOps[2])
+	}
+
+	// Validation: invalid native-queue action and edit without text return 400.
+	rBad, _ := http.Post(srv.URL+"/api/cursor/chat/"+raw+"/native-queue", "application/json", strings.NewReader(`{"action":"bogus"}`))
+	if rBad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad native-queue action got %d, want 400", rBad.StatusCode)
+	}
+	rBad.Body.Close()
+	rEmpty, _ := http.Post(srv.URL+"/api/cursor/chat/"+raw+"/native-queue", "application/json", strings.NewReader(`{"action":"edit","index":0,"text":""}`))
+	if rEmpty.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty edit text got %d, want 400", rEmpty.StatusCode)
+	}
+	rEmpty.Body.Close()
+}

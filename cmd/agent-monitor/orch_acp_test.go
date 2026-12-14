@@ -643,8 +643,8 @@ func TestOrchACPQuietTurnAndCreateChecks(t *testing.T) {
 	if it := itemOf(e.detail(th.ID), "error"); it == nil || !strings.Contains(it.Text, "without any output") {
 		t.Fatalf("quiet note %+v", it)
 	}
-	if _, err := e.m.CreateThread(orchCreate{Agent: "fake", Cwd: e.cwd, Prompt: "x", PermissionMode: "auto"}); err == nil {
-		t.Fatal("auto permission mode accepted for an ACP agent")
+	if _, err := e.m.CreateThread(orchCreate{Agent: "fake", Cwd: e.cwd, Prompt: "x", PermissionMode: "bogus"}); err == nil {
+		t.Fatal("bogus permission mode accepted for an ACP agent")
 	}
 	_ = os.WriteFile(filepath.Join(e.dir, "acp-agents.json"), []byte(`[{"id":"ghost","command":"/nope/ghost-agent","args":["acp"]}]`), 0o644)
 	if _, err := e.m.CreateThread(orchCreate{Agent: "ghost", Cwd: e.cwd, Prompt: "x"}); err == nil || !strings.Contains(err.Error(), "not installed") {

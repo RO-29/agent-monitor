@@ -153,6 +153,9 @@ func (f *fakeCLITerm) screen(string) (string, error) {
 	return s, nil
 }
 func (f *fakeCLITerm) typedScreen(string) (string, error) {
+	if len(f.screens) == 0 {
+		return "", nil
+	}
 	return dropDim(f.screens[min(max(f.n-1, 0), len(f.screens)-1)]), nil
 }
 func (f *fakeCLITerm) keys(_ string, k []string) error { f.sent = append(f.sent, k); return nil }
@@ -233,7 +236,7 @@ func TestCLIQueueViewRoute(t *testing.T) {
 	id, f := setupCLITest(t, qop("enqueue", tn), qop("enqueue", "one"), qop("enqueue", "two"))
 	f.screens = []string{scrQueued}
 	v := cliGet(id, "")
-	if !v.Supported || !v.Reachable || strings.Join(qtexts(v.Items), "|") != "one|two" || v.Hidden != 1 || v.CanRemove || v.RemoveWhy == "" {
+	if !v.Supported || !v.Reachable || strings.Join(qtexts(v.Items), "|") != "one|two" || v.Hidden != 1 || !v.CanRemove || v.RemoveWhy != "" {
 		t.Fatalf("view: %+v", v)
 	}
 	if v := cliGet(id, "?all=1"); len(v.Items) != 3 || v.Items[0].Kind != "system" || v.Hidden != 0 {

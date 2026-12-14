@@ -53,7 +53,7 @@ struct NewThreadSheet: View {
     }
     private var info: OAgentInfo? { agents.first { $0.id == agent } }
     private var kind: String { info?.kind ?? (agent == "claude" || agent == "codex" ? agent : "acp") }
-    private var canTerminal: Bool { kind == "claude" || kind == "codex" }
+    private var canTerminal: Bool { info?.canTerminal ?? (kind == "claude" || kind == "codex" || agent == "cursor" || agent == "cursor-agent") }
     private var place: Where { canTerminal ? whereSel : .headless }
     private var can: Bool {
         !busy && !cwd.trimmingCharacters(in: .whitespaces).isEmpty && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

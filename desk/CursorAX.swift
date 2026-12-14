@@ -44,6 +44,7 @@ private struct InspectWindow: Encodable {
     let sendButton: String?
     let sendEnabled: Bool
     let approvalButtons: [String]
+    let stopButton: String?
     let resumeButton: String?
     let subagentTrayPill: String?
     let webChildren: Int
@@ -377,6 +378,7 @@ final class CursorAXBridge {
             let wt = axString(w, kAXTitleAttribute)
             let comp = findComposer(in: w)
             let send = findSendButton(in: w, requireEnabled: false)
+            let stopBtn = findChatStopButton(in: w, composer: comp).map { buttonDisplayText($0) }
             let resumeBtn = findResumeButton(in: w, composer: comp).map { buttonDisplayText($0) }
             let trayPill = findSubagentTrayPill(in: w, composer: comp).map { buttonDisplayText($0) }
             if !needle.isEmpty && windowShowsChat(w, needle: needle) { matched = true }
@@ -395,6 +397,7 @@ final class CursorAXBridge {
                 sendButton: sendLabel,
                 sendEnabled: send.map { axBool($0, kAXEnabledAttribute) } ?? false,
                 approvalButtons: findApprovalButtonLabels(in: w, composer: comp),
+                stopButton: stopBtn,
                 resumeButton: resumeBtn,
                 subagentTrayPill: trayPill,
                 webChildren: webAreaChildCount(w)
@@ -1217,11 +1220,12 @@ final class CursorAXBridge {
         return best
     }
 
-    // Find the active chat's generation Stop button near the composer, never an approval card's paired Stop.
+    // Find the active chat's generation Stop button near the composer, never a sidebar, terminal, or approval-card Stop.
     private func findChatStopButton(in win: AXUIElement, composer: AXUIElement?) -> AXUIElement? {
         let comp = composer ?? findComposer(in: win)
         let compFrame = comp.flatMap { axFrame($0) }
         let compMinY = compFrame?.minY
+        let winX = axFrame(win)?.origin.x ?? 0
         let stopLabels: Set<String> = ["stop", "stop generating", "stop generation", "cancel generation"]
         var best: AXUIElement?
         var bestScore = -1
@@ -1241,12 +1245,12 @@ final class CursorAXBridge {
                     break
                 }
             }
-            guard matched else { return true }
+            guard matched, let f = axFrame(el) else { return true }
+            if (f.origin.x - winX) < 160 { return true }
             var score = 10
-            if let f = axFrame(el), let cf = compFrame {
-                if f.midY >= cf.minY - 80 && f.midY <= cf.maxY + 80 {
-                    score += 40
-                }
+            if let cf = compFrame {
+                guard f.midY >= cf.minY - 90 && f.midY <= cf.maxY + 90 else { return true }
+                score += 40
                 if abs(f.midY - cf.midY) <= 40 {
                     score += 20
                 }

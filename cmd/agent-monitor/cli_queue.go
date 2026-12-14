@@ -74,14 +74,34 @@ func noteBang(session, cmd string, queued bool) {
 
 // draftOf is the typed text in Claude Code's input box: the box without its prompt sign, placeholder or queue hint.
 func draftOf(screen string) string {
-	lines := strings.Split(strings.TrimSpace(cliInputBox(screen)), "\n")
-	if len(lines) == 0 {
+	return draftOfFor(ToolClaude, screen)
+}
+
+func isPlaceholderDraft(tool Tool, t string) bool {
+	low := strings.ToLower(strings.TrimSpace(t))
+	if low == "" || strings.HasPrefix(t, `Try "`) || strings.Contains(low, cliHint) {
+		return true
+	}
+	switch tool {
+	case ToolCodex:
+		return low == "ask codex to do anything" || strings.HasPrefix(low, "ask codex ")
+	case ToolCursor, ToolCursorAgent:
+		return low == "plan, search, build anything" || low == "add a follow-up" || low == "ask anything" || low == "type a message"
+	}
+	return false
+}
+
+// draftOfFor reads the typed draft inside tool's terminal input box, filtering placeholders and hints.
+func draftOfFor(tool Tool, screen string) string {
+	raw := strings.TrimSpace(terminalInputBox(tool, screen))
+	if raw == "" {
 		return ""
 	}
+	lines := strings.Split(raw, "\n")
 	first := strings.TrimSpace(lines[0])
 	bash := strings.HasPrefix(first, "!")
 	// Only the one prompt sign goes: in bash mode a typed "!" follows the "!" prompt.
-	for _, p := range []string{"❯", "›", ">", "!"} {
+	for _, p := range []string{"❯", "›", "→", ">", "!"} {
 		if r, ok := strings.CutPrefix(first, p); ok {
 			first = r
 			break
@@ -92,7 +112,7 @@ func draftOf(screen string) string {
 		lines[i] = strings.TrimSpace(lines[i])
 	}
 	t := strings.TrimSpace(strings.Join(lines, "\n"))
-	if t == "" || strings.HasPrefix(t, `Try "`) || strings.Contains(strings.ToLower(t), cliHint) {
+	if isPlaceholderDraft(tool, t) {
 		return ""
 	}
 	if bash {
@@ -103,16 +123,24 @@ func draftOf(screen string) string {
 
 // cliDraft reads the terminal's input box with dim text (placeholder, suggestions) left out.
 func cliDraft(target string) string {
+	return cliDraftFor(ToolClaude, target)
+}
+
+func cliDraftFor(tool Tool, target string) string {
 	s, err := cliIO.typedScreen(target)
 	if err != nil || s == "" {
 		return ""
 	}
-	return draftOf(s)
+	return draftOfFor(tool, s)
 }
 
 // clearDraft deletes the text in the terminal's input box with Backspace, then checks that it is gone.
 func clearDraft(id string) error {
 	ref := resolveWatched(id)
+	tool := ref.Tool
+	if tool == "" {
+		tool = ToolClaude
+	}
 	target := cliIO.target(ref.ID)
 	if target == "" {
 		return orchConflict("agent-monitor cannot reach this terminal")
@@ -125,9 +153,9 @@ func clearDraft(id string) error {
 	if panePromptOpen(scr) {
 		return orchConflict("a prompt is open in the terminal; answer it first")
 	}
-	d := cliDraft(target)
+	d := cliDraftFor(tool, target)
 	if d == "" {
-		if cliBashEmpty(target) { // leave an empty bash mode, so the box is a plain prompt again
+		if tool == ToolClaude && cliBashEmpty(target) { // leave an empty bash mode, so the box is a plain prompt again
 			return cliIO.keys(target, []string{"BSpace"})
 		}
 		return nil
@@ -149,7 +177,7 @@ func clearDraft(id string) error {
 		if _, err := cliIO.screen(target); err != nil {
 			return &orchHTTPError{http.StatusBadGateway, err.Error()}
 		}
-		d = cliDraft(target)
+		d = cliDraftFor(tool, target)
 	}
 	if d != "" {
 		return orchConflict("the terminal box still holds text; check the terminal")
@@ -159,10 +187,15 @@ func clearDraft(id string) error {
 
 // bangLive returns the output under a running "! cmd" line on the screen, up to the input box; "" when not shown.
 func bangLive(screen, cmd string) string {
+	return bangLiveFor(ToolClaude, screen, cmd)
+}
+
+func bangLiveFor(tool Tool, screen, cmd string) string {
 	key := clipRunes(strings.Join(strings.Fields(cmd), " "), 40)
 	if key == "" {
 		return ""
 	}
+	boxFirst := firstLineKey(terminalInputBox(tool, screen))
 	lines := strings.Split(screen, "\n")
 	at := -1
 	for i, ln := range lines {
@@ -177,7 +210,11 @@ func bangLive(screen, cmd string) string {
 	var out []string
 	for _, ln := range lines[at+1:] {
 		t := strings.TrimSpace(ln)
-		if isBoxRule(t) || strings.HasPrefix(t, "✻") || strings.HasPrefix(t, "❯") {
+		inner := strings.TrimSpace(strings.Trim(t, "│┃║ "))
+		if isBoxRule(t) || strings.HasPrefix(t, "✻") || strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "›") || inner == "→" || strings.HasPrefix(inner, "→ ") {
+			break
+		}
+		if boxFirst != "" && !strings.HasPrefix(boxFirst, "!") && strings.Contains(t, boxFirst) {
 			break
 		}
 		if strings.Contains(t, "to run in background") {
@@ -516,7 +553,12 @@ func (realCLITerm) target(session string) string {
 	}
 	return p.Target()
 }
-func (realCLITerm) screen(t string) (string, error) { return targetCapture(t, 40, true) }
+type cliDeepTerm interface {
+	deepScreen(target string) (string, error)
+}
+
+func (realCLITerm) screen(t string) (string, error)     { return targetCapture(t, 40, true) }
+func (realCLITerm) deepScreen(t string) (string, error) { return targetCapture(t, 200, true) }
 func (realCLITerm) typedScreen(t string) (string, error) {
 	// A host screen has no colours; its tmux pane, when it has one, shows which text is dim.
 	if h, isHost, _ := targetHost(t); isHost && h != nil && h.TmuxPane != "" {
@@ -564,17 +606,50 @@ func cliQueueView(id string, all bool) (*CLIQueueView, string, error) {
 		return st != nil && st.State == StateRunning
 	}
 	if ref.Tool == ToolCodex {
-		v.Note = "Codex does not record its queued messages, so they show only in its terminal."
-		v.Reachable = cliIO.target(ref.ID) != ""
-		v.Items = append(v.Items, pendingBangs(ref, sessBusy())...)
+		v.Note = "Codex does not record its queued messages in its rollout; visible queued prompts are read from the terminal."
+		t := cliIO.target(ref.ID)
+		v.Reachable = t != ""
 		if usageLimitsSvc != nil {
 			usageLimitsSvc.kickCodexAmounts()
 		}
-		if t := cliIO.target(ref.ID); t != "" {
-			scr, _ := cliIO.screen(t)
+		var scr string
+		var qItems []CLIQueueItem
+		if t != "" {
+			scr, _ = cliIO.screen(t)
 			v.StatusLine, v.Activity = paneStatusLine(ToolCodex, scr), paneActivity(scr)
+			v.Draft = cliDraftFor(ToolCodex, t)
+			for i, txt := range codexQueued(scr) {
+				qItems = append(qItems, CLIQueueItem{ID: fmt.Sprintf("cq-codex-%d", i), Text: txt, Kind: "user"})
+			}
 		}
-		return v, "", nil
+		v.Items = mergeBangs(pendingBangs(ref, sessBusy()), qItems)
+		if v.Items == nil {
+			v.Items = []CLIQueueItem{}
+		}
+		for i := range v.Items {
+			if it := &v.Items[i]; it.Kind == "bash" && it.Status == "running" && t != "" {
+				it.Live = bangLiveFor(ToolCodex, scr, strings.TrimPrefix(it.Text, "!"))
+			}
+		}
+		return v, t, nil
+	}
+	if (ref.Tool == ToolCursor || ref.Tool == ToolCursorAgent) && !strings.HasPrefix(ref.Path, cursorDeskPrefix) {
+		t := cliIO.target(firstOf(ref.ID, id))
+		v.Reachable = t != ""
+		v.Supported = t != ""
+		if t != "" {
+			scr, _ := cliIO.screen(t)
+			v.StatusLine, v.Activity = paneStatusLine(ref.Tool, scr), paneActivity(scr)
+			v.Draft = cliDraftFor(ref.Tool, t)
+			for i, txt := range cursorFollowUps(scr) {
+				v.Items = append(v.Items, CLIQueueItem{ID: fmt.Sprintf("cq-cursor-%d", i), Text: txt, Kind: "user"})
+			}
+		}
+		v.CanRemove = v.Reachable && len(v.Items) > 0
+		if !v.Reachable {
+			v.RemoveWhy = "agent-monitor cannot reach this terminal."
+		}
+		return v, t, nil
 	}
 	if ref.Tool != ToolClaude || !ref.Resolved || ref.Path == "" {
 		t := cliIO.target(firstOf(ref.ID, id))
@@ -638,10 +713,8 @@ func cliQueueView(id string, all bool) (*CLIQueueView, string, error) {
 	switch {
 	case !v.Reachable:
 		v.RemoveWhy = "agent-monitor cannot reach this terminal."
-	case users > 1:
-		v.RemoveWhy = cliRemoveWhy
 	default:
-		v.CanRemove = users == 1
+		v.CanRemove = users >= 1
 	}
 	return v, target, nil
 }
@@ -779,19 +852,37 @@ func cliAction(id, action, itemID string) (*cliActionResult, error) {
 		lockID = ref.ID // the same lock as cliSend, also for an alias id
 	}
 	defer cliLock(lockID)()
-	if _, err := cliReady(target); err != nil {
-		return nil, err
+	isCursor := v.Agent == ToolCursor || v.Agent == ToolCursorAgent
+	if !isCursor {
+		if _, err := cliReady(target); err != nil {
+			return nil, err
+		}
+	} else {
+		scr, err := cliIO.screen(target)
+		if err != nil {
+			return nil, &orchHTTPError{http.StatusBadGateway, err.Error()}
+		}
+		if panePromptOpen(scr) {
+			return nil, orchConflict("a question or permission prompt is open in the terminal; answer it first")
+		}
 	}
 	res := &cliActionResult{}
 	switch action {
 	case "send-now":
-		// Esc interrupts the turn; Claude Code then sends every queued message as the next turn.
-		if err := cliIO.keys(target, []string{"Escape"}); err != nil {
+		// Esc interrupts Claude; Ctrl-C interrupts Cursor CLI so queued follow-ups send next.
+		key := "Escape"
+		if isCursor {
+			key = "C-c"
+		}
+		if err := cliIO.keys(target, []string{key}); err != nil {
 			return nil, err
 		}
 	case "edit", "remove":
 		if action == "remove" && !v.CanRemove {
 			return nil, orchConflict(v.RemoveWhy)
+		}
+		if action == "remove" && len(users) > 1 && itemID == "" {
+			return nil, orchConflict("specify which queued message id to remove")
 		}
 		for _, it := range users {
 			if strings.HasPrefix(it.Text, "!") { // Claude Code holds it without the "!", so Up would not match
@@ -810,13 +901,17 @@ func cliAction(id, action, itemID string) (*cliActionResult, error) {
 		if n > cliEditMaxRunes {
 			return nil, orchConflict("the queued text is too long to take back by keys; edit it in the terminal")
 		}
-		// Up moves every queued message into the input box with the cursor at the end.
+		// Up moves queued message(s) into the input box with the cursor at the end.
 		if err := cliIO.keys(target, []string{"Up"}); err != nil {
 			return nil, err
 		}
 		time.Sleep(cliPause)
 		scr, err := cliIO.screen(target)
-		box := strings.ToLower(cliInputBox(scr))
+		boxTool := v.Agent
+		if boxTool == "" {
+			boxTool = ToolClaude
+		}
+		box := strings.ToLower(terminalInputBox(boxTool, scr))
 		if err != nil || !strings.Contains(box, strings.ToLower(firstLineKey(texts[0]))) {
 			return nil, &orchHTTPError{http.StatusConflict, "Up did not bring the queued messages into the input box; open the pane"}
 		}
@@ -829,7 +924,7 @@ func cliAction(id, action, itemID string) (*cliActionResult, error) {
 		}
 		time.Sleep(cliPause)
 		scr, err = cliIO.screen(target)
-		box = strings.ToLower(cliInputBox(scr))
+		box = strings.ToLower(terminalInputBox(boxTool, scr))
 		for _, t := range texts {
 			if k := strings.ToLower(firstLineKey(t)); err != nil || (k != "" && strings.Contains(box, k)) {
 				return nil, &orchHTTPError{http.StatusInternalServerError, "some text may still be in the terminal's input box; open the pane to check"}
@@ -837,6 +932,25 @@ func cliAction(id, action, itemID string) (*cliActionResult, error) {
 		}
 		if action == "edit" {
 			res.Text = joined
+		} else if len(users) > 1 && itemID != "" {
+			// Re-submit remaining queued messages in order after removing itemID.
+			for _, it := range users {
+				if it.ID == itemID {
+					continue
+				}
+				if isCursor {
+					if err := cliIO.text(target, it.Text, false); err != nil {
+						return nil, err
+					}
+					time.Sleep(cliBangPause * 2)
+					if err := cliIO.keys(target, []string{"Enter"}); err != nil {
+						return nil, err
+					}
+				} else if err := cliIO.text(target, it.Text, true); err != nil {
+					return nil, err
+				}
+				time.Sleep(cliPause)
+			}
 		}
 	default:
 		return nil, &orchHTTPError{http.StatusNotFound, "unknown action"}
@@ -856,6 +970,30 @@ type cliSent struct {
 
 // cliSend types a message into the CLI as if typed: a busy CLI queues it itself.
 func cliSend(id, text string, attachments ...string) (cliSent, error) {
+	return cliSendMode(id, text, "", attachments...)
+}
+
+// withClaudeFilePaths appends @/abs/path attachment tokens for Claude Code CLI.
+func withClaudeFilePaths(text string, files []orchImage) string {
+	if len(files) == 0 {
+		return text
+	}
+	refs := make([]string, 0, len(files))
+	for _, f := range files {
+		if strings.TrimSpace(f.Path) != "" {
+			refs = append(refs, "@"+f.Path)
+		}
+	}
+	if len(refs) == 0 {
+		return text
+	}
+	if strings.TrimSpace(text) == "" {
+		return strings.Join(refs, " ")
+	}
+	return strings.TrimRight(text, " \t\r\n") + "\n" + strings.Join(refs, " ")
+}
+
+func cliSendMode(id, text, mode string, attachments ...string) (cliSent, error) {
 	if strings.TrimSpace(text) == "" && len(attachments) == 0 {
 		return cliSent{}, orchBadRequest("text is required")
 	}
@@ -886,8 +1024,12 @@ func cliSend(id, text string, attachments ...string) (cliSent, error) {
 		if err != nil {
 			return cliSent{}, err
 		}
-		// Claude Code reads an @path as an attached file; Codex gets the bare path.
-		text = withFilePaths(text, ups)
+		// Claude Code reads @/abs/path attachments directly; other CLIs receive plain path notes.
+		if tool == ToolClaude {
+			text = withClaudeFilePaths(text, ups)
+		} else {
+			text = withFilePaths(text, ups)
+		}
 	}
 	target := cliIO.target(sessID)
 	if target == "" {
@@ -919,11 +1061,12 @@ func cliSend(id, text string, attachments ...string) (cliSent, error) {
 		}
 	}
 	// Text typed into the box by hand would join this message (or turn a ! command into prompt text).
-	if !inBash && (bang || tool == ToolClaude && cliSeesDim(target)) && cliBoxHasText(screen, target) {
-		// A message sent a moment ago sits in the box until Claude Code moves it to its queue.
+	checkDraft := !inBash && (bang || ((tool == ToolClaude || tool == ToolCodex || tool == ToolCursor || tool == ToolCursorAgent) && cliSeesDim(target)))
+	if checkDraft && cliBoxHasTextFor(tool, screen, target) {
+		// A message sent a moment ago sits in the box until the CLI moves it to its queue.
 		for end := time.Now().Add(cliBoxSettle); ; {
 			time.Sleep(cliBangPause)
-			if screen, err = cliIO.screen(target); err != nil || !cliBoxHasText(screen, target) {
+			if screen, err = cliIO.screen(target); err != nil || !cliBoxHasTextFor(tool, screen, target) {
 				break
 			}
 			if time.Now().After(end) {
@@ -941,6 +1084,15 @@ func cliSend(id, text string, attachments ...string) (cliSent, error) {
 			}
 		}
 		if err := cliIO.text(target, strings.TrimLeft(text[1:], " "), true); err != nil {
+			return cliSent{}, err
+		}
+	} else if tool == ToolCodex && ph == "busy" && !bang && mode == "queue" {
+		// Busy Codex queues a message with Tab and steers the active turn with Enter.
+		if err := cliIO.text(target, text, false); err != nil {
+			return cliSent{}, err
+		}
+		time.Sleep(cliBangPause)
+		if err := cliIO.keys(target, []string{"Tab"}); err != nil {
 			return cliSent{}, err
 		}
 	} else if tool == ToolCursor || tool == ToolCursorAgent {
@@ -1086,6 +1238,15 @@ func fillQueuedText(items []CLIQueueItem, session, target, screen string) {
 		screen, _ = cliIO.screen(target)
 	}
 	texts := screenQueued(screen)
+	if len(texts) < missing && target != "" {
+		if dt, ok := cliIO.(cliDeepTerm); ok {
+			if deep, err := dt.deepScreen(target); err == nil && deep != "" {
+				if more := screenQueued(deep); len(more) > len(texts) {
+					texts = more
+				}
+			}
+		}
+	}
 	if len(texts) < missing {
 		cliSentBusy.mu.Lock()
 		sent := cliSentBusy.m[session]
@@ -1241,6 +1402,7 @@ func serveCLIQueue(w http.ResponseWriter, r *http.Request, path string) bool {
 	var body struct {
 		Text        string   `json:"text"`
 		ID          string   `json:"id"`
+		Mode        string   `json:"mode"`
 		Attachments []string `json:"attachments"`
 	}
 	if r.ContentLength != 0 {
@@ -1255,7 +1417,7 @@ func serveCLIQueue(w http.ResponseWriter, r *http.Request, path string) bool {
 		return true
 	}
 	if action == "send" {
-		sent, err := cliSend(id, body.Text, body.Attachments...)
+		sent, err := cliSendMode(id, body.Text, body.Mode, body.Attachments...)
 		if err != nil {
 			orchWriteErr(w, err)
 			return true
@@ -1304,7 +1466,20 @@ var cliBoxSettle = 4 * time.Second
 
 // cliBoxHasText is true when the box holds typed text: not empty, not the queue hint, not a dim placeholder.
 func cliBoxHasText(screen, target string) bool {
-	box := strings.TrimSpace(cliInputBox(screen))
+	return cliBoxHasTextFor(ToolClaude, screen, target)
+}
+
+func cliBoxHasTextFor(tool Tool, screen, target string) bool {
+	if tool == ToolCodex || tool == ToolCursor || tool == ToolCursorAgent {
+		if draftOfFor(tool, screen) == "" {
+			return false
+		}
+		if s, err := cliIO.typedScreen(target); err == nil {
+			return draftOfFor(tool, s) != ""
+		}
+		return true
+	}
+	box := strings.TrimSpace(terminalInputBox(tool, screen))
 	return box != "" && !cliBoxEmpty(screen) && !strings.Contains(strings.ToLower(box), cliHint) && !cliTypedEmpty(target)
 }
 
@@ -1312,4 +1487,71 @@ func cliBoxHasText(screen, target string) bool {
 func cliBoxEmpty(screen string) bool {
 	box := strings.TrimSpace(cliInputBox(screen))
 	return box != "" && strings.TrimSpace(strings.TrimLeft(box, "❯>")) == ""
+}
+
+// cursorFollowUps scrapes queued prompts inside Cursor CLI's "┌─ follow-ups ─┐" box.
+func cursorFollowUps(screen string) []string {
+	lines := strings.Split(reStatusANSI.ReplaceAllString(screen, ""), "\n")
+	start := -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		low := strings.ToLower(lines[i])
+		if (strings.Contains(lines[i], "┌") || strings.Contains(lines[i], "╭")) && strings.Contains(low, "follow-up") {
+			start = i + 1
+			break
+		}
+	}
+	if start < 0 {
+		return nil
+	}
+	var out []string
+	for _, ln := range lines[start:] {
+		t := strings.TrimSpace(ln)
+		if strings.HasPrefix(t, "└") || strings.HasPrefix(t, "╰") {
+			break
+		}
+		t = strings.TrimSpace(strings.Trim(t, "│┃║ "))
+		t = strings.TrimSpace(strings.TrimLeft(t, "•·›→- "))
+		if t != "" {
+			out = append(out, clipString(t, 300))
+		}
+	}
+	return out
+}
+
+// codexQueued scrapes queued messages Codex TUI shows above its "› " composer (marked with "↳ " or under "Queued").
+func codexQueued(screen string) []string {
+	lines := strings.Split(lastLines(reStatusANSI.ReplaceAllString(screen, ""), 30), "\n")
+	var out []string
+	inBlock := false
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		if strings.HasPrefix(t, "›") {
+			break
+		}
+		if strings.HasPrefix(t, "↳ ") {
+			if msg := strings.TrimSpace(strings.TrimPrefix(t, "↳ ")); msg != "" {
+				out = append(out, clipString(msg, 300))
+			}
+			continue
+		}
+		low := strings.ToLower(t)
+		if strings.HasPrefix(low, "queued") && (strings.Contains(low, ":") || strings.Contains(low, "message")) {
+			inBlock = true
+			if _, rest, ok := strings.Cut(t, ":"); ok && strings.TrimSpace(rest) != "" {
+				out = append(out, clipString(strings.TrimSpace(rest), 300))
+			}
+			continue
+		}
+		if inBlock {
+			if t == "" || strings.Contains(low, "tab to queue") || strings.Contains(low, "esc to interrupt") {
+				inBlock = false
+				continue
+			}
+			msg := strings.TrimSpace(strings.TrimLeft(t, "•·-› "))
+			if msg != "" {
+				out = append(out, clipString(msg, 300))
+			}
+		}
+	}
+	return out
 }

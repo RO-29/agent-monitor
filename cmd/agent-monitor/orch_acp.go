@@ -81,34 +81,56 @@ func (t *acpTool) merge(u *acpToolCall) {
 	}
 }
 
+type acpTodo struct {
+	ID      string `json:"id"`
+	Content string `json:"content"`
+	Status  string `json:"status"`
+}
+
+type acpCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+type acpConfigOption struct {
+	ID           string `json:"id"`
+	Name         string `json:"name,omitempty"`
+	Category     string `json:"category,omitempty"`
+	CurrentValue string `json:"currentValue,omitempty"`
+	Value        string `json:"value,omitempty"`
+}
+
 type acpDriver struct {
 	orchBase
 	opMu sync.Mutex
 
-	mu          sync.Mutex
-	conn        *codexConn
-	sessionID   string
-	runID       string
-	closing     bool
-	loading     bool
-	stopPrompt  context.CancelFunc
-	cancelTimer *time.Timer
-	tools       map[string]*acpTool
-	chunkID     string // open agent or reasoning item
-	chunkKind   string
-	chunkN      int
-	planItem    string
-	sawOutput   bool
-	msgChunks   int    // agent_message_chunk updates this turn
-	msgText     string // text of the first one
-	sawNonText  bool   // a tool call or plan came in this turn
-	costBase    float64
-	costLast    float64
-	hasCost     bool
-	waits       map[string]*orchWait
-	lastActive  time.Time
-	modeIDs     []string // modes the live session offers
-	wantMode    string   // mode chosen at runtime, applied again after a restart
+	mu            sync.Mutex
+	conn          *codexConn
+	sessionID     string
+	runID         string
+	closing       bool
+	loading       bool
+	stopPrompt    context.CancelFunc
+	cancelTimer   *time.Timer
+	tools         map[string]*acpTool
+	chunkID       string // open agent or reasoning item
+	chunkKind     string
+	chunkN        int
+	planItem      string
+	sawOutput     bool
+	msgChunks     int    // agent_message_chunk updates this turn
+	msgText       string // text of the first one
+	sawNonText    bool   // a tool call or plan came in this turn
+	costBase      float64
+	costLast      float64
+	hasCost       bool
+	waits         map[string]*orchWait
+	lastActive    time.Time
+	modeIDs       []string // modes the live session offers
+	wantMode      string   // mode chosen at runtime, applied again after a restart
+	todos         []acpTodo
+	commands      []acpCommand
+	configOptions []acpConfigOption
 }
 
 func newACPDriver(base orchBase, th *OThread) *acpDriver {
@@ -121,12 +143,53 @@ func acpThreadOptions(th *OThread, in orchCreate) error {
 	switch in.PermissionMode {
 	case "":
 		in.PermissionMode = "manual"
-	case "manual", "acceptEdits", "plan":
+	case "manual", "acceptEdits", "plan", "ask", "auto":
 	default:
-		return orchBadRequest("permissionMode must be manual, acceptEdits or plan for an ACP agent")
+		return orchBadRequest("permissionMode must be manual, acceptEdits, plan, ask or auto for an ACP agent")
 	}
 	th.PermissionMode = in.PermissionMode
 	return nil
+}
+
+// acpSessionModeID maps a permissionMode or ACP mode id to an offered session/set_mode id.
+func acpSessionModeID(mode string, available []string) (string, bool) {
+	if mode == "" {
+		return "", false
+	}
+	if len(available) > 0 && contains(available, mode) {
+		return mode, true
+	}
+	pickExec := func() (string, bool) {
+		if len(available) == 0 {
+			return "agent", true
+		}
+		for _, cand := range []string{"agent", "build", "default"} {
+			if contains(available, cand) {
+				return cand, true
+			}
+		}
+		return "", false
+	}
+	switch mode {
+	case "plan":
+		if len(available) == 0 {
+			return "plan", true
+		}
+		return "", false
+	case "ask":
+		if len(available) == 0 {
+			return "ask", true
+		}
+		return pickExec()
+	case "manual", "acceptEdits", "auto":
+		return pickExec()
+	case "agent", "build", "default":
+		if len(available) == 0 {
+			return mode, true
+		}
+		return "", false
+	}
+	return "", false
 }
 
 func (d *acpDriver) ctx() (context.Context, context.CancelFunc) {
@@ -146,8 +209,14 @@ func (d *acpDriver) send(text string, imgs []orchImage) (string, error) {
 	}
 	if d.runID != "" {
 		d.mu.Unlock()
-		if d.m.queue != nil && len(imgs) == 0 {
-			if _, err := d.m.queue.Add(d.id, queueAdd{Text: text}); err != nil {
+		if d.m.queue != nil {
+			var atts []string
+			for _, im := range imgs {
+				if im.ID != "" {
+					atts = append(atts, im.ID)
+				}
+			}
+			if _, err := d.m.queue.Add(d.id, queueAdd{Text: text, Attachments: atts}); err != nil {
 				return "", err
 			}
 			return "queued", nil
@@ -158,6 +227,7 @@ func (d *acpDriver) send(text string, imgs []orchImage) (string, error) {
 	d.runID, d.chunkID, d.chunkKind, d.planItem, d.sawOutput = runID, "", "", "", false
 	d.msgChunks, d.msgText, d.sawNonText = 0, "", false
 	d.tools = map[string]*acpTool{}
+	d.todos = nil
 	d.costBase = d.costLast
 	d.mu.Unlock()
 	if err := d.beginRun(runID, text, imgs); err != nil {
@@ -479,10 +549,17 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 	}
 	ctx, cancel := d.ctx()
 	defer cancel()
+	// Omit subagents until child-session lifecycle routing exists so Cursor keeps task events on the parent session.
+	meta := map[string]any{"parameterizedModelPicker": true}
 	res, err := conn.call(ctx, "initialize", map[string]any{
-		"protocolVersion":    acpProtocolVersion,
-		"clientCapabilities": map[string]any{"fs": map[string]any{"readTextFile": true, "writeTextFile": true}, "terminal": false},
-		"clientInfo":         map[string]any{"name": "agent-monitor", "title": "agent-monitor", "version": "0.1.0"},
+		"protocolVersion": acpProtocolVersion,
+		"clientCapabilities": map[string]any{
+			"fs":       map[string]any{"readTextFile": true, "writeTextFile": true},
+			"terminal": false,
+			"_meta":    meta,
+		},
+		"clientInfo": map[string]any{"name": "agent-monitor", "title": "agent-monitor", "version": "0.1.0"},
+		"_meta":      meta,
 	})
 	if err != nil {
 		return fail(fmt.Errorf("initialize: %s", acpErrText(err)))
@@ -527,6 +604,8 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 			method = "session/load"
 		case init.AgentCapabilities.SessionCapabilities["resume"] != nil:
 			method = "session/resume"
+		case agent.ID == "cursor":
+			method = "session/load"
 		}
 		if method != "" {
 			d.mu.Lock()
@@ -541,7 +620,7 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 			}
 			if err == nil {
 				_ = json.Unmarshal(res, &sr)
-				sid = th.NativeID
+				sid = firstOf(sr.SessionID, th.NativeID)
 			} else {
 				d.note(runID, fmt.Sprintf("%s could not load the earlier session (%s): this run starts a new session, and the agent does not see the earlier messages.", agent.Name, acpErrText(err)))
 			}
@@ -605,12 +684,15 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 		for _, md := range sr.Modes.AvailableModes {
 			modeIDs = append(modeIDs, md.ID)
 		}
-		d.mu.Lock()
-		want := d.wantMode
-		d.mu.Unlock()
-		if want != "" && want != "plan" && want != sr.Modes.CurrentModeID && contains(modeIDs, want) {
-			if _, err := conn.call(ctx, "session/set_mode", map[string]any{"sessionId": sid, "modeId": want}); err != nil {
-				d.note(runID, "Mode "+want+" not set: "+acpErrText(err))
+		if !threadReadOnly(th) && th.PermissionMode != "plan" {
+			d.mu.Lock()
+			want := d.wantMode
+			d.mu.Unlock()
+			target := firstOf(want, th.PermissionMode)
+			if wire, ok := acpSessionModeID(target, modeIDs); ok && wire != sr.Modes.CurrentModeID {
+				if _, err := conn.call(ctx, "session/set_mode", map[string]any{"sessionId": sid, "modeId": wire}); err != nil {
+					d.note(runID, "Mode "+wire+" not set: "+acpErrText(err))
+				}
 			}
 		}
 	}
@@ -620,7 +702,9 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 		return fail(errOrchClosed)
 	}
 	d.sessionID = sid
-	d.modeIDs = modeIDs
+	if len(modeIDs) > 0 {
+		d.modeIDs = modeIDs
+	}
 	d.mu.Unlock()
 	d.m.setNative(d.id, sid)
 	_ = d.m.store.write(func(t *orchTx) error {

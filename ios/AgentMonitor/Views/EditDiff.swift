@@ -11,9 +11,17 @@ enum EditDiff {
     static func lines(tool: String, input: [String: JSONValue]?) -> [DiffLine]? {
         guard let input else { return nil }
         func s(_ k: String) -> String? { if case .string(let v)? = input[k] { return v }; return nil }
-        let file = s("file_path") ?? s("path")
+        let file = s("file_path") ?? s("path") ?? s("notebook_path")
         var out: [DiffLine] = []
         if let f = file { out.append(DiffLine(mark: "@", text: (f as NSString).lastPathComponent)) }
+        func appendPatch(_ p: String) {
+            for l in p.split(separator: "\n", omittingEmptySubsequences: false) {
+                if l.hasPrefix("*** ") && l.contains("File:") { out.append(DiffLine(mark: "@", text: String(l.dropFirst(4)))) }
+                else if l.hasPrefix("@@") { out.append(DiffLine(mark: "@", text: String(l))) }
+                else if l.hasPrefix("+++") || l.hasPrefix("---") { continue }
+                else if let c = l.first, c == "+" || c == "-" || c == " " { out.append(DiffLine(mark: c, text: String(l.dropFirst()))) }
+            }
+        }
         switch tool {
         case "Edit", "StrReplace":
             let old = s("old_string"), new = s("new_string")
@@ -35,12 +43,30 @@ enum EditDiff {
         case "Write":
             guard let c = s("content") else { return nil }
             out += c.split(separator: "\n", omittingEmptySubsequences: false).map { DiffLine(mark: "+", text: String($0)) }
+        case "NotebookEdit":
+            if s("edit_mode") == "delete" {
+                let cell = s("cell_id") ?? ""
+                out.append(DiffLine(mark: "-", text: cell.isEmpty ? "Delete cell" : "Delete cell \(cell)"))
+            } else {
+                let old = s("old_string") ?? ""
+                guard let src = s("new_source"), !src.isEmpty || !old.isEmpty else { return nil }
+                if old.isEmpty {
+                    out += src.split(separator: "\n", omittingEmptySubsequences: false).map { DiffLine(mark: "+", text: String($0)) }
+                } else {
+                    out += hunk(old, src)
+                }
+            }
+        case "Delete":
+            let target = file ?? s("target_file") ?? s("target")
+            guard let target, !target.isEmpty else { return nil }
+            if file == nil { out.append(DiffLine(mark: "@", text: (target as NSString).lastPathComponent)) }
+            out.append(DiffLine(mark: "-", text: "Delete \(target)"))
+        case "apply_patch", "ApplyPatch":
+            guard let p = s("patch") ?? s("input") ?? s("command"), !p.isEmpty else { return nil }
+            appendPatch(p)
         default:
             guard let p = s("patch") ?? s("input") ?? s("command"), p.contains("*** Begin Patch") else { return nil }
-            for l in p.split(separator: "\n", omittingEmptySubsequences: false) {
-                if l.hasPrefix("*** ") && l.contains("File:") { out.append(DiffLine(mark: "@", text: String(l.dropFirst(4)))) }
-                else if let c = l.first, c == "+" || c == "-" || c == " " { out.append(DiffLine(mark: c, text: String(l.dropFirst()))) }
-            }
+            appendPatch(p)
         }
         return out.count > (file == nil ? 0 : 1) ? out : nil
     }

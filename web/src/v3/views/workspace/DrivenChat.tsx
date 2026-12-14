@@ -526,7 +526,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
           <span className="wchip">
             <span className={`wag ${agentCls(t.agent)}`} />
             {agentLabel(t.agent)}
-            {!closed && modelChoices.length > 0 ? (
+            {!closed && t.agent !== "codex" && modelChoices.length > 0 ? (
               <select
                 className="wcd-pick"
                 aria-label="Model"
@@ -547,7 +547,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage }: { detail
               ""
             )}
           </span>
-          {!closed ? (
+          {!closed && t.agent !== "codex" ? (
             <select
               className="wchip wcd-pick"
               aria-label="Mode"

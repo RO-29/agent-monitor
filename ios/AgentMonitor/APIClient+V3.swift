@@ -69,15 +69,31 @@ extension APIClient {
         return (try? JSONDecoder().decode(R.self, from: data))?.queued ?? false
     }
 
-    func cliQueue(_ sessionID: String) async throws -> CLIQueueView {
-        try await get("/api/session/\(enc(sessionID))/cli-queue", as: CLIQueueView.self)
+    func cliQueue(_ sessionID: String, cliAll: Bool = false) async throws -> CLIQueueView {
+        let q = cliAll ? "?all=1" : ""
+        return try await get("/api/session/\(enc(sessionID))/cli-queue\(q)", as: CLIQueueView.self)
     }
 
-    /// action is send-now or remove.
-    func cliQueueAction(_ sessionID: String, action: String, itemID: String? = nil) async throws {
+    /// action is send-now, edit, remove, forget or clear-draft; returns edited text when action is edit.
+    @discardableResult
+    func cliQueueAction(_ sessionID: String, action: String, itemID: String? = nil) async throws -> String? {
+        struct R: Decodable { var text: String? }
         var body: [String: Any] = [:]
         if let itemID { body["id"] = itemID }
-        try await post("/api/session/\(enc(sessionID))/cli-queue/\(action)", body: body)
+        let data = try await post("/api/session/\(enc(sessionID))/cli-queue/\(action)", body: body)
+        return (try? JSONDecoder().decode(R.self, from: data))?.text
+    }
+
+    func cliQueueEdit(_ sessionID: String, itemID: String? = nil) async throws -> String? {
+        try await cliQueueAction(sessionID, action: "edit", itemID: itemID)
+    }
+
+    func markThread(ids: [String], pinned: Bool? = nil, settled: Bool? = nil, snoozedUntil: Int64? = nil) async throws {
+        var body: [String: Any] = ["ids": ids]
+        if let pinned { body["pinned"] = pinned }
+        if let settled { body["settled"] = settled }
+        if let snoozedUntil { body["snoozedUntil"] = snoozedUntil }
+        try await post("/api/v3/mark", body: body)
     }
 
     // MARK: Needs you
@@ -195,11 +211,19 @@ struct CursorChatState: Decodable {
     var approvalMode = "manual"
     var canContinueAcp = false
     var canSend = false
+    var stopped = false
+    var stopStatus = ""
+    var stopReason = ""
+    var stopDetail = ""
+    var stopReqId = ""
+    var stoppedAt: Int64 = 0
+    var canResume = false
 
     private enum K: String, CodingKey {
         case listening, listeningSince, queued, cursorQueued, bridge, officialBridge, extInstalled
         case deskAx, deskConnected, deskAxTrusted, cursorRunning, fullAuto, subagentRunning
         case deliveryMode, approvalMode, canContinueAcp, canSend
+        case stopped, stopStatus, stopReason, stopDetail, stopReqId, stoppedAt, canResume
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
@@ -220,6 +244,13 @@ struct CursorChatState: Decodable {
         approvalMode = (try? c.decode(String.self, forKey: .approvalMode)) ?? (bridge ? "classic-ext" : "manual")
         canContinueAcp = (try? c.decode(Bool.self, forKey: .canContinueAcp)) ?? false
         canSend = (try? c.decode(Bool.self, forKey: .canSend)) ?? (listening || officialBridge || deskAx || subagentRunning)
+        stopped = (try? c.decode(Bool.self, forKey: .stopped)) ?? false
+        stopStatus = (try? c.decode(String.self, forKey: .stopStatus)) ?? ""
+        stopReason = (try? c.decode(String.self, forKey: .stopReason)) ?? ""
+        stopDetail = (try? c.decode(String.self, forKey: .stopDetail)) ?? ""
+        stopReqId = (try? c.decode(String.self, forKey: .stopReqId)) ?? ""
+        stoppedAt = (try? c.decode(Int64.self, forKey: .stoppedAt)) ?? 0
+        canResume = (try? c.decode(Bool.self, forKey: .canResume)) ?? false
     }
 }
 
@@ -229,10 +260,36 @@ extension APIClient {
     }
 
     /// Answers true when Cursor queued the message because its turn still runs; a 409 error means Cursor is idle.
-    func cursorSend(_ sessionID: String, text: String) async throws -> Bool {
+    func cursorSend(_ sessionID: String, text: String, deliveryMode: String? = nil) async throws -> Bool {
         struct R: Decodable { var status: String? }
-        let data = try await post("/api/cursor/chat/\(enc(sessionID))/send", body: ["text": text])
+        var body: [String: Any] = ["text": text]
+        if let deliveryMode, !deliveryMode.isEmpty { body["deliveryMode"] = deliveryMode }
+        let data = try await post("/api/cursor/chat/\(enc(sessionID))/send", body: body)
         return (try? JSONDecoder().decode(R.self, from: data))?.status == "queued"
+    }
+
+    func cursorStop(_ sessionID: String) async throws {
+        try await post("/api/cursor/chat/\(enc(sessionID))/stop", body: [:])
+    }
+
+    func stopCursorChat(id: String) async throws {
+        try await cursorStop(id)
+    }
+
+    func cursorResume(_ sessionID: String) async throws -> Bool {
+        struct R: Decodable { var alreadyRunning: Bool? }
+        let data = try await post("/api/cursor/chat/\(enc(sessionID))/resume", body: [:])
+        return (try? JSONDecoder().decode(R.self, from: data))?.alreadyRunning ?? false
+    }
+
+    func cursorDismissStop(_ sessionID: String) async throws {
+        try await post("/api/cursor/chat/\(enc(sessionID))/dismiss-stop", body: [:])
+    }
+
+    func cursorNativeQueue(_ sessionID: String, action: String, index: Int, text: String? = nil) async throws {
+        var body: [String: Any] = ["action": action, "index": index]
+        if let text { body["text"] = text }
+        try await post("/api/cursor/chat/\(enc(sessionID))/native-queue", body: body)
     }
 
     func cursorContinueACP(_ sessionID: String, text: String) async throws -> String {
@@ -270,5 +327,69 @@ extension APIClient {
 
     func setApprovalCursorHoldMin(_ v: Int) async throws {
         try await post("/api/approvals/settings", body: ["cursorHoldMin": v])
+    }
+
+    // MARK: - Claude Desktop chats
+
+    func claudeDeskChat(_ sessionID: String) async throws -> ClaudeDeskChatState {
+        try await get("/api/claude-desk/chat/\(enc(sessionID))", as: ClaudeDeskChatState.self)
+    }
+
+    /// Returns true when Claude Desktop queued the message while running.
+    func claudeDeskSend(_ sessionID: String, text: String) async throws -> Bool {
+        struct R: Decodable { var status: String? }
+        let data = try await post("/api/claude-desk/chat/\(enc(sessionID))/send", body: ["text": text])
+        return (try? JSONDecoder().decode(R.self, from: data))?.status == "queued"
+    }
+
+    func claudeDeskStop(_ sessionID: String) async throws {
+        try await post("/api/claude-desk/chat/\(enc(sessionID))/stop", body: [:])
+    }
+
+    func claudeDeskOpen(_ sessionID: String, text: String = "") async throws {
+        var body: [String: Any] = [:]
+        if !text.isEmpty { body["text"] = text }
+        try await post("/api/claude-desk/chat/\(enc(sessionID))/open", body: body)
+    }
+
+    func claudeDeskClear(_ sessionID: String) async throws {
+        try await post("/api/claude-desk/chat/\(enc(sessionID))/clear", body: [:])
+    }
+}
+
+typealias ClaudeDeskChatStatus = ClaudeDeskChatState
+
+struct ClaudeDeskChatState: Decodable, Equatable {
+    var sessionId = ""
+    var bridgeReady = false
+    var deskConnected = false
+    var axTrusted = false
+    var appRunning = false
+    var running = false
+    var canSend = false
+    var deliveryMode = ""
+    var queued: [String] = []
+    var model = ""
+    var effort = ""
+    var mode = ""
+
+    private enum K: String, CodingKey {
+        case sessionId, bridgeReady, deskConnected, axTrusted, appRunning, running, canSend
+        case deliveryMode, queued, model, effort, mode
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        sessionId = (try? c.decode(String.self, forKey: .sessionId)) ?? ""
+        bridgeReady = (try? c.decode(Bool.self, forKey: .bridgeReady)) ?? false
+        deskConnected = (try? c.decode(Bool.self, forKey: .deskConnected)) ?? false
+        axTrusted = (try? c.decode(Bool.self, forKey: .axTrusted)) ?? false
+        appRunning = (try? c.decode(Bool.self, forKey: .appRunning)) ?? false
+        running = (try? c.decode(Bool.self, forKey: .running)) ?? false
+        canSend = (try? c.decode(Bool.self, forKey: .canSend)) ?? bridgeReady
+        deliveryMode = (try? c.decode(String.self, forKey: .deliveryMode)) ?? ""
+        queued = (try? c.decode([String].self, forKey: .queued)) ?? []
+        model = (try? c.decode(String.self, forKey: .model)) ?? ""
+        effort = (try? c.decode(String.self, forKey: .effort)) ?? ""
+        mode = (try? c.decode(String.self, forKey: .mode)) ?? ""
     }
 }
