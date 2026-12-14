@@ -1390,7 +1390,7 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 	runDesk := func() error {
 		return deskAXRunOp(deskAXOp{
 			Op: axOp, ComposerID: c.ID, Title: title, Match: c.Hints, RequireMatch: multi, Mode: axMode,
-		}, 10*time.Second)
+		}, 15*time.Second)
 	}
 	if preferDesk && deskAXReady(now) {
 		if err := runDesk(); err != nil {
@@ -1564,7 +1564,7 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 			if cursorExtWindows(now) > 0 && !multi {
 				err = cursorExtRun("accept", c.ID, "", a.Cwd, true, 8*time.Second)
 			} else if deskAXReady(now) {
-				err = deskAXRunApproval("accept", c.ID, title, c.Hints, multi, 10*time.Second)
+				err = deskAXRunApproval("accept", c.ID, title, c.Hints, multi, 15*time.Second)
 			} else {
 				unlock()
 				return

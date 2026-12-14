@@ -258,6 +258,18 @@ final class CursorAXBridge {
                         done(true, nil, nil)
                         return
                     }
+                }
+                if !composerID.isEmpty && hasGlass && self.openGlassAgentDeeplink(composerID) {
+                    for _ in 0..<16 {
+                        Thread.sleep(forTimeInterval: 0.15)
+                        if self.selectedGlassAgentID() == composerID {
+                            done(true, nil, nil)
+                            return
+                        }
+                    }
+                }
+                if !title.isEmpty {
+                    let needle = self.normalize(title)
                     let clicked = self.selectChat(appEl: appEl, title: title)
                     var verified = false
                     if clicked {
@@ -767,10 +779,11 @@ final class CursorAXBridge {
         if lastErr != nil {
             return (nil, lastErr)
         }
-        for _ in 0..<3 {
+        for _ in 0..<10 {
             if Date() >= deadline { break }
-            Thread.sleep(forTimeInterval: 0.15)
-            let retry = findApprovalButton(in: win, composer: comp, accept: accept, mode: mode, match: match, requireMatch: requireMatch)
+            Thread.sleep(forTimeInterval: 0.20)
+            let freshComp = findComposer(in: win) ?? comp
+            let retry = findApprovalButton(in: win, composer: freshComp, accept: accept, mode: mode, match: match, requireMatch: requireMatch)
             if retry.0 != nil || retry.1 != nil {
                 return retry
             }
@@ -784,6 +797,34 @@ final class CursorAXBridge {
     }
 
     // MARK: Chat targeting (fail-closed)
+
+    private func openGlassAgentDeeplink(_ composerID: String) -> Bool {
+        guard !composerID.isEmpty else { return false }
+        var comps = URLComponents()
+        comps.scheme = "cursor"
+        comps.host = "anysphere.cursor-deeplink"
+        comps.path = "/agent"
+        comps.queryItems = [URLQueryItem(name: "id", value: composerID)]
+        guard let url = comps.url else { return false }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = false
+        let sem = DispatchSemaphore(value: 0)
+        var ok = false
+        NSWorkspace.shared.open(url, configuration: cfg) { _, err in
+            ok = (err == nil)
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 2.0)
+        return ok
+    }
+
+    private func settleSwitchedChat(in win: AXUIElement) {
+        for _ in 0..<6 {
+            if findComposer(in: win) != nil { break }
+            Thread.sleep(forTimeInterval: 0.10)
+        }
+        Thread.sleep(forTimeInterval: 0.15)
+    }
 
     private func resolveChatWindow(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String) -> (AXUIElement?, String?) {
         var wins = ensureWebTreesLoaded(appEl: appEl)
@@ -804,16 +845,28 @@ final class CursorAXBridge {
         if let win = matchActiveWindow(wins: wins, composerID: composerID, needle: needle) {
             return (win, nil)
         }
+        let hasGlass = wins.contains(where: { isGlassWindow($0) })
+        // Cursor Glass handles cursor://anysphere.cursor-deeplink/agent?id=<uuid> for local and cloud agents.
+        if hasGlass && !composerID.isEmpty && openGlassAgentDeeplink(composerID) {
+            for _ in 0..<16 {
+                Thread.sleep(forTimeInterval: 0.15)
+                let fresh = cursorWindows(appEl)
+                if let win = matchActiveWindow(wins: fresh, composerID: composerID, needle: needle) {
+                    settleSwitchedChat(in: win)
+                    return (win, nil)
+                }
+            }
+        }
         if !title.isEmpty && selectChat(appEl: appEl, title: title) {
             for _ in 0..<6 {
                 Thread.sleep(forTimeInterval: 0.15)
                 let fresh = cursorWindows(appEl)
                 if let win = matchActiveWindow(wins: fresh, composerID: composerID, needle: needle) {
+                    settleSwitchedChat(in: win)
                     return (win, nil)
                 }
             }
         }
-        let hasGlass = wins.contains(where: { isGlassWindow($0) })
         if !composerID.isEmpty, hasGlass, let active = selectedGlassAgentID(), !active.isEmpty, active != composerID {
             let label = title.isEmpty ? composerID : "\"\(title)\""
             return (nil, "Cursor is showing another chat; switch to \(label) in Cursor and try again")
@@ -1034,6 +1087,8 @@ final class CursorAXBridge {
                     } else if otherFuzzy == nil || stem.count > otherFuzzy!.score {
                         otherFuzzy = (el, stem.count)
                     }
+                } else if inSidebar && needle.count >= 6 && n.hasPrefix(needle + " ") {
+                    if sideFuzzy == nil || needle.count > sideFuzzy!.score { sideFuzzy = (el, needle.count) }
                 }
             }
             return true
@@ -1786,6 +1841,7 @@ final class CursorAXBridge {
             let title = axString(el, kAXTitleAttribute)
             let desc = axString(el, kAXDescriptionAttribute)
             if !visit(el, role, title, desc) { return }
+            if Self.walkLeafRoles.contains(role) { continue }
             for c in axChildren(el) {
                 queue.append(c)
             }

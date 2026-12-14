@@ -29,7 +29,16 @@ if [[ -z "\$SIGN_ID" ]]; then
   SIGN_ID=\$( (security find-identity -v -p codesigning 2>/dev/null || true) | awk '!/CSSMERR_TP_CERT_REVOKED/ && /"Apple Development:/ && length(\$2) == 40 && \$2 ~ /^[0-9A-Fa-f]+\$/ { print \$2; exit }' )
 fi
 SIGN_ID="\${SIGN_ID:--}"
-AM_APP_COPY=0 AM_SIGN_IDENTITY="\$SIGN_ID" bash desk/build.sh >/dev/null
+if [[ "\$SIGN_ID" != "-" ]] && tmux list-sessions >/dev/null 2>&1; then
+  AM_APP_COPY=0 AM_SIGN_IDENTITY="-" bash desk/build.sh >/dev/null
+  # Signing needs the login keychain: an ssh shell has it locked, the build Mac's tmux server has it open.
+  printf 'codesign --force --sign %q %q > /tmp/am-desk-sign.log 2>&1\necho \$? > /tmp/am-desk-sign.rc\n' "\$SIGN_ID" "\$PWD/agent-monitor.app" > /tmp/am-desk-sign.sh
+  rm -f /tmp/am-desk-sign.rc /tmp/am-desk-sign.log
+  tmux run-shell "bash /tmp/am-desk-sign.sh" || true
+  [[ "\$(cat /tmp/am-desk-sign.rc 2>/dev/null)" == 0 ]] || { cat /tmp/am-desk-sign.log >&2; echo "MAC CODESIGN FAILED" >&2; exit 1; }
+else
+  AM_APP_COPY=0 AM_SIGN_IDENTITY="\$SIGN_ID" bash desk/build.sh >/dev/null
+fi
 if [[ $TEST == 1 ]]; then
   # A failing run prints everything, not only the last line.
   ( cd rust/am-helper && cargo test 2>&1 ) > /tmp/am-cargo-test.out || { cat /tmp/am-cargo-test.out; echo "CARGO TEST FAILED"; exit 1; }
