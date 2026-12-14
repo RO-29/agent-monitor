@@ -385,46 +385,73 @@ func cursorIsDraftID(raw string) bool {
 	return raw == "" || raw == "empty-state-draft" || strings.HasPrefix(raw, "draft-")
 }
 
+type cursorDeskMeta struct {
+	archived        bool
+	subagent        bool
+	status          string
+	unfinishedRunAt int64
+	lastUpdatedAt   int64
+}
+
 var cursorFlagsCache = struct {
 	sync.Mutex
 	stamp string
-	m     map[string][2]bool
-}{m: map[string][2]bool{}}
+	m     map[string]cursorDeskMeta
+}{m: map[string]cursorDeskMeta{}}
 
-// cursorDesktopChatFlags reports whether raw is archived or a subagent chat.
-func cursorDesktopChatFlags(raw string) (archived, subagent bool) {
+// cursorDesktopRunMeta reads archived/subagent flags and run status for raw from state.vscdb.
+func cursorDesktopRunMeta(raw string) cursorDeskMeta {
 	cursorSubs.mu.Lock()
-	_, subagent = cursorSubs.byChild[raw]
+	_, subagent := cursorSubs.byChild[raw]
 	cursorSubs.mu.Unlock()
 	stamp := cursorDesktopFileStamp()
 	if stamp == "" {
-		return false, subagent
+		return cursorDeskMeta{subagent: subagent}
 	}
 	cursorFlagsCache.Lock()
 	if cursorFlagsCache.stamp != stamp {
 		cursorFlagsCache.stamp = stamp
-		cursorFlagsCache.m = map[string][2]bool{}
+		cursorFlagsCache.m = map[string]cursorDeskMeta{}
 	}
-	if fl, ok := cursorFlagsCache.m[raw]; ok {
+	if meta, ok := cursorFlagsCache.m[raw]; ok {
 		cursorFlagsCache.Unlock()
-		return fl[0], subagent || fl[1]
+		meta.subagent = subagent || meta.subagent
+		return meta
 	}
 	cursorFlagsCache.Unlock()
 
-	var dbArch, dbSub bool
+	var meta cursorDeskMeta
 	if db, err := openCursorDesktop(); err == nil {
-		var arch, sub int64
-		if db.QueryRow(`SELECT COALESCE(isArchived,0), COALESCE(isSubagent,0) FROM composerHeaders WHERE composerId=? LIMIT 1`, raw).Scan(&arch, &sub) == nil {
-			dbArch, dbSub = arch != 0, sub != 0
+		var arch, sub, hdrUpd int64
+		if db.QueryRow(`SELECT COALESCE(isArchived,0), COALESCE(isSubagent,0), MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0)) FROM composerHeaders WHERE composerId=? LIMIT 1`, raw).Scan(&arch, &sub, &hdrUpd) == nil {
+			meta.archived = arch != 0
+			meta.subagent = sub != 0
+			meta.lastUpdatedAt = hdrUpd
+		}
+		var st string
+		var unf, dataUpd int64
+		if db.QueryRow(`SELECT COALESCE(json_extract(value,'$.status'),''), COALESCE(json_extract(value,'$.unfinishedRunAt'),0), COALESCE(json_extract(value,'$.lastUpdatedAt'),0) FROM cursorDiskKV WHERE key=? LIMIT 1`, "composerData:"+raw).Scan(&st, &unf, &dataUpd) == nil {
+			meta.status = st
+			meta.unfinishedRunAt = unf
+			if dataUpd > meta.lastUpdatedAt {
+				meta.lastUpdatedAt = dataUpd
+			}
 		}
 		db.Close()
 	}
 	cursorFlagsCache.Lock()
 	if cursorFlagsCache.stamp == stamp {
-		cursorFlagsCache.m[raw] = [2]bool{dbArch, dbSub}
+		cursorFlagsCache.m[raw] = meta
 	}
 	cursorFlagsCache.Unlock()
-	return dbArch, subagent || dbSub
+	meta.subagent = subagent || meta.subagent
+	return meta
+}
+
+// cursorDesktopChatFlags reports whether raw is archived or a subagent chat.
+func cursorDesktopChatFlags(raw string) (archived, subagent bool) {
+	m := cursorDesktopRunMeta(raw)
+	return m.archived, m.subagent
 }
 
 // cursorChatState reports delivery and approval modes for a Cursor desktop chat.
@@ -443,9 +470,15 @@ func cursorChatState(raw string) map[string]any {
 	fullAuto := cursorDesktopFullAuto()
 	s := sessionFor(sid(ToolCursor, raw))
 	running := s != nil && s.State == StateRunning
-	archived, subagent := cursorDesktopChatFlags(raw)
+	meta := cursorDesktopRunMeta(raw)
+	archived, subagent := meta.archived, meta.subagent
 	unsendable := cursorIsDraftID(raw) || archived || subagent
 	subRunning := !unsendable && cursorHasRunningSubagents(raw)
+	stopInfo, stopped, _ := cursorEffectiveStop(raw, running, subRunning, open, meta)
+	if unsendable {
+		stopped = false
+		stopInfo = cursorStopInfo{}
+	}
 
 	deliveryMode := "idle"
 	if !unsendable {
@@ -494,6 +527,13 @@ func cursorChatState(raw string) map[string]any {
 		"approvalMode":    approvalMode,
 		"canContinueAcp":  cursorACPInstalled(),
 		"canSend":         !unsendable && (open || official || running || deskReady || ext || subRunning),
+		"stopped":         stopped,
+		"stopStatus":      stopInfo.Status,
+		"stopReason":      stopInfo.Reason,
+		"stopDetail":      stopInfo.Detail,
+		"stopReqId":       stopInfo.RequestID,
+		"stoppedAt":       stopInfo.At,
+		"canResume":       !unsendable && (deskReady || ext),
 	}
 }
 
@@ -551,10 +591,27 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{})
 		return
 	}
-	if p.Status == "aborted" {
+	if p.Status == "aborted" || p.Status == "error" {
+		info := cursorStopInfo{Status: p.Status, At: time.Now().UnixMilli()}
+		if p.Status == "error" {
+			reason, detail, reqID := cursorRecentErrorDetails(raw, time.Now())
+			info.Reason = firstOf(reason, "Turn stopped with an error")
+			info.Detail = detail
+			info.RequestID = reqID
+		} else {
+			info.Reason = "Turn was stopped"
+		}
+		cursorSetStopped(raw, info)
 		markIdle()
+		publishCursorChat(raw)
+		if p.Status == "error" {
+			publishV3("needs-you", "", nil)
+		}
 		writeJSON(w, map[string]any{})
 		return
+	}
+	if cursorClearStopped(raw) {
+		publishV3("needs-you", "", nil)
 	}
 	if m := cursorTake(raw); m != "" {
 		keepRunning()
@@ -719,15 +776,24 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 	title := sessionTitle(sid(ToolCursor, raw))
 	now := time.Now()
 
+	clearOnSend := func() {
+		if cursorClearStopped(raw) {
+			publishCursorChat(raw)
+			publishV3("needs-you", "", nil)
+		}
+	}
+
 	// Explicit steer tries desk AX first so Cursor can interrupt or steer a running turn.
 	if deliveryMode == "steer" && deskAXReady(now) {
 		if err := deskAXRunOp(deskAXOp{Op: "send", ComposerID: raw, Title: title, Text: text, DeliveryMode: "steer"}, 15*time.Second); err == nil {
+			clearOnSend()
 			return "sent", http.StatusOK, nil
 		}
 	}
 	// Tier 1: Cursor's own desktopBridge when enabled.
 	if deliveryMode != "queue" && cursorOfficialBridge() {
 		if st, err := cursorBridgeSend(raw, text); err == nil {
+			clearOnSend()
 			return st, http.StatusOK, nil
 		}
 	}
@@ -759,6 +825,7 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 			op.DeliveryMode = deliveryMode
 		}
 		if err := deskAXRunOp(op, 15*time.Second); err == nil {
+			clearOnSend()
 			if deliveryMode == "queue" {
 				return "queued", http.StatusOK, nil
 			}
@@ -770,6 +837,7 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 	// Tier 3b: cursor-ext send fallback for Classic IDE windows.
 	if cursorExtWindows(now) > 0 {
 		if err := cursorExtRun("send", raw, text, cwd, true, 12*time.Second); err == nil {
+			clearOnSend()
 			return "sent", http.StatusOK, nil
 		} else if deskErr == nil {
 			deskErr = err
@@ -820,6 +888,51 @@ func cursorStopChat(raw string) (int, error) {
 			return http.StatusBadGateway, err
 		}
 		return http.StatusOK, nil
+	}
+	return http.StatusBadGateway, errCursorBridgeOff
+}
+
+func cursorAfterResume(raw string) {
+	cursorClearStopped(raw)
+	if store != nil && !claudeOwnsID(raw) {
+		store.SetState(ToolCursor, raw, StateRunning, "")
+	}
+	publishCursorChat(raw)
+	publishV3("needs-you", "", nil)
+}
+
+// cursorResumeChat resumes a stopped Cursor chat via desk AX (clicking Resume/Try again) or cursor-ext.
+func cursorResumeChat(raw string) (int, error) {
+	archived, subagent := cursorDesktopChatFlags(raw)
+	if cursorIsDraftID(raw) || archived || subagent {
+		return http.StatusConflict, errors.New("cannot resume an archived chat, empty draft, or subagent")
+	}
+	now := time.Now()
+	s := sessionFor(sid(ToolCursor, raw))
+	cwd := ""
+	if s != nil {
+		cwd = s.Cwd
+	}
+	title := sessionTitle(sid(ToolCursor, raw))
+	var lastErr error
+	if deskAXReady(now) {
+		if err := deskAXRunOp(deskAXOp{Op: "resume", ComposerID: raw, Title: title}, 15*time.Second); err == nil {
+			cursorAfterResume(raw)
+			return http.StatusOK, nil
+		} else {
+			lastErr = err
+		}
+	}
+	if cursorExtWindows(now) > 0 {
+		if err := cursorExtRun("resume", raw, "", cwd, true, 10*time.Second); err == nil {
+			cursorAfterResume(raw)
+			return http.StatusOK, nil
+		} else if lastErr == nil {
+			lastErr = err
+		}
+	}
+	if lastErr != nil {
+		return http.StatusBadGateway, lastErr
 	}
 	return http.StatusBadGateway, errCursorBridgeOff
 }
@@ -1098,6 +1211,16 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 				return
 			}
+			writeJSON(w, map[string]any{"ok": true})
+		case "resume":
+			code, err := cursorResumeChat(raw)
+			if err != nil {
+				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true})
+		case "dismiss-stop":
+			cursorDismissStopped(raw)
 			writeJSON(w, map[string]any{"ok": true})
 		case "native-queue":
 			code, err := cursorNativeQueueAction(raw, strings.ToLower(strings.TrimSpace(in.Action)), in.Index, in.Text)

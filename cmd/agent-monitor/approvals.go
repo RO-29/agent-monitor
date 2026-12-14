@@ -684,6 +684,10 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 	if hook == hookCursor {
 		_ = json.Unmarshal(body, &p.raw)
 		p = cursorPayload(p)
+		if p.SessionID != "" && cursorClearStopped(p.SessionID) {
+			publishCursorChat(p.SessionID)
+			publishV3("needs-you", "", nil)
+		}
 		if p.HookEventName == "preToolUse" {
 			w = cursorOutWriter{w}
 		}

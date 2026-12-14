@@ -256,6 +256,10 @@ func cursorLifecycle(st *Store, ev string, p hookPayload) {
 	if ev != "Stop" && !cursorFromCLI(p.CursorVersion) && cursorDesktopHasChat(p.SessionID) {
 		tp = cursorDeskPrefix + p.SessionID
 	}
+	if ev != "Stop" && ev != "SessionEnd" && cursorClearStopped(p.SessionID) {
+		publishCursorChat(p.SessionID)
+		publishV3("needs-you", "", nil)
+	}
 	switch ev {
 	case "Stop":
 		st.SetState(ToolCursor, p.SessionID, StateIdle, "")

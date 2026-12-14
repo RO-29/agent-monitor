@@ -86,6 +86,11 @@ async function runOp(op) {
         ['composer.cancelComposerStep', [op.composerId]],
         ['composer.cancelTerminalToolCall', [op.composerId]],
       ]);
+    case 'resume':
+      if (op.composerId) await cmd('composer.openComposer', op.composerId);
+      return runFirstAvailable([
+        ['composer.resumeCurrentChat', []],
+      ]);
     case 'send': {
       const text = String(op.text == null ? '' : op.text);
       if (!text) throw new Error('empty send text');

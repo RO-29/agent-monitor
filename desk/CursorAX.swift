@@ -44,6 +44,7 @@ private struct InspectWindow: Encodable {
     let sendButton: String?
     let sendEnabled: Bool
     let approvalButtons: [String]
+    let resumeButton: String?
     let subagentTrayPill: String?
     let webChildren: Int
 }
@@ -332,6 +333,12 @@ final class CursorAXBridge {
                 } else {
                     done(true, nil, nil)
                 }
+            case "resume":
+                if let err = self.performResume(app: app, appEl: appEl, composerID: composerID, title: title) {
+                    done(false, err, nil)
+                } else {
+                    done(true, nil, nil)
+                }
             case "rejectWithReason":
                 let reason = (op.reason ?? op.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if let err = self.performRejectWithReason(app: app, appEl: appEl, composerID: composerID, title: title, reason: reason, match: op.match ?? [], requireMatch: op.requireMatch ?? false) {
@@ -370,6 +377,7 @@ final class CursorAXBridge {
             let wt = axString(w, kAXTitleAttribute)
             let comp = findComposer(in: w)
             let send = findSendButton(in: w, requireEnabled: false)
+            let resumeBtn = findResumeButton(in: w, composer: comp).map { buttonDisplayText($0) }
             let trayPill = findSubagentTrayPill(in: w, composer: comp).map { buttonDisplayText($0) }
             if !needle.isEmpty && windowShowsChat(w, needle: needle) { matched = true }
             let compLabel: String? = comp.map {
@@ -387,6 +395,7 @@ final class CursorAXBridge {
                 sendButton: sendLabel,
                 sendEnabled: send.map { axBool($0, kAXEnabledAttribute) } ?? false,
                 approvalButtons: findApprovalButtonLabels(in: w, composer: comp),
+                resumeButton: resumeBtn,
                 subagentTrayPill: trayPill,
                 webChildren: webAreaChildCount(w)
             ))
@@ -535,6 +544,37 @@ final class CursorAXBridge {
         }
         postKey(pid: app.processIdentifier, keyCode: 51, flags: [.maskCommand, .maskShift]) // Cmd+Shift+Backspace
         return nil
+    }
+
+    private func performResume(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String) -> String? {
+        let (win, err) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title)
+        guard let win else {
+            return err ?? "could not verify active Cursor chat"
+        }
+        guard let btn = findResumeButtonWithSettle(in: win) else {
+            if findChatStopButton(in: win, composer: findComposer(in: win)) != nil {
+                return "Cursor chat is already running"
+            }
+            return "no active Resume or Try again button found in Cursor; send a message to continue"
+        }
+        if axPress(btn) {
+            return nil
+        }
+        activateApp(app)
+        AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+        AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+        Thread.sleep(forTimeInterval: 0.14)
+        guard let fresh = findResumeButton(in: win, composer: findComposer(in: win)) else {
+            return "Cursor rejected Accessibility button press"
+        }
+        if axPress(fresh) {
+            return nil
+        }
+        if app.isActive, isFocusedWindow(appEl: appEl, win: win), let f = axFrame(fresh) {
+            clickPoint(CGPoint(x: f.midX, y: f.midY))
+            return nil
+        }
+        return "Cursor rejected Accessibility button press"
     }
 
     private func performRejectWithReason(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String, reason: String, match: [String], requireMatch: Bool) -> String? {
@@ -1218,6 +1258,141 @@ final class CursorAXBridge {
             return true
         }
         return best
+    }
+
+    private static let resumeButtonExact: Set<String> = [
+        "resume", "try again", "retry", "resume chat", "resume generation"
+    ]
+    private static let resumeCardCueTerms: [String] = [
+        "stopped retrying", "copy id", "request id", "connection", "interrupted",
+        "saved state", "retry", "try again", "failed", "error", "could not", "couldn t", "timed out", "timeout"
+    ]
+    private static let resumeCardDenyTerms: [String] = [
+        "publish", "slack", "billing", "upgrade", "sign in", "log in", "hard limit", "mcp server", "recording"
+    ]
+    private static let resumeBoundaryRoles: Set<String> = [
+        "AXWebArea", "AXWindow", "AXScrollArea", "AXApplication", "AXToolbar", "AXTabGroup", "AXSplitGroup", "AXList"
+    ]
+
+    private func findResumeButtonWithSettle(in win: AXUIElement) -> AXUIElement? {
+        let comp = findComposer(in: win)
+        if let first = findResumeButton(in: win, composer: comp) {
+            return first
+        }
+        let deadline = Date().addingTimeInterval(2.5)
+        if let scrollBtn = findScrollToBottomButton(in: win, composer: comp), axPress(scrollBtn) {
+            Thread.sleep(forTimeInterval: 0.20)
+            if let afterScroll = findResumeButton(in: win, composer: findComposer(in: win) ?? comp) {
+                return afterScroll
+            }
+        }
+        for _ in 0..<8 {
+            if Date() >= deadline { break }
+            Thread.sleep(forTimeInterval: 0.20)
+            if let retry = findResumeButton(in: win, composer: findComposer(in: win) ?? comp) {
+                return retry
+            }
+        }
+        return nil
+    }
+
+    // Find Cursor's error/retry tray Resume or Try again button in the active chat pane.
+    private func findResumeButton(in win: AXUIElement, composer: AXUIElement?) -> AXUIElement? {
+        let comp = composer ?? findComposer(in: win)
+        let compFrame = comp.flatMap { axFrame($0) }
+        let winFrame = axFrame(win)
+        let winX = winFrame?.origin.x ?? 0
+        let winMinY = winFrame?.origin.y ?? 0
+        var cands: [(el: AXUIElement, frame: CGRect?, label: String)] = []
+        axWalkChatFirst(in: win, composer: comp, maxNodes: kApprovalWalkLimit) { el, role in
+            guard Self.approvalButtonRoles.contains(role), axEnabled(el) else { return true }
+            let title = axString(el, kAXTitleAttribute)
+            let desc = axString(el, kAXDescriptionAttribute)
+            let raw = [title, desc, axString(el, kAXHelpAttribute), title.contains(where: \.isLetter) ? "" : nestedButtonText(in: el)]
+            var matched: String?
+            for c in raw where !c.isEmpty {
+                let cleaned = normalizeApprovalLabel(c)
+                if Self.resumeButtonExact.contains(cleaned) {
+                    matched = cleaned
+                    break
+                }
+            }
+            guard let label = matched else { return true }
+            let f = axFrame(el)
+            if let f, f.minY < winMinY + 56 { return true }
+            cands.append((el, f, label))
+            return true
+        }
+        guard !cands.isEmpty else { return nil }
+        let main = cands.filter { ($0.frame.map { $0.origin.x - winX >= 160 }) ?? false }
+        let pool = main.isEmpty ? cands : main
+        let poolRefs = pool.map { (el: $0.el, frame: $0.frame) }
+        var best: (el: AXUIElement, score: Int, y: CGFloat)?
+        for cand in pool {
+            let others = poolRefs.filter { !CFEqual($0.el, cand.el) }
+            let txt = resumeCardText(around: cand.el, otherButtons: others)
+            if Self.resumeCardDenyTerms.contains(where: { txt.contains($0) }) { continue }
+            var score = 0
+            if Self.resumeCardCueTerms.contains(where: { txt.contains($0) }) {
+                score += 100
+            }
+            if let f = cand.frame, let cf = compFrame, f.maxY <= cf.minY + 48 && (cf.minY - f.maxY) <= 440 {
+                score += 40
+            }
+            if cand.label == "resume" || cand.label == "try again" {
+                score += 25
+            }
+            guard score >= 25 else { continue }
+            let y = cand.frame?.maxY ?? 0
+            if best == nil || score > best!.score || (score == best!.score && y > best!.y) {
+                best = (cand.el, score, y)
+            }
+        }
+        return best?.el
+    }
+
+    private func resumeCardText(around el: AXUIElement, otherButtons: [(el: AXUIElement, frame: CGRect?)] = []) -> String {
+        var bestContainer: AXUIElement?
+        var anc = axParent(el)
+        for _ in 0..<6 {
+            guard let cur = anc else { break }
+            let role = axString(cur, kAXRoleAttribute)
+            if Self.resumeBoundaryRoles.contains(role) || containerHasTextInput(in: cur) { break }
+            if let f = axFrame(cur), f.height > 440 { break }
+            if subtreeContainsAny(in: cur, targets: otherButtons) { break }
+            bestContainer = cur
+            anc = axParent(cur)
+        }
+        guard let root = bestContainer else { return "" }
+        var parts: [String] = []
+        var queue = axChildren(root)
+        var idx = 0
+        var seen = 0
+        while idx < queue.count && seen < 140 {
+            let node = queue[idx]
+            idx += 1
+            seen += 1
+            let role = axString(node, kAXRoleAttribute)
+            if Self.resumeBoundaryRoles.contains(role) { continue }
+            if role == "AXStaticText" {
+                let v = axString(node, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !v.isEmpty { parts.append(v) }
+                let t = axString(node, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty && t != v { parts.append(t) }
+                continue
+            }
+            if Self.approvalButtonRoles.contains(role) || role == "AXHeading" || role == "AXGroup" {
+                let t = axString(node, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+                let d = axString(node, kAXDescriptionAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { parts.append(t) }
+                if !d.isEmpty && d != t { parts.append(d) }
+            }
+            if Self.walkLeafRoles.contains(role) { continue }
+            for c in axChildren(node) {
+                queue.append(c)
+            }
+        }
+        return normalize(parts.joined(separator: " "))
     }
 
     private static let approvalButtonRoles: Set<String> = ["AXButton", "AXMenuButton", "AXPopUpButton"]

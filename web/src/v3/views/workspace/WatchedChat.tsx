@@ -388,6 +388,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const [contBusy, setContBusy] = useState(false);
   const [openBusy, setOpenBusy] = useState(false);
   const [stopCurBusy, setStopCurBusy] = useState(false);
+  const [resumeCurBusy, setResumeCurBusy] = useState(false);
+  const [dismissStopBusy, setDismissStopBusy] = useState(false);
   const [nqBusy, setNqBusy] = useState("");
   const [cdBusy, setCdBusy] = useState("");
   const [cursorDetails, setCursorDetails] = useState(false);
@@ -414,6 +416,31 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       showToast("Could not stop Cursor", (e as Error).message, { kind: "alert" });
     } finally {
       setStopCurBusy(false);
+      cur.reload();
+    }
+  };
+  const resumeCursor = async () => {
+    if (resumeCurBusy) return;
+    setResumeCurBusy(true);
+    try {
+      await cursorApi.resume(sid);
+      showToast("Resumed in Cursor");
+    } catch (e) {
+      showToast("Could not resume Cursor", (e as Error).message, { kind: "alert" });
+    } finally {
+      setResumeCurBusy(false);
+      cur.reload();
+    }
+  };
+  const dismissCursorStop = async () => {
+    if (dismissStopBusy) return;
+    setDismissStopBusy(true);
+    try {
+      await cursorApi.dismissStop(sid);
+    } catch (e) {
+      showToast("Could not dismiss notice", (e as Error).message, { kind: "alert" });
+    } finally {
+      setDismissStopBusy(false);
       cur.reload();
     }
   };
@@ -971,8 +998,9 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       )}
       {mode === "cursor" && cur.chat && (() => {
         const c = cur.chat;
+        const isStopped = !!c.stopped && !effectiveListening;
         const needsSetup = c.cursorRunning !== false && (!c.approvalMode || c.approvalMode === "manual") && !c.bridge;
-        const hasWarn = cursorIdleBlocked || c.cursorRunning === false || needsSetup;
+        const hasWarn = isStopped || cursorIdleBlocked || c.cursorRunning === false || needsSetup;
         const hasQueue = effectiveQueued.length > 0 || cursorNativeQueued.length > 0;
         const hasRow = effectiveListening || hasWarn;
         if (!hasRow && !hasQueue) return null;
@@ -987,6 +1015,25 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                     <span className="wcur-pill wait">Waiting for your reply</span>
                     <button type="button" className="btn sm ghost" disabled={endBusy} onClick={() => void endTurn()}>
                       {endBusy ? "Ending…" : "Done waiting"}
+                    </button>
+                  </span>
+                )}
+                {isStopped && (
+                  <span className="wcur-msg">
+                    <span className={`wcur-pill ${c.stopStatus === "error" ? "err" : ""}`}>
+                      {c.stopReason || (c.stopStatus === "error" ? "Agent stopped retrying" : "Turn stopped")}
+                    </span>
+                    {c.canResume ? (
+                      <button type="button" className="btn sm pri" disabled={resumeCurBusy} onClick={() => void resumeCursor()}>
+                        {resumeCurBusy ? "Resuming…" : "Resume"}
+                      </button>
+                    ) : (
+                      <button type="button" className="btn sm ghost" disabled={openBusy} onClick={() => void openInCursor(text.trim())}>
+                        {openBusy ? "Opening…" : "Open in Cursor"}
+                      </button>
+                    )}
+                    <button type="button" className="btn sm ghost" disabled={dismissStopBusy} onClick={() => void dismissCursorStop()}>
+                      {dismissStopBusy ? "Dismissing…" : "Dismiss"}
                     </button>
                   </span>
                 )}
@@ -1017,6 +1064,12 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                     </button>
                   </span>
                 ) : null}
+              </div>
+            )}
+            {isStopped && (c.stopDetail || c.stopReqId) && (
+              <div className="wcur-det">
+                {c.stopDetail}
+                {c.stopReqId ? `${c.stopDetail ? " " : ""}Request ID: ${c.stopReqId}` : ""}
               </div>
             )}
             {cursorNativeQueued.length > 0 && (
@@ -1215,6 +1268,11 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             {mode === "cursor" && cursorActive && (
               <button type="button" className="btn sm ghost" disabled={stopCurBusy} onClick={() => void stopCursor()} title="Stop the running Cursor turn">
                 {stopCurBusy ? "Stopping…" : "■ Stop"}
+              </button>
+            )}
+            {mode === "cursor" && !cursorActive && cur.chat?.canResume && !cur.chat?.stopped && (
+              <button type="button" className="btn sm ghost" disabled={resumeCurBusy} onClick={() => void resumeCursor()} title="Resume a stopped or interrupted Cursor turn">
+                {resumeCurBusy ? "Resuming…" : "↻ Resume"}
               </button>
             )}
             {mode === "claude-desktop" && cdRunning && (

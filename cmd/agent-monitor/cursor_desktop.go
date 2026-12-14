@@ -445,6 +445,10 @@ func scanCursorDesktopSeen(s *Store, since int64, seen map[string]int64) (int64,
 			}
 		}
 		s.Upsert(in)
+		if cursorClearStoppedIfNewer(id, updated) {
+			publishCursorChat(id)
+			publishV3("needs-you", "", nil)
+		}
 		if seen != nil {
 			seen[id] = updated
 		}

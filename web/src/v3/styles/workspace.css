@@ -928,6 +928,7 @@
 .v3 .ws .wcur-item,.v3 .ws .wcur-msg{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px}
 .v3 .ws .wcur-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;background:var(--panel);border:1px solid var(--line);font-weight:500;color:var(--fg)}
 .v3 .ws .wcur-pill.wait{border-color:color-mix(in srgb,var(--accent) 45%,var(--line));color:var(--accent)}
+.v3 .ws .wcur-pill.err{border-color:color-mix(in srgb,var(--err) 45%,var(--line));background:var(--err-soft);color:var(--err)}
 .v3 .ws .wcur-det{font-size:11.5px;color:var(--fg-2);line-height:1.45;padding-top:4px;border-top:1px solid var(--line)}
 .v3 .ws .wcur-q{display:flex;flex-direction:column;gap:4px;padding-top:4px}
 .v3 .ws .wcur-q:first-child{padding-top:0}

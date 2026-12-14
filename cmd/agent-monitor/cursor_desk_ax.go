@@ -12,7 +12,7 @@ import (
 
 type deskAXOp struct {
 	ID           string            `json:"id"`
-	Op           string            `json:"op"` // send | accept | reject | open | stop | rejectWithReason | answerQuestion | queueAction
+	Op           string            `json:"op"` // send | accept | reject | open | stop | resume | rejectWithReason | answerQuestion | queueAction
 	ComposerID   string            `json:"composerId,omitempty"`
 	Title        string            `json:"title,omitempty"`
 	Text         string            `json:"text,omitempty"`

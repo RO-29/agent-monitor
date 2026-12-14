@@ -74,6 +74,7 @@ func needsYou() []NeedsYouItem {
 		}
 	}
 	out = append(out, needsYouCursor(held)...)
+	out = append(out, needsYouCursorStopped()...)
 	out = append(out, needsYouClaudeDesktop(held)...)
 	out = append(out, needsYouHosts()...)
 	out = append(out, needsYouDrift()...)

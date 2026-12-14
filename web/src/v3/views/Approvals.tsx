@@ -91,7 +91,7 @@ function toReq(it: NeedsYouItem, live: Map<string, Approval>): Req | null {
   if (it.kind === "mcp" && it.mcp) return { ...base, type: "perm", p: it.mcp };
   if (it.kind === "question" && it.question && it.sessionId) return { ...base, type: "term", sid: it.sessionId, q: it.question };
   if (it.kind === "prompt" && it.sessionId) return { ...base, type: "prompt", sid: it.sessionId };
-  if (it.kind === "error" && it.threadId) return { ...base, type: "error", tid: it.threadId };
+  if (it.kind === "error" && (it.threadId || it.sessionId)) return { ...base, type: "error", tid: it.threadId || it.sessionId || "" };
   return null;
 }
 
@@ -584,6 +584,7 @@ function TermFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<
 // Claude Code and Codex both take "1" for yes and Escape for no on their permission prompts.
 function ErrorFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<Req, { type: "error" }>>) {
   const { it, tid } = req;
+  const cursorResume = !!it.promptKey?.startsWith("cursor-resume:") && !!it.sessionId;
   const [cause, ...more] = (it.message || "").split("\n");
   const rest = more.join("\n").trim();
   const open = () => {
@@ -591,16 +592,26 @@ function ErrorFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract
     if (handler("open")) native("open", path);
     else window.open(path, "_blank");
   };
-  const dismiss = () =>
-    commit("Dismissed", async () => {
+  const resume = () =>
+    commit("Resumed", async () => {
       try {
-        await settleThread(tid, true);
+        await cursorApi.resume(it.sessionId || tid);
         return "ok";
       } catch (e) {
         return resultOf(e);
       }
     });
-  acts.current = { primary: open, deny: dismiss };
+  const dismiss = () =>
+    commit("Dismissed", async () => {
+      try {
+        if (cursorResume) await cursorApi.dismissStop(it.sessionId || tid);
+        else await settleThread(tid, true);
+        return "ok";
+      } catch (e) {
+        return resultOf(e);
+      }
+    });
+  acts.current = { primary: cursorResume && it.answerable ? resume : open, deny: dismiss };
   return (
     <>
       <Head agent={agentOf(req)} verb="stopped with an error" title={title} at={req.at} pos={pos} total={total} />
@@ -612,13 +623,19 @@ function ErrorFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract
         </details>
       )}
       <div className="apv-acts">
-        <button className="apv-btn yes" onClick={open}>
-          Open <span className="kbd">↵</span>
+        {cursorResume && it.answerable && (
+          <button className="apv-btn yes" onClick={resume}>
+            Resume <span className="kbd">↵</span>
+          </button>
+        )}
+        <button className={cursorResume && it.answerable ? "apv-btn" : "apv-btn yes"} onClick={open}>
+          Open {!cursorResume || !it.answerable ? <span className="kbd">↵</span> : null}
         </button>
         <button className="apv-btn no" onClick={dismiss}>
           Dismiss <span className="kbd">D</span>
         </button>
       </div>
+      {cursorResume && !it.answerable && <div className="apv-note xs">{it.why || "Open AgentMonitor.app with Accessibility enabled to resume here."}</div>}
     </>
   );
 }

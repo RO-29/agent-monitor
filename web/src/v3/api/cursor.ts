@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { req, type OThread } from "./orch";
 import { onLiveEvent } from "../../lib/ws";
 
-export type CursorDeliveryMode = "official-bridge" | "hook-hold" | "running-queue" | "desk-ax" | "idle";
+export type CursorDeliveryMode = "official-bridge" | "hook-hold" | "running-queue" | "desk-ax" | "classic-ext" | "idle";
 export type CursorApprovalMode = "hook-gate" | "classic-ext" | "desk-ax" | "manual";
 
 export interface CursorQueuedItem {
@@ -32,6 +32,13 @@ export interface CursorChat {
   approvalMode?: CursorApprovalMode;
   canContinueAcp?: boolean;
   canSend?: boolean;
+  stopped?: boolean;
+  stopStatus?: "error" | "aborted" | "";
+  stopReason?: string;
+  stopDetail?: string;
+  stopReqId?: string;
+  stoppedAt?: number;
+  canResume?: boolean;
 }
 const enc = encodeURIComponent;
 const base = (sid: string) => `/api/cursor/chat/${enc(sid)}`;
@@ -43,6 +50,8 @@ export const cursorApi = {
   send: (sid: string, text: string, deliveryMode?: "send" | "queue" | "steer") =>
     req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, deliveryMode ? { text, deliveryMode } : { text }),
   stop: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/stop`, {}),
+  resume: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/resume`, {}),
+  dismissStop: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/dismiss-stop`, {}),
   nativeQueue: (sid: string, body: { action: CursorNativeQueueAction; index: number; text?: string }) =>
     req<{ ok: boolean }>("POST", `${base(sid)}/native-queue`, body),
   continueAcp: (sid: string, text: string) => req<{ thread: OThread }>("POST", `${base(sid)}/continue-acp`, { text }),

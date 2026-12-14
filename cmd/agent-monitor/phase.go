@@ -47,6 +47,9 @@ func needSet() map[string]bool {
 			}
 		}
 	}
+	for _, e := range cursorActiveStoppedErrors() {
+		out[sid(ToolCursor, e.Raw)] = true
+	}
 	for _, d := range needsYouDrift() {
 		if d.SessionID != "" {
 			out[d.SessionID] = true
