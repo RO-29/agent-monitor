@@ -311,6 +311,7 @@ export const isCursorPrompt = (item: NeedsYouItem): boolean => !!item.promptKey?
 export interface PromptMeta {
   cursor: boolean;
   isCmd: boolean;
+  subagent?: string;
   verb: string;
   body: string;
   allowLabel: string;
@@ -320,30 +321,52 @@ export interface PromptMeta {
   unanswerableHint: string;
 }
 
+const SUBAGENT_PREFIX = /^\[([^\]]+)\]\s+/;
 const RUN_CMD_PREFIX = /^Run command:\s*\n?/i;
 const SHELL_PROMPT_RE = /^(?:Run command\b|Run\s+(?:shell|terminal)\b)/i;
 const EDIT_PROMPT_RE = /^Edit\s+/i;
+const SHELL_PREAMBLE_RE = /^(?:set\s+-[a-z]+|export\s+PATH=|PATH=|#)/i;
 
 /** Contextual labels and parsed command body for terminal and Cursor native prompts. */
 export function promptMeta(item: NeedsYouItem): PromptMeta {
   const cursor = isCursorPrompt(item);
   const menu = item.menu?.options.length ? item.menu : undefined;
-  const raw = (item.message || (menu ? [menu.title, menu.text].filter(Boolean).join("\n") : "")).trim();
+  let raw = (item.message || (menu ? [menu.title, menu.text].filter(Boolean).join("\n") : "")).trim();
+  let subagent = item.subagent?.trim() || undefined;
+  if (cursor) {
+    const m = raw.match(SUBAGENT_PREFIX);
+    if (m) {
+      if (!subagent) subagent = m[1].trim() || undefined;
+      raw = raw.slice(m[0].length).trim();
+    }
+  }
   const hasRunPrefix = RUN_CMD_PREFIX.test(raw);
   const isCmd = hasRunPrefix || (cursor && SHELL_PROMPT_RE.test(raw));
   const isEdit = !isCmd && cursor && EDIT_PROMPT_RE.test(raw);
   const body = hasRunPrefix ? raw.replace(RUN_CMD_PREFIX, "").trim() : raw;
   const unanswerableHint = item.why || (cursor ? "Respond in Cursor on your Mac." : "Answer it in the terminal.");
   if (!cursor) {
-    return { cursor: false, isCmd: false, verb: "asks in the terminal", body, allowLabel: "Yes", allowBusy: "Sending…", denyLabel: "No", denyBusy: "Sending…", unanswerableHint };
+    return { cursor: false, isCmd: false, subagent, verb: "asks in the terminal", body, allowLabel: "Yes", allowBusy: "Sending…", denyLabel: "No", denyBusy: "Sending…", unanswerableHint };
   }
   if (isCmd) {
-    return { cursor: true, isCmd: true, verb: "wants to run", body, allowLabel: "Run", allowBusy: "Running…", denyLabel: "Skip", denyBusy: "Skipping…", unanswerableHint };
+    return { cursor: true, isCmd: true, subagent, verb: "wants to run", body, allowLabel: "Run", allowBusy: "Running…", denyLabel: "Skip", denyBusy: "Skipping…", unanswerableHint };
   }
   if (isEdit) {
-    return { cursor: true, isCmd: false, verb: "wants to edit", body, allowLabel: "Apply", allowBusy: "Applying…", denyLabel: "Reject", denyBusy: "Rejecting…", unanswerableHint };
+    return { cursor: true, isCmd: false, subagent, verb: "wants to edit", body, allowLabel: "Apply", allowBusy: "Applying…", denyLabel: "Reject", denyBusy: "Rejecting…", unanswerableHint };
   }
-  return { cursor: true, isCmd: false, verb: "needs approval", body, allowLabel: "Approve", allowBusy: "Approving…", denyLabel: "Reject", denyBusy: "Rejecting…", unanswerableHint };
+  return { cursor: true, isCmd: false, subagent, verb: "needs approval", body, allowLabel: "Approve", allowBusy: "Approving…", denyLabel: "Reject", denyBusy: "Rejecting…", unanswerableHint };
+}
+
+/** One-line queue preview showing the real command or tool detail instead of "Run command:". */
+export function promptPreviewLine(item: NeedsYouItem): string {
+  const meta = promptMeta(item);
+  const lines = meta.body.split("\n").map((l) => l.trim()).filter(Boolean);
+  let pick = lines[0] || (meta.cursor ? "Cursor approval" : "Asks in the terminal");
+  if (meta.isCmd && lines.length > 1) {
+    const meaningful = lines.find((l) => !SHELL_PREAMBLE_RE.test(l));
+    if (meaningful) pick = meaningful;
+  }
+  return meta.subagent ? `[${meta.subagent}] ${pick}` : pick;
 }
 
 /** Monospace preview block with a visible Show all toggle instead of silent truncation. */
@@ -488,6 +511,10 @@ export function PromptCard({
         <AgentIcon agent={item.agent || "claude"} size={14} />
         <span className="wprompt-who">{agentName(item.agent || "claude")}</span>
         <span className="wprompt-verb">{meta.verb}</span>
+        {meta.subagent && <span className="muted xs">[{meta.subagent}]</span>}
+        {item.queueTotal && item.queueTotal > 1 && item.queueIndex ? (
+          <span className="muted xs tab-num">#{item.queueIndex} of {item.queueTotal}</span>
+        ) : null}
         {proj && <span className="muted xs">in {proj}</span>}
       </div>
       {meta.body && (

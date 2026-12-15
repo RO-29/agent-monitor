@@ -53,17 +53,26 @@ function systemTheme(): Theme {
     return "dark";
   }
 }
+type ShellWindow = Window & {
+  webkit?: { messageHandlers?: { theme?: { postMessage: (v: unknown) => void } } };
+};
+
+function notifyShellTheme(m: ThemeMode) {
+  (window as ShellWindow).webkit?.messageHandlers?.theme?.postMessage(m);
+}
+
 export function getThemeMode(): ThemeMode {
   const v = read(KEYS.theme);
-  return v === "light" || v === "system" ? v : "dark";
+  return v === "dark" || v === "system" ? v : "light";
 }
 export function getTheme(): Theme {
   const m = getThemeMode();
   return m === "system" ? systemTheme() : m;
 }
-export function setThemeMode(m: ThemeMode) {
+export function setThemeMode(m: ThemeMode, notify = true) {
   write(KEYS.theme, m);
   document.documentElement.dataset.theme = getTheme();
+  if (notify) notifyShellTheme(m);
 }
 export function setTheme(t: Theme) {
   setThemeMode(t);
@@ -73,11 +82,17 @@ export function useTheme(): [Theme, () => void] {
   const t = getTheme();
   return [t, () => setTheme(t === "dark" ? "light" : "dark")];
 }
+window.addEventListener("storage", (e) => {
+  if (e.key !== KEYS.theme) return;
+  document.documentElement.dataset.theme = getTheme();
+  bump();
+});
 // "system" follows the OS; the Mac app drives the choice through these hooks.
 try {
   window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
     if (getThemeMode() !== "system") return;
     document.documentElement.dataset.theme = getTheme();
+    notifyShellTheme("system");
     bump();
   });
 } catch {
@@ -85,11 +100,11 @@ try {
 }
 declare global {
   interface Window {
-    __amSetTheme?: (m: ThemeMode) => void;
+    __amSetTheme?: (m: ThemeMode, silent?: boolean) => void;
     __amTheme?: () => ThemeMode;
   }
 }
-window.__amSetTheme = (m) => setThemeMode(m === "light" || m === "system" ? m : "dark");
+window.__amSetTheme = (m, silent) => setThemeMode(m === "dark" || m === "system" ? m : "light", !silent);
 window.__amTheme = getThemeMode;
 
 export function useBoolPref(key: string, def: boolean): [boolean, (v: boolean) => void] {

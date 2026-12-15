@@ -23,6 +23,9 @@ type NeedsYouItem struct {
 	Agent      string             `json:"agent,omitempty"`
 	Cwd        string             `json:"cwd,omitempty"`
 	Title      string             `json:"title,omitempty"`
+	Subagent   string             `json:"subagent,omitempty"`
+	QueueIndex int                `json:"queueIndex,omitempty"`
+	QueueTotal int                `json:"queueTotal,omitempty"`
 	At         int64              `json:"at"`
 	Answerable bool               `json:"answerable"`
 	Why        string             `json:"why,omitempty"`
@@ -84,6 +87,22 @@ func needsYou() []NeedsYouItem {
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].At < out[j].At })
+	// Number multiple pending prompts/approvals in one chat in oldest-first FIFO order.
+	sessTotal := map[string]int{}
+	for _, it := range out {
+		if it.SessionID != "" && (it.Kind == "approval" || it.Kind == "prompt" || it.Kind == "question" || it.Kind == "mcp") {
+			sessTotal[it.SessionID]++
+		}
+	}
+	sessIdx := map[string]int{}
+	for i := range out {
+		it := &out[i]
+		if it.SessionID != "" && sessTotal[it.SessionID] > 1 && (it.Kind == "approval" || it.Kind == "prompt" || it.Kind == "question" || it.Kind == "mcp") {
+			sessIdx[it.SessionID]++
+			it.QueueIndex = sessIdx[it.SessionID]
+			it.QueueTotal = sessTotal[it.SessionID]
+		}
+	}
 	return out
 }
 

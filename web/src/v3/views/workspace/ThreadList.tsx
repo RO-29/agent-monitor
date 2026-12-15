@@ -1,13 +1,13 @@
 import { ProjectIcon } from "../../components/ProjectIcon";
 import { AgentIcon } from "../../components/AgentIcon";
-// Left column: driven and watched threads grouped as Needs you, Working, Ready, Settled, with subagents nested.
+// Left column: Cursor Native sidebar with primary navigation, non-truncating filters, and calm thread rows.
 import { ListHideBtn } from "./barToggles";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { showToast } from "../../../app/toast";
 import { fmtAgo, fmtUsd } from "../../../lib/format";
 import { pinThread, settleThread, snoozeThread, useOrch } from "../../api/orch";
-import { typing } from "../../ctx";
+import { typing, useShell } from "../../ctx";
 import { overlayOpen } from "../../keys";
 import { GROUPS, accountOf, profileOf, type WRow, type WTree } from "./rows";
 import { rowThreadStatus, STATUS_META } from "./threadStatus";
@@ -19,6 +19,11 @@ import { UsageMini } from "../../components/Usage";
 import { useFleet } from "../../api/fleet";
 import { FoldHead, useFold } from "../../components/fold";
 import { BgAll } from "./bgtasks";
+import { useNeedsYou } from "../../api/needsYou";
+import { useReviewCount } from "../../api/board";
+import { useTheme } from "../../../app/prefs";
+import { onTitlebarDoubleClick, onTitlebarMouseDown } from "../../macDrag";
+import { NavIcon } from "../../components/NavIcon";
 
 const HOUR = 3600_000;
 export function tomorrowAt9(now = Date.now()): number {
@@ -214,26 +219,28 @@ function RowBtn({ r, sel, child, inProj, onMenu }: { r: WRow; sel: boolean; chil
   const noTr = !!r.watched?.thread?.noTranscript;
   const tok = note ? { text: TOKEN_SHORT[note.text] || note.text, full: note.text, cls: note.cls === "err" ? "err" : /needs you/i.test(note.text) ? "need" : "mute" } : cost != null && cost >= 0.1 ? { text: fmtUsd(cost), full: "Spent in this thread", cls: "cost" } : null;
   const place = placeText(r);
+  const tipParts = [
+    r.title,
+    status,
+    r.repo || "",
+    r.branch || "",
+    r.machine || "",
+    profileOf(r) ? [profileOf(r), accountOf(r)].filter(Boolean).join(" · ") : "",
+    place && place !== "Terminal" ? place : "",
+    tok ? tok.full : "",
+    sel ? "" : "⌥-click opens beside",
+  ].filter(Boolean);
   return (
     <div className={`wth-w sb-w ${child ? "wsubrow" : ""} ${noTr ? "wnotr" : ""} ${!r.peer ? "has-menu" : ""} ${inProj && r.group === "settled" && !sel ? "wrecede" : ""}`}>
-      <Link to={to} className={`sb-row ${child ? "child" : ""} ${r.group === "need" ? "need" : ""}`} role="option" aria-selected={sel} data-id={r.id} onContextMenu={ctx} onClick={(e) => e.altKey && openBeside(rid) && e.preventDefault()} title={`${r.title} · ${status}${sel ? "" : " (⌥-click opens it beside)"}`}>
+      <Link to={to} className={`sb-row ${child ? "child" : ""} ${r.group === "need" ? "need" : ""}`} role="option" aria-selected={sel} data-id={r.id} onContextMenu={ctx} onClick={(e) => e.altKey && openBeside(rid) && e.preventDefault()} title={tipParts.join(" · ")}>
         <span className={`sb-dot ${dc} ${dc === "run" ? "wpulse" : ""}`} role="img" title={DOT_LABEL[dc]} aria-label={DOT_LABEL[dc]} />
         <span className="sb-ti">
-          {child && <AgentIcon agent={r.agent} size={13} />}
+          {child && <AgentIcon agent={r.agent} size={12} />}
+          {r.pinned && <PinIcon />}
           <span className="sb-ti-t">{r.title}</span>
         </span>
+        {tok && (tok.cls === "need" || tok.cls === "err") && <span className={`sb-tok ${tok.cls}`} title={tok.full}>{tok.text}</span>}
         <span className="sb-t">{ageOf(r)}</span>
-        {!child && <span className={`sb-meta ${noTr || profileOf(r) || r.machine ? "crowded" : ""}`}>
-          <AgentIcon agent={r.agent} size={14} />
-          {place && place !== "Terminal" && <span className={`wplace p-${(r.watched?.session?.entrypoint || (r.driven ? "thread" : "")).replace(/[^a-z-]/g, "")}`}>{place}</span>}
-          {profileOf(r) && <span className="wplace wprof" title={`Claude login: ${[profileOf(r), accountOf(r)].filter(Boolean).join(" · ")}`}>{profileOf(r)}</span>}
-          {r.pinned && <PinIcon />}
-          {r.machine && <span className="wmach-r peer" title={`Runs on ${r.machine}`}>{r.machine}</span>}
-          {!inProj && <span className="sb-proj">{r.repo || "no project"}</span>}
-          {r.branch && <span className="sb-br">{r.branch}</span>}
-          {noTr && <span className="wnotr-m" title="The transcript file of this session is gone">no transcript</span>}
-        </span>}
-        {tok && <span className={`sb-tok ${tok.cls}`} title={tok.full}>{tok.text}</span>}
       </Link>
       {menuBtn}
     </div>
@@ -574,29 +581,89 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
   }, [rows, sel]);
 
   const total = GROUPS.reduce((n, g) => n + (shown.top.get(g.key) || []).length, 0);
+  const ny = useNeedsYou();
+  const reviewCount = useReviewCount();
+  const [theme, toggleTheme] = useTheme();
+  const shell = useShell();
+  const loc = useLocation();
+  const [mOpen, setMOpen] = useState(false);
+  const mRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!mOpen) return;
+    const down = (e: MouseEvent) => {
+      if (!mRef.current?.contains(e.target as Node)) setMOpen(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMOpen(false);
+    };
+    window.addEventListener("mousedown", down);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("mousedown", down);
+      window.removeEventListener("keydown", key);
+    };
+  }, [mOpen]);
+  const machineLabel = !mFilter ? "All machines" : mFilter === selfName ? "This Mac" : mFilter;
+  const needCount = ny.count;
+
   return (
     <CostCtx.Provider value={orch.costs}>
     <aside className="wlist-col sb-col" aria-label="Threads">
-      <div className="sb-top">
-        <div className="sb-brand">
-          <span className="sb-title">Threads</span>
-          {liveLabel && <small className="sb-live">{liveLabel}</small>}
-          <ListHideBtn />
-          <Link to="/w/new" className="sb-new" title="New thread" aria-label="New thread">
-            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
-              <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      <div className="cn-sb-safe" onMouseDown={onTitlebarMouseDown} onDoubleClick={onTitlebarDoubleClick}>
+        {liveLabel && <small className="sb-live">{liveLabel}</small>}
+        <span className="sp" />
+        <button
+          type="button"
+          className="cn-icon-btn"
+          onClick={toggleTheme}
+          title={theme === "dark" ? "Switch to Light theme" : "Switch to Dark theme"}
+          aria-label={theme === "dark" ? "Switch to Light theme" : "Switch to Dark theme"}
+        >
+          {theme === "dark" ? (
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+              <circle cx="8" cy="8" r="3.2" />
+              <path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" strokeLinecap="round" />
             </svg>
-          </Link>
-        </div>
+          ) : (
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+              <path d="M12.6 10.1A5.2 5.2 0 0 1 5.9 3.4a5.4 5.4 0 1 0 6.7 6.7Z" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
+        </button>
+        <ListHideBtn />
+      </div>
+      <nav className="cn-sb-nav" aria-label="Primary navigation">
+        <Link to="/w/new" className={`cn-sb-nav-row${loc.pathname === "/w/new" ? " is-active" : ""}`}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
+            <path d="M11.2 2.4 13.6 4.8 6 12.4H3.6V10z" strokeLinejoin="round" />
+          </svg>
+          <span>New Chat</span>
+        </Link>
+        <Link to="/now" className="cn-sb-nav-row">
+          <NavIcon name="now" />
+          <span>Now</span>
+        </Link>
+        <Link to="/needs" className="cn-sb-nav-row">
+          <NavIcon name="needs" />
+          <span>Needs you</span>
+          {needCount > 0 && <span className="cn-nav-badge">{needCount > 99 ? "99+" : needCount}</span>}
+        </Link>
+        <Link to="/tasks" className="cn-sb-nav-row">
+          <NavIcon name="tasks" />
+          <span>Tasks</span>
+          {reviewCount > 0 && <span className="cn-nav-badge">{reviewCount > 99 ? "99+" : reviewCount}</span>}
+        </Link>
+      </nav>
+      <div className="sb-top">
         <div className="sb-find">
-          <svg className="sb-find-i" viewBox="0 0 16 16" width="14" height="14" aria-hidden>
+          <svg className="sb-find-i" viewBox="0 0 16 16" width="13" height="13" aria-hidden>
             <path d="M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.4 10.4 13.5 13.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
           </svg>
           <input
             className="sb-find-in"
             type="search"
             value={q}
-            placeholder="Filter threads and transcripts"
+            placeholder="Filter threads..."
             aria-label="Filter this list"
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
@@ -612,29 +679,67 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
               }
             }}
           />
-          {q && (
+          {q ? (
             <button type="button" className="sb-find-x" aria-label="Clear the filter" title="Clear the filter (Esc)" onClick={() => setQ("")}>
-              <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden>
+              <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden>
                 <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
               </svg>
             </button>
+          ) : (
+            <button type="button" className="cn-kbd-btn" onClick={() => shell.openPalette()} title="Quick search everything (⌘K)">
+              ⌘K
+            </button>
           )}
         </div>
-        {fleet.machines.length > 1 && (
-          <div className="sb-seg" role="radiogroup" aria-label="Machine">
-            {[{ name: "", label: "All machines" }, ...fleet.machines.map((m) => ({ name: m.name, label: m.self ? "This Mac" : m.name, off: m.status !== "online" }))].map((m) => (
-              <button key={m.name || "all"} role="radio" aria-checked={mFilter === m.name} className={`${mFilter === m.name ? "on" : ""} ${"off" in m && m.off ? "off" : ""}`} onClick={() => pickM(m.name)} title={"off" in m && m.off ? `${m.name} does not answer` : m.name || undefined}>
-                {m.label}
+        <div className="cn-sb-filters">
+          {fleet.machines.length > 1 ? (
+            <div className="cn-filter-wrap" ref={mRef}>
+              <button
+                type="button"
+                className="cn-filter-btn"
+                aria-haspopup="menu"
+                aria-expanded={mOpen}
+                onClick={() => setMOpen((v) => !v)}
+                title="Filter by machine"
+              >
+                <span>{machineLabel}</span>
+                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                  <path d="M4.5 6.5 8 10l3.5-3.5" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
               </button>
-            ))}
-          </div>
-        )}
-        <div className="sb-seg" role="radiogroup" aria-label="Group threads by">
-          {(["state", "project"] as const).map((g) => (
-            <button key={g} role="radio" aria-checked={groupBy === g} className={groupBy === g ? "on" : ""} onClick={() => pickGroupBy(g)}>
-              {g === "state" ? "By state" : "By project"}
-            </button>
-          ))}
+              {mOpen && (
+                <div className="cn-filter-pop" role="menu" aria-label="Machine">
+                  {[{ name: "", label: "All machines", off: false }, ...fleet.machines.map((m) => ({ name: m.name, label: m.self ? "This Mac" : m.name, off: m.status !== "online" }))].map((m) => (
+                    <button
+                      key={m.name || "all"}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={mFilter === m.name}
+                      className={`cn-filter-opt${mFilter === m.name ? " is-active" : ""}${m.off ? " is-off" : ""}`}
+                      onClick={() => {
+                        pickM(m.name);
+                        setMOpen(false);
+                      }}
+                    >
+                      <span className={`cn-opt-dot${m.off ? " is-off" : ""}`} aria-hidden="true" />
+                      <span>{m.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <span className="cn-sb-sect-lbl">Workspaces</span>
+          )}
+          <span className="sp" />
+          <button
+            type="button"
+            className="cn-group-btn"
+            onClick={() => pickGroupBy(groupBy === "state" ? "project" : "state")}
+            title={groupBy === "state" ? "Switch to By project" : "Switch to By state"}
+          >
+            {groupBy === "state" ? "By state" : "By project"}
+          </button>
         </div>
       </div>
       {notice}

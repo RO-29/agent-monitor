@@ -16,7 +16,8 @@ import { dropNeedsYou, refreshNeedsYou, useNeedsYou, type NeedsYouItem } from ".
 import { p7, type TermAnswerBody, type TermQuestion } from "../api/p7";
 import type { Approval } from "../api/types";
 import { AgentIcon } from "../components/AgentIcon";
-import { diffLines, DiffView, promptMeta, PromptPreview } from "../components/ApprovalCard";
+import { approveKeysOn, chord, inField as inKeyField, overlayOpen } from "../keys";
+import { diffLines, DiffView, promptMeta, promptPreviewLine, PromptPreview } from "../components/ApprovalCard";
 import { agentName, startV3Live, useV3 } from "../live";
 import { useTick } from "./workspace/DrivenChat";
 import { PlanBody as TermPlanBody, QuestionsBody as TermQuestionsBody } from "./workspace/TermQuestion";
@@ -51,7 +52,7 @@ interface Acts {
 
 const SHELL = new Set(["Bash", "shell", "exec_command", "local_shell", "unified_exec", "shell_command", "container.exec", "exec"]);
 const str = (v: unknown) => (typeof v === "string" ? v : Array.isArray(v) ? v.map(String).join(" ") : "");
-const inField = (el: EventTarget | null) => el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
+const inField = (el: EventTarget | null) => inKeyField(el);
 // 409 means another surface answered first; 422 and the rest keep the card with the error.
 const resultOf = (e: unknown): Result => (e instanceof ApiError && e.status === 409 ? "elsewhere" : (e as Error).message);
 const agentOf = (r: Req) => r.it.agent || (r.type === "appr" ? r.a.agent : "claude");
@@ -96,7 +97,7 @@ function toReq(it: NeedsYouItem, live: Map<string, Approval>): Req | null {
 }
 
 /** embedded: inside the shell's Needs you page, which already runs the live feed and the secret dock. */
-export default function ApprovalsPage({ embedded = false }: { embedded?: boolean }) {
+export default function ApprovalsPage({ embedded = false, showEmpty = false }: { embedded?: boolean; showEmpty?: boolean }) {
   const peerFeed = usePeerFeed();
   useEffect(() => (embedded ? undefined : startV3Live()), [embedded]);
   const [theme, toggleTheme] = useTheme();
@@ -107,18 +108,18 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
     } catch {
       /* storage off */
     }
-  }, []);
-  useEffect(() => { if (!embedded) native("theme", theme); }, [theme, embedded]);
+  }, [embedded]);
   const v = useV3();
   const live = useLive();
   useTick(true, 30_000);
   // The app pauses a hidden window, so it stops polling until it shows again.
   const [paused, setPaused] = useState(false);
   useEffect(() => {
+    if (embedded) return;
     const w = window as unknown as { __amPause?: (on: boolean) => void };
     w.__amPause = (on) => setPaused(!!on);
     return () => void delete w.__amPause;
-  }, []);
+  }, [embedded]);
   const ny = useNeedsYou({ fast: true, paused });
   // Live approval and MCP events re-read the list at once instead of waiting for the next poll.
   useEffect(() => {
@@ -129,11 +130,14 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
   const all: Req[] = ny.items
     .map((it) => toReq(it, v.approvals))
     .filter((r): r is Req => !!r && !(r.type === "appr" && r.a.state !== "pending"));
+  // Use cursor-wait promptKey directly (invariant across sibling joins) and key+promptKey otherwise.
+  const reqId = (r: Req) =>
+    r.it.promptKey?.startsWith("cursor-wait:") ? r.it.promptKey : r.it.promptKey ? `${r.key}\0${r.it.promptKey}` : r.key;
 
   // Decisions wait UNDO_MS before they are sent; a sent request stays hidden until the list drops it.
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [pend, setPend] = useState<{ key: string; label: string; until: number } | null>(null);
-  const pendRef = useRef<{ key: string; promptKey?: string; fire: () => Promise<Result>; timer: number } | null>(null);
+  const pendRef = useRef<{ id: string; key: string; promptKey?: string; fire: () => Promise<Result>; timer: number } | null>(null);
   const lastDecisionAtRef = useRef(0);
   const lastDecisionKeyRef = useRef("");
   const [note, setNote] = useState<{ text: string; err: boolean } | null>(null);
@@ -153,45 +157,51 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
     void p.fire().then((r) => {
       if (r === "ok") {
         dropNeedsYou(p.key, p.promptKey);
+        unhide(p.id);
       } else if (r === "elsewhere") {
         setNote({ text: "Answered elsewhere", err: false });
         dropNeedsYou(p.key, p.promptKey);
+        unhide(p.id);
       } else {
-        setFailed((f) => ({ ...f, [p.key]: r }));
-        unhide(p.key);
-        setSelKey(p.key);
+        setFailed((f) => ({ ...f, [p.id]: r }));
+        unhide(p.id);
+        setSelKey(p.id);
       }
       void refreshNeedsYou();
     });
   }, []);
   useEffect(() => {
     window.addEventListener("pagehide", flush);
-    return () => window.removeEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
   }, [flush]);
   const [selKey, setSelKey] = useState<string | null>(null);
-  const shown = all.filter((r) => !hidden.has(r.key));
-  const cur = shown.find((r) => r.key === selKey) || shown[0];
+  const shown = all.filter((r) => !hidden.has(reqId(r)));
+  const cur = shown.find((r) => reqId(r) === selKey) || shown[0];
+  const curId = cur ? reqId(cur) : null;
   const commitFor =
-    (key: string): Commit =>
+    (r: Req): Commit =>
     (label, fire) => {
+      const id = reqId(r);
       const now = Date.now();
       // Prevent accidental double-click from approving the next request that shifts into place.
-      if (key === lastDecisionKeyRef.current && hidden.has(key)) return;
-      if (key !== lastDecisionKeyRef.current && now - lastDecisionAtRef.current < 350) return;
+      if (id === lastDecisionKeyRef.current && hidden.has(id)) return;
+      if (id !== lastDecisionKeyRef.current && now - lastDecisionAtRef.current < 350) return;
       lastDecisionAtRef.current = now;
-      lastDecisionKeyRef.current = key;
-      const promptKey = all.find((r) => r.key === key)?.it.promptKey;
+      lastDecisionKeyRef.current = id;
       flush();
-      setHidden((h) => new Set(h).add(key));
+      setHidden((h) => new Set(h).add(id));
       setNote(null);
       setFailed((f) => {
         const n = { ...f };
-        delete n[key];
+        delete n[id];
         return n;
       });
       const timer = window.setTimeout(flush, UNDO_MS);
-      pendRef.current = { key, promptKey, fire, timer };
-      setPend({ key, label, until: Date.now() + UNDO_MS });
+      pendRef.current = { id, key: r.key, promptKey: r.it.promptKey, fire, timer };
+      setPend({ key: id, label, until: Date.now() + UNDO_MS });
       setSelKey(null);
     };
   const undo = useCallback(() => {
@@ -202,15 +212,15 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
     lastDecisionAtRef.current = 0;
     window.clearTimeout(p.timer);
     setPend(null);
-    unhide(p.key);
-    setSelKey(p.key);
+    unhide(p.id);
+    setSelKey(p.id);
   }, []);
-  // Forget hidden keys once the list no longer has them.
-  const keySig = all.map((r) => r.key).join("|");
+  // Forget hidden ids once the list no longer has them.
+  const keySig = all.map(reqId).join("|");
   useEffect(() => {
-    const keys = new Set(keySig.split("|"));
+    const keys = new Set(keySig ? keySig.split("|") : []);
     setHidden((h) => {
-      const n = new Set([...h].filter((k) => keys.has(k) || k === pendRef.current?.key));
+      const n = new Set([...h].filter((k) => keys.has(k) || k === pendRef.current?.id));
       return n.size === h.size ? h : n;
     });
   }, [keySig]);
@@ -218,6 +228,7 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
   // The app reads whether you type, so it does not hide the window under you, and the drawn count.
   const [typing, setTyping] = useState(false);
   useEffect(() => {
+    if (embedded) return;
     const look = () => {
       const el = document.activeElement;
       setTyping(inField(el) && !!(el as HTMLInputElement).value);
@@ -230,56 +241,68 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
       document.removeEventListener("focusin", look);
       document.removeEventListener("focusout", look);
     };
-  }, []);
-  useEffect(() => { native("approvals", { type: "state", typing, shown: shown.length }); }, [typing, shown.length]);
+  }, [embedded]);
+  useEffect(() => {
+    if (!embedded) native("approvals", { type: "state", typing, shown: shown.length });
+  }, [embedded, typing, shown.length]);
 
-  // One keyboard map for the window.
+  // Scoped to rootRef when embedded so chat and workspace shortcuts cannot double-fire.
+  const rootRef = useRef<HTMLDivElement>(null);
   const acts = useRef<Acts>({});
   const since = useRef(0);
   useEffect(() => {
     since.current = Date.now();
-  }, [cur?.key]);
+  }, [curId]);
   const move = (d: number) => {
     if (!shown.length) return;
-    const i = Math.max(0, shown.findIndex((r) => r.key === cur?.key));
-    setSelKey(shown[(i + d + shown.length) % shown.length].key);
+    const i = Math.max(0, shown.findIndex((r) => reqId(r) === curId));
+    setSelKey(reqId(shown[(i + d + shown.length) % shown.length]));
   };
   const moveRef = useRef(move);
   moveRef.current = move;
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+    const target: EventTarget | null = embedded ? rootRef.current : window;
+    if (!target) return;
+    const onKey = (ev: Event) => {
+      const e = ev as KeyboardEvent;
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat || chord.pending) return;
       if (e.key === "Escape") {
         if (inField(document.activeElement)) (document.activeElement as HTMLElement).blur();
-        else native("approvals", { type: "hide" });
+        else if (!embedded) native("approvals", { type: "hide" });
         return;
       }
-      if (inField(e.target) || inField(document.activeElement)) return;
+      if (inField(e.target) || inField(document.activeElement) || overlayOpen()) return;
       const k = e.key.toLowerCase();
-      if (k === "j" || e.key === "ArrowDown") return e.preventDefault(), moveRef.current(1);
-      if (k === "k" || e.key === "ArrowUp") return e.preventDefault(), moveRef.current(-1);
-      if (k === "u" && pendRef.current) return e.preventDefault(), undo();
+      const claim = () => {
+        e.preventDefault();
+        if (embedded) e.stopPropagation();
+      };
+      if (k === "j" || e.key === "ArrowDown") return claim(), moveRef.current(1);
+      if (k === "k" || e.key === "ArrowUp") return claim(), moveRef.current(-1);
+      if (k === "u" && pendRef.current) return claim(), undo();
       const t = e.target as HTMLElement | null;
       if (e.key === "Enter" && t && t !== document.body && (t.tagName === "BUTTON" || t.tagName === "A" || t.tagName === "SUMMARY")) return;
+      if ((k === "a" || k === "d") && !approveKeysOn()) return;
       const a = acts.current;
       const decide = e.key === "Enter" || k === "a" || k === "d" || /^[1-9]$/.test(e.key);
       if (!decide) return;
-      e.preventDefault();
+      claim();
       if (Date.now() - since.current < SETTLE_MS) return;
       if (e.key === "Enter" || k === "a") a.primary?.();
       else if (k === "d") a.deny?.();
       else a.pick?.(Number(e.key));
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [undo]);
+    target.addEventListener("keydown", onKey);
+    return () => target.removeEventListener("keydown", onKey);
+  }, [embedded, undo]);
 
   const titleOf = (r: Req) => r.it.title || projectName(r.it.cwd || (r.type === "appr" ? r.a.cwd : r.type === "perm" ? r.p.cwd || "" : "")) || `${agentName(agentOf(r))} session`;
   const others = shown.filter((r) => r !== cur);
   const loading = ny.status === "loading";
+  const hasPeerNeeds = Object.values(peerFeed.needs).some((list) => list.length > 0);
 
   return (
-    <div className={`v3 apv ${inMac() ? "apv-mac" : ""} ${embedded ? "apv-emb" : ""}`}>
+    <div ref={rootRef} tabIndex={embedded ? -1 : undefined} className={`v3 apv ${inMac() ? "apv-mac" : ""} ${embedded ? "apv-emb" : ""}`}>
       {!embedded && <header className="apv-top">
         <span className={`dot ${live.connected ? "d-ok" : "d-err"}`} title={live.connected ? "Live" : "Reconnecting"} />
         <b>Needs you</b>
@@ -302,9 +325,9 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
         {!embedded && <SecretCards />}
         {!embedded && <LoginCards />}
         {ny.error && <div className="apv-warn xs">{ny.status === "ok" ? "Showing the last list; the daemon did not answer" : "Could not read the list"}: {ny.error}</div>}
-        {cur ? (
-          <Focus key={cur.key} req={cur} title={titleOf(cur)} pos={shown.indexOf(cur) + 1} total={shown.length} commit={commitFor(cur.key)} acts={acts} error={failed[cur.key]} />
-        ) : embedded && !loading ? null : (
+        {cur && curId ? (
+          <Focus key={curId} req={cur} title={titleOf(cur)} pos={shown.indexOf(cur) + 1} total={shown.length} commit={commitFor(cur)} acts={acts} error={failed[curId]} />
+        ) : embedded && !loading && (!showEmpty || hasPeerNeeds || !!ny.error) ? null : (
           <div className="apv-empty">
             <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
               <path d="M20 6 9 17l-5-5" />
@@ -319,16 +342,23 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
             <div className="apv-eb">
               Also needs you <span className="muted">{others.length}</span>
             </div>
-            {others.map((r) => (
-              <button key={r.key} className="apv-qrow" onClick={() => setSelKey(r.key)}>
-                <AgentIcon agent={agentOf(r)} size={14} />
-                <span className="apv-qt">
-                  <span className="trunc">{reqLine(r)}</span>
-                  <span className="trunc muted xs">{titleOf(r)}</span>
-                </span>
-                <span className="muted xs tab-num">{fmtAgo(r.at, "")}</span>
-              </button>
-            ))}
+            {others.map((r) => {
+              const id = reqId(r);
+              const qTag = r.it.queueTotal && r.it.queueTotal > 1 && r.it.queueIndex ? `#${r.it.queueIndex}/${r.it.queueTotal} · ` : "";
+              return (
+                <button key={id} className="apv-qrow" onClick={() => setSelKey(id)}>
+                  <AgentIcon agent={agentOf(r)} size={14} />
+                  <span className="apv-qt">
+                    <span className="trunc">{reqLine(r)}</span>
+                    <span className="trunc muted xs">
+                      {qTag}
+                      {titleOf(r)}
+                    </span>
+                  </span>
+                  <span className="muted xs tab-num">{fmtAgo(r.at, "")}</span>
+                </button>
+              );
+            })}
           </section>
         )}
       </main>
@@ -344,7 +374,7 @@ export default function ApprovalsPage({ embedded = false }: { embedded?: boolean
 function reqLine(r: Req): string {
   if (r.type === "perm") return `${r.p.toolName}: ${str(r.p.input?.command) || permSummary(r.p)}`;
   if (r.type === "term") return r.q.tool === "ExitPlanMode" ? "Plan ready" : r.q.questions?.[0]?.question || "Question";
-  if (r.type === "prompt") return (r.it.message || "Asks in the terminal").split("\n")[0];
+  if (r.type === "prompt") return promptPreviewLine(r.it);
   if (r.type === "error") return `Error: ${(r.it.message || "").split("\n")[0]}`;
   const a = r.a;
   if (a.kind === "question") return a.questions?.[0]?.question || a.summary;
@@ -374,7 +404,7 @@ function waited(at: number): string {
   return d >= 1 ? `Waiting ${d} ${d === 1 ? "day" : "days"}` : fmtAgo(at, " ago");
 }
 
-function Head({ agent, verb, title, at, pos, total, risk, plain }: { agent: string; verb: string; title: string; at: number; pos: number; total: number; risk?: Approval["risk"]; plain?: boolean }) {
+function Head({ agent, verb, title, at, pos, total, risk, plain, subagent, chatQueue }: { agent: string; verb: string; title: string; at: number; pos: number; total: number; risk?: Approval["risk"]; plain?: boolean; subagent?: string; chatQueue?: string }) {
   return (
     <div className="apv-head">
       <span className="apv-glyph">
@@ -388,7 +418,10 @@ function Head({ agent, verb, title, at, pos, total, risk, plain }: { agent: stri
           </span>
         ) : (
           <>
-            <span className="trunc apv-title">{title}</span>
+            <span className="trunc apv-title">
+              {title}
+              {subagent ? ` · ${subagent}` : ""}
+            </span>
             <span className="apv-verb">
               <b>{agentName(agent)}</b> {verb}
             </span>
@@ -398,6 +431,7 @@ function Head({ agent, verb, title, at, pos, total, risk, plain }: { agent: stri
       <span className="apv-meta">
         {risk && <span className={`apv-risk r-${risk}`}>{risk} risk</span>}
         <span className="muted xs tab-num">
+          {chatQueue ? `${chatQueue} in chat · ` : ""}
           {total > 1 ? `${pos} of ${total} · ` : ""}
           {waited(at)}
         </span>
@@ -464,7 +498,16 @@ function ApprFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<
   };
   return (
     <>
-      <Head agent={a.agent} verb={verb} title={title} at={a.createdAt} pos={pos} total={total} risk={a.kind === "permission" ? a.risk : undefined} />
+      <Head
+        agent={a.agent}
+        verb={verb}
+        title={title}
+        at={a.createdAt}
+        pos={pos}
+        total={total}
+        risk={a.kind === "permission" ? a.risk : undefined}
+        chatQueue={req.it.queueTotal && req.it.queueTotal > 1 && req.it.queueIndex ? `#${req.it.queueIndex} of ${req.it.queueTotal}` : undefined}
+      />
       {arm.armed && (
         <div className="apv-armed" role="status">
           Press <span className="kbd">A</span> again to approve the plan.
@@ -713,7 +756,17 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
   acts.current = !on ? { deny: dismiss } : menu ? { primary: safe ? () => pick(safe) : undefined, deny: deny ? () => pick(deny) : undefined } : { primary: yes, deny: no };
   return (
     <>
-      <Head agent={agentOf(req)} verb={meta.verb} title={title || projectName(it.cwd || "")} at={req.at} pos={pos} total={total} plain={!meta.cursor} />
+      <Head
+        agent={agentOf(req)}
+        verb={meta.verb}
+        title={title || projectName(it.cwd || "")}
+        at={req.at}
+        pos={pos}
+        total={total}
+        plain={!meta.cursor}
+        subagent={meta.subagent}
+        chatQueue={it.queueTotal && it.queueTotal > 1 && it.queueIndex ? `#${it.queueIndex} of ${it.queueTotal}` : undefined}
+      />
       {meta.body && (
         <PromptPreview text={meta.body} label={meta.isCmd ? "Command" : "Prompt"} preClass={meta.isCmd ? "apv-cmd" : "apv-cmd soft"} />
       )}

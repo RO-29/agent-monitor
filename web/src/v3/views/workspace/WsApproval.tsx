@@ -186,6 +186,7 @@ const schedule = () => {
 const SETTLE_MS = 600;
 function onKey(e: KeyboardEvent) {
   if (e.key !== "a" && e.key !== "d") return;
+  if ((document.activeElement as HTMLElement | null)?.closest(".apv")) return;
   if (!approvalKeyOk(e)) return;
   pickCur();
   const s = cur ? slots.get(cur) : undefined;

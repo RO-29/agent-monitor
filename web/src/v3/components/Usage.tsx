@@ -1,11 +1,13 @@
-// Plan usage meters: a compact footer for the thread list and a full panel for Settings, Limits.
-import { useEffect, useState } from "react";
+// Plan usage meters: a clean sidebar footer trigger with an upward popover, and a full panel for Settings, Limits.
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import type { ReactNode } from "react";
 import { fmtAgo, fmtTok, fmtUsd, modelShort } from "../../lib/format";
 import { fmtResetIn, usageLevel, useUsageGroups, type AgentUsage, type UsageGroup, type ModelUsage, type UsageCredits, type UsageLocal, type UsageWindow } from "../api/usage";
 import { AgentIcon } from "./AgentIcon";
 import { FoldHead, useFold } from "./fold";
+import { useLive } from "../../lib/ws";
+import { NavIcon } from "./NavIcon";
 import "../styles/usage.css";
 
 const AGENT: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "opencode", cursor: "Cursor", pi: "pi" };
@@ -97,60 +99,101 @@ export function whoText(g: UsageGroup, many: boolean): string {
   return [acct, where].filter(Boolean).join(" · ");
 }
 
-/** Thread list footer: plan meters per subscription, or local token totals when there is no plan reading. Folds.
- *  With a thread open, only its agent's meters show; the other agents fold into one line. */
+/** Sidebar footer: compact live status + primary usage pill opening an upward popover, plus Search and Settings links. */
 export function UsageMini({ focus }: { focus?: string }) {
   const st = useUsageGroups(60_000);
+  const live = useLive();
   const now = useNow(30_000);
-  const [closed, toggle] = useFold("usage-mini");
+  const [open, setOpen] = useState(false);
+  const popRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: MouseEvent) => {
+      if (!popRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("mousedown", down);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("mousedown", down);
+      window.removeEventListener("keydown", key);
+    };
+  }, [open]);
   const many = (st.data?.machines || 1) > 1;
   const all = [...(st.data?.groups || [])].sort((x, y) => byOrder(x.a, y.a));
   const groups = all.filter((g) => MAIN.has(g.agent) && isInstalled(g.a) && (hasReading(g.a) || tokOf(localOf(g.a, "weekly")) > 0));
   const more = all.filter((g) => !MAIN.has(g.agent) && isInstalled(g.a));
-  // Two cards for one agent (two accounts) always say whose each one is.
   const split = new Set(groups.map((g) => g.agent).filter((a, i, arr) => arr.indexOf(a) !== i));
-  if (!groups.length && !more.length) return null;
-  const agents = groups.map((g) => g.a);
-  const focused = focus && groups.some((g) => g.agent === focus) ? groups.filter((g) => g.agent === focus) : groups;
-  const rest = groups.filter((g) => !focused.includes(g));
+  const primary = (focus && groups.find((g) => g.agent === focus)) || groups[0];
+  const primaryLabel = (() => {
+    if (!primary) return live.connected ? "Usage & Limits" : "Daemon offline";
+    const name = shortOf(primary.a);
+    const firstPct = primary.a.windows.find((w) => w.usedPercent != null)?.usedPercent;
+    if (firstPct != null) return `${name} ${pctText(firstPct)}`;
+    return `${name} ${fmtTok(tokOf(localOf(primary.a, "5h")))}`;
+  })();
+  const extraCount = Math.max(0, groups.length - (primary ? 1 : 0)) + more.length;
+
   return (
-    <div className={`umini ${closed ? "fold-c" : ""}`}>
-      <div className="umini-top">
-        <FoldHead closed={closed} onToggle={toggle} className="umini-hd">
-          Usage
-        </FoldHead>
-        {closed && <span className="umini-sum trunc" title={miniSummary(agents)}>{miniSummary(agents)}</span>}
-        {more.length > 0 && (
-          <Link to="/settings/limits" className="umini-lk umini-more" title={`Also: ${more.map((g) => nameOf(g.a)).join(", ")}`} aria-label={`${more.length} more agents in Settings, Limits`}>
-            {more.length} more
-          </Link>
-        )}
-        <Link to="/settings/limits" className={`umini-lk ${more.length ? "umini-lk2" : ""}`} aria-label="Plan usage, open Settings, Limits">
-          Limits
-        </Link>
-      </div>
-      {!closed &&
-        focused.map((g) => {
-          const who = many || split.has(g.agent) ? whoText(g, many) : "";
-          return hasReading(g.a) ? (
-            <div key={g.key} className="umini-a">
-              <span className={`umini-n ${g.agent}`}>{nameOf(g.a)}</span>
-              {who && <span className="umini-who trunc" title={who}>{who}</span>}
-              <div className="umini-m">
-                {g.a.windows.map((w) => (
-                  <UsageMeter key={w.key} w={w} now={now} at={g.a.measuredAt} compact />
-                ))}
-              </div>
-            </div>
+    <div className="cn-sb-foot" ref={popRef}>
+      {open && (
+        <div className="cn-usage-pop" role="dialog" aria-label="Plan usage and limits">
+          <div className="cn-usage-pop-h">
+            <span>Plan usage</span>
+            <Link to="/settings/limits" className="cn-usage-pop-lk" onClick={() => setOpen(false)}>
+              Limits →
+            </Link>
+          </div>
+          {groups.length === 0 ? (
+            <div className="cn-usage-pop-empty">No plan readings yet.</div>
           ) : (
-            <LocalOnly key={g.key} a={g.a} />
-          );
-        })}
-      {!closed && rest.length > 0 && (
-        <Link to="/settings/limits" className="umini-rest trunc" title="All plans in Settings, Limits">
-          {miniSummary(rest.map((g) => g.a))}
-        </Link>
+            groups.map((g) => {
+              const who = many || split.has(g.agent) ? whoText(g, many) : "";
+              return hasReading(g.a) ? (
+                <div key={g.key} className="umini-a">
+                  <span className={`umini-n ${g.agent}`}>{nameOf(g.a)}</span>
+                  {who && <span className="umini-who trunc" title={who}>{who}</span>}
+                  <div className="umini-m">
+                    {g.a.windows.map((w) => (
+                      <UsageMeter key={w.key} w={w} now={now} at={g.a.measuredAt} compact />
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <LocalOnly key={g.key} a={g.a} />
+              );
+            })
+          )}
+          {more.length > 0 && (
+            <Link to="/settings/limits" className="cn-usage-pop-more" onClick={() => setOpen(false)}>
+              +{more.length} more ({more.map((g) => nameOf(g.a)).slice(0, 3).join(", ")})
+            </Link>
+          )}
+        </div>
       )}
+      <button
+        type="button"
+        className="cn-usage-btn"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => setOpen((v) => !v)}
+        title={groups.length ? miniSummary(groups.map((g) => g.a)) : "View plan usage and limits"}
+      >
+        <span className={`cn-live-dot ${live.connected ? "ok" : "warn"}`} aria-hidden="true" />
+        <span className="cn-usage-lbl">{primaryLabel}</span>
+        {extraCount > 0 && <span className="cn-usage-ext">+{extraCount}</span>}
+        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="M4.5 9.5 8 6l3.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      <Link to="/w/search" className="cn-icon-btn" title="Full transcript search" aria-label="Full transcript search">
+        <NavIcon name="search" />
+      </Link>
+      <Link to="/settings" className="cn-icon-btn" title="Settings" aria-label="Settings">
+        <NavIcon name="settings" />
+      </Link>
     </div>
   );
 }

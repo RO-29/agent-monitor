@@ -7,16 +7,17 @@
 .v3 .hg-ctx-svg{display:block;flex:none;transform:rotate(-90deg)}
 
 .v3 .hg-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
-.v3 .hg-pill{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border:1px solid var(--line);border-radius:999px;background:color-mix(in srgb,var(--fg) 4%,transparent);font:500 12px var(--f-ui);color:var(--fg-2);white-space:nowrap;max-width:210px}
-.v3 .hg-pill select{border:0;background:transparent;color:var(--fg);font:500 12px var(--f-ui);cursor:pointer;outline:none;max-width:150px;padding-right:2px}
+.v3 .hg-pill{display:inline-flex;align-items:center;gap:4px;height:25px;padding:0 7px;border:0;border-radius:6px;background:transparent;font:500 12px var(--f-ui);color:var(--fg-2);white-space:nowrap;max-width:210px}
+.v3 .hg-pill:hover{background:var(--cn-hover);color:var(--fg)}
+.v3 .hg-pill select{border:0;background:transparent;color:var(--fg);font:500 12px var(--f-ui);cursor:pointer;outline:none;max-width:155px;padding-right:2px}
 .v3 .hg-pill select:disabled{opacity:.55;cursor:default}
 .v3 .hg-pill button{border:0;background:none;color:inherit;font:inherit;padding:0;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
 .v3 .hg-pill button:hover:not(:disabled){color:var(--fg)}
 .v3 .hg-pill-lbl{font-size:11px;color:var(--muted)}
 .v3 .hg-pill-val{color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-.v3 .hg-bar-pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px solid var(--line);border-radius:999px;background:var(--panel-2);color:var(--fg-2);font:500 12px var(--f-mono);cursor:pointer;white-space:nowrap;flex:none}
-.v3 .hg-bar-pill:hover{border-color:var(--line-2);color:var(--fg);background:var(--panel-3)}
+.v3 .hg-bar-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--fg-2);font:500 11.5px var(--f-ui);cursor:pointer;white-space:nowrap;flex:none}
+.v3 .hg-bar-pill:hover{border-color:var(--line-2);color:var(--fg);background:var(--cn-hover)}
 .v3 .hg-bar-pill.on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
 .v3 .hg-bar-add{color:var(--ok)}
 .v3 .hg-bar-del{color:var(--err)}
@@ -121,7 +122,7 @@
 .v3 .hg-modal-ft{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:4px}
 
 /* /now Mission Control view */
-.v3 .hg-now{flex:1;min-height:0;overflow:auto;background:var(--canvas);padding:calc(20px + var(--mac-titlebar-h, 0px)) 24px 36px}
+.v3 .hg-now{flex:1;min-height:0;overflow:auto;background:var(--canvas);padding:20px 24px 36px}
 .v3 .hg-now-in{max-width:1120px;margin:0 auto;display:flex;flex-direction:column;gap:22px}
 .v3 .hg-now-hd{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .v3 .hg-now-hd h1{margin:0;font:600 22px/1.2 var(--f-display);color:var(--fg)}

@@ -538,6 +538,11 @@ final class AppStore {
     }
     @ObservationIgnored private var suppressedNeeds: [String: SuppressedNeed] = [:]
 
+    private static func needDropId(key: String, promptKey: String?) -> String {
+        if let pk = promptKey, pk.hasPrefix("cursor-wait:") { return "pk:\(pk)" }
+        return "k:\(key)"
+    }
+
     func loadNeedsYou() async {
         needsYouSeq += 1
         let mine = needsYouSeq, removals = needsYouRemovals, t0 = Date()
@@ -547,9 +552,9 @@ final class AppStore {
             needsYouApplied = mine
             let now = Date()
             let raw = r.items ?? []
-            let byKey = Dictionary(raw.map { ($0.key, $0) }, uniquingKeysWith: { _, b in b })
+            let byId = Dictionary(raw.map { (Self.needDropId(key: $0.key, promptKey: $0.promptKey), $0) }, uniquingKeysWith: { _, b in b })
             for (k, entry) in suppressedNeeds {
-                let cur = byKey[k]
+                let cur = byId[k]
                 if now >= entry.until { suppressedNeeds.removeValue(forKey: k) }
                 else if cur == nil, t0 >= entry.at { suppressedNeeds.removeValue(forKey: k) }
                 else if let cur, let ep = entry.promptKey, !ep.isEmpty, let cp = cur.promptKey, !cp.isEmpty, cp != ep {
@@ -557,7 +562,7 @@ final class AppStore {
                 }
             }
             let items = raw.filter { it in
-                guard let entry = suppressedNeeds[it.key], now < entry.until else { return true }
+                guard let entry = suppressedNeeds[Self.needDropId(key: it.key, promptKey: it.promptKey)], now < entry.until else { return true }
                 if let ep = entry.promptKey, !ep.isEmpty, let cp = it.promptKey, !cp.isEmpty, cp != ep { return true }
                 return false
             }
@@ -1118,9 +1123,19 @@ final class AppStore {
     /// Drops an answered item at once and suppresses resurrection until cleared or ttl elapses.
     func dropNeedsYou(key: String, promptKey: String? = nil, ttl: TimeInterval = 8) {
         let now = Date()
-        let pk = promptKey ?? needsYouList?.first(where: { $0.key == key })?.promptKey
-        suppressedNeeds[key] = SuppressedNeed(at: now, until: now + ttl, promptKey: pk)
-        pruneNeedsYou { $0.key == key }
+        let isCW = promptKey?.hasPrefix("cursor-wait:") == true
+        let cur = isCW
+            ? needsYouList?.first(where: { $0.promptKey == promptKey })
+            : needsYouList?.first(where: { $0.key == key })
+        if let promptKey, !promptKey.isEmpty, let curPK = cur?.promptKey, !curPK.isEmpty, curPK != promptKey { return }
+        let pk = promptKey ?? cur?.promptKey
+        let sid = Self.needDropId(key: key, promptKey: pk)
+        suppressedNeeds[sid] = SuppressedNeed(at: now, until: now + ttl, promptKey: pk)
+        if let pk, pk.hasPrefix("cursor-wait:") {
+            pruneNeedsYou { $0.promptKey == pk }
+        } else {
+            pruneNeedsYou { $0.key == key }
+        }
     }
 }
 

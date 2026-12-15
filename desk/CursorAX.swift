@@ -139,7 +139,15 @@ final class CursorAXBridge {
 
     private func cursorApp() -> NSRunningApplication? {
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: kCursorBundleID)
-        return apps.first(where: { !$0.isTerminated && $0.activationPolicy == .regular }) ?? apps.first
+            .filter { !$0.isTerminated }
+        let regular = apps.filter { $0.activationPolicy == .regular }
+        let pool = regular.isEmpty ? apps : regular
+        if pool.count <= 1 { return pool.first }
+        // Prefer the Cursor instance that currently exposes UI windows over helper/secondary processes.
+        if let withWin = pool.first(where: { !cursorWindows(AXUIElementCreateApplication($0.processIdentifier)).isEmpty }) {
+            return withWin
+        }
+        return pool.first(where: { $0.isActive }) ?? pool.first
     }
 
     // Ask Chromium/Electron to build its AX tree once per Cursor PID so later ops do not hit an empty WebArea.
@@ -261,7 +269,7 @@ final class CursorAXBridge {
             case "open":
                 app.unhide()
                 self.activateApp(app)
-                let wins = self.ensureWebTreesLoaded(appEl: appEl)
+                let wins = self.recoverCursorWindows(app: app, appEl: appEl, composerID: composerID)
                 let hasGlass = wins.contains(where: { self.isGlassWindow($0) })
                 let currentSel = (composerID.isEmpty || !hasGlass) ? nil : self.selectedGlassAgentID()
                 if !composerID.isEmpty && hasGlass && currentSel == composerID {
@@ -277,7 +285,7 @@ final class CursorAXBridge {
                         return
                     }
                 }
-                if !composerID.isEmpty && hasGlass && self.openGlassAgentDeeplink(composerID) {
+                if !composerID.isEmpty && hasGlass && self.openGlassAgentDeeplink(composerID, activates: true) {
                     for _ in 0..<16 {
                         Thread.sleep(forTimeInterval: 0.15)
                         if self.selectedGlassAgentID() == composerID {
@@ -502,7 +510,18 @@ final class CursorAXBridge {
         guard let win else {
             return err ?? "could not verify active Cursor chat"
         }
-        let (btn, findErr) = findApprovalButtonWithSettle(in: win, accept: accept, mode: mode, match: match, requireMatch: requireMatch)
+        var (btn, findErr) = findApprovalButtonWithSettle(in: win, accept: accept, mode: mode, match: match, requireMatch: requireMatch)
+        if btn == nil && findErr == nil && (!app.isActive || !isFocusedWindow(appEl: appEl, win: win)) {
+            // Unfocused or off-Space Electron windows can defer button AX nodes until raised.
+            _ = unminimizeIfNeeded(win)
+            app.unhide()
+            activateApp(app)
+            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+            AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+            _ = ensureWebTreesLoaded(appEl: appEl)
+            Thread.sleep(forTimeInterval: 0.25)
+            (btn, findErr) = findApprovalButtonWithSettle(in: win, accept: accept, mode: mode, match: match, requireMatch: requireMatch)
+        }
         guard let btn else {
             return findErr ?? (accept
                 ? "no active Approve/Run button found in Cursor"
@@ -857,7 +876,28 @@ final class CursorAXBridge {
 
     // MARK: Chat targeting (fail-closed)
 
-    private func openGlassAgentDeeplink(_ composerID: String) -> Bool {
+    private func unminimizeIfNeeded(_ win: AXUIElement) -> Bool {
+        guard axBool(win, kAXMinimizedAttribute) else { return false }
+        AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+        return true
+    }
+
+    private func reopenCursorApp(_ app: NSRunningApplication) -> Bool {
+        guard let url = app.bundleURL else { return false }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        let sem = DispatchSemaphore(value: 0)
+        var ok = false
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, err in
+            ok = (err == nil)
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 2.5)
+        return ok
+    }
+
+    private func openGlassAgentDeeplink(_ composerID: String, activates: Bool = false) -> Bool {
         guard !composerID.isEmpty else { return false }
         var comps = URLComponents()
         comps.scheme = "cursor"
@@ -866,7 +906,7 @@ final class CursorAXBridge {
         comps.queryItems = [URLQueryItem(name: "id", value: composerID)]
         guard let url = comps.url else { return false }
         let cfg = NSWorkspace.OpenConfiguration()
-        cfg.activates = false
+        cfg.activates = activates
         let sem = DispatchSemaphore(value: 0)
         var ok = false
         NSWorkspace.shared.open(url, configuration: cfg) { _, err in
@@ -875,6 +915,52 @@ final class CursorAXBridge {
         }
         _ = sem.wait(timeout: .now() + 2.0)
         return ok
+    }
+
+    private func recoverCursorWindows(app: NSRunningApplication, appEl: AXUIElement, composerID: String) -> [AXUIElement] {
+        var wins = ensureWebTreesLoaded(appEl: appEl)
+        if wins.isEmpty {
+            // Hidden, minimized, or off-Space Electron windows expose no AXWindows until unhidden/reopened.
+            app.unhide()
+            activateApp(app, allWindows: true)
+            for _ in 0..<6 {
+                Thread.sleep(forTimeInterval: 0.25)
+                wins = ensureWebTreesLoaded(appEl: appEl)
+                if !wins.isEmpty { break }
+            }
+        }
+        if wins.isEmpty {
+            let poked = (!composerID.isEmpty && openGlassAgentDeeplink(composerID, activates: true)) || reopenCursorApp(app)
+            if poked {
+                for _ in 0..<10 {
+                    Thread.sleep(forTimeInterval: 0.25)
+                    wins = ensureWebTreesLoaded(appEl: appEl)
+                    if !wins.isEmpty { break }
+                }
+            }
+        }
+        var unminimized = false
+        for w in wins where unminimizeIfNeeded(w) {
+            unminimized = true
+        }
+        if unminimized {
+            Thread.sleep(forTimeInterval: 0.25)
+            wins = ensureWebTreesLoaded(appEl: appEl)
+        }
+        if !wins.isEmpty && !wins.contains(where: { webAreaChildCount($0) > 0 }) {
+            // Cold Electron windows on another Space populate AXWebArea once raised and activated.
+            app.unhide()
+            activateApp(app, allWindows: true)
+            for w in wins where !isAuxiliaryEmptyWindow(w) {
+                AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+            }
+            for _ in 0..<4 {
+                Thread.sleep(forTimeInterval: 0.25)
+                wins = ensureWebTreesLoaded(appEl: appEl)
+                if wins.contains(where: { webAreaChildCount($0) > 0 }) { break }
+            }
+        }
+        return wins
     }
 
     private func settleSwitchedChat(in win: AXUIElement) {
@@ -886,17 +972,7 @@ final class CursorAXBridge {
     }
 
     private func resolveChatWindow(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String) -> (AXUIElement?, String?) {
-        var wins = ensureWebTreesLoaded(appEl: appEl)
-        if wins.isEmpty {
-            // Hidden or off-Space Electron apps expose no AXWindows until unhidden and activated.
-            app.unhide()
-            activateApp(app, allWindows: true)
-            for _ in 0..<4 {
-                Thread.sleep(forTimeInterval: 0.20)
-                wins = ensureWebTreesLoaded(appEl: appEl)
-                if !wins.isEmpty { break }
-            }
-        }
+        let wins = recoverCursorWindows(app: app, appEl: appEl, composerID: composerID)
         guard !wins.isEmpty else {
             return (nil, "could not find an open Cursor window")
         }
@@ -905,14 +981,21 @@ final class CursorAXBridge {
             return (win, nil)
         }
         let hasGlass = wins.contains(where: { isGlassWindow($0) })
-        // Cursor Glass handles cursor://anysphere.cursor-deeplink/agent?id=<uuid> for local and cloud agents.
-        if hasGlass && !composerID.isEmpty && openGlassAgentDeeplink(composerID) {
-            for _ in 0..<16 {
-                Thread.sleep(forTimeInterval: 0.15)
-                let fresh = cursorWindows(appEl)
-                if let win = matchActiveWindow(wins: fresh, composerID: composerID, needle: needle) {
-                    settleSwitchedChat(in: win)
-                    return (win, nil)
+        // Cursor Glass handles cursor://anysphere.cursor-deeplink/agent?id=<uuid>; escalate to activates if backgrounded.
+        if hasGlass && !composerID.isEmpty {
+            for activates in [false, true] {
+                if activates {
+                    app.unhide()
+                    activateApp(app, allWindows: true)
+                }
+                guard openGlassAgentDeeplink(composerID, activates: activates) else { continue }
+                for _ in 0..<12 {
+                    Thread.sleep(forTimeInterval: 0.15)
+                    let fresh = ensureWebTreesLoaded(appEl: appEl)
+                    if let win = matchActiveWindow(wins: fresh, composerID: composerID, needle: needle) {
+                        settleSwitchedChat(in: win)
+                        return (win, nil)
+                    }
                 }
             }
         }
@@ -1488,6 +1571,7 @@ final class CursorAXBridge {
         let denyWords = target.denyWords
         var primary: [(el: AXUIElement, frame: CGRect?)] = []
         var fallback: [(el: AXUIElement, frame: CGRect?)] = []
+        var otherAllow: [(el: AXUIElement, frame: CGRect?)] = []
         let comp = composer ?? findComposer(in: win)
         let composerMinY = comp.flatMap { axFrame($0)?.minY }
         axWalkChatFirst(in: win, composer: comp, maxNodes: kApprovalWalkLimit) { el, role in
@@ -1496,6 +1580,9 @@ final class CursorAXBridge {
             let desc = axString(el, kAXDescriptionAttribute)
             if matchingApprovalLabel(for: el, title: title, desc: desc, want: wantPrimary, denyWords: denyWords) != nil {
                 primary.append((el, axFrame(el)))
+            } else if accept && mode != "once",
+                      matchingApprovalLabel(for: el, title: title, desc: desc, want: Self.allowApprovalExact, denyWords: Self.approvalDenyWords) != nil {
+                otherAllow.append((el, axFrame(el)))
             } else if !accept {
                 if pairedApprovalStopLabel(for: el, title: title, desc: desc, composerMinY: composerMinY) != nil {
                     primary.append((el, axFrame(el)))
@@ -1520,7 +1607,14 @@ final class CursorAXBridge {
             }
             let poolItems = pool
             let scored = pool.map { cand -> (el: AXUIElement, frame: CGRect?, score: Int) in
-                let others = poolItems.filter { !CFEqual($0.el, cand.el) }
+                var others = poolItems.filter { !CFEqual($0.el, cand.el) }
+                if !otherAllow.isEmpty, let cy = cand.frame?.midY {
+                    for b in otherAllow where !CFEqual(b.el, cand.el) {
+                        if let by = b.frame?.midY, abs(by - cy) > 60 {
+                            others.append(b)
+                        }
+                    }
+                }
                 let txt = approvalCardText(around: cand.el, otherButtons: others)
                 return (cand.el, cand.frame, scoreHints(hints, against: txt))
             }
@@ -1541,16 +1635,36 @@ final class CursorAXBridge {
         return (pick, nil)
     }
 
+    private func compactText(_ s: String) -> String {
+        String(s.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
+    }
+
     private func scoreHints(_ hints: [String], against txt: String) -> Int {
+        guard !txt.isEmpty else { return 0 }
+        let compactTxt = compactText(txt)
         var score = 0
         for h in hints {
             if txt.contains(h) {
-                score += h.count * 2
-            } else if h.count >= 20 {
+                score += h.count * 4
+                continue
+            }
+            // Chromium splits syntax-highlighted tokens across AXStaticText nodes; compare without spaces too.
+            let ch = compactText(h)
+            if ch.count >= 6 && compactTxt.contains(ch) {
+                score += ch.count * 3
+                continue
+            }
+            if h.count >= 20 {
                 // Match visually ellipsized commands or titles in compact subagent tray rows.
                 let prefix = String(h.prefix(20)).trimmingCharacters(in: .whitespaces)
                 if prefix.count >= 12 && txt.contains(prefix) {
-                    score += prefix.count
+                    score += prefix.count * 2
+                    continue
+                }
+                let cp = compactText(prefix)
+                if cp.count >= 12 && compactTxt.contains(cp) {
+                    score += cp.count * 2
+                    continue
                 }
             }
         }
@@ -1565,29 +1679,29 @@ final class CursorAXBridge {
         return (hi - lo) > 20
     }
 
+    private func isDescendant(_ el: AXUIElement, of ancestor: AXUIElement, maxDepth: Int = 48) -> (found: Bool, complete: Bool) {
+        var cur = axParent(el)
+        if cur == nil { return (false, false) }
+        for _ in 0..<maxDepth {
+            guard let node = cur else { return (false, true) }
+            if CFEqual(node, ancestor) { return (true, true) }
+            let role = axString(node, kAXRoleAttribute)
+            if role == "AXWebArea" || role == "AXWindow" || role == "AXApplication" { return (false, true) }
+            cur = axParent(node)
+        }
+        return (false, false)
+    }
+
     private func subtreeContainsAny(in root: AXUIElement, targets: [(el: AXUIElement, frame: CGRect?)]) -> Bool {
         guard !targets.isEmpty else { return false }
-        var likely = targets
-        if let rf = axFrame(root) {
-            let expanded = rf.insetBy(dx: -8, dy: -8)
-            likely = targets.filter { t in
-                guard let tf = t.frame else { return true }
-                return expanded.intersects(tf)
-            }
-            if likely.isEmpty { return false }
-        }
-        var queue = axChildren(root)
-        var idx = 0
-        var seen = 0
-        while idx < queue.count && seen < 180 {
-            let node = queue[idx]
-            idx += 1
-            seen += 1
-            if likely.contains(where: { CFEqual($0.el, node) }) { return true }
-            let role = axString(node, kAXRoleAttribute)
-            if Self.walkLeafRoles.contains(role) || Self.containerBoundaryRoles.contains(role) { continue }
-            for c in axChildren(node) {
-                queue.append(c)
+        let rootExpanded = axFrame(root)?.insetBy(dx: -8, dy: -8)
+        // Prove exclusion via each target's parent chain; fail closed if the walk cannot complete.
+        for t in targets {
+            let check = isDescendant(t.el, of: root)
+            if check.found { return true }
+            if !check.complete {
+                guard let rf = rootExpanded, let tf = t.frame else { return true }
+                if rf.intersects(tf) { return true }
             }
         }
         return false
@@ -1596,11 +1710,11 @@ final class CursorAXBridge {
     private func approvalCardText(around el: AXUIElement, otherButtons: [(el: AXUIElement, frame: CGRect?)] = []) -> String {
         var bestContainer: AXUIElement?
         var anc = axParent(el)
-        for _ in 0..<6 {
+        for _ in 0..<10 {
             guard let cur = anc else { break }
             let role = axString(cur, kAXRoleAttribute)
             if Self.containerBoundaryRoles.contains(role) || containerHasTextInput(in: cur) { break }
-            if let f = axFrame(cur), f.height > 440 { break }
+            if let f = axFrame(cur), f.height > 900 { break }
             if subtreeContainsAny(in: cur, targets: otherButtons) { break }
             bestContainer = cur
             anc = axParent(cur)
@@ -1610,7 +1724,7 @@ final class CursorAXBridge {
         var queue = axChildren(root)
         var idx = 0
         var seen = 0
-        while idx < queue.count && seen < 140 {
+        while idx < queue.count && seen < 400 {
             let node = queue[idx]
             idx += 1
             seen += 1
@@ -1950,6 +2064,10 @@ final class CursorAXBridge {
         var out: [AXUIElement] = []
         if let focused = asAXElement(axAttr(appEl, kAXFocusedWindowAttribute)) {
             out.append(focused)
+        }
+        if let mainWin = asAXElement(axAttr(appEl, kAXMainWindowAttribute)),
+           !out.contains(where: { CFEqual($0, mainWin) }) {
+            out.append(mainWin)
         }
         for w in asAXElements(axAttr(appEl, kAXWindowsAttribute)) where !out.contains(where: { CFEqual($0, w) }) {
             out.append(w)

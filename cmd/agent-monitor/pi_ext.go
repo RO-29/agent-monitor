@@ -385,7 +385,7 @@ func piEvalCheck(as *ApprovalStore, req piExtCheckReq) piExtCheckResp {
 	a.HoldUntil = a.CreatedAt + int64(hold)*1000
 	pa := &pendingApproval{a: a, hook: "pi-ext", reply: make(chan approvalDecision, 1)}
 	as.mu.Lock()
-	as.pending[a.ID] = pa
+	as.addPendingLocked(pa)
 	snap := copyApproval(a)
 	as.mu.Unlock()
 	publishV3("approval", "approval", snap)

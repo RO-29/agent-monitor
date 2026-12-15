@@ -34,7 +34,7 @@ import { HitCtx, useHitFocus, type HitReq } from "./hit";
 import { DiffOpenCtx } from "./InlineEditCard";
 import { LinkedChip, LinkedPage, type LinkedEntry } from "./linked";
 import { ResumeChip, SelectBar, SelectCtx, useSelection } from "./MsgActions";
-import { claudeModelList, NewThreadBtn } from "./NewThread";
+import { claudeModelList } from "./NewThread";
 import { QueueList, type QueueListHandle } from "./QueueList";
 import { ReviewCard, ReviewStart } from "./Review";
 import { childMap, descendants, drivenLabel, drivenThreads, PERM_MODES, WORKSPACE_LABEL, workspaceOf } from "./rows";
@@ -45,10 +45,14 @@ import { ComposerPills, ContextRing, DegradedBanner, requestMacAccessibility, ty
 import { useWatchedFeed } from "./watched";
 import { askFromApproval, askFromRequest, AskAnnouncer, WsApproval, type AskInfo } from "./WsApproval";
 import { SPLIT_SHORT } from "../../layout";
+import { MessageJumpRail } from "../../components/MessageJumpRail";
+import { ThreadTabs, type TabItem } from "./ThreadTabs";
+import { useRegisterDiffHandler, UtilityRailToggle } from "./RightUtilityRail";
+import { onTitlebarDoubleClick, onTitlebarMouseDown } from "../../macDrag";
 
 export { blocksOf, ChatAgentCtx, FoldItem, isReviewItem, ItemRow, KID_DOT, kidState, MsgMeta, parseTodos, RunBlock, setFoldPref, SubagentCard, useCmdPref, useFoldPref, useTick } from "./ChatBlocks";
 
-export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, isSplit }: { detail: ODetail; onBack?: () => void; onSide?: () => void; hit?: HitReq | null; linkedPage?: boolean; onSplit?: () => void; isSplit?: boolean }) {
+export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, isSplit, tabs, onCloseTab }: { detail: ODetail; onBack?: () => void; onSide?: () => void; hit?: HitReq | null; linkedPage?: boolean; onSplit?: () => void; isSplit?: boolean; tabs?: TabItem[]; onCloseTab?: (id: string) => void }) {
   const v = useV3();
   const git = useGit(detail.thread.id, gitKey(detail));
   const dnav = useDiffNav();
@@ -421,32 +425,39 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
     options: effortOptions.map((e) => ({ value: e, label: e.charAt(0).toUpperCase() + e.slice(1) })),
   };
   const openDiffFor = (file?: string) => dnav.open({ from: "base", to: "worktree", label: "Thread", file });
+  const [trayCollapsed, setTrayCollapsed] = useState(false);
+  useRegisterDiffHandler(pane === "main" && !noGit ? () => openDiffFor() : null);
+  const showTabs = pane === "main" && !!tabs && !!onCloseTab;
+  const repoLabel = t.repo || shortCwd(t.cwd);
   return (
     <FillCtx.Provider value={fillBox}>
     <DiffOpenCtx.Provider value={noGit ? null : openDiffFor}>
     <section className="wchat" aria-label="Thread">
       <TopReveal />
-      <div className="wbar">
+      <div className="wbar" onMouseDown={onTitlebarMouseDown} onDoubleClick={onTitlebarDoubleClick}>
         {onBack && (
           <button className="btn sm ghost wback" onClick={onBack} aria-label="Back to threads">
             ‹
           </button>
         )}
         <ListShowBtn />
-        <div className="wcrumb">
-          <EditTitle title={t.title} save={(v) => renameThread(t.id, v)} />
-          {parent && (
-            <Link className="rp wparent trunc hidephone" to={`/w/${encodeURIComponent(parent.id)}`} title={`Subagent of ${parent.title}`}>
-              ↳ {parent.title}
-            </Link>
-          )}
-        </div>
+        {showTabs ? (
+          <ThreadTabs tabs={tabs} activeId={t.id} activeNode={<EditTitle title={t.title} save={(v) => renameThread(t.id, v)} />} onClose={onCloseTab} />
+        ) : (
+          <div className="wcrumb">
+            <EditTitle title={t.title} save={(v) => renameThread(t.id, v)} />
+            {parent && (
+              <Link className="rp wparent trunc hidephone" to={`/w/${encodeURIComponent(parent.id)}`} title={`Subagent of ${parent.title}`}>
+                ↳ {parent.title}
+              </Link>
+            )}
+          </div>
+        )}
         {stCls !== "ok" || closed ? <span className={`wstat ${closed ? "mute" : stCls}`}>{label}</span> : null}
         <LinkedChip list={linked} page={`/w/${encodeURIComponent(t.id)}/linked`} />
         <CostBadge cost={detail.runs.reduce((n, r) => n + (r.usage?.costUsd || 0), 0)} />
-        <span className="sp" />
+        {!showTabs && <span className="sp" />}
         <div className="wbar-a">
-          {caps.data?.context && <ContextRing percent={caps.data.context.percent} used={caps.data.context.used} window={caps.data.context.window} source={caps.data.context.source} />}
           {!noGit && (
             <button
               type="button"
@@ -474,7 +485,6 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
               Split
             </button>
           )}
-          <NewThreadBtn />
           <BarMenu>
             <TopBarItem />
             <NarrowBarItems status={stCls !== "ok" || closed ? { cls: closed ? "mute" : stCls, l: label } : null} onSide={onSide} />
@@ -530,7 +540,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
               </button>
             )}
           </BarMenu>
-          {onSide && <DetailsBtn onSide={onSide} />}
+          {pane === "main" ? <UtilityRailToggle /> : onSide && <DetailsBtn onSide={onSide} />}
         </div>
       </div>
       {linkedPage ? (
@@ -556,6 +566,8 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
       <SelectCtx.Provider value={sel}>
       <HitCtx.Provider value={hlId}>
       <ChatAgentCtx.Provider value={t.agent}>
+      <div className="cn-feed-stage">
+      <MessageJumpRail feedRef={feed} threadKey={t.id} />
       <div
         className={`wfeed ${sel.on ? "wselecting" : ""}`}
         ref={feed}
@@ -611,28 +623,26 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
         {!reviewInBlock && reviewCard}
         <AskAnnouncer asks={asks} />
         {asks.map((a) => (
-          <Boundary key={a.approvalId} what="This request">
-            <WsApproval ask={a} />
-          </Boundary>
-        ))}
-        {waitingOn.length > 0 && !closed && (
-          <div className="wwait">
-            <span className="wpulse run-t">◌</span>
-            <span>
-              Waiting on {waitingOn.length} {waitingOn.length === 1 ? "subagent" : "subagents"}
-            </span>
-            <span className="lk trunc">{waitingOn.map((c) => c.title).join(", ")}</span>
-            <button className="btn sm ghost" onClick={() => stop(true)} title="Interrupt this thread and every subagent under it">
-              Stop
-            </button>
+          <div
+            key={a.approvalId}
+            data-turn-id={`ask:${a.approvalId}`}
+            data-turn-role="approval"
+            data-turn-speaker="Approval"
+            data-turn-snippet={(a.body || a.verb || "Approval required").replace(/\s+/g, " ").trim().slice(0, 120)}
+          >
+            <Boundary what="This request">
+              <WsApproval ask={a} />
+            </Boundary>
           </div>
-        )}
+        ))}
       </div>
       <ScrollJump el={feed} showNew={newMark.showJump} onSawNew={newMark.onSawNew} onJumpNew={newMark.onJumpNew} />
+      </div>
       </ChatAgentCtx.Provider>
       </HitCtx.Provider>
       </SelectCtx.Provider>
       <SelectBar sel={sel} blocks={allBlocks} title={t.title} />
+      <div className="wdock">
       <QueueList
         ref={qref}
         threadId={t.id}
@@ -642,6 +652,45 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
         onEdit={(body) => setText((cur) => (cur.trim() ? `${cur}\n${body}` : body))}
       />
       <DegradedBanner degraded={caps.data?.degraded} onAction={handleDegradedAction} busy={degradedBusy} />
+      {waitingOn.length > 0 && !closed && (
+        <div className="cn-subtray" role="region" aria-label="Running subagents">
+          <div className="cn-subtray-card">
+            <div className="cn-subtray-h" role="status" aria-live="polite">
+              <span className="cn-subtray-cnt">
+                {waitingOn.length === 1 ? "1 Agent" : `${waitingOn.length} Agents`}
+              </span>
+              <button type="button" className="cn-subtray-stop" onClick={() => void stop(true)} title="Stop this thread and waiting subagents">
+                Stop All
+              </button>
+              <span className="sp" />
+              <button
+                type="button"
+                className="cn-subtray-min"
+                onClick={() => setTrayCollapsed((v) => !v)}
+                aria-expanded={!trayCollapsed}
+                aria-label={trayCollapsed ? "Expand subagents" : "Collapse subagents"}
+              >
+                {trayCollapsed ? "+" : "−"}
+              </button>
+            </div>
+            {!trayCollapsed && (
+              <div className="cn-subtray-body">
+                {waitingOn.map((c) => (
+                  <Link key={c.id} className="wrkids-r" to={`/w/${encodeURIComponent(c.id)}`} title={c.title}>
+                    <span className="wic run wpulse" aria-hidden>●</span>
+                    <span className="wrkids-t">{agentLabel(c.agent)}</span>
+                    <span className="trunc">{c.title}</span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+          <button type="button" className="cn-work-pill" onClick={() => setTrayCollapsed((v) => !v)} aria-expanded={!trayCollapsed}>
+            <span className="wic run wpulse" aria-hidden>●</span>
+            <span>Working {waitingOn.length}</span>
+          </button>
+        </div>
+      )}
       <Composer
         value={text}
         onChange={setText}
@@ -671,6 +720,27 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
             {wtGone && !closed && <ParentCheckout t={t} />}
           </>
         }
+        footer={
+          <>
+            <span className="cn-foot-loc trunc" title={t.cwd}>
+              This Mac{repoLabel ? ` · ${repoLabel}` : ""}
+            </span>
+            <ResumeChip tool={t.agent} sessionId={t.nativeId} cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd} profile={t.profile} />
+            <span className="sp" />
+            {workingNow && !closed && (
+              <button
+                type="button"
+                className={`btn sm ghost wcd-bell ${doneBellOn ? "on" : ""}`}
+                onClick={toggleDoneBell}
+                aria-pressed={doneBellOn}
+                title={doneBellOn ? "Cancel alert when this turn finishes" : "Alert me when this turn finishes"}
+              >
+                {doneBellOn ? "Alert on" : "Alert when done"}
+              </button>
+            )}
+            {caps.data?.context && <ContextRing percent={caps.data.context.percent} used={caps.data.context.used} window={caps.data.context.window} source={caps.data.context.source} />}
+          </>
+        }
       >
           <ComposerPills
             agent={t.agent}
@@ -678,24 +748,11 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
             model={modelPill}
             mode={modePill}
             effort={effortPill}
-            context={caps.data?.context}
             disabled={pickBusy || closed}
             onModel={(v) => void pickModel(v)}
             onMode={(v) => void pickMode(v)}
             onEffort={(v) => void pickEffort(v)}
           />
-          <ResumeChip tool={t.agent} sessionId={t.nativeId} cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd} profile={t.profile} />
-          {workingNow && !closed && (
-            <button
-              type="button"
-              className={`btn sm ghost wcd-bell ${doneBellOn ? "on" : ""}`}
-              onClick={toggleDoneBell}
-              aria-pressed={doneBellOn}
-              title={doneBellOn ? "Cancel alert when this turn finishes" : "Alert me when this turn finishes"}
-            >
-              {doneBellOn ? "🔔 Alert on" : "🔔 Alert when done"}
-            </button>
-          )}
           <span className="sp" />
           {(running || bashRun || t.status === "waiting") && (
             <button className="btn sm" onClick={() => stop(t.status === "waiting")} title={bashRun ? "Stop the running ! command" : t.status === "waiting" ? "Stop this thread and waiting subagents" : "Interrupt the running turn"}>
@@ -706,6 +763,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
             ↑
           </button>
       </Composer>
+      </div>
       </>
       )}
       <TermDock target={drivenTerm(t.id, t.cwd)} />

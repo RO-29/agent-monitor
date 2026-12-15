@@ -186,7 +186,6 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
 
         config.userContentController.add(self, name: "approvals")
         config.userContentController.add(self, name: "open")
-        config.userContentController.add(self, name: "theme")
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(spaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appActivated), name: NSApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDeactivated), name: NSApplication.didResignActiveNotification, object: nil)
@@ -605,9 +604,9 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
         }
     }
 
-    // Sets the page's theme mode, then matches the frame to the page.
+    // Sets the page's theme mode silently, then matches the frame to the page.
     func setTheme(_ mode: String) {
-        web.evaluateJavaScript("window.__amSetTheme && window.__amSetTheme('\(mode)')") { [weak self] _, _ in self?.syncFrame() }
+        web.evaluateJavaScript("window.__amSetTheme && window.__amSetTheme('\(mode)', true)") { [weak self] _, _ in self?.syncFrame() }
     }
 
     // Reads the frame colors from the page's CSS variables, so the native strip matches either theme.
@@ -644,8 +643,6 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
             }
         case "open":
             if let s = m.body as? String { (NSApp.delegate as? AppDelegate)?.open(s) }
-        case "theme":
-            syncFrame()
         default: break
         }
     }

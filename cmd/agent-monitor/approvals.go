@@ -135,12 +135,14 @@ type pendingApproval struct {
 	hook  string
 	reply chan approvalDecision
 	term  *termWatch
+	seq   uint64
 }
 
 type ApprovalStore struct {
 	mu       sync.Mutex
 	dir      string
 	pending  map[string]*pendingApproval
+	nextSeq  uint64
 	recent   []*Approval
 	rules    []Rule
 	hitsSave *time.Timer // a pending write of the rule hit counts
@@ -404,6 +406,7 @@ func buildApproval(hook string, p hookPayload) *Approval {
 	a := &Approval{
 		ID: newApprovalID(), Agent: agent, SessionID: agent + ":" + p.SessionID, Cwd: p.Cwd,
 		Kind: "permission", ToolName: p.ToolName, Input: input, CreatedAt: time.Now().UnixMilli(), State: "pending",
+		ToolUseID: firstOf(p.ToolUseID, str(p.raw["tool_call_id"]), str(p.raw["toolCallId"])),
 	}
 	if p.ToolName == "" {
 		a.ToolName = "tool"
@@ -839,7 +842,7 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 	}
 	pa := &pendingApproval{a: a, hook: hook, reply: make(chan approvalDecision, 1)}
 	s.mu.Lock()
-	s.pending[a.ID] = pa
+	s.addPendingLocked(pa)
 	snap := copyApproval(a)
 	s.mu.Unlock()
 	publishV3("approval", "approval", snap)
@@ -1179,14 +1182,36 @@ func (s *ApprovalStore) hooksSnippet() map[string]any {
 	return map[string]any{"claude": claude, "codex": codex}
 }
 
+func (s *ApprovalStore) addPendingLocked(pa *pendingApproval) {
+	s.nextSeq++
+	pa.seq = s.nextSeq
+	s.pending[pa.a.ID] = pa
+}
+
 func (s *ApprovalStore) list() map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pending := make([]*Approval, 0, len(s.pending))
-	for _, p := range s.pending {
-		pending = append(pending, copyApproval(p.a))
+	type entry struct {
+		a   *Approval
+		seq uint64
 	}
-	sort.Slice(pending, func(i, j int) bool { return pending[i].CreatedAt < pending[j].CreatedAt })
+	entries := make([]entry, 0, len(s.pending))
+	for _, p := range s.pending {
+		entries = append(entries, entry{a: copyApproval(p.a), seq: p.seq})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].a.CreatedAt != entries[j].a.CreatedAt {
+			return entries[i].a.CreatedAt < entries[j].a.CreatedAt
+		}
+		if entries[i].seq != entries[j].seq {
+			return entries[i].seq < entries[j].seq
+		}
+		return entries[i].a.ID < entries[j].a.ID
+	})
+	pending := make([]*Approval, len(entries))
+	for i, e := range entries {
+		pending[i] = e.a
+	}
 	recent := make([]*Approval, 0, len(s.recent))
 	for i := len(s.recent) - 1; i >= 0; i-- {
 		recent = append(recent, s.recent[i])

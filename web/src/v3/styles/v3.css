@@ -1,37 +1,46 @@
-/* agent-monitor v3: tokens and components from agent-monitor-redesign/directions.html. Tokens live on .v3 so the classic UI keeps its own. */
-/* agent-monitor v4 Desk: warm paper light theme and a matching dark one (agent-monitor-redesign/directions-v4.html tab a). */
+/* agent-monitor v3: Cursor Native unified light/dark tokens on .v3 so legacy UI keeps its own. */
 .v3 {
-  --canvas:#111214; --sidebar:#141518; --bg:#0f1013; --panel:#16171b; --panel-2:#1b1d22; --panel-3:#23262d;
-  --panel-float:rgba(24,25,30,.86); --chrome:rgba(22,23,28,.78); --bubble-user:#22242a;
-  --line:rgba(255,255,255,.08); --line-2:rgba(255,255,255,.15);
-  --fg:#eceef2; --fg-2:#a3a7b3; --muted:#787d8b;
+  --canvas:#111112; --sidebar:#161618; --bg:#111112; --panel:#1b1b1f; --panel-2:#222227; --panel-3:#26262c;
+  --panel-float:rgba(27,27,31,.94); --chrome:rgba(22,22,24,.92); --bubble-user:#202024;
+  --line:#262629; --line-2:rgba(255,255,255,.13);
+  --fg:#ececef; --fg-2:#a1a1aa; --muted:#71717a;
   --accent:#7c9cff; --accent-soft:rgba(124,156,255,.14);
-  --need:#f0ae4a; --need-soft:rgba(240,174,74,.10);
-  --run:#4cc3d8; --run-soft:rgba(76,195,216,.09);
-  --ok:#5dc48a; --ok-soft:rgba(93,196,138,.09);
-  --err:#f07068; --err-soft:rgba(240,112,104,.09);
-  --claude:#e08562; --codex:#4cbf9c; --sub:#a88cf0; --sub-soft:rgba(168,140,240,.091);
+  --need:#f59e0b; --need-soft:rgba(245,158,11,.13);
+  --run:#4cc3d8; --run-soft:rgba(76,195,216,.11);
+  --ok:#34d399; --ok-soft:rgba(52,211,153,.11);
+  --err:#f87171; --err-soft:rgba(248,113,113,.11);
+  --claude:#e08562; --codex:#4cbf9c; --sub:#a88cf0; --sub-soft:rgba(168,140,240,.10);
   --opencode:#e57aa8; --gemini:#a9cc5c; --cursor:#b9bfca;
-  --idle:#46464c; --shadow:0 1px 2px rgba(0,0,0,.35),0 4px 14px rgba(0,0,0,.25);
-  --shadow-float:0 10px 30px rgba(0,0,0,.36),0 1px 2px rgba(0,0,0,.28);
+  --idle:#46464c; --shadow:0 1px 2px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.28);
+  --shadow-float:0 10px 30px rgba(0,0,0,.44),0 1px 2px rgba(0,0,0,.3);
   --read:#86a3ff; --on-ok:#0d2316;
+  --cn-hover:rgba(255,255,255,.055); --cn-active:rgba(255,255,255,.085);
+  --cn-link:#93b4ff; --cn-code-bg:rgba(255,255,255,.065); --cn-code-line:rgba(255,255,255,.09);
+  --cn-border-soft:rgba(255,255,255,.07); --cn-chip-bg:rgba(255,255,255,.06);
+  --cn-tick:rgba(255,255,255,.22); --cn-tick-user:rgba(255,255,255,.36); --cn-tick-active:#f4f4f5;
+  --cn-btn-pri:#f4f4f5; --cn-btn-pri-fg:#111112;
   color-scheme:dark;
 }
 :root[data-theme="light"] .v3 {
-  --canvas:#ffffff; --sidebar:#f6f6f8; --bg:#f5f5f7; --panel:#ffffff; --panel-2:#f9f9fb; --panel-3:#efeff3;
-  --panel-float:rgba(255,255,255,.88); --chrome:rgba(246,246,248,.82); --bubble-user:#f1f2f5;
-  --line:rgba(15,18,28,.09); --line-2:rgba(15,18,28,.16);
-  --fg:#141518; --fg-2:#4b4e57; --muted:#727683;
-  --accent:#2b5fd9; --accent-soft:rgba(43,95,217,.09);
-  --need:#9a5a08; --need-soft:rgba(196,120,20,.09);
-  --run:#0d7f95; --run-soft:rgba(13,127,149,.08);
-  --ok:#2c7d4f; --ok-soft:rgba(44,125,79,.08);
-  --err:#c23b33; --err-soft:rgba(194,59,51,.07);
-  --claude:#b3552f; --codex:#1f7f68; --sub:#7a58c4; --sub-soft:rgba(122,88,196,.065);
+  --canvas:#ffffff; --sidebar:#f6f6f6; --bg:#ffffff; --panel:#ffffff; --panel-2:#f4f4f5; --panel-3:#eaeae8;
+  --panel-float:rgba(255,255,255,.96); --chrome:rgba(246,246,246,.94); --bubble-user:#f4f4f5;
+  --line:#eaeaea; --line-2:rgba(0,0,0,.13);
+  --fg:#171719; --fg-2:#52525b; --muted:#8c8c96;
+  --accent:#364fc7; --accent-soft:rgba(54,79,199,.08);
+  --need:#b45309; --need-soft:rgba(217,119,6,.10);
+  --run:#0284c7; --run-soft:rgba(2,132,199,.09);
+  --ok:#15803d; --ok-soft:rgba(21,128,61,.09);
+  --err:#dc2626; --err-soft:rgba(220,38,38,.08);
+  --claude:#b3552f; --codex:#1f7f68; --sub:#7a58c4; --sub-soft:rgba(122,88,196,.08);
   --opencode:#b3447a; --gemini:#5d7f1c; --cursor:#4b5260;
-  --idle:#cdcdd3; --shadow:0 1px 2px rgba(16,16,24,.05),0 4px 12px rgba(16,16,24,.05);
-  --shadow-float:0 10px 30px rgba(16,18,28,.09),0 1px 2px rgba(16,18,28,.05);
-  --read:#4f7fd6; --on-ok:#fff;
+  --idle:#c4c4cc; --shadow:0 1px 2px rgba(0,0,0,.04),0 6px 18px rgba(0,0,0,.05);
+  --shadow-float:0 10px 28px rgba(0,0,0,.10),0 1px 2px rgba(0,0,0,.05);
+  --read:#364fc7; --on-ok:#fff;
+  --cn-hover:rgba(0,0,0,.042); --cn-active:#eaeae8;
+  --cn-link:#364fc7; --cn-code-bg:rgba(0,0,0,.042); --cn-code-line:rgba(0,0,0,.07);
+  --cn-border-soft:rgba(0,0,0,.06); --cn-chip-bg:rgba(0,0,0,.045);
+  --cn-tick:rgba(0,0,0,.16); --cn-tick-user:rgba(0,0,0,.30); --cn-tick-active:#171719;
+  --cn-btn-pri:#171719; --cn-btn-pri-fg:#ffffff;
   color-scheme:light;
 }
 .v3 {
@@ -424,8 +433,8 @@
   .v3 table.tbl{min-width:620px}
 }
 
-/* ---------- v4 Desk ---------- */
-.v3 .shell.desk{grid-template-columns:76px minmax(0,1fr)}
+/* ---------- Cursor Native unified shell ---------- */
+.v3 .shell.desk{grid-template-columns:minmax(0,1fr)}
 .v3 .drail{border-right:1px solid var(--line);background:var(--panel-2);display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 0;min-height:0;position:relative;z-index:6}
 .v3 .drail .logo{display:none}
 .v3 .drail .rb{width:60px;min-height:52px;padding:6px 0;border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--muted);font:500 11px var(--f-ui);position:relative;border:0;background:none;cursor:pointer;text-decoration:none}
@@ -543,11 +552,13 @@
 .v3 .md h3.mdh{font-size:1.15em} .v3 .md h4.mdh{font-size:1.05em}
 .v3 .md ul,.v3 .md ol{margin:0 0 8px;padding-left:22px}
 .v3 .md li{margin:2px 0}
-.v3 .md code{background:var(--panel-3);border-radius:4px;padding:1px 5px;font-size:.86em}
+.v3 .md a{color:var(--cn-link);text-decoration:none;border-bottom:1px solid color-mix(in srgb,var(--cn-link) 28%,transparent);transition:border-color .12s,color .12s}
+.v3 .md a:hover{text-decoration:none;border-bottom-color:var(--cn-link)}
+.v3 .md code{background:var(--cn-code-bg);border:1px solid var(--cn-code-line);border-radius:4px;padding:1px 5px;font-size:.86em}
 .v3 .md pre.mdcode{background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto;margin:0 0 8px;font:12.5px/1.5 var(--f-mono);white-space:pre}
 /* Scroll cue: an edge shadow shows while more code sits past that edge */
 .v3 .md pre.mdcode{scrollbar-width:thin;scrollbar-color:var(--line-2) transparent;background:linear-gradient(90deg,var(--panel-2) 30%,transparent) left/24px 100% no-repeat local,linear-gradient(270deg,var(--panel-2) 30%,transparent) right/24px 100% no-repeat local,radial-gradient(farthest-side at 0 50%,color-mix(in srgb,var(--fg) 24%,transparent),transparent) left/12px 100% no-repeat scroll,radial-gradient(farthest-side at 100% 50%,color-mix(in srgb,var(--fg) 24%,transparent),transparent) right/12px 100% no-repeat scroll,var(--panel-2)}
-.v3 .md pre.mdcode code{background:none;padding:0;font-size:inherit}
+.v3 .md pre.mdcode code{background:none;border:0;padding:0;font-size:inherit}
 .v3 .md .mdtable{overflow-x:auto;margin:6px 0 10px}
 .v3 .md table{border-collapse:collapse;font-size:13px;min-width:min(440px,100%)}
 .v3 .md th,.v3 .md td{border-bottom:1px solid var(--line);padding:6px 14px 6px 0;text-align:left;vertical-align:top}
@@ -568,7 +579,7 @@
   .v3 .flight > .fl > :last-child:not(.sbars){display:none}
   .v3 .tdoc .thead .row .trunc{max-width:none!important;flex:1}
   .v3 .shell.desk > .drail{display:none}
-  .v3 .ptop{display:flex;align-items:center;gap:10px;height:48px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--panel);flex:none;position:relative}
+  .v3 .ptop{display:flex;align-items:center;gap:10px;height:48px;padding:0 16px 0 calc(16px + var(--mac-tl-pad,0px));border-bottom:1px solid var(--line);background:var(--panel);flex:none;position:relative}
   .v3 .ptop .logo{display:none}
   .v3 .ptop .dmenu{right:12px;top:44px}
   .v3 .ptop.pchat{display:none}

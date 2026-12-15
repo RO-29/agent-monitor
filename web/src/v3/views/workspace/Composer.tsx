@@ -285,6 +285,7 @@ export interface ComposerProps {
   /** Set: the attach button stays visible but disabled, with this title. */
   attachOff?: string;
   top?: React.ReactNode;
+  footer?: React.ReactNode;
   className?: string;
   children?: React.ReactNode;
   /** Up arrow in an empty box (the queue selects its newest message); true when handled. */
@@ -516,6 +517,7 @@ export function Composer(p: ComposerProps) {
   const empty = open && !loading && !rows.length;
 
   return (
+    <>
     <div ref={box} data-vox className={`wcomp ${p.disabled ? "off" : ""} ${drag ? "drag" : ""} ${inBash ? "wbash" : ""} ${p.className || ""}`}>
       {open && trig && (
         <div className="wpop" id={`${lid}-l`} role="listbox" aria-label={HEAD[trig.kind]} ref={list}>
@@ -668,5 +670,7 @@ export function Composer(p: ComposerProps) {
       )}
       {drag && <div className="wdrop">Drop files to attach them</div>}
     </div>
+    {p.footer && <div className="cn-comp-foot">{p.footer}</div>}
+    </>
   );
 }

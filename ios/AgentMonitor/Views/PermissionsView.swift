@@ -375,12 +375,37 @@ struct SessionApprovalCard: View {
         let ms = Int64(Date().timeIntervalSince1970 * 1000) - item.at
         return item.at > 0 && ms > 86_400_000 ? Int(ms / 86_400_000) : 0
     }
+    private var parsedPrompt: (subagent: String?, isCmd: Bool, isEdit: Bool, body: String) {
+        var raw = (item.message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var sub = item.subagent?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if sub?.isEmpty == true { sub = nil }
+        if isCursorPrompt, raw.hasPrefix("["), let close = raw.firstIndex(of: "]") {
+            let tag = String(raw[raw.index(after: raw.startIndex)..<close]).trimmingCharacters(in: .whitespaces)
+            let after = raw[raw.index(after: close)...].trimmingCharacters(in: .whitespaces)
+            if !tag.isEmpty && !after.isEmpty {
+                if sub == nil { sub = tag }
+                raw = after
+            }
+        }
+        if raw.hasPrefix("Run command:") {
+            let rest = String(raw.dropFirst("Run command:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return (sub, true, false, rest.isEmpty ? raw : rest)
+        }
+        if isCursorPrompt && raw.hasPrefix("Edit ") {
+            return (sub, false, true, raw)
+        }
+        return (sub, false, false, raw)
+    }
     private var answerLabels: (yes: String, no: String) {
         guard isCursorPrompt else { return ("Yes", "No") }
-        let m = (item.message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if m.hasPrefix("Run command:") { return ("Run", "Skip") }
-        if m.hasPrefix("Edit ") { return ("Apply", "Reject") }
+        let p = parsedPrompt
+        if p.isCmd { return ("Run", "Skip") }
+        if p.isEdit { return ("Apply", "Reject") }
         return ("Approve", "Reject")
+    }
+    private var queueBadge: String? {
+        guard let total = item.queueTotal, total > 1, let idx = item.queueIndex, idx > 0 else { return nil }
+        return "#\(idx) of \(total)"
     }
     /// Short heading for a menu card; the question itself shows on the terminal screen.
     private var heading: String {
@@ -393,6 +418,7 @@ struct SessionApprovalCard: View {
     }
 
     var body: some View {
+        let parsed = parsedPrompt
         VStack(alignment: .leading, spacing: 10) {
             if showHeader {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -400,6 +426,9 @@ struct SessionApprovalCard: View {
                     Text(heading).font(Typo.ui(14, .semibold)).foregroundStyle(Tok.fg)
                         .lineLimit(hasMenu ? 2 : 3).multilineTextAlignment(.leading)
                     Spacer()
+                    if let badge = queueBadge {
+                        Text(badge).font(Typo.xs).foregroundStyle(Tok.need)
+                    }
                     Text(staleDays > 0 ? "Stale, \(staleDays)d" : relativeTime(item.at)).font(Typo.xs).foregroundStyle(Tok.muted)
                 }
             }
@@ -408,13 +437,23 @@ struct SessionApprovalCard: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Circle().fill(accent).frame(width: 6, height: 6)
                         .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
-                    Text(waitingOnly ? "\(who) is waiting on you" : isCursorPrompt ? "Cursor waits for your approval" : "\(who) asks in the terminal")
+                    let subLabel = parsed.subagent.map { " [\($0)]" } ?? ""
+                    let statusText = waitingOnly
+                        ? "\(who) is waiting on you"
+                        : isCursorPrompt
+                            ? (parsed.isCmd ? "Cursor\(subLabel) wants to run" : parsed.isEdit ? "Cursor\(subLabel) wants to edit" : "Cursor\(subLabel) waits for your approval")
+                            : "\(who) asks in the terminal"
+                    Text(statusText)
                         .font(Typo.ui(12, .medium)).foregroundStyle(accent).lineLimit(3)
+                    if !showHeader, let badge = queueBadge {
+                        Spacer()
+                        Text(badge).font(Typo.xs).foregroundStyle(Tok.need)
+                    }
                 }
             }
 
             if !item.answerable {
-                if let msg = item.message, !msg.isEmpty { promptBox(msg, mono: false) }
+                if !parsed.body.isEmpty { promptBox(parsed.body, mono: parsed.isCmd) }
                 if let w = item.why, !w.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(whyText(w)).font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
                 } else if !isCursorPrompt {
@@ -443,12 +482,12 @@ struct SessionApprovalCard: View {
                 // The bottom of the terminal: the prompt and its numbered options.
                 if let menu = item.menu, !menu.options.isEmpty, let onOption {
                     menuButtons(menu, onOption)
-                    promptBox(capture.isEmpty ? (item.message ?? "…") : cleanTail(capture, 16), mono: !capture.isEmpty, limit: showScreen ? nil : 4)
+                    promptBox(capture.isEmpty ? (parsed.body.isEmpty ? "…" : parsed.body) : cleanTail(capture, 16), mono: parsed.isCmd || !capture.isEmpty, limit: showScreen ? nil : 4)
                     Button(showScreen ? "Hide screen" : "Show screen") { withAnimation(.snappy) { showScreen.toggle() } }
                         .font(Typo.ui(12, .medium)).foregroundStyle(Tok.fg2)
                         .frame(minHeight: 44, alignment: .leading)
                 } else {
-                promptBox(capture.isEmpty ? (item.message ?? "…") : cleanTail(capture, 16), mono: !capture.isEmpty)
+                promptBox(capture.isEmpty ? (parsed.body.isEmpty ? "…" : parsed.body) : cleanTail(capture, 16), mono: parsed.isCmd || !capture.isEmpty)
 
                 // A digit picks and confirms an option, so no Enter follows it.
                 if !cursorWait {

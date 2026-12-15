@@ -995,7 +995,7 @@ func (s *ApprovalStore) awaitDriven(ctx context.Context, a *Approval, hold time.
 	}
 	pa := &pendingApproval{a: a, hook: hookCodex, reply: make(chan approvalDecision, 1)}
 	s.mu.Lock()
-	s.pending[a.ID] = pa
+	s.addPendingLocked(pa)
 	snap := copyApproval(a)
 	s.mu.Unlock()
 	publishV3("approval", "approval", snap)

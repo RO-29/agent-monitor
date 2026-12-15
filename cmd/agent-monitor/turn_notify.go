@@ -50,11 +50,7 @@ func startTurnNotifier() {
 			notifier.remindTick()
 			// After a restart, give the pane scans 30 s, then close the alerts whose requests ended.
 			if ticks++; ticks == 10 {
-				open := map[string]bool{}
-				for _, it := range items {
-					open[it.Key] = true
-				}
-				notifier.settleRestored(open)
+				notifier.settleRestored(openPromptRestoreKeys(items))
 			}
 		}
 	}()
@@ -136,6 +132,26 @@ func endingQuestion(answer string) string {
 	return ""
 }
 
+func promptTrackKey(it NeedsYouItem) string {
+	if strings.HasPrefix(it.PromptKey, "cursor-wait:") {
+		return it.PromptKey
+	}
+	return it.Key
+}
+
+func openPromptRestoreKeys(items []NeedsYouItem) map[string]bool {
+	open := map[string]bool{}
+	for _, it := range items {
+		if it.Key != "" {
+			open[it.Key] = true
+		}
+		if k := promptTrackKey(it); k != "" {
+			open[k] = true
+		}
+	}
+	return open
+}
+
 // promptNotifyTick announces each new terminal prompt or question once, and settles the notice when it closes.
 func promptNotifyTick(items []NeedsYouItem) {
 	turnWatch.mu.Lock()
@@ -145,17 +161,18 @@ func promptNotifyTick(items []NeedsYouItem) {
 		if it.Kind != "prompt" && it.Kind != "question" {
 			continue
 		}
+		trackKey := promptTrackKey(it)
 		fp := it.PromptKey
-		old, had := turnWatch.prompts[it.Key]
+		old, had := turnWatch.prompts[trackKey]
 		if fp == "" && had {
 			fp = old // a screen read failed this tick: not a new prompt
 		}
-		now[it.Key] = fp
+		now[trackKey] = fp
 		if !turnWatch.primed || had && (old == fp || old == "") {
 			continue
 		}
 		if had {
-			turnNotifyResolve(it.Key) // prompt A closed and prompt B opened between two ticks
+			turnNotifyResolve(trackKey) // prompt A closed and prompt B opened between two ticks
 		}
 		title := firstOf(it.Title, "Agent")
 		body, head := it.Message, title+" needs you"
@@ -167,7 +184,7 @@ func promptNotifyTick(items []NeedsYouItem) {
 				head = title + ": a plan to review"
 			}
 		}
-		turnNotifyEmit(notifyEvent{Kind: "needs-you", ThreadID: it.SessionID, Title: head, Body: clipString(body, 300), Keys: []string{it.Key}})
+		turnNotifyEmit(notifyEvent{Kind: "needs-you", ThreadID: it.SessionID, Title: head, Body: clipString(body, 300), Keys: []string{trackKey}})
 	}
 	for k := range turnWatch.prompts {
 		if _, ok := now[k]; !ok {

@@ -440,7 +440,7 @@ func (n *Notifier) deliver(ev notifyEvent) {
 				if no.PromptKey == "" {
 					no.PromptKey = k
 				}
-			case strings.HasPrefix(k, "tp:") || strings.HasPrefix(k, "cw:"):
+			case strings.HasPrefix(k, "tp:") || strings.HasPrefix(k, "cw:") || strings.HasPrefix(k, "cursor-wait:"):
 				if no.PromptKey == "" {
 					no.PromptKey = k
 				}

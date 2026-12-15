@@ -295,54 +295,85 @@ export function ChildrenBox({ sid, data, cwd }: { sid: string; data: SessionChil
 }
 
 const KID_ROWS = 4;
-/** The subagents that run now, above the composer: the chat shows work even when the parent waits. */
-export function RunningKids({ sid, data }: { sid: string; data: SessionChildren | null | undefined }) {
+/** Floating subagent tray docked directly above the composer, matching Cursor Native. */
+export function RunningKids({ sid, data, onStopAll }: { sid: string; data: SessionChildren | null | undefined; onStopAll?: () => void }) {
   const list = (data?.children || []).filter((c) => c.status === "running").sort((a, b) => a.startedAt - b.startedAt);
   const now = useTick(list.length > 0);
   const [open, setOpen] = useState("");
   const [all, setAll] = useState(false);
-  // An open transcript stays after its subagent ends, so it never closes under the reader.
+  const [collapsed, setCollapsed] = useState(false);
+  // Keep an opened transcript visible after its subagent finishes so it does not vanish under the reader.
   const openKid = (data?.children || []).find((c) => c.key === open);
   if (!list.length && !openKid) return null;
   const shown = all ? list : list.slice(0, KID_ROWS);
   return (
-    <div className="wrkids">
-      <div className="wrkids-h" role="status" aria-live="polite">
-        {list.length > 0 && <span className="wic run wpulse" aria-hidden>●</span>}
-        {list.length === 0 ? "No subagents running" : list.length === 1 ? "1 subagent running" : `${list.length} subagents running`}
-      </div>
-      {shown.map((c) => {
-        const body = (
-          <>
-            <span className="wrkids-t">{c.subagentType || (c.kind === "subagent" ? "Subagent" : agentName(c.agent))}</span>
-            <span className="trunc">{titleOf(c)}</span>
-            <span className="wrkids-d">{durOf(c, now)}</span>
-          </>
-        );
-        return c.sessionId ? (
-          <Link key={c.key} className="wrkids-r" to={childHref(c)} title={titleOf(c)}>
-            {body}
-          </Link>
-        ) : (
-          <button key={c.key} type="button" className="wrkids-r" onClick={() => setOpen(open === c.key ? "" : c.key)} aria-expanded={open === c.key} disabled={!c.agentId} title={titleOf(c)}>
-            {body}
-          </button>
-        );
-      })}
-      {list.length > KID_ROWS && (
-        <button type="button" className="wrkids-more" onClick={() => setAll(!all)}>
-          {all ? "Show fewer" : `Show all ${list.length}`}
-        </button>
-      )}
-      {openKid?.agentId && (
-        <>
-          {openKid.status !== "running" && (
-            <button type="button" className="wrkids-more" onClick={() => setOpen("")}>
-              Close the {openKid.status} subagent
+    <div className="cn-subtray" role="region" aria-label="Running subagents">
+      <div className="cn-subtray-card">
+        <div className="cn-subtray-h" role="status" aria-live="polite">
+          <span className="cn-subtray-cnt">
+            {list.length === 0 ? "Subagent finished" : list.length === 1 ? "1 Agent" : `${list.length} Agents`}
+          </span>
+          {onStopAll && list.length > 0 && (
+            <button type="button" className="cn-subtray-stop" onClick={onStopAll}>
+              Stop All
             </button>
           )}
-          <SubTranscript sid={sid} c={openKid} />
-        </>
+          <span className="sp" />
+          <button
+            type="button"
+            className="cn-subtray-min"
+            onClick={() => setCollapsed((v) => !v)}
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? "Expand subagents" : "Collapse subagents"}
+            title={collapsed ? "Expand" : "Collapse"}
+          >
+            {collapsed ? "+" : "−"}
+          </button>
+        </div>
+        {!collapsed && (
+          <div className="cn-subtray-body">
+            {shown.map((c) => {
+              const body = (
+                <>
+                  <span className="wic run wpulse" aria-hidden>●</span>
+                  <span className="wrkids-t">{c.subagentType || (c.kind === "subagent" ? "Subagent" : agentName(c.agent))}</span>
+                  <span className="trunc">{titleOf(c)}</span>
+                  <span className="wrkids-d">{durOf(c, now)}</span>
+                </>
+              );
+              return c.sessionId ? (
+                <Link key={c.key} className="wrkids-r" to={childHref(c)} title={titleOf(c)}>
+                  {body}
+                </Link>
+              ) : (
+                <button key={c.key} type="button" className="wrkids-r" onClick={() => setOpen(open === c.key ? "" : c.key)} aria-expanded={open === c.key} disabled={!c.agentId} title={titleOf(c)}>
+                  {body}
+                </button>
+              );
+            })}
+            {list.length > KID_ROWS && (
+              <button type="button" className="wrkids-more" onClick={() => setAll(!all)}>
+                {all ? "Show fewer" : `Show all ${list.length}`}
+              </button>
+            )}
+            {openKid?.agentId && (
+              <>
+                {openKid.status !== "running" && (
+                  <button type="button" className="wrkids-more" onClick={() => setOpen("")}>
+                    Close the {openKid.status} subagent
+                  </button>
+                )}
+                <SubTranscript sid={sid} c={openKid} />
+              </>
+            )}
+          </div>
+        )}
+      </div>
+      {list.length > 0 && (
+        <button type="button" className="cn-work-pill" onClick={() => setCollapsed((v) => !v)} aria-expanded={!collapsed}>
+          <span className="wic run wpulse" aria-hidden>●</span>
+          <span>Working {list.length}</span>
+        </button>
       )}
     </div>
   );

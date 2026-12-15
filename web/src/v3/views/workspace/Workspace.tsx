@@ -22,13 +22,16 @@ import { Boundary } from "../../components/Boundary";
 import { PageFallback } from "../../components/PageFallback";
 import { useTermHotkey } from "./TermDock";
 import { hitFromParams } from "./hit";
-import { EdgeBtns } from "./barToggles";
-import { barForKey, drawer, isSplitKey, toggleBar, useLayout, wide } from "../../layout";
+import { EdgeBtns, ListShowBtn } from "./barToggles";
+import { barForKey, drawer, isSplitKey, setHidden, toggleBar, useLayout, wide } from "../../layout";
 import { showToast } from "../../../app/toast";
 import "../../styles/workspace.css";
 import "../../styles/sidebar.css";
 import "../../styles/p7.css";
 import { useNeedsYou, drivenNeedIds } from "../../api/needsYou";
+import { ThreadTabs, useOpenTabs } from "./ThreadTabs";
+import { ApprovalsSidePanel, RightUtilityRail, UtilityRailToggle } from "./RightUtilityRail";
+import { onTitlebarDoubleClick, onTitlebarMouseDown } from "../../macDrag";
 
 const SPLIT_MQ = "(min-width:1101px)";
 function useSplitFits(): boolean {
@@ -93,11 +96,20 @@ export default function Workspace() {
   useEffect(() => setSideOpen(false), [sel]);
   const closeSide = () => setSideOpen(false);
   const lay = useLayout();
-  const onSide = () => toggleBar("right");
+  const [rightMode, setRightMode] = useState<"files" | "approvals">("files");
+  const onSide = () => {
+    setRightMode("files");
+    toggleBar("right");
+  };
+  const { tabs, closeTab } = useOpenTabs(sel, rows);
+  const hasThreadSide = !!(watchedSel || detail);
   useEffect(() => {
-    drawer.open = () => setSideOpen(true);
+    drawer.open = () => {
+      if (!hasThreadSide) setRightMode("approvals");
+      setSideOpen((v) => !v);
+    };
     return () => void (drawer.open = null);
-  }, []);
+  }, [hasThreadSide]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const b = barForKey(e);
@@ -114,7 +126,7 @@ export default function Workspace() {
   // j/k move through the list.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (typing(e) || e.metaKey || e.ctrlKey || e.altKey || (e.key !== "j" && e.key !== "k")) return;
+      if (e.defaultPrevented || typing(e) || e.metaKey || e.ctrlKey || e.altKey || (e.key !== "j" && e.key !== "k")) return;
       if (!rows.length || overlayOpen()) return;
       const order = visualOrder(tree);
       const i = order.findIndex((r) => r.id === sel);
@@ -177,6 +189,27 @@ export default function Workspace() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [sel, split, fits, tree, nav]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openRightMode = (mode: "files" | "approvals") => {
+    if (!fits) {
+      if (sideOpen && rightMode === mode) setSideOpen(false);
+      else {
+        setRightMode(mode);
+        setSideOpen(true);
+      }
+      return;
+    }
+    if (!lay.right && rightMode === mode) {
+      setHidden("right", true);
+    } else {
+      setRightMode(mode);
+      setHidden("right", false);
+    }
+  };
+  const closeRightPanel = () => {
+    setSideOpen(false);
+    if (fits) setHidden("right", true);
+  };
+
   let main: React.ReactNode;
   let side: React.ReactNode = null;
   if (isNew) main = <NewThread onBack={back} />;
@@ -189,6 +222,15 @@ export default function Workspace() {
   else if (!sel)
     main = (
       <section className="wchat wempty">
+        {(tabs.length > 0 || lay.left) && (
+          <div className="wbar" onMouseDown={onTitlebarMouseDown} onDoubleClick={onTitlebarDoubleClick}>
+            <ListShowBtn />
+            <ThreadTabs tabs={tabs} activeId={undefined} onClose={closeTab} />
+            <div className="wbar-a">
+              <UtilityRailToggle />
+            </div>
+          </div>
+        )}
         <div className="state">
           <b>Pick a thread, or start one</b>
           <div>Sessions you run in a terminal show here too.</div>
@@ -208,15 +250,20 @@ export default function Workspace() {
       <NotFoundChat status={fleet.at ? (fleet.machines.some((m) => m.name === peerSel.machine && m.status === "online") ? "missing" : "error") : "loading"} onBack={back} />
     );
   else if (watchedSel) {
-    main = <WatchedChat key={watchedSel.id} row={watchedSel} feed={wfeed} onBack={back} onSide={onSide} onSplit={fits ? toggleSplit : undefined} isSplit={split} tab={tabSid} onTab={setTab} hit={hit && (!hit.session || hit.session === tabSid || !members.includes(hit.session)) ? hit : null} kids={kids.data} linkedPage={linkedPage} />;
-    side = <WatchedSide key={"side:" + watchedSel.id} row={watchedSel} feed={wfeed.feed} onClose={closeSide} sid={tabSid} kids={kids.data} kidsMissing={kids.missing} />;
+    main = <WatchedChat key={watchedSel.id} row={watchedSel} feed={wfeed} onBack={back} onSide={onSide} onSplit={fits ? toggleSplit : undefined} isSplit={split} tab={tabSid} onTab={setTab} hit={hit && (!hit.session || hit.session === tabSid || !members.includes(hit.session)) ? hit : null} kids={kids.data} linkedPage={linkedPage} openTabs={tabs} onCloseTab={closeTab} />;
+    side = <WatchedSide key={"side:" + watchedSel.id} row={watchedSel} feed={wfeed.feed} onClose={closeRightPanel} sid={tabSid} kids={kids.data} kidsMissing={kids.missing} />;
   } else if (detail) {
-    main = <DrivenChat key={detail.thread.id} detail={detail} onBack={back} onSide={onSide} onSplit={fits ? toggleSplit : undefined} isSplit={split} hit={hit} linkedPage={linkedPage} />;
-    side = <DrivenSide key={"side:" + detail.thread.id} detail={detail} onClose={closeSide} />;
+    main = <DrivenChat key={detail.thread.id} detail={detail} onBack={back} onSide={onSide} onSplit={fits ? toggleSplit : undefined} isSplit={split} hit={hit} linkedPage={linkedPage} tabs={tabs} onCloseTab={closeTab} />;
+    side = <DrivenSide key={"side:" + detail.thread.id} detail={detail} onClose={closeRightPanel} />;
   } else main = <NotFoundChat status={v.threadsStatus === "loading" && status !== "missing" ? "loading" : status} onBack={back} />;
 
+  const activeRightPanel = rightMode === "approvals" ? <ApprovalsSidePanel onClose={closeRightPanel} /> : side;
+  const panelVisible = !split && !!activeRightPanel && (fits ? !lay.right : sideOpen);
+  const activeRepo = watchedSel?.thread?.repo || detail?.thread?.repo || selRow?.repo;
+  const hasTerminal = !!(watchedSel?.cwd || detail?.thread?.cwd);
+
   return (
-    <div className={`ws ${sel || isNew || isSearch ? "has-sel" : ""} ${split ? "split" : side ? "" : "no-side"} ${sideOpen && side ? "side-open" : ""} ${lay.left ? "lay-l" : ""} ${lay.right ? "lay-r" : ""} ${lay.top ? "lay-t" : ""}`}>
+    <div className={`ws ${sel || isNew || isSearch ? "has-sel" : ""} ${split ? "split" : ""} ${sideOpen && activeRightPanel ? "side-open" : ""} ${lay.left ? "lay-l" : ""} ${lay.right ? "lay-r" : ""} ${lay.top ? "lay-t" : ""}`}>
       <ThreadList rows={rows} tree={tree} sel={sel} notice={notice} liveLabel={liveLabel} />
       <Boundary key={sel || (isNew ? "new" : isSearch ? "search" : "none")} what={isSearch ? "Search" : "This thread"} className="wchat">
         {main}
@@ -228,10 +275,24 @@ export default function Workspace() {
           </Suspense>
         </Boundary>
       ) : (
-        side
+        <div className="cn-ws-right">
+          {panelVisible && activeRightPanel}
+          <RightUtilityRail
+            repo={activeRepo}
+            filesOpen={panelVisible && rightMode === "files"}
+            hasFiles={!!side}
+            approvalsOpen={panelVisible && rightMode === "approvals"}
+            isSplit={split}
+            canSplit={fits && !!sel}
+            hasTerminal={hasTerminal}
+            onFiles={() => openRightMode("files")}
+            onApprovals={() => openRightMode("approvals")}
+            onSplit={fits && sel ? toggleSplit : undefined}
+          />
+        </div>
       )}
-      {!split && sideOpen && side && <div className="wside-scrim" onClick={closeSide} aria-hidden />}
-      <EdgeBtns side={!!side && !split} />
+      {!split && sideOpen && activeRightPanel && <div className="wside-scrim" onClick={closeSide} aria-hidden />}
+      <EdgeBtns side={false} />
     </div>
   );
 }

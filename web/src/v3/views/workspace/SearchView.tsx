@@ -11,6 +11,8 @@ import { AgentIcon } from "../../components/AgentIcon";
 import { removeChip } from "../../components/Palette";
 import { useV3 } from "../../live";
 import { ChipRow, groupHits, hitHref, markedTerms, SessionHitRow, setChip, Snip, useTitleOf, useTranscriptSearch, type SessionHits } from "./search";
+import { ListShowBtn } from "./barToggles";
+import { onTitlebarDoubleClick, onTitlebarMouseDown } from "../../macDrag";
 
 const KIND: Record<string, string> = { prompt: "Prompt", reply: "Reply", command: "Command", output: "Output", error: "Error", tool: "Tool", file: "File", summary: "Summary" };
 const TIMES: { v: string; l: string }[] = [
@@ -218,12 +220,13 @@ export function SearchView({ onBack }: { onBack?: () => void }) {
 
   return (
     <section className="wchat wsearch" aria-label="Search">
-      <div className="wbar">
+      <div className="wbar" onMouseDown={onTitlebarMouseDown} onDoubleClick={onTitlebarDoubleClick}>
         {onBack && (
           <button className="btn sm ghost wback wbar-dup" onClick={onBack} aria-label="Back to threads">
             ‹
           </button>
         )}
+        <ListShowBtn />
         <div className="wcrumb wbar-dup">
           <b>Search</b>
           <span className="rp hidephone">every agent transcript on this machine</span>

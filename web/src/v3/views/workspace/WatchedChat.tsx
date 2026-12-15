@@ -52,7 +52,11 @@ import { ChildCtx, childCtxOf, RunningKids } from "./children";
 import type { SessionChildren } from "../../api/p7";
 import { ResumeChip, SelectBar, SelectCtx, useSelection } from "./MsgActions";
 import { LinkedChip, LinkedPage, sessionLinks, type LinkedEntry } from "./linked";
-import { NewThreadBtn, seedNewThread } from "./NewThread";
+import { seedNewThread } from "./NewThread";
+import { MessageJumpRail } from "../../components/MessageJumpRail";
+import { ThreadTabs, type TabItem } from "./ThreadTabs";
+import { useRegisterDiffHandler, UtilityRailToggle } from "./RightUtilityRail";
+import { onTitlebarDoubleClick, onTitlebarMouseDown } from "../../macDrag";
 import { useCmdHistory } from "./bash";
 import { NewLine, PendingBubbles, sinceText, useNewMark, usePendingSends } from "./sendMarks";
 import { useDocTitle } from "../../../lib/title";
@@ -223,7 +227,7 @@ function cursorTransportDetails(c: CursorChat): string {
   return parts.join(" · ");
 }
 
-export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, linkedPage, onSplit, isSplit }: { row: Row; feed: WatchedFeedState; onBack?: () => void; onSide?: () => void; tab?: string; onTab?: (id: string) => void; hit?: HitReq | null; kids?: SessionChildren | null; linkedPage?: boolean; onSplit?: () => void; isSplit?: boolean }) {
+export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, linkedPage, onSplit, isSplit, openTabs, onCloseTab }: { row: Row; feed: WatchedFeedState; onBack?: () => void; onSide?: () => void; tab?: string; onTab?: (id: string) => void; hit?: HitReq | null; kids?: SessionChildren | null; linkedPage?: boolean; onSplit?: () => void; isSplit?: boolean; openTabs?: TabItem[]; onCloseTab?: (id: string) => void }) {
   const v = useV3();
   const lv = useLive();
   const orch = useOrch();
@@ -258,6 +262,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     if (!start || !paths.length) return dnav.open({ from: "head", to: "worktree", label: "Uncommitted", file: focusFile });
     dnav.open({ from: `since:${start}:${latestSession(row)}`, to: "worktree", label: all ? "Files this session edited" : "Files edited in the loaded turns", paths, file: focusFile });
   };
+  useRegisterDiffHandler(paneOf === "main" && !!row.cwd ? () => void openSessionDiff() : null);
   const t = row.thread;
   const sid = latestSession(row);
   const session: Session | undefined = row.session || lv.sessions.get(sid);
@@ -877,18 +882,29 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     <DiffOpenCtx.Provider value={row.cwd ? (file) => void openSessionDiff(file) : null}>
     <section className="wchat" aria-label="Thread">
       <TopReveal />
-      <div className="wbar">
+      <div className="wbar" onMouseDown={onTitlebarMouseDown} onDoubleClick={onTitlebarDoubleClick}>
         {onBack && (
           <button className="btn sm ghost wback" onClick={onBack} aria-label="Back to threads">
             ‹
           </button>
         )}
         <ListShowBtn />
-        <AgentIcon agent={row.agent} size={15} />
-        <div className="wcrumb">
-          {renameId ? <EditTitle title={title} save={(v) => v3.renameSession(renameId, v)} /> : <b className="trunc" title={title}>{title}</b>}
-          {t?.repo && <span className="rp hidephone">{t.repo}</span>}
-        </div>
+        {paneOf === "main" && openTabs && onCloseTab ? (
+          <ThreadTabs
+            tabs={openTabs}
+            activeId={row.id}
+            activeNode={renameId ? <EditTitle title={title} save={(v) => v3.renameSession(renameId, v)} /> : undefined}
+            onClose={onCloseTab}
+          />
+        ) : (
+          <>
+            <AgentIcon agent={row.agent} size={15} />
+            <div className="wcrumb">
+              {renameId ? <EditTitle title={title} save={(v) => v3.renameSession(renameId, v)} /> : <b className="trunc" title={title}>{title}</b>}
+              {t?.repo && <span className="rp hidephone">{t.repo}</span>}
+            </div>
+          </>
+        )}
         {status && (quietMin >= 2 && session && owned && !cursorNoPane ? (
           <button className={`wstat ${status.cls} wstat-btn`} onClick={() => shell.openPane(session)} title={`No output since ${new Date(session.lastActivityAt).toLocaleTimeString()}. Open the pane to look.`}>
             {status.l}
@@ -898,9 +914,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         ))}
         <LinkedChip list={linked} page={`/w/${encodeURIComponent(row.id)}/linked`} />
         <CostBadge cost={row.thread?.costUsd} est={row.thread?.costEstimated} tokens={row.thread?.tokens} />
-        <span className="sp" />
+        {!(paneOf === "main" && openTabs && onCloseTab) && <span className="sp" />}
         <div className="wbar-a">
-          {caps.data?.context && <ContextRing percent={caps.data.context.percent} used={caps.data.context.used} window={caps.data.context.window} source={caps.data.context.source} />}
           {row.cwd && (
             <button
               type="button"
@@ -928,7 +943,6 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
               Split
             </button>
           )}
-          <NewThreadBtn />
           <BarMenu>
             <TopBarItem />
             <NarrowBarItems status={status} onSide={onSide} />
@@ -981,7 +995,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
               Select prompts to export
             </button>
           </BarMenu>
-          {onSide && <DetailsBtn onSide={onSide} />}
+          {paneOf === "main" ? <UtilityRailToggle /> : onSide && <DetailsBtn onSide={onSide} />}
         </div>
       </div>
       {tabs.length > 1 && onTab && <SessionTabs tabs={tabs} cur={curTab} onTab={onTab} />}
@@ -993,6 +1007,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       <SelectCtx.Provider value={sel}>
       <HitCtx.Provider value={hlId}>
       <ChatAgentCtx.Provider value={row.agent}>
+      <div className="cn-feed-stage">
+      <MessageJumpRail feedRef={scroller} threadKey={`${row.id}:${curTab}`} />
       <div
         className={`wfeed ${sel.on ? "wselecting" : ""}`}
         ref={scroller}
@@ -1056,15 +1072,22 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           prompts
             .filter((p) => !asks.length || p.promptKey?.startsWith("cursor-wait:"))
             .map((p) => (
-              <Boundary key={p.key} what="This prompt">
-                <PromptCard
-                  item={p}
-                  onOpenPane={session && mode === "tmux" ? () => shell.openPane(session) : undefined}
-                  onOpenCursor={mode === "cursor" || p.promptKey?.startsWith("cursor-wait:") || p.agent === "cursor" ? () => void openInCursor("") : undefined}
-                />
-              </Boundary>
+              <div
+                key={p.key}
+                data-turn-id={`prompt:${p.key}`}
+                data-turn-role="approval"
+                data-turn-speaker="Approval"
+                data-turn-snippet={(p.message || "Approval waiting").replace(/\s+/g, " ").trim().slice(0, 120)}
+              >
+                <Boundary what="This prompt">
+                  <PromptCard
+                    item={p}
+                    onOpenPane={session && mode === "tmux" ? () => shell.openPane(session) : undefined}
+                    onOpenCursor={mode === "cursor" || p.promptKey?.startsWith("cursor-wait:") || p.agent === "cursor" ? () => void openInCursor("") : undefined}
+                  />
+                </Boundary>
+              </div>
             ))}
-        {!oldTab && <RunningKids sid={tab || latestSession(row)} data={kids} />}
         {!oldTab && threadSt === "working" && (q.activity || running) && (
           <div className="wactivity" role="status" aria-live="polite">
             <span className="wic run wpulse">●</span> {q.activity || `${cliName} is working…`}
@@ -1084,9 +1107,17 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         )}
         {!oldTab && <AskAnnouncer asks={asks} />}
         {!oldTab && asks.map((a) => (
-          <Boundary key={a.approvalId} what="This request">
-            <WsApproval ask={a} />
-          </Boundary>
+          <div
+            key={a.approvalId}
+            data-turn-id={`ask:${a.approvalId}`}
+            data-turn-role="approval"
+            data-turn-speaker="Approval"
+            data-turn-snippet={(a.body || a.verb || "Approval required").replace(/\s+/g, " ").trim().slice(0, 120)}
+          >
+            <Boundary what="This request">
+              <WsApproval ask={a} />
+            </Boundary>
+          </div>
         ))}
         {tqShown && (
           <Boundary what="This question">
@@ -1106,12 +1137,14 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         )}
       </div>
       <ScrollJump el={scroller} showNew={newMark.showJump} onSawNew={newMark.onSawNew} onJumpNew={newMark.onJumpNew} />
+      </div>
       </ChatAgentCtx.Provider>
       </HitCtx.Provider>
       </SelectCtx.Provider>
       </ChildCtx.Provider>
       <SelectBar sel={sel} blocks={blocks} title={title} />
       <div className="wdock">
+      {!oldTab && <RunningKids sid={tab || latestSession(row)} data={kids} />}
       {q.cli?.draft && mode === "tmux" && (
         <div className="wdraft" role="status">
           <span className="wdraft-k">In the terminal box</span>
@@ -1310,6 +1343,27 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         files
         attach={mode === "off" ? undefined : att}
         attachOff={mode === "cursor" || mode === "claude-desktop" ? "Attachments are not supported for desktop bridge chats" : undefined}
+        footer={
+          <>
+            <span className="cn-foot-loc trunc" title={row.cwd}>
+              This Mac{t?.repo ? ` · ${t.repo}` : ""}
+            </span>
+            <ResumeChip tool={session?.tool || row.agent} sessionId={session?.sessionId || sid.slice(sid.indexOf(":") + 1)} cwd={session?.cwd || row.cwd} profile={session?.profile || row.thread?.profile} transcriptPath={session?.transcriptPath} />
+            <span className="sp" />
+            {threadSt === "working" && (
+              <button
+                type="button"
+                className={`btn sm ghost wcd-bell ${doneBellOn ? "on" : ""}`}
+                onClick={toggleDoneBell}
+                aria-pressed={doneBellOn}
+                title={doneBellOn ? "Cancel alert when this turn finishes" : "Alert me when this turn finishes"}
+              >
+                {doneBellOn ? "Alert on" : "Alert when done"}
+              </button>
+            )}
+            {caps.data?.context && <ContextRing percent={caps.data.context.percent} used={caps.data.context.used} window={caps.data.context.window} source={caps.data.context.source} />}
+          </>
+        }
       >
           <ComposerPills
             agent={row.agent}
@@ -1317,22 +1371,9 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             model={modelPill}
             mode={modePill}
             effort={effortPill}
-            context={caps.data?.context}
             disabled={!!keyBusy}
             onMode={mode === "tmux" && row.agent === "claude" ? () => void sendTermKey("mode") : undefined}
           />
-          <ResumeChip tool={session?.tool || row.agent} sessionId={session?.sessionId || sid.slice(sid.indexOf(":") + 1)} cwd={session?.cwd || row.cwd} profile={session?.profile || row.thread?.profile} transcriptPath={session?.transcriptPath} />
-          {threadSt === "working" && (
-            <button
-              type="button"
-              className={`btn sm ghost wcd-bell ${doneBellOn ? "on" : ""}`}
-              onClick={toggleDoneBell}
-              aria-pressed={doneBellOn}
-              title={doneBellOn ? "Cancel alert when this turn finishes" : "Alert me when this turn finishes"}
-            >
-              {doneBellOn ? "🔔 Alert on" : "🔔 Alert when done"}
-            </button>
-          )}
           <span className="sp" />
           {(row.agent === "claude" || row.agent === "codex" || cursorCli) && (
             <SessionLifeBtn sid={sid} live={mode === "tmux"} owned={owned} prompt={text} files={att.ids} onResumed={() => (setText(clearSent(text)), att.clear())} />

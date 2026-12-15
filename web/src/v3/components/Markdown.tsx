@@ -18,14 +18,14 @@ function inline(raw: string): string {
     links.push(h);
     return `\u0001${links.length - 1}\u0001`;
   };
-  // The real target is the title, and its host shows as text when the link text is not the URL itself.
+  // Store target URL in data-url so WebKit does not render a dark native tooltip at window (0,0).
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)\u0000]+)\)/g, (_m, t: string, u: string) => {
     const host = /^https?:\/\/([^/?#]+)/.exec(u)?.[1] || u;
     const txt = t.replace(BIDI, "\uFFFD");
-    return keep(`<a href="${u}" title="${u}" target="_blank" rel="noreferrer noopener">${txt}</a>${txt === u ? "" : `<span class="mdhost"> (${host})</span>`}`);
+    return keep(`<a href="${u}" data-url="${u}" target="_blank" rel="noreferrer noopener">${txt}</a>${txt === u ? "" : `<span class="mdhost"> (${host})</span>`}`);
   });
-  s = s.replace(/\[([^\]]+)\]\(([^\s)\u0000]+)\)/g, (_m, t: string, u: string) => keep(`<span class="mdref" title="${u}">${t}</span>`));
-  s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)\u0000]+[^\s<).,;:!?'"\u0000])/g, (_m, pre: string, u: string) => pre + keep(`<a href="${u}" target="_blank" rel="noreferrer noopener">${u}</a>`));
+  s = s.replace(/\[([^\]]+)\]\(([^\s)\u0000]+)\)/g, (_m, t: string, u: string) => keep(`<span class="mdref" data-url="${u}">${t}</span>`));
+  s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)\u0000]+[^\s<).,;:!?'"\u0000])/g, (_m, pre: string, u: string) => pre + keep(`<a href="${u}" data-url="${u}" target="_blank" rel="noreferrer noopener">${u}</a>`));
   s = s
     .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^\w])__(?=\S)([\s\S]*?\S)__(?!\w)/g, "$1<strong>$2</strong>")

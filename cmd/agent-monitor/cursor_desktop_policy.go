@@ -254,7 +254,7 @@ func cursorDesktopPolicyForPayload(toolName string, input map[string]any, p hook
 			return "allow"
 		}
 		return ""
-	case "Write", "StrReplace", "Delete", "EditNotebook", "ApplyPatch":
+	case "Write", "Edit", "StrReplace", "Delete", "EditNotebook", "ApplyPatch":
 		fp := firstOf(str(input["file_path"]), str(input["path"]))
 		if toolName == "Delete" && r.YoloDeleteFileDisabled {
 			return ""

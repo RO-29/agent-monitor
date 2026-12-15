@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -242,6 +243,7 @@ func registerCursorExtRoutes(mux *http.ServeMux) {
 type cursorWait struct {
 	ID, Name, Ws        string
 	Updated             int64
+	Seq                 int
 	BubbleKey           string
 	ToolCallID          string
 	PromptKind          string
@@ -410,11 +412,38 @@ func cursorWaiting(fresh bool) []cursorWait {
 	collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(value,''), COALESCE(isSubagent,0)
 		FROM composerHeaders
 		WHERE COALESCE(isArchived,0)=0 AND COALESCE(isSubagent,0)=0 AND `+tsExpr+` > ?
-		ORDER BY ts DESC LIMIT 60`, since)
+		ORDER BY ts DESC LIMIT 120`, since)
 	collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(value,''), COALESCE(isSubagent,0)
 		FROM composerHeaders
 		WHERE COALESCE(isArchived,0)=0 AND COALESCE(isSubagent,0)=1 AND `+tsExpr+` > ?
-		ORDER BY ts DESC LIMIT 200`, since)
+		ORDER BY ts DESC LIMIT 300`, since)
+	// Cursor often leaves subagent lastUpdatedAt NULL, so also scan subagents of active parents.
+	var activeParents []string
+	for _, c := range cands {
+		if !c.isSub {
+			activeParents = append(activeParents, c.id)
+		}
+	}
+	if len(activeParents) > 0 {
+		subSince := time.Now().Add(-72 * time.Hour).UnixMilli()
+		ph := strings.Repeat("?,", len(activeParents))
+		ph = ph[:len(ph)-1]
+		args := make([]any, 0, 1+2*len(activeParents))
+		args = append(args, subSince)
+		for _, pid := range activeParents {
+			args = append(args, pid)
+		}
+		for _, pid := range activeParents {
+			args = append(args, pid)
+		}
+		collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(value,''), COALESCE(isSubagent,0)
+			FROM composerHeaders
+			WHERE COALESCE(isArchived,0)=0 AND COALESCE(isSubagent,0)=1 AND `+tsExpr+` > ?
+			  AND json_valid(value)
+			  AND (json_extract(value,'$.subagentInfo.parentComposerId') IN (`+ph+`)
+			    OR json_extract(value,'$.subagentInfo.rootParentConversationId') IN (`+ph+`))
+			ORDER BY ts DESC LIMIT 300`, args...)
+	}
 
 	resolveTarget := func(c cand) (targetID, targetName, targetWs, subID, subName string, ok bool) {
 		if !c.isSub {
@@ -458,8 +487,12 @@ func cursorWaiting(fresh bool) []cursorWait {
 						hints = append(hints, subName)
 					}
 				}
+				updated := c.updated
+				if info.createdAt > 0 {
+					updated = info.createdAt
+				}
 				list = append(list, cursorWait{
-					ID: tid, Name: tname, Ws: tws, Updated: c.updated, BubbleKey: info.bkey,
+					ID: tid, Name: tname, Ws: tws, Updated: updated, Seq: info.seq, BubbleKey: info.bkey,
 					ToolCallID: info.toolCallID, PromptKind: info.promptKind, Message: msg,
 					ToolName: info.toolName, ToolHint: info.toolHint, PlanURI: info.planURI,
 					AllowlistCandidates: info.allowlistCandidates, Hints: hints,
@@ -490,6 +523,26 @@ func cursorWaiting(fresh bool) []cursorWait {
 			SubagentID: subID, SubagentName: subName,
 		})
 	}
+	// Keep pending prompts in deterministic oldest-first FIFO order across polls.
+	sort.SliceStable(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		if a.Updated != b.Updated {
+			return a.Updated < b.Updated
+		}
+		if cursorWaitOrigin(a) == cursorWaitOrigin(b) && a.Seq != b.Seq {
+			return a.Seq < b.Seq
+		}
+		if a.ID != b.ID {
+			return a.ID < b.ID
+		}
+		if a.SubagentID != b.SubagentID {
+			return a.SubagentID < b.SubagentID
+		}
+		if a.Seq != b.Seq {
+			return a.Seq < b.Seq
+		}
+		return a.BubbleKey < b.BubbleKey
+	})
 	if cur := cursorDesktopFileStamp(); cur == "" || cur == stamp {
 		cursorWaitCache.Lock()
 		cursorWaitCache.at = time.Now()
@@ -522,6 +575,36 @@ type cursorPendingInfo struct {
 	planURI             string
 	allowlistCandidates []string
 	hints               []string
+	createdAt           int64
+	seq                 int
+}
+
+func cursorBubbleTimeMillis(raw string) int64 {
+	if t := parseCursorBubbleTime(raw); !t.IsZero() {
+		return t.UnixMilli()
+	}
+	return 0
+}
+
+func cursorReviewDone(st string) bool {
+	switch st {
+	case "done", "approved", "accepted", "rejected", "cancelled", "canceled", "dismissed", "skipped", "resolved":
+		return true
+	}
+	return false
+}
+
+func cursorReviewSelectedDone(sel string) bool {
+	switch sel {
+	case "run", "accept", "approve", "allow", "skip", "reject", "cancel", "deny":
+		return true
+	}
+	return false
+}
+
+func cursorHasJSONObject(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	return s != "" && s != "null" && s != "{}" && s != `""` && s != "false"
 }
 
 // cursorResultIsWaiting is true when toolFormerData.result is absent, empty, or an unresolved async placeholder.
@@ -621,11 +704,11 @@ func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 	return infos[0].bkey, infos[0].msg, true
 }
 
-// cursorPendingBubbleInfo returns all pending native prompt bubbles in the current turn of composerID.
+// cursorPendingBubbleInfo returns all pending native prompt bubbles in the current turn in oldest-first order.
 func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo {
 	var heads []cursorBubbleHead
 	if pages := cursorConvHeaderPages(db, composerID); len(pages) > 0 {
-		from := max(0, len(pages)-2)
+		from := max(0, len(pages)-3)
 		for _, pg := range pages[from:] {
 			heads = append(heads, parseCursorHeaderPage(pg.val)...)
 		}
@@ -641,7 +724,8 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 	}
 	var out []cursorPendingInfo
 	seenKey := map[string]bool{}
-	start := max(0, len(heads)-24)
+	seenToolAfter := false
+	start := max(0, len(heads)-256)
 	for i := len(heads) - 1; i >= start; i-- {
 		if heads[i].Type == 1 {
 			break
@@ -655,9 +739,10 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 			continue
 		}
 		var b struct {
-			Type int    `json:"type"`
-			Text string `json:"text"`
-			Tool *struct {
+			Type      int    `json:"type"`
+			Text      string `json:"text"`
+			CreatedAt string `json:"createdAt"`
+			Tool      *struct {
 				Name           string          `json:"name"`
 				Status         string          `json:"status"`
 				ToolCallID     string          `json:"toolCallId"`
@@ -668,11 +753,13 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 					Status                  string            `json:"status"`
 					BlockReason             string            `json:"blockReason"`
 					SmartModeApprovalReason string            `json:"smartModeApprovalReason"`
+					ReasonForAcceptReject   json.RawMessage   `json:"reasonForAcceptReject"`
 					ComputerUseApp          json.RawMessage   `json:"computerUseApp"`
 					PlanURI                 string            `json:"planUri"`
 					CandidatesForAllowlist  []json.RawMessage `json:"candidatesForAllowlist"`
 					ReviewData              *struct {
-						Status string `json:"status"`
+						Status         string `json:"status"`
+						SelectedOption string `json:"selectedOption"`
 					} `json:"reviewData"`
 				} `json:"additionalData"`
 			} `json:"toolFormerData"`
@@ -680,18 +767,28 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 		if json.Unmarshal(braw, &b) != nil {
 			continue
 		}
-		if b.Type == 1 || (b.Type == 2 && b.Tool == nil && strings.TrimSpace(b.Text) != "") {
+		if b.Type == 1 {
 			break
+		}
+		// Stop on a final assistant reply, but keep scanning past mid-turn commentary before later tools.
+		if b.Type == 2 && b.Tool == nil && strings.TrimSpace(b.Text) != "" {
+			if !seenToolAfter {
+				break
+			}
+			continue
 		}
 		if b.Tool == nil || b.Tool.Name == "" {
 			continue
 		}
+		seenToolAfter = true
 		low := strings.ToLower(strings.TrimSpace(b.Tool.Name))
 		st := strings.ToLower(strings.TrimSpace(b.Tool.Status))
 		adSt := ""
 		rdSt := ""
+		rdSel := ""
 		blockReason := ""
 		smartReason := ""
+		hasReason := false
 		computerApp := ""
 		planURI := ""
 		var candidates []string
@@ -699,11 +796,13 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 			adSt = strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.Status))
 			blockReason = b.Tool.AdditionalData.BlockReason
 			smartReason = strings.TrimSpace(b.Tool.AdditionalData.SmartModeApprovalReason)
+			hasReason = cursorHasJSONObject(b.Tool.AdditionalData.ReasonForAcceptReject)
 			computerApp = cursorParseStringOrName(b.Tool.AdditionalData.ComputerUseApp)
 			planURI = strings.TrimSpace(b.Tool.AdditionalData.PlanURI)
 			candidates = cursorParseAllowlistCandidates(b.Tool.AdditionalData.CandidatesForAllowlist)
 			if b.Tool.AdditionalData.ReviewData != nil {
 				rdSt = strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.ReviewData.Status))
+				rdSel = strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.ReviewData.SelectedOption))
 			}
 		}
 		reviewPending := rdSt == "requested" || rdSt == "pending" || rdSt == "waiting"
@@ -730,7 +829,7 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 		case "switch_mode", "switchmode", "mcp_auth", "mcpauth", "connect_scm", "connectscm":
 			if (st == "loading" || st == "pending" || st == "waiting") &&
 				!cursorToolFailedStatus(adSt) && adSt != "success" && adSt != "done" && adSt != "completed" {
-				if reviewPending || adSt == "pending" || (rdSt == "" && cursorResultIsWaiting(b.Tool.Result)) {
+				if reviewPending || adSt == "pending" || ((rdSt == "" || rdSt == "none") && cursorResultIsWaiting(b.Tool.Result)) {
 					pending = true
 				}
 			}
@@ -739,10 +838,14 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 				switch adSt {
 				case "cancelled", "canceled", "rejected", "aborted", "success", "error", "failed", "done", "completed":
 				default:
-					if b.Tool.AdditionalData.ReviewData != nil && rdSt != "" {
-						pending = reviewPending
-					} else if adSt == "pending" && !cursorToolNoNativeApproval(b.Tool.Name) {
+					if reviewPending {
 						pending = true
+					} else if !cursorReviewDone(rdSt) && !cursorToolNoNativeApproval(b.Tool.Name) {
+						if adSt == "pending" {
+							pending = true
+						} else if adSt == "" && (blockReason != "" || smartReason != "" || hasReason) && !cursorReviewSelectedDone(rdSel) {
+							pending = true
+						}
 					}
 				}
 			}
@@ -776,21 +879,100 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 		}
 		hint := cursorPendingToolHintWithMeta(b.Tool.Name, args, planURI, computerApp)
 		var hints []string
-		if hint != "" {
-			hints = append(hints, hint)
-		} else if strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__") {
-			hints = append(hints, formatCursorMCPName(b.Tool.Name))
+		addHint := func(h string) {
+			h = strings.TrimSpace(h)
+			if h == "" {
+				return
+			}
+			for _, ex := range hints {
+				if strings.EqualFold(ex, h) {
+					return
+				}
+			}
+			hints = append(hints, h)
 		}
-		if computerApp != "" && computerApp != hint {
-			hints = append(hints, computerApp)
+		if cursorToolFamily(b.Tool.Name) == "shell" {
+			for _, h := range cursorCommandHints(str(args["command"])) {
+				addHint(h)
+			}
+		}
+		if hint != "" {
+			addHint(hint)
+		} else if strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__") {
+			addHint(formatCursorMCPName(b.Tool.Name))
+		}
+		if computerApp != "" {
+			addHint(computerApp)
 		}
 		out = append(out, cursorPendingInfo{
 			bkey: bkey, toolCallID: b.Tool.ToolCallID, promptKind: cursorPromptKindForTool(b.Tool.Name),
 			msg: msg, toolName: b.Tool.Name, toolHint: hint, planURI: planURI,
 			allowlistCandidates: candidates, hints: hints,
+			createdAt: cursorBubbleTimeMillis(b.CreatedAt), seq: i,
 		})
 	}
+	for l, r := 0, len(out)-1; l < r; l, r = l+1, r-1 {
+		out[l], out[r] = out[r], out[l]
+	}
 	return out
+}
+
+func cursorCommandHints(cmd string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if len(s) < 3 {
+			return
+		}
+		clipped := clipString(s, 120)
+		low := strings.ToLower(clipped)
+		if seen[low] {
+			return
+		}
+		seen[low] = true
+		out = append(out, clipped)
+	}
+	var lines []string
+	for _, raw := range strings.Split(cmd, "\n") {
+		if ln := strings.TrimSpace(raw); ln != "" {
+			lines = append(lines, ln)
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	add(lines[0])
+	// Include later distinctive lines so parallel commands sharing a preamble disambiguate.
+	for _, ln := range lines[1:] {
+		if len(out) >= 4 {
+			break
+		}
+		if strings.HasPrefix(ln, "#") || isShellBoilerplateLine(ln) {
+			continue
+		}
+		add(ln)
+	}
+	if len(lines[0]) > 120 && len(out) < 4 {
+		off := 110
+		for off < len(lines[0]) && (lines[0][off]&0xc0) == 0x80 {
+			off++
+		}
+		rest := lines[0][off:]
+		if sp := strings.IndexAny(rest, " \t"); sp >= 0 && sp < 24 && sp+1 < len(rest) {
+			rest = rest[sp+1:]
+		}
+		add(rest)
+	}
+	return out
+}
+
+func isShellBoilerplateLine(ln string) bool {
+	low := strings.ToLower(strings.TrimSpace(ln))
+	if low == "" || low == "{" || low == "}" || low == "fi" || low == "done" || low == "then" || low == "do" || low == "else" || low == ";;" {
+		return true
+	}
+	return strings.HasPrefix(low, "set -") || strings.HasPrefix(low, "export path=") || strings.HasPrefix(low, "path=")
 }
 
 func cursorFirstLineHint(s string) string {
@@ -840,14 +1022,14 @@ func cursorExtractToolDetail(toolName string, args map[string]any) string {
 	filePath := firstOf(str(args["relativeWorkspacePath"]), str(args["file_path"]), str(args["path"]), str(args["target_file"]), str(args["targetFile"]))
 	low := strings.ToLower(strings.TrimSpace(toolName))
 	switch {
-	case low == "run_terminal_command_v2" || low == "run_terminal_cmd" || low == "shell" || low == "bash":
+	case low == "run_terminal_command_v2" || low == "run_terminal_command" || low == "run_terminal_cmd" || low == "shell" || low == "bash" || low == "terminal" || low == "exec_command":
 		return cursorFirstLineHint(str(args["command"]))
 	case low == "web_fetch" || low == "webfetch" || low == "fetch_url":
 		return cursorFirstLineHint(firstOf(str(args["url"]), str(args["uri"])))
 	case low == "web_search" || low == "websearch":
 		return cursorFirstLineHint(firstOf(str(args["search_term"]), str(args["searchTerm"]), str(args["query"])))
-	case strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__"):
-		return cursorFirstLineHint(firstOf(str(args["query"]), str(args["url"]), filePath, str(args["command"])))
+	case strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__") || low == "call_mcp_tool" || low == "callmcptool":
+		return cursorFirstLineHint(firstOf(str(args["toolName"]), str(args["tool_name"]), str(args["query"]), str(args["url"]), filePath, str(args["command"])))
 	default:
 		return cursorFirstLineHint(firstOf(str(args["command"]), filePath, str(args["url"]), str(args["uri"]), str(args["query"])))
 	}
@@ -858,7 +1040,7 @@ func cursorToolFamily(name string) string {
 	switch {
 	case low == "":
 		return ""
-	case low == "run_terminal_command_v2" || low == "run_terminal_cmd" || low == "shell" || low == "bash":
+	case low == "run_terminal_command_v2" || low == "run_terminal_command" || low == "run_terminal_cmd" || low == "shell" || low == "bash" || low == "terminal" || low == "exec_command":
 		return "shell"
 	case low == "read_file" || low == "read_file_v2" || low == "read":
 		return "read"
@@ -880,9 +1062,9 @@ func cursorToolFamily(name string) string {
 		return "connect_scm"
 	case low == "computer_use" || low == "computeruse":
 		return "computer_use"
-	case low == "edit_file_v2" || low == "write" || low == "edit" || low == "strreplace" || low == "str_replace" || low == "apply_patch" || low == "applypatch" || low == "edit_notebook" || low == "editnotebook":
+	case low == "edit_file_v2" || low == "edit_file" || low == "search_replace" || low == "write_to_file" || low == "create_file" || low == "write" || low == "edit" || low == "strreplace" || low == "str_replace" || low == "apply_patch" || low == "applypatch" || low == "edit_notebook" || low == "editnotebook":
 		return "edit"
-	case strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__") || low == "mcp":
+	case strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__") || low == "mcp" || low == "call_mcp_tool" || low == "callmcptool":
 		return "mcp"
 	default:
 		return low
@@ -1018,7 +1200,7 @@ func cursorPendingSummaryWithMeta(toolName string, args map[string]any, planURI,
 			return "Computer Use: " + clipString(act, 180)
 		}
 		return "Cursor waits for Computer Use approval."
-	case low == "run_terminal_command_v2" || low == "run_terminal_cmd" || low == "shell" || low == "bash":
+	case low == "run_terminal_command_v2" || low == "run_terminal_command" || low == "run_terminal_cmd" || low == "shell" || low == "bash" || low == "terminal" || low == "exec_command":
 		if cmd := strings.TrimSpace(str(args["command"])); cmd != "" {
 			return "Run command:\n" + clipString(cmd, 300)
 		}
@@ -1043,11 +1225,19 @@ func cursorPendingSummaryWithMeta(toolName string, args map[string]any, planURI,
 			return "Search web: " + clipString(q, 240)
 		}
 		return "Cursor waits for approval to search the web."
-	case low == "edit_file_v2" || low == "write" || low == "strreplace" || low == "str_replace" || low == "apply_patch" || low == "applypatch" || low == "edit_notebook" || low == "editnotebook":
+	case low == "edit_file_v2" || low == "edit_file" || low == "search_replace" || low == "write_to_file" || low == "create_file" || low == "write" || low == "edit" || low == "strreplace" || low == "str_replace" || low == "apply_patch" || low == "applypatch" || low == "edit_notebook" || low == "editnotebook":
 		if filePath != "" {
 			return "Edit " + clipString(filePath, 240)
 		}
 		return "Cursor waits for approval to edit a file."
+	case low == "call_mcp_tool" || low == "callmcptool":
+		srv := firstOf(str(args["server"]), str(args["serverName"]), str(args["mcp_server_name"]))
+		tn := firstOf(str(args["toolName"]), str(args["tool_name"]), str(args["name"]))
+		label := strings.Trim(srv+"/"+tn, "/")
+		if label != "" {
+			return "MCP " + clipString(label, 240)
+		}
+		return "Cursor waits for MCP tool approval."
 	case strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__"):
 		label := formatCursorMCPName(toolName)
 		if detail := firstOf(str(args["query"]), str(args["url"]), filePath, str(args["command"])); detail != "" {
@@ -1293,7 +1483,8 @@ func needsYouCursor(held map[string]bool) []NeedsYouItem {
 			itemKey += ":" + fp
 		}
 		it := NeedsYouItem{Kind: "prompt", Key: itemKey, SessionID: id, Agent: string(ToolCursor), Cwd: cursorWorkspaceFolder(c.Ws),
-			Title: firstOf(c.Name, sessionTitle(id)), At: c.Updated, Message: firstOf(c.Message, "Cursor waits for your approval in this chat."),
+			Title: firstOf(c.Name, sessionTitle(id)), Subagent: c.SubagentName, At: c.Updated,
+			Message: firstOf(c.Message, "Cursor waits for your approval in this chat."),
 			PromptKey: "cursor-wait:" + c.ID + ":" + fp, Answerable: live}
 		if !live {
 			it.Why = "Enable Auto-Run (Run Everything) in Cursor for hook approvals, or open AgentMonitor.app with Accessibility enabled."
@@ -1304,6 +1495,30 @@ func needsYouCursor(held map[string]bool) []NeedsYouItem {
 }
 
 var errCursorBridgeOff = errors.New("no Cursor bridge is ready; open AgentMonitor.app with Accessibility enabled, or enable Auto-Run (Run Everything) in Cursor")
+
+var cursorAnswerRetryDelay = 300 * time.Millisecond
+
+func isTransientCursorWindowErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	if strings.Contains(s, "multiple cursor prompts") {
+		return false
+	}
+	for _, needle := range []string{
+		"no active window",
+		"could not find an open cursor",
+		"no active approve/run",
+		"no active reject/skip",
+		"could not verify active cursor chat",
+	} {
+		if strings.Contains(s, needle) {
+			return true
+		}
+	}
+	return false
+}
 
 // cursorAnswerWait answers a Cursor prompt card via ext or desk AX (yes, no, dismiss, allowlist, always, accept_plan, accept_all).
 func cursorAnswerWait(id, answer, key string) (int, error) {
@@ -1386,29 +1601,58 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 		cursorAfterMu.Unlock()
 	}
 	now := time.Now()
-	title := firstOf(c.Name, sessionTitle(sid(ToolCursor, c.ID)))
-	runDesk := func() error {
+	runDesk := func(cur cursorWait, curMulti bool) error {
+		title := firstOf(cur.Name, sessionTitle(sid(ToolCursor, cur.ID)))
 		return deskAXRunOp(deskAXOp{
-			Op: axOp, ComposerID: c.ID, Title: title, Match: c.Hints, RequireMatch: multi, Mode: axMode,
-		}, 15*time.Second)
+			Op: axOp, ComposerID: cur.ID, Title: title, Match: cur.Hints, RequireMatch: curMulti, Mode: axMode,
+		}, 20*time.Second)
+	}
+	runDeskWithRetry := func(cur cursorWait, curMulti bool) (int, error) {
+		err := runDesk(cur, curMulti)
+		if err == nil {
+			return 0, nil
+		}
+		if !isTransientCursorWindowErr(err) {
+			return http.StatusBadGateway, err
+		}
+		if cursorAnswerRetryDelay > 0 {
+			time.Sleep(cursorAnswerRetryDelay)
+		}
+		// Re-verify the exact prompt fingerprint and recompute multi before retrying AX.
+		fresh := cursorWaiting(true)
+		cur2, still := cursorWaitingMatchIn(fresh, raw, fp)
+		if !still {
+			return http.StatusConflict, errors.New("this Cursor prompt was already answered")
+		}
+		multi2 := cursorCountNativeForParent(fresh, cur2.ID) > 1
+		if err2 := runDesk(cur2, multi2); err2 != nil {
+			return http.StatusBadGateway, err2
+		}
+		return 0, nil
 	}
 	if preferDesk && deskAXReady(now) {
-		if err := runDesk(); err != nil {
-			return fail(http.StatusBadGateway, err)
+		if code, err := runDeskWithRetry(c, multi); err != nil {
+			return fail(code, err)
 		}
 	} else if cursorExtWindows(now) > 0 && !multi {
 		if err := cursorExtRun(extOp, c.ID, "", "", true, 8*time.Second); err != nil {
-			if deskAXReady(now) && axMode != "" {
-				if derr := runDesk(); derr != nil {
-					return fail(http.StatusBadGateway, derr)
+			if deskAXReady(now) {
+				fresh := cursorWaiting(true)
+				cur2, still := cursorWaitingMatchIn(fresh, raw, fp)
+				if !still {
+					return fail(http.StatusConflict, errors.New("this Cursor prompt was already answered"))
+				}
+				multi2 := cursorCountNativeForParent(fresh, cur2.ID) > 1
+				if code, derr := runDeskWithRetry(cur2, multi2); derr != nil {
+					return fail(code, derr)
 				}
 			} else {
 				return fail(http.StatusBadGateway, err)
 			}
 		}
 	} else if deskAXReady(now) {
-		if err := runDesk(); err != nil {
-			return fail(http.StatusBadGateway, err)
+		if code, err := runDeskWithRetry(c, multi); err != nil {
+			return fail(code, err)
 		}
 	} else if multi && cursorExtWindows(now) > 0 {
 		return fail(http.StatusBadGateway, errors.New("multiple Cursor prompts are open in this chat; answer in Cursor or open AgentMonitor.app with Accessibility enabled"))

@@ -84,7 +84,7 @@ func (s *ApprovalStore) showInTerminal(hook string, a *Approval, p hookPayload) 
 			return false
 		}
 	}
-	s.pending[a.ID] = pa
+	s.addPendingLocked(pa)
 	snap := copyApproval(a)
 	s.mu.Unlock()
 	publishV3("approval", "approval", snap)

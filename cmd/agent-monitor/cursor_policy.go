@@ -244,7 +244,7 @@ func cursorRuleSubjects(toolName string, input map[string]any) (kind string, sub
 	switch toolName {
 	case "Bash":
 		return "Shell", []string{strings.TrimSpace(str(input["command"]))}
-	case "Write", "StrReplace", "Delete", "Read", "EditNotebook", "ApplyPatch":
+	case "Write", "Edit", "StrReplace", "Delete", "Read", "EditNotebook", "ApplyPatch":
 		return toolName, []string{path}
 	case "WebFetch":
 		subs := []string{str(input["url"])}

@@ -1,5 +1,6 @@
 /* /approvals: the request queue in agent-monitor.app's Approvals window (about 400 x 600) and in a browser. */
 .v3.apv{display:flex;flex-direction:column;background:var(--bg);font-size:13px}
+.v3.apv.apv-emb{position:relative;inset:auto;background:transparent;flex:none;height:auto;min-height:0}
 .v3.apv .sp{flex:1}
 .v3.apv .apv-top{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--panel);flex:none;min-height:40px}
 .v3.apv .apv-top b{font-family:var(--f-display);font-size:16px;font-weight:600;letter-spacing:-.01em}

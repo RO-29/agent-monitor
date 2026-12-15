@@ -115,17 +115,9 @@
 .v3 .msgv .mblock{display:flex;align-items:center;gap:10px;background:var(--err-soft);font-size:13px}
 .v3 .drv:last-child{margin-right:0}
 
-/* Mac app (data-shell=mac): its toolbar segments replace the rail's place links and the phone tab bar */
+/* Mac app (data-shell=mac): sidebar nav and unified top bar handle chrome with opaque sticky headers */
 :root[data-shell="mac"] .v3 .tabbar{display:none}
 :root[data-shell="mac"] .v3 .main{padding-bottom:0}
-:root[data-shell="mac"] .v3 .ws .wlist-col,:root[data-shell="mac"] .v3 .ws .wsb,:root[data-shell="mac"] .v3 .ws .sb-grp{background:transparent}
-:root[data-shell="mac"] .v3 .ws .sb-top{padding-top:calc(12px + var(--mac-titlebar-h, 0px))}
-:root[data-shell="mac"] .v3 .ws .wbar{padding-top:calc(6px + var(--mac-titlebar-h, 0px))}
-/* Mac app: View > Appearance and the Go menu replace the rail entirely */
-@media (min-width:761px){
-  :root[data-shell="mac"] .v3 .shell.desk{grid-template-columns:minmax(0,1fr)}
-  :root[data-shell="mac"] .v3 .shell.desk > .drail{display:none}
-}
 
 /* foldable sections (components/fold.tsx) */
 .v3 .fold-h{display:inline-flex;align-items:center;gap:6px;border:0;background:none;padding:0;margin:0;font:inherit;color:inherit;letter-spacing:inherit;text-transform:inherit;cursor:pointer;text-align:left;min-width:0}

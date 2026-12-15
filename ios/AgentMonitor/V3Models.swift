@@ -989,8 +989,16 @@ struct NeedsYouItem: Decodable, Identifiable {
     var menu: OHostPrompt?
     /// Built on the phone from the older endpoints when the daemon has no /api/needs-you.
     var legacy: Bool?
+    var subagent: String? = nil
+    var queueIndex: Int? = nil
+    var queueTotal: Int? = nil
 
-    var id: String { key }
+    var id: String {
+        if let pk = promptKey, !pk.isEmpty {
+            return pk.hasPrefix("cursor-wait:") ? pk : "\(key)#\(pk)"
+        }
+        return key
+    }
     var project: String { ((cwd ?? "") as NSString).lastPathComponent }
     /// The web panel's title rule: the session title, then the project, then "<Agent> session".
     var displayTitle: String {

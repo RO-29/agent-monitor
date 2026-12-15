@@ -28,6 +28,8 @@ import { isLiveSession } from "./views/workspace/threadStatus";
 import "./styles/v3.css";
 import "./styles/p6.css";
 import "./styles/settings.css";
+import "./styles/cursor-native.css";
+import { onTitlebarDoubleClick, onTitlebarMouseDown } from "./macDrag";
 import { sessionKey, useNeedsYou } from "./api/needsYou";
 import { useReviewCount } from "./api/board";
 import { LoginCards } from "./views/LoginCards";
@@ -69,6 +71,63 @@ function MenuBody({ path, onTheme, theme, notifyOn, onNotify }: { path: string; 
 function ApproveKeysToggle() {
   const on = useApproveKeys();
   return <Switch className="mi" flash on={on} label="Approval keys" hint="Approve and deny with the a and d keys" onChange={(v) => setApproveKeys(v)} />;
+}
+
+function UrlHoverToast() {
+  const loc = useLocation();
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    setUrl("");
+  }, [loc.pathname, loc.search]);
+  useEffect(() => {
+    const read = (el: EventTarget | null) => {
+      const hit = (el as HTMLElement | null)?.closest?.("a[data-url], a[href^='http'], .mdref[data-url]") as HTMLElement | null;
+      return hit ? hit.getAttribute("data-url") || hit.getAttribute("href") || "" : "";
+    };
+    const over = (e: MouseEvent) => setUrl(read(e.target));
+    const focus = (e: FocusEvent) => setUrl(read(e.target));
+    const clear = () => setUrl("");
+    const out = (e: MouseEvent) => {
+      if (!e.relatedTarget) setUrl("");
+    };
+    document.addEventListener("mouseover", over, true);
+    document.addEventListener("focusin", focus, true);
+    document.addEventListener("focusout", clear, true);
+    document.addEventListener("scroll", clear, true);
+    document.addEventListener("pointerdown", clear, true);
+    document.documentElement.addEventListener("mouseleave", clear);
+    window.addEventListener("mouseout", out);
+    window.addEventListener("blur", clear);
+    return () => {
+      document.removeEventListener("mouseover", over, true);
+      document.removeEventListener("focusin", focus, true);
+      document.removeEventListener("focusout", clear, true);
+      document.removeEventListener("scroll", clear, true);
+      document.removeEventListener("pointerdown", clear, true);
+      document.documentElement.removeEventListener("mouseleave", clear);
+      window.removeEventListener("mouseout", out);
+      window.removeEventListener("blur", clear);
+    };
+  }, []);
+  if (!url) return null;
+  return (
+    <div className="cn-url-toast" aria-hidden="true">
+      {url}
+    </div>
+  );
+}
+
+function ThemeGlyph({ dark }: { dark: boolean }) {
+  return dark ? (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+      <circle cx="8" cy="8" r="3.2" />
+      <path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" strokeLinecap="round" />
+    </svg>
+  ) : (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+      <path d="M12.6 10.1A5.2 5.2 0 0 1 5.9 3.4a5.4 5.4 0 1 0 6.7 6.7Z" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
 }
 
 export default function V3Shell() {
@@ -227,45 +286,52 @@ export default function V3Shell() {
   const toggleNotify = notifyToggle(notifyOn, setNotify);
   const menuBody = <MenuBody path={path} theme={theme} onTheme={toggleTheme} notifyOn={notifyOn} onNotify={toggleNotify} />;
 
+  const onWorkspace = path === "/" || path === "/w" || (path.startsWith("/w/") && !path.startsWith("/w/compare/"));
+
   return (
     <Ctx.Provider value={ctx}>
       <div className="v3">
         <div className="shell desk">
-          <nav className="drail" aria-label="Places">
-            <Link to="/w" className="logo" aria-label="agent-monitor home" title="agent-monitor" />
-            <Link to="/now" className={`rb ${placeOn("now") ? "on" : ""}`} title="Now (g o)">
-              <NavIcon name="now" />
-              Now
-            </Link>
-            <Link to="/w" className={`rb ${placeOn("work") ? "on" : ""}`} title={`Threads (g h)${need ? ` · ${need} need you` : ""}`}>
-              <NavIcon name="threads" />
-              Threads
-            </Link>
-            <Link to="/needs" className={`rb ${placeOn("needs") ? "on" : ""}`} title={`Needs you (g a)${need ? ` · ${need} waiting` : ""}${nt.unread ? ` · ${nt.unread} unread` : ""}`}>
-              <NavIcon name="needs" />
-              Needs you{need > 0 ? <em className="un">{need > 99 ? "99+" : need}</em> : nt.unread > 0 && <i className="nd" aria-label={`${nt.unread} unread`} />}
-            </Link>
-            <Link to="/tasks" className={`rb ${path.startsWith("/tasks") ? "on" : ""}`} title={`Tasks (g k)${review ? ` · ${review} to review` : ""}`}>
-              <NavIcon name="tasks" />
-              Tasks{review > 0 && <em className="un">{review > 99 ? "99+" : review}</em>}
-            </Link>
-            <Link to="/w/search" className={`rb ${path === "/w/search" ? "on" : ""}`} title="Search every transcript (⌘K for the quick search)">
-              <NavIcon name="search" />
-              Search
-            </Link>
-            <Link to="/settings" className={`rb ${placeOn("settings") ? "on" : ""}`} title="Settings, rules and the other views">
-              <NavIcon name="settings" />
-              Settings
-            </Link>
-            <span className="sp" />
-            <span className={`lv ${live.connected ? "" : "off"}`} title={`${liveCount} live sessions · daemon ${live.connected ? "connected" : "offline"}`}>
-              <span className={`dot ${live.connected ? "d-ok" : "d-err"}`} />
-              {live.connected ? "live" : "offline"}
-            </span>
-          </nav>
           <div className="main">
+            {!onWorkspace && (
+              <header className="cn-pagebar" onMouseDown={onTitlebarMouseDown} onDoubleClick={onTitlebarDoubleClick}>
+                <nav className="cn-pnav" aria-label="Places">
+                  <Link to="/w" className={`cn-pnav-link${placeOn("work") ? " is-active" : ""}`} title="Threads (g h)">
+                    Threads
+                  </Link>
+                  <Link to="/now" className={`cn-pnav-link${placeOn("now") ? " is-active" : ""}`} title="Now (g o)">
+                    Now
+                  </Link>
+                  <Link to="/needs" className={`cn-pnav-link${placeOn("needs") ? " is-active" : ""}`} title={`Needs you (g a)${need ? ` · ${need} waiting` : ""}`}>
+                    Needs you
+                    {need > 0 && <span className="cn-nav-badge">{need > 99 ? "99+" : need}</span>}
+                  </Link>
+                  <Link to="/tasks" className={`cn-pnav-link${path.startsWith("/tasks") ? " is-active" : ""}`} title={`Tasks (g k)${review ? ` · ${review} to review` : ""}`}>
+                    Tasks
+                    {review > 0 && <span className="cn-nav-badge">{review > 99 ? "99+" : review}</span>}
+                  </Link>
+                  <Link to="/w/search" className={`cn-pnav-link${path === "/w/search" ? " is-active" : ""}`} title="Search transcripts (⌘K)">
+                    Search
+                  </Link>
+                  <Link to="/settings" className={`cn-pnav-link${placeOn("settings") ? " is-active" : ""}`} title="Settings">
+                    Settings
+                  </Link>
+                </nav>
+                <span className="sp" />
+                <button type="button" className="cn-icon-btn" onClick={() => openPalette()} title="Quick search (⌘K)" aria-label="Quick search">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                    <circle cx="7.2" cy="7.2" r="4.6" />
+                    <path d="M10.7 10.7 14 14" strokeLinecap="round" />
+                  </svg>
+                </button>
+                <button type="button" className="cn-icon-btn" onClick={toggleTheme} title={theme === "dark" ? "Switch to Light theme" : "Switch to Dark theme"} aria-label={theme === "dark" ? "Switch to Light theme" : "Switch to Dark theme"}>
+                  <ThemeGlyph dark={theme === "dark"} />
+                </button>
+                <span className={`cn-live-dot ${live.connected ? "ok" : "warn"}`} title={`${liveCount} live sessions · daemon ${live.connected ? "connected" : "offline"}`} />
+              </header>
+            )}
             {/* An open chat has its own bar with Back and a menu; two bars cost the phone a tenth of its height. */}
-            <header className={`ptop ${/^\/w\/(?!new$|search$)[^/]+/.test(path) ? "pchat" : ""}`}>
+            <header className={`ptop ${/^\/w\/(?!new$|search$|compare\/)[^/]+/.test(path) ? "pchat" : ""}`} onMouseDown={onTitlebarMouseDown} onDoubleClick={onTitlebarDoubleClick}>
               <Link to="/w" className="logo" aria-label="Threads" />
               {back && (
                 <Link to={back.to} className="pback" aria-label={`Back to ${back.label}`}>
@@ -390,6 +456,7 @@ export default function V3Shell() {
             ))}
           </div>
         )}
+        <UrlHoverToast />
       </div>
     </Ctx.Provider>
   );

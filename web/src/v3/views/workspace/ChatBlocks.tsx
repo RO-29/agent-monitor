@@ -65,6 +65,7 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
   const [open, setOpen] = useState(false);
   const [cmdAll, setCmdAll] = useState(false);
   const full = useCmdPref();
+  const chatAgent = useContext(ChatAgentCtx);
   useEffect(() => {
     if (hl && (it.kind === "command" || it.kind === "reasoning" || it.kind === "mcp" || it.kind === "web" || it.kind === "other")) setOpen(true);
   }, [hl, it.kind]);
@@ -135,14 +136,24 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
   if (it.kind === "fileChange") {
     return <InlineEditCard it={it} />;
   }
-  if (it.kind === "agent")
+  if (it.kind === "agent") {
+    const who = agentName(chatAgent || agentKey(it.threadId));
+    const snippet = (it.text || "").replace(/[#*`>_~[\]()]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
     return (
-      <div className={`wagent ${it.status === "started" ? "streaming" : ""}`}>
+      <div
+        className={`wagent ${it.status === "started" ? "streaming" : ""}`}
+        data-turn-id={`a:${it.id}`}
+        data-turn-role="assistant"
+        data-turn-speaker={who}
+        data-turn-snippet={snippet}
+        data-turn-time={clockOf(it.startedAt)}
+      >
         <MsgMeta it={it} />
         {it.text ? <Markdown text={it.text} collapseAt={0} /> : <span className="wcaret" />}
         {it.text && it.status !== "started" && <MsgCopy text={it.text} />}
       </div>
     );
+  }
   if (it.kind === "error")
     return (
       <div className="werr">
@@ -199,7 +210,14 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
   if (isAsk(it)) {
     const answers = [...(it.output || "").matchAll(/"((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"/g)].map((m) => m[2]);
     return (
-      <div className="wagent wqa">
+      <div
+        className="wagent wqa"
+        data-turn-id={`q:${it.id}`}
+        data-turn-role="approval"
+        data-turn-speaker="Question"
+        data-turn-snippet={(it.text || "Question").replace(/\s+/g, " ").trim().slice(0, 120)}
+        data-turn-time={clockOf(it.startedAt)}
+      >
         <MsgMeta it={it} />
         <Markdown text={it.text || "Question"} collapseAt={0} />
         {answers.length > 0 ? (
@@ -533,8 +551,16 @@ function RunBlockImpl({ run, items, now, after, diff, onDiff, idle, boxed }: Run
       );
     const note = splitFileNote(u0.text || "");
     const u = note.files.length ? { ...u0, text: note.text, attachments: [...(u0.attachments || []), ...note.files] } : u0;
+    const uSnippet = cleanMessageText(u.text || "").replace(/\s+/g, " ").trim().slice(0, 120);
     return (
-    <div key={u.id}>
+    <div
+      key={u.id}
+      data-turn-id={`u:${u.id}`}
+      data-turn-role="user"
+      data-turn-speaker="You"
+      data-turn-snippet={uSnippet}
+      data-turn-time={clockOf(u.startedAt)}
+    >
     <div className={`wu-wrap ${hl === u.id ? "whit" : ""} ${sel?.on ? "wsel-on" : ""} ${sel?.picked.has(u.id) ? "wsel-y" : ""}`} data-iid={u.id} onClick={sel?.on ? () => sel.toggle(u.id) : undefined}>
       <SelectBox id={u.id} />
       <div className="wu">

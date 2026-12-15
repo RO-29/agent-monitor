@@ -48,14 +48,15 @@ enum MenuKind { case more, appearance }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate, WKScriptMessageHandler {
     static let sessionKey = "LastSession"
+    static let appearanceKey = "Appearance"
     static let maxRestore = 8
     var windows: [WebWindow] = []
     var quitting = false
     let notifier = Notifier()
     let cursorAX = CursorAXBridge()
     let claudeAX = ClaudeAXBridge()
-    // Mirrors the page's localStorage settings; the web default with nothing stored is dark.
-    var appearance = "dark"
+    // Persists the web theme across launches to avoid a light/dark startup flash.
+    var appearance = UserDefaults.standard.string(forKey: AppDelegate.appearanceKey) ?? "light"
     var approveKeys = true
     // Mirrors the Workspace layout (true = hidden) for the View menu titles.
     var layout: [String: Bool] = [:]
@@ -91,8 +92,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func applicationDidFinishLaunching(_ n: Notification) {
         buildMenu()
-        // The page posts its layout on every change, so the toolbar side buttons follow keyboard shortcuts too.
+        // Sync layout, theme, frameless titlebar drags, and Accessibility prompts from the web page.
         config.userContentController.add(self, name: "layout")
+        config.userContentController.add(self, name: "theme")
+        config.userContentController.add(self, name: "amDrag")
         config.userContentController.add(self, name: "amAccessibility")
         restoreSession()
         approvals.onNeedsYou = { [weak self] items, count in
@@ -268,11 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func goPath(_ i: NSMenuItem) { if let p = i.representedObject as? String { open(p) } }
     @objc func pickAppearance(_ i: NSMenuItem) {
         guard let m = i.representedObject as? String else { return }
-        appearance = m
-        windows.forEach { $0.setTheme(m) }
-        approvals.setTheme(m)
-        menuBar.applyAppearance(m)
-        quickSwitcher.applyAppearance(m)
+        appearanceChanged(m, from: nil)
     }
     @objc func toggleApprovals() { approvals.toggle(fromHotkey: false) }
     @objc func toggleApprovalsAuto() { approvals.autoShow.toggle() }
@@ -295,6 +294,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         if m.name == "layout" { layoutRead(m.body) }
+        else if m.name == "theme", let t = m.body as? String, ["light", "dark", "system"].contains(t) {
+            appearanceChanged(t, from: m.webView)
+        }
+        else if m.name == "amDrag", let act = m.body as? String {
+            let target = windows.first { $0.web === m.webView } ?? front
+            if act == "zoom" { target?.zoomWindow() } else { target?.startWindowDrag() }
+        }
         else if m.name == "amAccessibility" { DispatchQueue.main.async { CursorAXBridge.promptAccessibility() } }
     }
     func barTitle(_ k: String) -> String {
@@ -303,7 +309,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
     func appearanceRead(_ m: String) {
         appearance = m
+        UserDefaults.standard.set(m, forKey: AppDelegate.appearanceKey)
         windows.forEach { $0.applyAppearance(m) }
+        approvals.syncFrame()
+        menuBar.applyAppearance(m)
+        quickSwitcher.applyAppearance(m)
+    }
+    func appearanceChanged(_ m: String, from sender: WKWebView?) {
+        appearance = m
+        UserDefaults.standard.set(m, forKey: AppDelegate.appearanceKey)
+        for w in windows {
+            if w.web === sender { w.applyAppearance(m) } else { w.setTheme(m) }
+        }
+        if approvals.web === sender { approvals.syncFrame() } else { approvals.setTheme(m) }
         menuBar.applyAppearance(m)
         quickSwitcher.applyAppearance(m)
     }
@@ -482,7 +500,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             bar("right", [.command, .option]),
             bar("top", [.command, .shift]),
             .separator(),
-            std("Show Toolbar", "toggleToolbarShown:", "t", [.command, .option]),
             std("Enter Full Screen", "toggleFullScreen:", "f", [.command, .control]),
         ])
         view.delegate = self

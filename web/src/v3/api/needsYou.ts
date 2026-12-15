@@ -15,6 +15,9 @@ export interface NeedsYouItem {
   agent?: string;
   cwd?: string;
   title?: string;
+  subagent?: string;
+  queueIndex?: number;
+  queueTotal?: number;
   at: number;
   answerable: boolean;
   why?: string;
@@ -52,6 +55,8 @@ interface DroppedEntry {
 }
 const dropped = new Map<string, DroppedEntry>();
 const DROP_TTL_MS = 8000;
+const isCursorWaitPK = (promptKey?: string) => !!promptKey?.startsWith("cursor-wait:");
+const dropId = (key: string, promptKey?: string) => (isCursorWaitPK(promptKey) ? `pk:${promptKey}` : `k:${key}`);
 
 const emit = (n: Partial<NeedsYouState>) => {
   st = { ...st, ...n, version: st.version + 1 };
@@ -73,20 +78,26 @@ export async function refreshNeedsYou(): Promise<void> {
     const d = (await r.json()) as { items?: NeedsYouItem[]; count?: number };
     const now = Date.now();
     const raw = d.items || [];
-    const byKey = new Map(raw.map((i) => [i.key, i]));
+    const byId = new Map(raw.map((i) => [dropId(i.key, i.promptKey), i]));
     for (const [k, entry] of dropped) {
-      const cur = byKey.get(k);
+      const cur = byId.get(k);
       if (now >= entry.until) dropped.delete(k);
       else if (!cur && t0 >= entry.at) dropped.delete(k);
       else if (cur && entry.promptKey && cur.promptKey && cur.promptKey !== entry.promptKey) dropped.delete(k);
     }
     const items = raw.filter((i) => {
-      const entry = dropped.get(i.key);
+      const entry = dropped.get(dropId(i.key, i.promptKey));
       if (!entry || now >= entry.until) return true;
       if (entry.promptKey && i.promptKey && entry.promptKey !== i.promptKey) return true;
       return false;
     });
-    const sig = (l: NeedsYouItem[]) => l.map((i) => `${i.key}:${i.answerable ? 1 : 0}:${i.question?.step ?? ""}:${i.question?.sentAt ?? ""}:${i.message ?? ""}:${i.promptKey ?? ""}`).join("|");
+    const sig = (l: NeedsYouItem[]) =>
+      l
+        .map(
+          (i) =>
+            `${i.key}:${i.answerable ? 1 : 0}:${i.question?.step ?? ""}:${i.question?.sentAt ?? ""}:${i.message ?? ""}:${i.promptKey ?? ""}:${i.subagent ?? ""}:${i.queueIndex ?? ""}/${i.queueTotal ?? ""}`,
+        )
+        .join("|");
     if (st.status !== "ok" || st.error || sig(items) !== sig(st.items)) emit({ items, count: items.length < raw.length ? items.length : (d.count ?? items.length), status: "ok", error: "" });
   } catch (e) {
     // A failed read keeps the last list, so a short daemon hiccup does not empty every badge; error marks it as old.
@@ -161,13 +172,13 @@ export function useNeedsYou(opts: { fast?: boolean; paused?: boolean } = {}): Ne
 /** Drops one item at once after an answer, suppressing resurrection until cleared or 8s elapses. */
 export function dropNeedsYou(key: string, promptKey?: string) {
   const now = Date.now();
-  const cur = st.items.find((i) => i.key === key);
+  const cur = isCursorWaitPK(promptKey) ? st.items.find((i) => i.promptKey === promptKey) : st.items.find((i) => i.key === key);
   // If a newer prompt already replaced the answered one under the same key, do not drop or suppress it.
   if (promptKey && cur?.promptKey && cur.promptKey !== promptKey) return;
   const pk = promptKey ?? cur?.promptKey;
-  dropped.set(key, { at: now, until: now + DROP_TTL_MS, promptKey: pk });
+  dropped.set(dropId(key, pk), { at: now, until: now + DROP_TTL_MS, promptKey: pk });
   if (!cur) return;
-  const items = st.items.filter((i) => i.key !== key);
+  const items = st.items.filter((i) => i !== cur);
   emit({ items, count: items.length });
 }
 

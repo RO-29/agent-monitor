@@ -14,6 +14,8 @@ import { TERM_AGENTS, TermStarting, useTermStart } from "./TermStart";
 import { Composer, useAttachments } from "./Composer";
 import { IconBtn } from "../../components/ui";
 import { startCompare } from "../../api/compare";
+import { ListShowBtn } from "./barToggles";
+import { onTitlebarDoubleClick, onTitlebarMouseDown } from "../../macDrag";
 import "../../styles/newthread.css";
 
 /** Folders of recent watched and driven threads, newest first. */
@@ -680,10 +682,11 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
   return (
     <section className="wchat wnewpage" aria-label="New thread">
       {onBack && (
-        <div className="wbar wbar-dup">
+        <div className="wbar wbar-dup" onMouseDown={onTitlebarMouseDown} onDoubleClick={onTitlebarDoubleClick}>
           <button className="btn sm ghost wback" onClick={onBack} aria-label="Back to threads">
             ‹
           </button>
+          <ListShowBtn />
           <b>New thread</b>
         </div>
       )}

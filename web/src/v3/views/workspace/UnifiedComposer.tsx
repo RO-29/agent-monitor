@@ -101,7 +101,6 @@ function SelectPill({
   if (spec.cycleOnly && spec.editable && onChange) {
     return (
       <span className="hg-pill" title={spec.title || `${label}: ${spec.current || "default"}`}>
-        <span className="hg-pill-lbl">{label}</span>
         <button type="button" disabled={disabled} onClick={() => onChange(spec.current)}>
           <span className="hg-pill-val">{spec.current || "Default"}</span>
         </button>
@@ -111,7 +110,6 @@ function SelectPill({
   if (spec.editable && opts.length > 0 && onChange) {
     return (
       <label className="hg-pill" title={spec.title || label}>
-        <span className="hg-pill-lbl">{label}</span>
         <select aria-label={label} value={spec.current} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
           {opts.map((o) => (
             <option key={o.value} value={o.value}>
@@ -126,7 +124,6 @@ function SelectPill({
   const currentLabel = opts.find((o) => o.value === spec.current)?.label || spec.current;
   return (
     <span className="hg-pill" title={spec.title || `${label}: ${currentLabel}`}>
-      <span className="hg-pill-lbl">{label}</span>
       <span className="hg-pill-val">{currentLabel}</span>
     </span>
   );

@@ -42,6 +42,8 @@ func cursorToolOf(name string, in any) (string, map[string]any) {
 		if srv != "" && tool != "" {
 			return "mcp__" + srv + "__" + tool, out
 		}
+	case "Edit", "SearchReplace":
+		return "Edit", out
 	case "EditNotebook":
 		if p := firstOf(str(out["file_path"]), str(out["target_notebook"]), str(out["path"])); p != "" {
 			out["file_path"] = p
@@ -227,7 +229,7 @@ func cursorDupFinish(key string, e *dupEntry, w *dupWriter) {
 var cursorHookEventList = []string{"beforeShellExecution", "beforeMCPExecution", "preToolUse", "stop",
 	"sessionStart", "sessionEnd", "beforeSubmitPrompt", "subagentStart", "subagentStop"}
 
-const cursorPreToolMatcher = "Write|StrReplace|Delete|Read|WebFetch|WebSearch|Task|EditNotebook|ApplyPatch|AskQuestion|SwitchMode|CreatePlan|ComputerUse|GenerateImage|CallMcpTool"
+const cursorPreToolMatcher = "Write|Edit|StrReplace|SearchReplace|Delete|Read|WebFetch|WebSearch|Task|EditNotebook|ApplyPatch|AskQuestion|SwitchMode|CreatePlan|ComputerUse|GenerateImage|CallMcpTool"
 
 // cursorEvents maps the lifecycle hooks onto the event names the session store reads.
 var cursorEvents = map[string]string{"sessionStart": "SessionStart", "sessionEnd": "SessionEnd",

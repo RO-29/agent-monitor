@@ -5,7 +5,7 @@ export type Bar = "left" | "right" | "top";
 export type Layout = Record<Bar, boolean>;
 
 const LK = "am-ws-layout";
-const defaultRightHidden = () => typeof window !== "undefined" && window.innerWidth < 1440;
+const defaultRightHidden = () => true;
 const read = (): Layout => {
   try {
     const o = JSON.parse(localStorage.getItem(LK) || "{}") as Partial<Layout>;

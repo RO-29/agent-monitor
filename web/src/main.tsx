@@ -7,15 +7,15 @@ import "./styles/tokens.css";
 import { connectLive } from "./lib/ws";
 import { installPasskeyFetch } from "./v3/api/passkey";
 
-// Theme before first paint: stored choice (light, dark or system), else dark.
+// Theme before first paint: stored choice (light, dark or system), else light.
 try {
   const qt = new URLSearchParams(location.search).get("theme");
   if (qt === "light" || qt === "dark" || qt === "system") localStorage.setItem("agent-monitor-theme", qt);
   const t = localStorage.getItem("agent-monitor-theme");
-  const sys = t === "system" && window.matchMedia("(prefers-color-scheme: light)").matches;
-  document.documentElement.dataset.theme = t === "light" || sys ? "light" : "dark";
+  const sysDark = t === "system" && !window.matchMedia("(prefers-color-scheme: light)").matches;
+  document.documentElement.dataset.theme = t === "dark" || sysDark ? "dark" : "light";
 } catch {
-  document.documentElement.dataset.theme = "dark";
+  document.documentElement.dataset.theme = "light";
 }
 
 // The pair page runs before this browser has credentials; the live socket would only fail there.

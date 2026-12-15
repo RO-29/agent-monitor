@@ -1,4 +1,4 @@
-// WebWindow: one Workspace window with a native unified toolbar and vibrancy around a WKWebView.
+// WebWindow: one frameless Workspace window with unified light/dark chrome and a WKWebView.
 import Cocoa
 import WebKit
 
@@ -19,11 +19,12 @@ let kDropScript = """
 })();
 """
 
-// Marks the page as running in the Mac app and exposes titlebar inset for vibrancy alignment.
+// Marks the page as running in the Mac app and reserves the 38px traffic-light safe zone.
 let kShellScript = """
 document.documentElement.dataset.shell = 'mac';
 document.documentElement.style.setProperty('--mac-titlebar-h', '38px');
-window.__amShell = { kind: 'mac', titlebarHeight: 38, vibrancy: true };
+document.documentElement.style.setProperty('--mac-tl-pad', '78px');
+window.__amShell = { kind: 'mac', titlebarHeight: 38, trafficLightPad: 78 };
 """
 
 private let kAttachProbe = """
@@ -32,48 +33,38 @@ if (b) { b.click(); return true; }
 return false;
 """
 
-extension NSToolbarItem.Identifier {
-    static let nav = Self("am.nav"), sections = Self("am.sections")
-    static let newThread = Self("am.new"), search = Self("am.search"), more = Self("am.more")
-    static let leftBar = Self("am.leftBar"), rightBar = Self("am.rightBar")
-}
-
-// Toolbar sections in order; the index is the segment.
-let kSections: [(title: String, path: String)] = [
-    ("Now", "/now"),
-    ("Threads", "/w"),
-    ("Needs you", "/needs"),
-    ("Search", "/w/search"),
-    ("Settings", "/settings"),
-]
-
-func sectionIndex(_ path: String) -> Int {
-    if path == "/now" || path.hasPrefix("/now/") || path.hasPrefix("/now?") { return 0 }
-    if path.hasPrefix("/needs") || path.hasPrefix("/notifications") { return 2 }
-    if path == "/w/search" || path.hasPrefix("/w/search?") { return 3 }
-    if path.hasPrefix("/settings") || path == "/more" || path.hasPrefix("/rules") { return 4 }
-    if path == "/" || path == "/w" || path.hasPrefix("/w/") || path.hasPrefix("/w?") {
-        return (path == "/w/new" || path.hasPrefix("/w/new?")) ? -1 : 1
+private let kFocusSearch = """
+(() => {
+  const inp = document.querySelector('.sb-find-in');
+  if (!inp) return false;
+  const visible = () => {
+    const r = inp.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(inp).visibility !== 'hidden';
+  };
+  if (!visible()) {
+    const ws = document.querySelector('.ws.lay-l');
+    if (ws && window.matchMedia('(min-width:761px)').matches && window.__amLayout?.().left && window.__amToggle) {
+      window.__amToggle('left');
+      requestAnimationFrame(() => requestAnimationFrame(() => { inp.focus(); inp.select(); }));
+      return true;
     }
-    return -1
-}
+    return false;
+  }
+  inp.focus();
+  inp.select();
+  return document.activeElement === inp;
+})();
+"""
 
-final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate, NSToolbarDelegate, NSSearchFieldDelegate {
+final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate {
     let web: WKWebView
     var onClose: ((WebWindow) -> Void)?
     var onChange: (() -> Void)?
     private let vibrancy = NSVisualEffectView()
     private var watches: [NSKeyValueObservation] = []
-    private let segments = NSSegmentedControl(labels: kSections.map { $0.title }, trackingMode: .selectOne, target: nil, action: nil)
-    // Back and forward as one momentary segmented control, like Safari's.
-    private let navSeg = NSSegmentedControl(images: [NSImage(systemSymbolName: "chevron.backward", accessibilityDescription: "Back") ?? NSImage(),
-                                                     NSImage(systemSymbolName: "chevron.forward", accessibilityDescription: "Forward") ?? NSImage()],
-                                            trackingMode: .momentary, target: nil, action: nil)
-    private weak var leftButton: NSButton?
     // The offline page sits at the daemon's base URL; it must not be saved as the tab's page.
     private var offlineShown = false
     private var crashes: [Date] = []
-    private weak var rightButton: NSButton?
 
     // Path, query and fragment of the current daemon page, or nil for anything else.
     var path: String? {
@@ -91,12 +82,11 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.tabbingMode = .preferred
-        win.toolbarStyle = .unifiedCompact
         super.init(window: win)
         win.delegate = self
 
-        vibrancy.material = .sidebar
-        vibrancy.blendingMode = .behindWindow
+        vibrancy.material = .windowBackground
+        vibrancy.blendingMode = .withinWindow
         vibrancy.state = .followsWindowActiveState
         vibrancy.autoresizingMask = [.width, .height]
         win.contentView = vibrancy
@@ -116,31 +106,12 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
             web.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor),
         ])
 
-        segments.target = self
-        segments.action = #selector(pickSection(_:))
-        segments.segmentStyle = .automatic
-        segments.controlSize = .regular
-        navSeg.target = self
-        navSeg.action = #selector(pickNav(_:))
-        navSeg.segmentStyle = .separated
-        navSeg.setToolTip("Back (⌘[)", forSegment: 0)
-        navSeg.setToolTip("Forward (⌘])", forSegment: 1)
-        navSeg.setEnabled(false, forSegment: 0)
-        navSeg.setEnabled(false, forSegment: 1)
-        let bar = NSToolbar(identifier: "AgentMonitorToolbar")
-        bar.delegate = self
-        bar.displayMode = .iconOnly
-        bar.allowsUserCustomization = false
-        win.toolbar = bar
-
         watches = [
             web.observe(\.title, options: [.new]) { [weak self] w, _ in
                 let t = w.title ?? ""
                 self?.window?.title = t.isEmpty ? "agent-monitor" : t
             },
             web.observe(\.url, options: [.new]) { [weak self] _, _ in self?.urlChanged() },
-            web.observe(\.canGoBack, options: [.new]) { [weak self] w, _ in self?.navSeg.setEnabled(w.canGoBack, forSegment: 0) },
-            web.observe(\.canGoForward, options: [.new]) { [weak self] w, _ in self?.navSeg.setEnabled(w.canGoForward, forSegment: 1) },
         ]
 
         if let a = autosave {
@@ -161,26 +132,20 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
     }
 
     func setNeedsCount(_ n: Int) {
-        let label = n > 0 ? "Needs you (\(n))" : "Needs you"
-        guard segments.segmentCount > 2, segments.label(forSegment: 2) != label else { return }
-        segments.setLabel(label, forSegment: 2)
-        segments.sizeToFit()
+        // Sidebar and page chrome read live Needs You counts directly from the daemon stream.
     }
 
-    // Keeps --mac-titlebar-h synced with the actual titlebar and toolbar height.
+    // Keeps --mac-titlebar-h and --mac-tl-pad synced with fullscreen state.
     private func syncTitlebarInset() {
         guard let win = window else { return }
-        let raw = Int(round(win.frame.height - win.contentLayoutRect.height))
-        let h = raw > 0 ? raw : (win.styleMask.contains(.fullScreen) ? 0 : 38)
-        let js = "document.documentElement.style.setProperty('--mac-titlebar-h','\(h)px');if(window.__amShell){window.__amShell.titlebarHeight=\(h);}"
+        let full = win.styleMask.contains(.fullScreen)
+        let h = full ? 0 : 38
+        let pad = full ? 0 : 78
+        let js = "document.documentElement.style.setProperty('--mac-titlebar-h','\(h)px');document.documentElement.style.setProperty('--mac-tl-pad','\(pad)px');if(window.__amShell){window.__amShell.titlebarHeight=\(h);window.__amShell.trafficLightPad=\(pad);}"
         web.evaluateJavaScript(js, completionHandler: nil)
     }
 
     private func urlChanged() {
-        segments.selectedSegment = path.map(sectionIndex) ?? -1
-        let ws = path.map { $0 == "/" || $0.hasPrefix("/w") } ?? false
-        leftButton?.isEnabled = ws
-        rightButton?.isEnabled = ws
         onChange?()
     }
 
@@ -193,90 +158,6 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         onClose?(self)
     }
 
-    // MARK: toolbar
-
-    func toolbarDefaultItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.leftBar, .nav, .flexibleSpace, .sections, .flexibleSpace, .newThread, .more, .search, .rightBar]
-    }
-    func toolbarAllowedItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(t) + [.space]
-    }
-
-    func toolbar(_ t: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        func button(_ label: String, _ symbol: String, _ action: Selector) -> NSToolbarItem {
-            let i = NSToolbarItem(itemIdentifier: id)
-            i.label = label
-            i.toolTip = label
-            i.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-            i.isBordered = true
-            i.target = self
-            i.action = action
-            i.autovalidates = false
-            return i
-        }
-        switch id {
-        case .nav:
-            let i = NSToolbarItem(itemIdentifier: id)
-            i.label = "Back/Forward"
-            i.view = navSeg
-            i.isNavigational = true
-            return i
-        case .sections:
-            let i = NSToolbarItem(itemIdentifier: id)
-            i.label = "Section"
-            i.view = segments
-            return i
-        case .more:
-            // Less-used items live here: reload and appearance, then views, tools and settings.
-            let i = NSMenuToolbarItem(itemIdentifier: id)
-            i.label = "More"
-            i.toolTip = "Reload, appearance, other views, tools and settings"
-            i.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: i.label)
-            i.showsIndicator = false
-            let m = NSMenu(title: i.label)
-            let reload = NSMenuItem(title: "Reload Page", action: #selector(reloadPage), keyEquivalent: "")
-            reload.target = self
-            let look = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
-            let sub = NSMenu(title: "Appearance")
-            ((NSApp.delegate as? AppDelegate)?.menuItems(.appearance) ?? []).forEach { sub.addItem($0) }
-            look.submenu = sub
-            [reload, look, .separator()].forEach { m.addItem($0) }
-            ((NSApp.delegate as? AppDelegate)?.menuItems(.more) ?? []).forEach { m.addItem($0) }
-            i.menu = m
-            return i
-        case .newThread:
-            let i = button("New Thread", "square.and.pencil", #selector(newThread))
-            i.toolTip = "New thread (⇧⌘N)"
-            return i
-        case .leftBar, .rightBar:
-            let left = id == .leftBar
-            let b = NSButton(image: NSImage(systemSymbolName: left ? "sidebar.left" : "sidebar.right", accessibilityDescription: left ? "Thread list" : "Details") ?? NSImage(),
-                             target: self, action: left ? #selector(toggleLeft) : #selector(toggleRight))
-            // pushOnPushOff draws the pressed bezel while the side is shown, like Xcode's panel toggles.
-            b.setButtonType(.pushOnPushOff)
-            b.bezelStyle = .texturedRounded
-            if left { leftButton = b } else { rightButton = b }
-            let i = NSToolbarItem(itemIdentifier: id)
-            i.label = left ? "Thread List" : "Details"
-            i.view = b
-            showLayout((NSApp.delegate as? AppDelegate)?.layout ?? [:])
-            return i
-        case .search:
-            let i = NSSearchToolbarItem(itemIdentifier: id)
-            i.label = "Search"
-            i.searchField.placeholderString = "Search transcripts"
-            i.searchField.sendsWholeSearchString = true
-            i.searchField.target = self
-            i.searchField.action = #selector(searchSubmitted(_:))
-            return i
-        default:
-            return nil
-        }
-    }
-
-    @objc func pickNav(_ s: NSSegmentedControl) {
-        if s.selectedSegment == 0 { web.goBack() } else if s.selectedSegment == 1 { web.goForward() }
-    }
     @objc func goBack() { web.goBack() }
     @objc func goForward() { web.goForward() }
     @objc func reloadPage() { web.reload() }
@@ -286,28 +167,21 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
     private func toggleBar(_ b: String) {
         web.evaluateJavaScript("window.__amToggle ? window.__amToggle('\(b)') : null") { r, _ in (NSApp.delegate as? AppDelegate)?.layoutRead(r) }
     }
-    // Pressed while that side is shown; the layout maps a side to true when it is hidden.
     func showLayout(_ l: [String: Bool]) {
-        let left = l["left"] != true, right = l["right"] != true
-        leftButton?.state = left ? .on : .off
-        leftButton?.toolTip = left ? "Hide thread list (⌘\\)" : "Show thread list (⌘\\)"
-        rightButton?.state = right ? .on : .off
-        rightButton?.toolTip = right ? "Hide details (⌥⌘\\)" : "Show details (⌥⌘\\)"
+        // Layout toggles live in the web sidebar and top tab bar.
     }
-    @objc func pickSection(_ s: NSSegmentedControl) {
-        guard s.selectedSegment >= 0, s.selectedSegment < kSections.count else { return }
-        go(kSections[s.selectedSegment].path)
+    func startWindowDrag() {
+        guard let win = window, let ev = NSApp.currentEvent,
+              ev.type == .leftMouseDown || ev.type == .leftMouseDragged else { return }
+        win.performDrag(with: ev)
     }
-    @objc func searchSubmitted(_ f: NSSearchField) {
-        let q = f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
-        var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "&+=#?")
-        go("/w/search?q=" + (q.addingPercentEncoding(withAllowedCharacters: allowed) ?? q))
+    func zoomWindow() {
+        window?.performZoom(nil)
     }
     func focusSearch() {
-        guard let i = window?.toolbar?.items.first(where: { $0.itemIdentifier == .search }) as? NSSearchToolbarItem else { return }
-        i.beginSearchInteraction()
+        web.evaluateJavaScript(kFocusSearch) { [weak self] r, _ in
+            if (r as? Bool) != true { self?.go("/w/search") }
+        }
     }
 
     // MARK: attach
@@ -367,11 +241,20 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
     }
 
     func setTheme(_ mode: String) {
-        web.evaluateJavaScript("window.__amSetTheme && window.__amSetTheme('\(mode)')", completionHandler: nil)
+        web.evaluateJavaScript("window.__amSetTheme && window.__amSetTheme('\(mode)', true)", completionHandler: nil)
         applyAppearance(mode)
     }
     func applyAppearance(_ mode: String) {
-        window?.appearance = mode == "light" ? NSAppearance(named: .aqua) : mode == "dark" ? NSAppearance(named: .darkAqua) : nil
+        let app: NSAppearance? = mode == "light" ? NSAppearance(named: .aqua) : mode == "dark" ? NSAppearance(named: .darkAqua) : nil
+        window?.appearance = app
+        vibrancy.appearance = app
+        if mode == "light" {
+            window?.backgroundColor = NSColor(srgbRed: 0.965, green: 0.965, blue: 0.965, alpha: 1)
+        } else if mode == "dark" {
+            window?.backgroundColor = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.094, alpha: 1)
+        } else {
+            window?.backgroundColor = .windowBackgroundColor
+        }
     }
 
     private func offline(_ e: Error) {
