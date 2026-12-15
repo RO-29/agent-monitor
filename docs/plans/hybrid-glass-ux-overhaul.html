@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Monitor Hybrid Glass UX/UI Overhaul Plan</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%227%22%20fill%3D%22%230f172a%22/%3E%3Ctext%20x%3D%2216%22%20y%3D%2222%22%20text-anchor%3D%22middle%22%20font-family%3D%22-apple-system%2CSegoe%20UI%2Csans-serif%22%20font-size%3D%2217%22%20font-weight%3D%22800%22%20fill%3D%22white%22%3ED%3C/text%3E%3C/svg%3E">
+<style>
+:root {
+  --accent: #0f172a;
+  --accent-soft: #0f172a14;
+  --accent-bd: #0f172a33;
+  --fg: #18181b;
+  --fg-dim: #525252;
+  --bg: #fafaf9;
+  --bg-card: #ffffff;
+  --bd: #e7e5e4;
+  --bd-strong: #d6d3d1;
+  --code-bg: #f4f4f5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #e7e5e4;
+    --fg-dim: #a8a29e;
+    --bg: #0c0a09;
+    --bg-card: #1c1917;
+    --bd: #292524;
+    --bd-strong: #44403c;
+    --code-bg: #1c1917;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  font: 15.5px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  margin: 0; padding: 0;
+  color: var(--fg); background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* HERO */
+.hero {
+  background:
+    radial-gradient(ellipse at top right, rgba(255,255,255,.18), transparent 55%),
+    linear-gradient(135deg, var(--accent) 0%, color-mix(in srgb, var(--accent), black 25%) 100%);
+  color: white;
+  padding: 3rem 1.5rem 2.4rem;
+  position: relative;
+  overflow: hidden;
+}
+.hero::after {
+  content: "";
+  position: absolute; right: -60px; top: -60px;
+  width: 280px; height: 280px;
+  background: rgba(255,255,255,.06);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.hero-inner { max-width: 1040px; margin: 0 auto; position: relative; }
+.hero .pill {
+  display: inline-flex; align-items: center; gap: .4rem;
+  padding: .28rem .8rem;
+  background: rgba(255,255,255,.18);
+  border: 1px solid rgba(255,255,255,.28);
+  border-radius: 999px;
+  font-size: 12px; font-weight: 700;
+  letter-spacing: .08em; text-transform: uppercase;
+  backdrop-filter: blur(8px);
+}
+.hero h1 {
+  font-size: 2.35em; margin: 1rem 0 .55rem; line-height: 1.12;
+  font-weight: 800; letter-spacing: -0.025em;
+  color: white; border: none; padding: 0;
+}
+.hero h1::before { display: none; }
+.hero .subtitle {
+  font-size: 1.05em; opacity: .9; margin: 0; max-width: 760px;
+  line-height: 1.5;
+}
+.hero .meta {
+  margin-top: 1.4rem;
+  font-size: 13px; opacity: .78;
+  display: flex; gap: 1.5rem; flex-wrap: wrap;
+}
+.hero .meta span { display: inline-flex; align-items: center; gap: .35rem; }
+
+/* DOCNAV (sticky) */
+.docnav {
+  background: color-mix(in srgb, var(--bg-card) 92%, transparent);
+  border-bottom: 1px solid var(--bd);
+  padding: .55rem 1.5rem;
+  font-size: 13.5px;
+  position: sticky; top: 0; z-index: 20;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.docnav-inner { max-width: 1040px; margin: 0 auto; display: flex; gap: .35rem; flex-wrap: wrap; align-items: center; }
+.docnav a {
+  color: var(--fg-dim); text-decoration: none;
+  padding: .35rem .75rem; border-radius: 6px;
+  transition: background .12s, color .12s;
+  white-space: nowrap;
+}
+.docnav a:hover { color: var(--accent); background: var(--accent-soft); }
+.docnav a.current { color: var(--accent); background: var(--accent-soft); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent-bd); }
+
+/* MAIN */
+main { max-width: 1040px; margin: 0 auto; padding: 2.4rem 1.5rem 5rem; }
+
+/* TOC */
+.toc {
+  background: var(--bg-card);
+  border: 1px solid var(--bd);
+  border-left: 4px solid var(--accent);
+  border-radius: 10px;
+  padding: 1.1rem 1.4rem;
+  margin-bottom: 2.5rem;
+  box-shadow: 0 1px 2px rgba(0,0,0,.03);
+}
+.toc-title { font-weight: 700; color: var(--accent); font-size: 11.5px; letter-spacing: .12em; text-transform: uppercase; margin-bottom: .55rem; }
+.toc ul { list-style: none; padding: 0; margin: 0; columns: 2; column-gap: 2rem; }
+.toc li { margin: .18rem 0; break-inside: avoid; }
+.toc li.h3 { padding-left: 1.2rem; font-size: 13.5px; color: var(--fg-dim); }
+.toc a { color: var(--fg-dim); text-decoration: none; }
+.toc a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+@media (max-width: 700px) { .toc ul { columns: 1; } }
+
+/* HEADINGS */
+h1, h2, h3, h4 { line-height: 1.25; scroll-margin-top: 5rem; }
+h1 { font-size: 1.95em; margin: 2.2em 0 .7em; padding-bottom: .35em; border-bottom: 2px solid var(--bd-strong); font-weight: 800; letter-spacing: -0.02em; }
+h2 {
+  font-size: 1.5em; margin: 2.4em 0 .6em; padding: 0 0 .25em .1em;
+  border-bottom: 1px solid var(--bd);
+  font-weight: 700; letter-spacing: -0.015em;
+  position: relative;
+}
+h2::before {
+  content: ""; position: absolute; left: -.9rem; top: .3em;
+  width: 4px; height: .85em; background: var(--accent); border-radius: 2px;
+}
+h3 { font-size: 1.2em; margin: 1.6em 0 .5em; font-weight: 700;
+     color: color-mix(in srgb, var(--fg), var(--accent) 22%); }
+h4 { font-size: 1.04em; margin: 1.3em 0 .35em; font-weight: 700; }
+h2 a, h3 a { color: inherit; }
+
+/* PROSE */
+p { margin: .7em 0; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: 2px; }
+strong { color: color-mix(in srgb, var(--fg), var(--accent) 12%); }
+
+/* CODE */
+code {
+  font: 13px/1.45 ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  background: var(--code-bg); padding: 1px 6px; border-radius: 4px;
+  border: 1px solid var(--bd);
+  color: color-mix(in srgb, var(--fg), var(--accent) 22%);
+  word-break: break-word;
+}
+pre {
+  background: var(--code-bg); padding: 1rem 1.2rem; border-radius: 10px;
+  overflow-x: auto; border: 1px solid var(--bd);
+  margin: 1em 0; font-size: 13px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.03);
+}
+pre code { background: transparent; padding: 0; border: 0; color: var(--fg); }
+
+/* TABLES */
+table {
+  border-collapse: separate; border-spacing: 0;
+  margin: 1.3em 0; width: 100%; font-size: 13.8px;
+  background: var(--bg-card);
+  border: 1px solid var(--bd); border-radius: 10px;
+  overflow: hidden;
+}
+th, td { border-bottom: 1px solid var(--bd); padding: 9px 14px; text-align: left; vertical-align: top; }
+th { background: var(--accent-soft); color: color-mix(in srgb, var(--fg), var(--accent) 35%);
+     font-weight: 700; font-size: 12.8px; letter-spacing: .02em;
+     border-bottom: 1px solid var(--accent-bd); }
+tr:last-child td { border-bottom: none; }
+tr:nth-child(even) td { background: color-mix(in srgb, var(--bg-card) 97%, var(--accent) 3%); }
+tr:hover td { background: var(--accent-soft); }
+td code { font-size: 12.4px; }
+
+/* CALLOUTS */
+blockquote {
+  border-left: 4px solid var(--accent); margin: 1.2em 0;
+  padding: .65em 1.2em; background: var(--accent-soft);
+  color: var(--fg); border-radius: 0 8px 8px 0;
+}
+
+hr { border: 0; border-top: 1px solid var(--bd); margin: 2.5em 0; }
+
+ul, ol { padding-left: 1.4em; }
+li { margin: .25em 0; }
+li > p { margin: .3em 0; }
+
+/* MERMAID */
+.mermaid {
+  background: var(--bg-card);
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  padding: 1.4rem 1rem;
+  margin: 1.6em 0;
+  text-align: center;
+  overflow-x: auto;
+  box-shadow: 0 1px 2px rgba(0,0,0,.04);
+}
+.mermaid svg { max-width: 100%; height: auto; }
+
+footer {
+  max-width: 1040px; margin: 3rem auto 2rem;
+  padding: 1.4rem 1.5rem; border-top: 1px solid var(--bd);
+  color: var(--fg-dim); font-size: 13px;
+  display: flex; gap: 1rem; flex-wrap: wrap; justify-content: space-between;
+}
+footer a { color: var(--accent); }
+
+/* mobile */
+@media (max-width: 720px) {
+  .hero { padding: 2.2rem 1.2rem 2rem; }
+  .hero h1 { font-size: 1.8em; }
+  main { padding: 1.8rem 1.1rem 4rem; }
+  h2::before { display: none; }
+  th, td { padding: 7px 10px; font-size: 13px; }
+}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+</head>
+<body>
+<header class="hero"><div class="hero-inner">
+  <span class="pill">Doc</span>
+  <h1>Agent Monitor Hybrid Glass UX/UI Overhaul Plan</h1>
+  <p class="subtitle">| Field | Value |</p>
+  <div class="meta"><span>Audit 2026-06-09</span><span>GHL data infrastructure</span></div>
+</div></header>
+<div class="docnav"><div class="docnav-inner"><a href="DB_AUDIT.html" class="">Overview</a><a href="MASTER_INVENTORY.html" class="">Inventory</a><a href="MVP_AU_LAUNCH.html" class="">MVP</a><a href="SCHEMA_MANAGEMENT.html" class="">Schemas</a><a href="DATA_RESIDENCY_STRATEGY.html" class="">Residency</a><a href="terraform-modules.html" class="">Terraform</a><a href="application-db-references.html" class="">Apps</a><a href="infra-and-helm-db-references.html" class="">Infra</a></div></div>
+<main>
+<div class="toc"><div class="toc-title">On this page</div><ul><li class="h2"><a href="#1-outcome">1. Outcome</a></li><li class="h2"><a href="#2-ground-truth-diagnosis">2. Ground-Truth Diagnosis</a></li><li class="h2"><a href="#3-hard-to-reverse-architecture-decisions">3. Hard-to-Reverse Architecture Decisions</a></li><li class="h3"><a href="#31-unified-agentcapabilities-contract-backend">3.1 Unified AgentCapabilities Contract (Backend)</a></li><li class="h3"><a href="#32-hybrid-glass-token-architecture-web-mac-iphone">3.2 Hybrid Glass Token Architecture (Web, Mac, iPhone)</a></li><li class="h3"><a href="#33-translucent-wkwebview-strategy-on-macos-desk">3.3 Translucent WKWebView Strategy on macOS (desk/)</a></li><li class="h3"><a href="#34-iphone-navigation-and-zero-plumbing-composer-iosagentmonitor">3.4 iPhone Navigation and Zero-Plumbing Composer (ios/AgentMonitor/)</a></li><li class="h2"><a href="#4-runtime-capability-parity-matrix">4. Runtime Capability Parity Matrix</a></li><li class="h2"><a href="#5-phased-implementation-roadmap">5. Phased Implementation Roadmap</a></li><li class="h3"><a href="#phase-1-hybrid-glass-reading-calm-and-unified-composer-web-mac-webview">Phase 1: Hybrid Glass Reading Calm and Unified Composer (Web + Mac WebView)</a></li><li class="h3"><a href="#phase-2-iphone-parity-native-glass-polish-and-live-activities-iosagentmonitor">Phase 2: iPhone Parity, Native Glass Polish, and Live Activities (ios/AgentMonitor/)</a></li><li class="h3"><a href="#phase-3-true-native-mac-app-desk">Phase 3: True Native Mac App (desk/)</a></li><li class="h3"><a href="#phase-4-inline-diffs-cursor-style-review-drawer-checkpoints-and-handoff">Phase 4: Inline Diffs, Cursor-Style Review Drawer, Checkpoints, and Handoff</a></li><li class="h3"><a href="#phase-5-multi-agent-mission-control-and-parallel-runs">Phase 5: Multi-Agent Mission Control and Parallel Runs</a></li><li class="h2"><a href="#6-explicit-non-goals-out-of-scope">6. Explicit Non-Goals (Out of Scope)</a></li><li class="h2"><a href="#7-verification-status-and-confidence">7. Verification Status and Confidence</a></li></ul></div>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Repository</td>
+<td><code>/Users/rohit/agent-monitor</code></td>
+</tr>
+<tr>
+<td>Branch</td>
+<td><code>v3-live</code></td>
+</tr>
+<tr>
+<td>Date</td>
+<td>2026-12-14</td>
+</tr>
+<tr>
+<td>Visual Direction</td>
+<td>Hybrid Glass: Cursor Glass calm reading canvas with native macOS and iOS translucent chrome</td>
+</tr>
+<tr>
+<td>Surfaces Covered</td>
+<td>Web (<code>web/src/v3/</code>), Mac Desktop (<code>desk/</code>), iPhone and iPad (<code>ios/AgentMonitor/</code> and <code>ios/AgentMonitorWidgets/</code>), Go Daemon (<code>cmd/agent-monitor/</code>)</td>
+</tr>
+<tr>
+<td>Interactive Visual Plan</td>
+<td><code>https://highlevel-agent-artifact-home.pages.dev/agent-monitor-hybrid-glass/</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="1-outcome">1. Outcome</h2>
+<p>This plan turns <code>agent-monitor</code> from a dense operations console into a calm single workspace for every coding agent across Web, Mac, and iPhone.</p>
+<p>The daemon already controls Claude Code CLI, Claude Desktop, Cursor Desktop (Glass and Classic), Cursor CLI/ACP, Codex CLI, OpenCode, Pi, multi-profile Claude logins, fleet peers, schedules, git checkpoints, subagents, and usage limits. The UI does not match that engine because each new runtime and transport added another border, chip, banner, or diagnostic line.</p>
+<p>After this overhaul:</p>
+<ol>
+<li>Reading an agent session feels like Cursor Glass: a centered <code>740px</code> prose column, soft pill user messages, quiet titled thinking streams, folded tool summaries, inline syntax-highlighted diffs, and one floating composer with docked action trays.</li>
+<li>Every coding agent exposes the same core controls in one place: model, reasoning effort, mode, context ring with compact action, turn lifecycle (<code>Send</code>, <code>Queue</code>, <code>Steer</code>, <code>Stop</code>, <code>Resume</code>), unified subagent tray, inline diffs, checkpoints, and cross-agent handoff.</li>
+<li>The Mac app behaves like a native macOS app with translucent sidebar vibrancy, a Menu Bar popover, a global Quick Switcher HUD, and actionable notifications for approvals, errors, and questions.</li>
+<li>The iPhone app reaches full runtime parity (Cursor stop/resume/native queue and Claude Desktop), removes transport plumbing text, updates its navigation and composer to native iOS materials, and adds Resume and live step details to Lock Screen Live Activities and Dynamic Island.</li>
+</ol>
+<hr />
+<h2 id="2-ground-truth-diagnosis">2. Ground-Truth Diagnosis</h2>
+<p>Every issue below comes from direct inspection of <code>/Users/rohit/agent-monitor</code> on 2026-12-14.</p>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>File and Symbol</th>
+<th>Current Behavior</th>
+<th>User Friction</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Web layout</td>
+<td><code>web/src/v3/styles/workspace.css</code> (<code>.ws</code>)</td>
+<td><code>--wcol: clamp(1040px, 80%, 1720px)</code> inside a 4-column shell (<code>76px</code> <code>drail</code> + <code>288px</code> <code>wlist-col</code> + chat + <code>300px</code> <code>wside</code>)</td>
+<td>Prose stretches up to <code>1720px</code> while fixed panels crowd the viewport</td>
+</tr>
+<tr>
+<td>Web header and composer</td>
+<td><code>web/src/v3/views/workspace/WatchedChat.tsx</code> (<code>.wbar</code>, <code>.wcomp</code>)</td>
+<td>9+ buttons in <code>.wbar</code> (<code>EditTitle</code>, status pill, <code>LinkedChip</code>, <code>CostBadge</code>, <code>Find</code>, <code>Diff</code>, <code>New</code>, <code>BarMenu</code>, <code>DetailsBtn</code>) plus 5 stacked bars (<code>SessionTabs</code>, <code>wactivity</code>, <code>BgLine</code>, <code>wcur</code>, <code>Composer</code>)</td>
+<td>Too many borders and micro-controls surround every chat</td>
+</tr>
+<tr>
+<td>Web message and thinking blocks</td>
+<td><code>web/src/v3/styles/workspace.css</code> (<code>.wu</code>, <code>.wmeta</code>, <code>.wthink</code>, <code>.wsteps</code>)</td>
+<td>Sharp <code>8px 8px 4px 8px</code> user box, repeated <code>wmeta</code> on every turn, left-bordered collapsed <code>wthink</code> row, file edits show counts without inline diff</td>
+<td>Visually noisy feed; users must open a modal to inspect a 5-line edit</td>
+</tr>
+<tr>
+<td>Web subagent UI</td>
+<td><code>WatchedChat.tsx</code>, <code>DrivenChat.tsx</code>, <code>Side.tsx</code></td>
+<td>Split across <code>RunningKids</code>, <code>BgLine</code>, <code>LinkedChip</code>, and <code>ChildrenBox</code></td>
+<td>No single calm tray like Cursor Glass's <code>Finished 8 background tasks</code></td>
+</tr>
+<tr>
+<td>Mac desktop shell</td>
+<td><code>desk/Window.swift</code>, <code>desk/main.swift</code>, <code>desk/Approvals.swift</code></td>
+<td>Plain <code>NSWindow</code> with opaque <code>WKWebView</code> and 4-segment toolbar (<code>kSections</code>); no <code>NSVisualEffectView</code>, no <code>NSStatusItem</code> menu bar popover, no global prompt switcher; <code>ApprovalsPanel</code> opens only for pending approvals</td>
+<td>Feels like a wrapped webpage rather than a native Mac app</td>
+</tr>
+<tr>
+<td>Mac notifications</td>
+<td><code>desk/Notify.swift</code> (<code>Notifier</code>)</td>
+<td>Supports <code>ALLOW</code> and <code>DENY</code> on single pending permissions with Touch ID</td>
+<td>No <code>RESUME</code> button for stopped sessions and no inline text reply for agent questions</td>
+</tr>
+<tr>
+<td>iPhone runtime parity</td>
+<td><code>ios/AgentMonitor/APIClient+V3.swift</code>, <code>ThreadComposer.swift</code>, <code>PermissionsView.swift</code></td>
+<td>Zero <code>claude-desk</code> endpoints; Cursor API has only <code>send</code>, <code>continue-acp</code>, <code>open</code>, <code>remove</code>, <code>clear</code>, <code>release</code></td>
+<td>Cannot control Claude Desktop; cannot stop, resume, dismiss stop, or steer Cursor Desktop queue from iPhone</td>
+</tr>
+<tr>
+<td>iPhone UX and chrome</td>
+<td><code>ios/AgentMonitor/Theme.swift</code>, <code>RootView.swift</code>, <code>ThreadComposer.swift</code> (lines 620 to 649)</td>
+<td>Sharp radii (<code>Radius.chip = 5</code>, <code>btn = 6</code>, <code>box = 7</code>); permanent plumbing labels above keyboard (<code>Direct send via agent-monitor on your Mac</code>, <code>Approvals: ready...</code>); Search, Tasks, Alerts, and Settings open as top-bar modal sheets</td>
+<td>Utilitarian look, wasted vertical space above keyboard, awkward thumb reach</td>
+</tr>
+<tr>
+<td>iPhone Live Activities</td>
+<td><code>ios/AgentMonitorWidgets/AgentsWidgets.swift</code> (<code>AgentsLiveActivity</code>)</td>
+<td>Already renders <code>working</code>, <code>waiting</code>, <code>background</code>, and <code>AnswerApprovalIntent</code> (<code>Approve</code> / <code>Deny</code>)</td>
+<td>No <code>stopped</code> / <code>error</code> state, no <code>ResumeSessionIntent</code>, no live step label or agent glyph</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="3-hard-to-reverse-architecture-decisions">3. Hard-to-Reverse Architecture Decisions</h2>
+<p>Lock these four decisions before UI edits begin.</p>
+<h3 id="31-unified-agentcapabilities-contract-backend">3.1 Unified <code>AgentCapabilities</code> Contract (Backend)</h3>
+<p>Today each client duplicates runtime branches (<code>mode === "cursor" || mode === "claude-desktop" || ...</code> in <code>WatchedChat.tsx</code>, and separate forks in <code>ThreadComposer.swift</code>). Adding a new runtime or feature forces edits in four places and causes iPhone drift.</p>
+<p>Add a single additive capability object returned on <code>GET /api/thread/{id}/capabilities</code> and embedded optionally in watched/driven detail responses (<code>cmd/agent-monitor/capabilities.go</code>):</p>
+<div class="codehilite" style="background: #f8f8f8"><pre style="line-height: 125%;"><span></span><code>{
+<span style="color: #BBB">  </span><span style="color: #008000; font-weight: bold">&quot;threadId&quot;</span>:<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;cursor:8c4daa4d-8e02-49d7-9bf9-33c40a3f3b14&quot;</span>,
+<span style="color: #BBB">  </span><span style="color: #008000; font-weight: bold">&quot;runtime&quot;</span>:<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;cursor-desktop&quot;</span>,
+<span style="color: #BBB">  </span><span style="color: #008000; font-weight: bold">&quot;controls&quot;</span>:<span style="color: #BBB"> </span>{
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;model&quot;</span>:<span style="color: #BBB"> </span>{<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">&quot;current&quot;</span>:<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;claude-4.6-sonnet&quot;</span>,<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">&quot;editable&quot;</span>:<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">false</span>,<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">&quot;options&quot;</span>:<span style="color: #BBB"> </span>[]<span style="color: #BBB"> </span>},
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;effort&quot;</span>:<span style="color: #BBB"> </span>{<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">&quot;current&quot;</span>:<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;high&quot;</span>,<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">&quot;editable&quot;</span>:<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">false</span>,<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">&quot;options&quot;</span>:<span style="color: #BBB"> </span>[<span style="color: #BA2121">&quot;low&quot;</span>,<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;medium&quot;</span>,<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;high&quot;</span>,<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;max&quot;</span>]<span style="color: #BBB"> </span>},
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;mode&quot;</span>:<span style="color: #BBB"> </span>{<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">&quot;current&quot;</span>:<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;agent&quot;</span>,<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">&quot;editable&quot;</span>:<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">false</span>,<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">&quot;options&quot;</span>:<span style="color: #BBB"> </span>[<span style="color: #BA2121">&quot;agent&quot;</span>,<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;plan&quot;</span>,<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;ask&quot;</span>]<span style="color: #BBB"> </span>},
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;context&quot;</span>:<span style="color: #BBB"> </span>{<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">&quot;usedPct&quot;</span>:<span style="color: #BBB"> </span><span style="color: #666">42</span>,<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">&quot;canCompact&quot;</span>:<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">false</span><span style="color: #BBB"> </span>},
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;attachments&quot;</span>:<span style="color: #BBB"> </span>{<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">&quot;supported&quot;</span>:<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">false</span>,<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">&quot;reason&quot;</span>:<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;Desktop bridge accepts text only&quot;</span><span style="color: #BBB"> </span>}
+<span style="color: #BBB">  </span>},
+<span style="color: #BBB">  </span><span style="color: #008000; font-weight: bold">&quot;lifecycle&quot;</span>:<span style="color: #BBB"> </span>{
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;state&quot;</span>:<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;stopped&quot;</span>,
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;canSend&quot;</span>:<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">true</span>,
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;canQueue&quot;</span>:<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">true</span>,
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;canSteer&quot;</span>:<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">true</span>,
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;canStop&quot;</span>:<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">true</span>,
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;canResume&quot;</span>:<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">true</span>,
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;canFork&quot;</span>:<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">true</span>,
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;canHandoffTo&quot;</span>:<span style="color: #BBB"> </span>[<span style="color: #BA2121">&quot;cursor-acp&quot;</span>,<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;claude-driven&quot;</span>,<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;codex-driven&quot;</span>]
+<span style="color: #BBB">  </span>},
+<span style="color: #BBB">  </span><span style="color: #008000; font-weight: bold">&quot;bridgeHealth&quot;</span>:<span style="color: #BBB"> </span>{
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;status&quot;</span>:<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;ok&quot;</span>,
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;summary&quot;</span>:<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;Cursor AX and hooks active&quot;</span>,
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;fixAction&quot;</span>:<span style="color: #BBB"> </span><span style="color: #008000; font-weight: bold">null</span>
+<span style="color: #BBB">  </span>},
+<span style="color: #BBB">  </span><span style="color: #008000; font-weight: bold">&quot;stopped&quot;</span>:<span style="color: #BBB"> </span>{
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;status&quot;</span>:<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;error&quot;</span>,
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;reason&quot;</span>:<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;Agent stopped retrying&quot;</span>,
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;detail&quot;</span>:<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;Upstream 503 after 3 attempts&quot;</span>,
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;requestId&quot;</span>:<span style="color: #BBB"> </span><span style="color: #BA2121">&quot;req_01J...&quot;</span>,
+<span style="color: #BBB">    </span><span style="color: #008000; font-weight: bold">&quot;at&quot;</span>:<span style="color: #BBB"> </span><span style="color: #666">1797268140000</span>
+<span style="color: #BBB">  </span>}
+}
+</code></pre></div>
+
+<p>Rules for this contract:</p>
+<ol>
+<li>Reuse existing sources: <code>cursor_desktop.go</code>, <code>cursor_stopped.go</code>, <code>claude_desktop.go</code>, <code>orch_models.go</code>, <code>statusline_collect.go</code>, <code>usage_limits.go</code>, and <code>pane_registry.go</code>.</li>
+<li>Clients render controls strictly from <code>controls</code> and <code>lifecycle</code>, never from hardcoded runtime name checks.</li>
+<li>Clients hide <code>bridgeHealth</code> completely whenever <code>bridgeHealth.status === "ok"</code>. Clients display a calm fix banner only when <code>status === "degraded"</code> or <code>"broken"</code>.</li>
+</ol>
+<h3 id="32-hybrid-glass-token-architecture-web-mac-iphone">3.2 Hybrid Glass Token Architecture (Web, Mac, iPhone)</h3>
+<p>Define one shared semantic token table mapped across <code>web/src/v3/styles/v3.css</code> and <code>ios/AgentMonitor/Theme.swift</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Token</th>
+<th>Light Mode</th>
+<th>Dark Mode</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--canvas</code></td>
+<td><code>#ffffff</code></td>
+<td><code>#111214</code></td>
+<td>Primary chat reading canvas</td>
+</tr>
+<tr>
+<td><code>--chrome</code></td>
+<td><code>rgba(246, 246, 248, 0.78)</code></td>
+<td><code>rgba(24, 25, 29, 0.78)</code></td>
+<td>Translucent sidebar, toolbar, and floating bars (<code>blur(22px)</code>)</td>
+</tr>
+<tr>
+<td><code>--panel-float</code></td>
+<td><code>#ffffff</code></td>
+<td><code>#18191d</code></td>
+<td>Elevated floating composer and docked tray cards</td>
+</tr>
+<tr>
+<td><code>--bubble-user</code></td>
+<td><code>#f1f2f5</code></td>
+<td><code>#22242a</code></td>
+<td>Soft right-aligned pill user bubble</td>
+</tr>
+<tr>
+<td><code>--line-hair</code></td>
+<td><code>rgba(15, 18, 28, 0.08)</code></td>
+<td><code>rgba(255, 255, 255, 0.08)</code></td>
+<td>Subtle hairline borders on floating cards only</td>
+</tr>
+<tr>
+<td><code>--fg</code> / <code>--fg-2</code> / <code>--muted</code></td>
+<td><code>#141518</code> / <code>#4b4e57</code> / <code>#7c808b</code></td>
+<td><code>#eceef2</code> / <code>#a3a7b3</code> / <code>#747986</code></td>
+<td>Three-step neutral text scale</td>
+</tr>
+<tr>
+<td><code>--wcol-prose</code></td>
+<td><code>740px</code></td>
+<td><code>740px</code></td>
+<td>Maximum chat prose width</td>
+</tr>
+<tr>
+<td><code>--wcol-code</code></td>
+<td><code>920px</code></td>
+<td><code>920px</code></td>
+<td>Maximum wide code and diff width</td>
+</tr>
+<tr>
+<td><code>--r-card</code> / <code>--r-composer</code> / <code>--r-pill</code></td>
+<td><code>16px</code> / <code>20px</code> / <code>999px</code></td>
+<td><code>16px</code> / <code>20px</code> / <code>999px</code></td>
+<td>Continuous rounded geometry (matching iOS <code>Radius</code> squircles)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="33-translucent-wkwebview-strategy-on-macos-desk">3.3 Translucent <code>WKWebView</code> Strategy on macOS (<code>desk/</code>)</h3>
+<p>Keep the shared React workspace inside <code>desk/</code> so feature velocity stays unified, while wrapping it in true native macOS chrome:</p>
+<ol>
+<li>Add <code>.fullSizeContentView</code> and <code>titlebarAppearsTransparent = true</code> on <code>WebWindow</code>.</li>
+<li>Place an <code>NSVisualEffectView</code> (<code>.sidebar</code> material, <code>.followsWindowActiveState</code>) behind the left sidebar column and set <code>web.setValue(false, forKey: "drawsBackground")</code> when <code>document.documentElement.dataset.shell === "mac"</code>.</li>
+<li>In CSS (<code>[data-shell="mac"]</code>), render <code>.wlist-col</code> with <code>background: transparent</code> so macOS vibrancy shows directly through the sidebar while <code>.wchat</code> keeps the crisp opaque <code>--canvas</code>.</li>
+<li>Build the Menu Bar Popover (<code>NSStatusItem</code> + <code>NSPopover</code>) and Global Quick Switcher (<code>NSPanel</code>) as lightweight native SwiftUI/AppKit views calling the daemon REST/WS API directly so they open in under 30 ms without booting a second heavy web view.</li>
+</ol>
+<h3 id="34-iphone-navigation-and-zero-plumbing-composer-iosagentmonitor">3.4 iPhone Navigation and Zero-Plumbing Composer (<code>ios/AgentMonitor/</code>)</h3>
+<ol>
+<li>Replace top-bar modal routing in <code>RootView.swift</code> with a native iOS <code>TabView</code> (<code>Now</code>, <code>Threads</code>, <code>Tasks</code>, <code>Usage</code>) and a persistent Search action, while keeping <code>NavigationSplitView</code> on iPad.</li>
+<li>Replace <code>ThreadComposer.swift</code>'s transport caption blocks (lines 620 to 649) with a single docked tray stack driven by <code>AgentCapabilities</code>.</li>
+<li>Extend <code>AgentsActivity.ContentState</code> (<code>AgentsWidgets.swift</code>) with additive optional fields (<code>stopped: Int?</code>, <code>stoppedId: String?</code>, <code>stoppedTitle: String?</code>, <code>liveStep: String?</code>, <code>agentKind: String?</code>) so older daemons remain compatible.</li>
+</ol>
+<hr />
+<h2 id="4-runtime-capability-parity-matrix">4. Runtime Capability Parity Matrix</h2>
+<p>Every coding agent maps into one consistent composer and tray experience.</p>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Claude CLI (tmux / driven)</th>
+<th>Claude Desktop</th>
+<th>Cursor Desktop (Glass / Classic)</th>
+<th>Cursor CLI / ACP</th>
+<th>Codex CLI / App</th>
+<th>OpenCode / Pi</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Live narrative thinking + folded duration</td>
+<td>Exists (<code>wthink</code>) -&gt; restyle</td>
+<td>Exists -&gt; restyle</td>
+<td>Exists (<code>cursor_transcript.go</code>) -&gt; restyle</td>
+<td>Exists -&gt; restyle</td>
+<td>Exists (<code>watched_items_codex.go</code>) -&gt; restyle</td>
+<td>Exists (<code>opencode_items.go</code>) -&gt; restyle</td>
+</tr>
+<tr>
+<td>Inline expandable diff cards in stream</td>
+<td>Add via <code>watched_files.go</code></td>
+<td>Add via <code>watched_files.go</code></td>
+<td>Add via <code>watched_files.go</code></td>
+<td>Add via <code>watched_files.go</code></td>
+<td>Add via <code>watched_files.go</code></td>
+<td>Add via <code>watched_files.go</code></td>
+</tr>
+<tr>
+<td>Model / Effort / Mode pills in composer</td>
+<td>Wire existing statusline + slash/RPC switches</td>
+<td>Show live state (read-only until AX selector added)</td>
+<td>Read from <code>composerHeaders</code> + show live pills</td>
+<td>Wire existing <code>orch_models.go</code></td>
+<td>Wire existing Codex RPC / CLI flags</td>
+<td>Wire existing <code>orch_models.go</code></td>
+</tr>
+<tr>
+<td>Context % ring + one-click Compact</td>
+<td>Parse <code>statusline_collect.go</code> + <code>/compact</code></td>
+<td>Read transcript token count</td>
+<td>Read <code>contextUsagePercent</code> from <code>state.vscdb</code></td>
+<td>Read ACP metadata + <code>/summarize</code></td>
+<td>Read Codex token usage</td>
+<td>Read transcript token count</td>
+</tr>
+<tr>
+<td>Unified Turn Lifecycle (<code>Send</code> / <code>Queue</code> / <code>Steer</code> / <code>Stop</code> / <code>Resume</code>)</td>
+<td>Exists -&gt; unify buttons</td>
+<td>Exists (<code>claudeDeskApi</code>) -&gt; add iOS client</td>
+<td>Exists (<code>cursor_stopped.go</code>, <code>cursor_send.go</code>) -&gt; add iOS client</td>
+<td>Exists -&gt; unify buttons</td>
+<td>Exists -&gt; unify buttons</td>
+<td>Exists -&gt; unify buttons</td>
+</tr>
+<tr>
+<td>Native Queue Tray (<code>Steer</code>, <code>Edit</code>, <code>Remove</code>, <code>Send now</code>)</td>
+<td>Exists (<code>CLIQueueView</code>) -&gt; dock tray</td>
+<td>Queue while running -&gt; dock tray</td>
+<td>Exists (<code>native-queue</code>) -&gt; add iOS + dock tray</td>
+<td>Exists -&gt; dock tray</td>
+<td>Exists -&gt; dock tray</td>
+<td>Queue while running -&gt; dock tray</td>
+</tr>
+<tr>
+<td>Unified Subagent &amp; Background Tray</td>
+<td>Reuse <code>children_subagents.go</code> + <code>bgtasks.go</code></td>
+<td>Reuse <code>children.go</code></td>
+<td>Reuse <code>cursor_subagents.go</code></td>
+<td>Reuse <code>children.go</code></td>
+<td>Reuse <code>children.go</code></td>
+<td>Reuse <code>children.go</code></td>
+</tr>
+<tr>
+<td>Approvals (Web + Mac + iPhone + Lock Screen)</td>
+<td>Hooks + terminal</td>
+<td><code>claude_desk_ax.go</code></td>
+<td>Hooks + <code>CursorAX</code> + classic ext</td>
+<td>ACP requests</td>
+<td><code>bin/codex-hook.sh</code></td>
+<td>ACP / terminal</td>
+</tr>
+<tr>
+<td>Cross-agent <code>Continue in...</code> handoff</td>
+<td>Extend <code>orch_continue.go</code></td>
+<td>Add handoff to Claude CLI / ACP</td>
+<td>Exists (<code>continue-acp</code>) -&gt; extend to Claude / Codex</td>
+<td>Extend <code>orch_continue.go</code></td>
+<td>Extend <code>orch_continue.go</code></td>
+<td>Extend <code>orch_continue.go</code></td>
+</tr>
+<tr>
+<td>Git Checkpoints &amp; Fork</td>
+<td>Reuse <code>GitBox</code> checkpoints</td>
+<td>Reuse git watcher checkpoints</td>
+<td>Reuse git watcher checkpoints</td>
+<td>Reuse <code>GitBox</code> checkpoints</td>
+<td>Reuse <code>GitBox</code> checkpoints</td>
+<td>Reuse <code>GitBox</code> checkpoints</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="5-phased-implementation-roadmap">5. Phased Implementation Roadmap</h2>
+<p>Build in five phases ordered by daily user joy per engineering week. Every phase ships cleanly on its own without breaking existing sessions.</p>
+<h3 id="phase-1-hybrid-glass-reading-calm-and-unified-composer-web-mac-webview">Phase 1: Hybrid Glass Reading Calm and Unified Composer (Web + Mac WebView)</h3>
+<p><strong>Goal</strong>: Deliver the Cursor Glass reading feel and silence UI clutter across every chat.</p>
+<ul>
+<li><strong>Reuses</strong>: <code>WatchedChat.tsx</code>, <code>DrivenChat.tsx</code>, <code>ChatBlocks.tsx</code>, <code>Composer.tsx</code>, <code>ThreadList.tsx</code>, <code>Shell.tsx</code>, <code>v3.css</code>, <code>workspace.css</code>, <code>cursor.ts</code>, <code>claudeDesk.ts</code>, <code>orch.ts</code>.</li>
+<li><strong>Adds / Changes</strong>:</li>
+<li><code>cmd/agent-monitor/capabilities.go</code> (new) + <code>v3routes.go</code>: add <code>GET /api/thread/{id}/capabilities</code> and expose Cursor <code>contextUsagePercent</code> from <code>cursor_detail.go</code>.</li>
+<li><code>web/src/v3/styles/v3.css</code> and <code>workspace.css</code>: apply Hybrid Glass tokens, set <code>--wcol: 740px</code> (code/diff breakout <code>920px</code>), remove heavy borders, style soft pill <code>.wu</code>, hover-only <code>.wmeta</code>, elevated <code>.wcomp</code>, and <code>[data-shell="mac"]</code> translucent sidebar.</li>
+<li><code>web/src/v3/views/workspace/ChatBlocks.tsx</code>: stream narrative thinking with section headers, fold completed thinking to <code>Thought Xs</code>, group consecutive read/search tool rows into one quiet line (<code>Explored 6 files</code>).</li>
+<li><code>web/src/v3/views/workspace/DockedTrays.tsx</code> (new): single smooth stack above the composer hosting Approval card, Stopped/Resume card, Subagent &amp; Background collapsible pill (<code>Finished 8 background tasks</code> / <code>3 subagents running</code>), Native Queue list, and live terminal question.</li>
+<li><code>web/src/v3/views/workspace/WatchedChat.tsx</code> and <code>DrivenChat.tsx</code>: slim <code>.wbar</code> down to 4 items (title, status dot, <code>+add -del</code> diff pill, inspector button), move secondary actions into <code>⌘K</code> and overflow menu, silence healthy bridge captions, add compact <code>Model</code>, <code>Effort</code>, <code>Mode</code>, and <code>Context %</code> ring pills inside the composer footer.</li>
+<li><code>web/src/v3/Shell.tsx</code>: replace permanent <code>76px</code> <code>drail</code> with a compact top-left switcher pill in workspace mode so the chat owns the viewport.</li>
+<li><strong>Verification (on <code>rohit-mac</code>)</strong>:</li>
+<li><code>python3 scripts/css-collisions.py</code></li>
+<li><code>cd web &amp;&amp; npx tsc -b &amp;&amp; npm run build</code></li>
+<li><code>go vet ./... &amp;&amp; go test -race ./cmd/agent-monitor/...</code></li>
+<li>Visual screenshot audit of light + dark modes in idle, running+subagents, approval, and stopped states.</li>
+</ul>
+<h3 id="phase-2-iphone-parity-native-glass-polish-and-live-activities-iosagentmonitor">Phase 2: iPhone Parity, Native Glass Polish, and Live Activities (<code>ios/AgentMonitor/</code>)</h3>
+<p><strong>Goal</strong>: Make managing every coding agent from iPhone effortless and close every runtime gap.</p>
+<ul>
+<li><strong>Reuses</strong>: <code>AppStore.swift</code>, <code>APIClient+V3.swift</code>, <code>V3Models.swift</code>, <code>Theme.swift</code>, <code>RootView.swift</code>, <code>WorkspaceView.swift</code>, <code>ThreadChatView.swift</code>, <code>ThreadChatItems.swift</code>, <code>ThreadComposer.swift</code>, <code>PermissionsView.swift</code>, <code>AgentsWidgets.swift</code>.</li>
+<li><strong>Adds / Changes</strong>:</li>
+<li><code>ios/AgentMonitor/APIClient+V3.swift</code> and <code>V3Models.swift</code>: add <code>cursorStop</code>, <code>cursorResume</code>, <code>cursorDismissStop</code>, <code>cursorNativeQueue</code>, full <code>claudeDesk*</code> methods (<code>get</code>, <code>send</code>, <code>stop</code>, <code>open</code>, <code>clear</code>), and <code>threadCapabilities</code>.</li>
+<li><code>ios/AgentMonitor/Views/ThreadComposer.swift</code>: remove permanent transport/approval plumbing text (lines 620 to 649), add floating glass composer with <code>Model / Mode / Context%</code> pills, first-class Voice button, unified <code>Stop</code> / <code>Resume</code> controls, and docked tray stack (approvals, stopped card, subagent pill, queue with steer/edit/remove).</li>
+<li><code>ios/AgentMonitor/Views/PermissionsView.swift</code>: add one-tap <code>Resume</code> on <code>ErrorFocus</code> cards for stopped Cursor and driven sessions.</li>
+<li><code>ios/AgentMonitor/Theme.swift</code> and <code>ThreadChatItems.swift</code>: move to continuous squircle radii (<code>16pt</code> to <code>22pt</code>), subtle <code>.ultraThinMaterial</code> floating chrome, quiet pill user bubbles, folded thinking lines, inline expandable syntax-highlighted code/diff cards, and haptic feedback on send/approve/deny/resume/stop.</li>
+<li><code>ios/AgentMonitor/Views/RootView.swift</code> and <code>WorkspaceView.swift</code>: move to ergonomic bottom tab bar (<code>Now</code>, <code>Threads</code>, <code>Tasks</code>, <code>Usage</code>) and swipe row actions (<code>Swipe right</code> approve/resume, <code>Swipe left</code> pin/snooze/settle).</li>
+<li><code>ios/AgentMonitorWidgets/AgentsWidgets.swift</code> + App Intents: add <code>stopped</code> state, <code>ResumeSessionIntent</code>, <code>StopRunIntent</code>, active agent glyph, and live step text to Lock Screen and Dynamic Island.</li>
+<li><strong>Verification (on <code>rohit-mac</code>)</strong>:</li>
+<li><code>xcodebuild</code> build + unit tests for <code>AgentMonitor</code> and <code>AgentMonitorWidgets</code> targets on <code>rohit-mac</code>.</li>
+<li>Simulator screenshot sweep via <code>DebugRoute</code> (<code>threads</code>, <code>approvals</code>, <code>chat:&lt;id&gt;</code>, <code>details:&lt;id&gt;</code>).</li>
+</ul>
+<h3 id="phase-3-true-native-mac-app-desk">Phase 3: True Native Mac App (<code>desk/</code>)</h3>
+<p><strong>Goal</strong>: Make the Mac app feel built for macOS rather than wrapped in a browser frame.</p>
+<ul>
+<li><strong>Reuses</strong>: <code>desk/main.swift</code>, <code>desk/Window.swift</code>, <code>desk/Approvals.swift</code>, <code>desk/Notify.swift</code>, <code>desk/CursorAX.swift</code>, <code>desk/ClaudeAX.swift</code>, <code>desk/TouchID.swift</code>.</li>
+<li><strong>Adds / Changes</strong>:</li>
+<li><code>desk/Window.swift</code>: adopt <code>.fullSizeContentView</code>, <code>titlebarAppearsTransparent = true</code>, <code>NSVisualEffectView</code> (<code>.sidebar</code>) vibrancy behind translucent sidebar, live <code>Needs you</code> badge count on toolbar, Tasks quick item, and calm bridge health dot (<code>Mac Setup</code> popover showing Accessibility, Cursor Extension, Hooks, Tailscale checks with one-click fixes).</li>
+<li><code>desk/MenuBarController.swift</code> (new): native <code>NSStatusItem</code> showing live running and waiting counts, opening an instant popover to approve, deny, resume, inspect active subagents, or fire a quick prompt without leaving the current app.</li>
+<li><code>desk/QuickSwitcher.swift</code> (new): Spotlight-style translucent floating <code>NSPanel</code> (<code>⌥Space</code> / <code>⌘⇧A</code>) to jump to any agent, send a follow-up prompt, or spawn a new agent in any repo across local Mac and <code>rohit-mac</code>.</li>
+<li><code>desk/Approvals.swift</code>: evolve <code>ApprovalsPanel</code> into an ambient pill that collapses to a minimal running badge while agents work and expands smoothly for approvals or error stops.</li>
+<li><code>desk/Notify.swift</code>: add <code>AM_STOPPED</code> category (<code>Resume</code>, <code>Dismiss</code>, <code>Open</code>) and <code>AM_QUESTION</code> category (<code>UNTextInputNotificationAction</code> for inline reply from Notification Center).</li>
+<li><strong>Verification (on <code>rohit-mac</code>)</strong>:</li>
+<li><code>desk/build.sh</code> Swift build and launch smoke check.</li>
+<li>Manual test of Menu Bar popover, <code>⌥Space</code> HUD across Spaces, notification <code>Resume</code> + <code>Reply</code>, and vibrancy in Light and Dark appearances.</li>
+</ul>
+<h3 id="phase-4-inline-diffs-cursor-style-review-drawer-checkpoints-and-handoff">Phase 4: Inline Diffs, Cursor-Style Review Drawer, Checkpoints, and Handoff</h3>
+<p><strong>Goal</strong>: Review code changes and recover or switch agents without leaving the chat.</p>
+<ul>
+<li><strong>Reuses</strong>: <code>watched_files.go</code>, <code>GitBox.tsx</code>, <code>git.ts</code>, <code>orch_continue.go</code>, <code>ThreadDetailsSheet.swift</code>.</li>
+<li><strong>Adds / Changes</strong>:</li>
+<li>Inline expandable file-edit diff cards directly inside <code>ChatBlocks.tsx</code> and <code>ThreadChatItems.swift</code> with syntax highlighting, <code>Open in editor</code>, <code>Revert file</code>, and <code>Comment to agent</code>.</li>
+<li><code>web/src/v3/views/workspace/ReviewDrawer.tsx</code> (new): Cursor-style slide-over Review panel with file tree, unified/split diff, click-any-line comment box that sends targeted feedback to the active agent, and one-click <code>Commit</code>, <code>Revert</code>, or <code>Open PR</code>.</li>
+<li>Inline turn checkpoint markers with <code>Restore checkpoint</code> and <code>Fork from here</code> (into a new CoW worktree via <code>git cow-worktree</code> or a new branch).</li>
+<li>Generalize <code>Continue in...</code> handoff across Claude CLI, Claude Desktop, Cursor Desktop, Cursor ACP, Codex, and OpenCode, carrying cwd, branch, and a compact handoff summary.</li>
+</ul>
+<h3 id="phase-5-multi-agent-mission-control-and-parallel-runs">Phase 5: Multi-Agent Mission Control and Parallel Runs</h3>
+<p><strong>Goal</strong>: Supervise many agents across repos and machines in one calm view.</p>
+<ul>
+<li><strong>Reuses</strong>: <code>Now</code> view (<code>/now</code>), <code>useOrch</code>, <code>peers.tsx</code>, <code>usage_limits.go</code>, <code>mcp_servers.go</code>, <code>claude_profiles.go</code>.</li>
+<li><strong>Adds / Changes</strong>:</li>
+<li>Upgrade <code>/now</code> into an airy Mission Control board: top priority <code>Needs you</code> strip (inline <code>Allow</code>, <code>Resume</code>, <code>Reply</code>), live grid of running agents with streaming 2-line activity previews across <code>Local Mac</code> and <code>rohit-mac</code>, and quick <code>New Agent</code> launcher.</li>
+<li>Optional Split View (<code>⌘\</code>) to hold two threads side-by-side (or one thread + Review Drawer / Terminal).</li>
+<li>Parallel <code>Compare</code> launch: send one prompt to two agents or worktrees at once and review their diffs side-by-side.</li>
+<li>Compact <code>MCP / Skills / Rules</code> and <code>Quota &amp; Spend</code> popovers inside the thread inspector without navigating away to Settings.</li>
+</ul>
+<hr />
+<h2 id="6-explicit-non-goals-out-of-scope">6. Explicit Non-Goals (Out of Scope)</h2>
+<ol>
+<li>Do not replace the Go daemon's storage format (<code>sessions.db</code>, <code>approvals.db</code>, JSONL parsers) or break existing <code>/api/*</code> endpoints. All new fields are additive.</li>
+<li>Do not rewrite the full Mac workspace in SwiftUI; keep the shared React chat engine inside <code>WKWebView</code> while building native AppKit/SwiftUI chrome around it (vibrancy, Menu Bar, Quick Switcher, Notifications).</li>
+<li>Do not embed LLM calls into the <code>agent-monitor</code> runtime for chat summarization or auto-approval. Keep all AI execution in the user's chosen coding agents.</li>
+<li>Do not touch or revert the uncommitted Cursor Resume implementation currently on <code>v3-live</code>.</li>
+</ol>
+<hr />
+<h2 id="7-verification-status-and-confidence">7. Verification Status and Confidence</h2>
+<ul>
+<li><strong>Verified from codebase on 2026-12-14</strong>:</li>
+<li>All file paths, CSS tokens, Swift types, and API gaps listed in Section 2 and Section 4 were read directly from <code>/Users/rohit/agent-monitor</code>.</li>
+<li>Confirmed <code>AgentsLiveActivity</code> (<code>ios/AgentMonitorWidgets/AgentsWidgets.swift</code>) and macOS <code>ALLOW</code>/<code>DENY</code> notification actions (<code>desk/Notify.swift</code>) already exist and only need <code>stopped</code>/<code>Resume</code> and <code>Question</code>/<code>Reply</code> extensions.</li>
+<li>Confirmed <code>ios/AgentMonitor</code> lacks <code>claudeDeskApi</code> and lacks Cursor <code>stop</code>, <code>resume</code>, <code>dismiss-stop</code>, and <code>native-queue</code> routes.</li>
+<li><strong>Not yet verified (to confirm during implementation)</strong>:</li>
+<li>Whether Cursor Glass exposes writable model/effort/mode controls through <code>CursorAX</code> or <code>cursor-ext</code> beyond read-only <code>composerHeaders</code> state.</li>
+<li>Exact macOS 26 SDK availability for Liquid Glass APIs on <code>rohit-mac</code> (<code>NSGlassEffectView</code> vs <code>NSVisualEffectView</code> fallback).</li>
+</ul>
+</main>
+<footer>
+  <div>GHL data-infrastructure audit · 2026-06-09</div>
+  <div><a href="DB_AUDIT.html">Overview</a> · <a href="MASTER_INVENTORY.html">Inventory</a></div>
+</footer>
+<script>
+  const mqd = window.matchMedia('(prefers-color-scheme: dark)');
+  mermaid.initialize({
+    startOnLoad: true,
+    theme: mqd.matches ? 'dark' : 'default',
+    flowchart: { curve: 'basis', padding: 14, useMaxWidth: true },
+    sequence:  { useMaxWidth: true },
+    gantt:     { useMaxWidth: true },
+    themeVariables: { fontFamily: '-apple-system,Segoe UI,sans-serif', primaryColor: '#0f172a' }
+  });
+</script>
+</body>
+</html>
