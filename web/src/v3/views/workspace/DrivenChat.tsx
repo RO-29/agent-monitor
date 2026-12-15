@@ -38,7 +38,7 @@ import { claudeModelList } from "./NewThread";
 import { QueueList, type QueueListHandle } from "./QueueList";
 import { ReviewCard, ReviewStart } from "./Review";
 import { childMap, descendants, drivenLabel, drivenThreads, PERM_MODES, WORKSPACE_LABEL, workspaceOf } from "./rows";
-import { ScrollJump, useKeepPlace, useStickBottom } from "./ScrollJump";
+import { markFeedScroll, ScrollJump, useKeepPlace, useStickBottom } from "./ScrollJump";
 import { NewLine, PendingBubbles, sinceText, useNewMark, usePendingSends } from "./sendMarks";
 import { drivenTerm, TermDock, toggleTerm, useTermOpen } from "./TermDock";
 import { ComposerPills, ContextRing, DegradedBanner, requestMacAccessibility, type ControlPillSpec } from "./UnifiedComposer";
@@ -573,6 +573,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
         ref={feed}
         onScroll={(e) => {
           const el = e.currentTarget;
+          markFeedScroll(el);
           pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
           if (pinned.current !== atBottom) setAtBottom(pinned.current);
         }}

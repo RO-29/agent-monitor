@@ -40,10 +40,10 @@ export function setHidden(b: Bar, hidden: boolean) {
   emit();
 }
 
-// Below 1101 px the details panel is a drawer; the Workspace sets this to open it instead.
+// Below 1200 px the details panel is a drawer; the Workspace sets this to open it instead.
 export const drawer: { open: null | (() => void) } = { open: null };
 export const wide = () => window.matchMedia("(min-width:761px)").matches;
-const docked = () => window.matchMedia("(min-width:1101px)").matches;
+const docked = () => window.matchMedia("(min-width:1200px)").matches;
 
 export function toggleBar(b: Bar) {
   if (b === "right" && !docked() && drawer.open) return drawer.open();

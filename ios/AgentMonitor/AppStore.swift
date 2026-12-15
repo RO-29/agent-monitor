@@ -274,13 +274,17 @@ final class AppStore {
 
     func needsYouItem(forThread t: V3Thread) -> NeedsYouItem? {
         let sids = Set(t.sessionIDs)
-        return needsYouItems.first { threadID(of: $0) == t.id || sids.contains($0.sessionId ?? "") }
+        return needsYouItems.first {
+            threadID(of: $0) == t.id
+                || sids.contains($0.sessionId ?? "")
+                || sids.contains($0.subagentSessionId ?? "")
+        }
     }
 
     private func recomputeNeedThreads() {
         guard usesNeedsYou else { if !needThreads.isEmpty { needThreads = [] }; return }
         var ids = Set(needsYouItems.compactMap { threadID(of: $0) })
-        let sids = Set(needsYouItems.compactMap(\.sessionId))
+        let sids = Set(needsYouItems.compactMap(\.sessionId) + needsYouItems.compactMap(\.subagentSessionId))
         for t in threads where !sids.isDisjoint(with: t.sessionIDs) { ids.insert(t.id) }
         for t in threads where ids.contains(t.id) { if let p = t.parentThread, !p.isEmpty { ids.insert(p) } }
         if ids != needThreads { needThreads = ids }

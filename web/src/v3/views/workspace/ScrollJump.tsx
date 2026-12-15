@@ -1,5 +1,22 @@
 import { useLayoutEffect, useRef, useEffect, useState, type RefObject } from "react";
 
+const scrollTimers = new WeakMap<HTMLElement, number>();
+
+// Prevents horizontal drift on chat feeds and briefly reveals the subtle overlay scrollbar while scrolling.
+export function markFeedScroll(el: HTMLElement) {
+  if (el.scrollLeft !== 0) el.scrollLeft = 0;
+  el.classList.add("is-scrolling");
+  const prev = scrollTimers.get(el);
+  if (prev) window.clearTimeout(prev);
+  scrollTimers.set(
+    el,
+    window.setTimeout(() => {
+      el.classList.remove("is-scrolling");
+      scrollTimers.delete(el);
+    }, 900),
+  );
+}
+
 /** Top and Bottom buttons over a chat feed; each shows only when that end is far away. */
 export function ScrollJump({ el, showNew = true, onSawNew, onJumpNew }: { el: RefObject<HTMLDivElement | null>; showNew?: boolean; onSawNew?: () => void; onJumpNew?: () => void }) {
   const [pos, setPos] = useState({ top: false, bottom: false, fresh: "" as "" | "up" | "down" });
@@ -37,7 +54,7 @@ export function ScrollJump({ el, showNew = true, onSawNew, onJumpNew }: { el: Re
     if (f) f.scrollTo({ top: to === "top" ? 0 : f.scrollHeight, behavior: "auto" });
   };
   const toNew = () => {
-    el.current?.querySelector<HTMLElement>(".wnewline")?.scrollIntoView({ block: "start" });
+    el.current?.querySelector<HTMLElement>(".wnewline")?.scrollIntoView({ block: "start", inline: "nearest" });
     onJumpNew?.();
   };
   const wantNew = showNew && !!pos.fresh;

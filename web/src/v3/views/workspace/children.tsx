@@ -189,7 +189,7 @@ export function SubTranscript({ sid, c }: { sid: string; c: SessionChild }) {
 function jumpTo(itemId?: string) {
   if (!itemId) return;
   const el = document.querySelector(`[data-iid="${CSS.escape(itemId)}"]`);
-  el?.scrollIntoView({ block: "center", behavior: "smooth" });
+  el?.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
 }
 
 function ChildRow({ sid, c, nested, now, parentCwd }: { sid: string; c: SessionChild; nested: SessionChild[]; now: number; parentCwd?: string }) {
@@ -296,7 +296,7 @@ export function ChildrenBox({ sid, data, cwd }: { sid: string; data: SessionChil
 
 const KID_ROWS = 4;
 /** Floating subagent tray docked directly above the composer, matching Cursor Native. */
-export function RunningKids({ sid, data, onStopAll }: { sid: string; data: SessionChildren | null | undefined; onStopAll?: () => void }) {
+export function RunningKids({ sid, data, onStopAll, stopAllBusy }: { sid: string; data: SessionChildren | null | undefined; onStopAll?: () => void; stopAllBusy?: boolean }) {
   const list = (data?.children || []).filter((c) => c.status === "running").sort((a, b) => a.startedAt - b.startedAt);
   const now = useTick(list.length > 0);
   const [open, setOpen] = useState("");
@@ -314,8 +314,8 @@ export function RunningKids({ sid, data, onStopAll }: { sid: string; data: Sessi
             {list.length === 0 ? "Subagent finished" : list.length === 1 ? "1 Agent" : `${list.length} Agents`}
           </span>
           {onStopAll && list.length > 0 && (
-            <button type="button" className="cn-subtray-stop" onClick={onStopAll}>
-              Stop All
+            <button type="button" className="cn-subtray-stop" onClick={onStopAll} disabled={stopAllBusy}>
+              {stopAllBusy ? "Stopping..." : "Stop All"}
             </button>
           )}
           <span className="sp" />

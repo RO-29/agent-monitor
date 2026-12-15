@@ -12,7 +12,7 @@ import (
 
 type deskAXOp struct {
 	ID           string            `json:"id"`
-	Op           string            `json:"op"` // send | accept | reject | open | stop | resume | rejectWithReason | answerQuestion | queueAction
+	Op           string            `json:"op"` // send | accept | reject | open | stop | stop-subagent | stop-all-subagents | resume | rejectWithReason | answerQuestion | queueAction
 	ComposerID   string            `json:"composerId,omitempty"`
 	Title        string            `json:"title,omitempty"`
 	Text         string            `json:"text,omitempty"`
@@ -24,6 +24,8 @@ type deskAXOp struct {
 	Reason       string            `json:"reason,omitempty"`
 	Answers      map[string]string `json:"answers,omitempty"`
 	DeliveryMode string            `json:"deliveryMode,omitempty"`
+	SubagentID   string            `json:"subagentId,omitempty"`
+	SubagentName string            `json:"subagentName,omitempty"`
 }
 
 type deskAXClient struct {

@@ -3,7 +3,7 @@
 /* Non-workspace page top bar (unifies light/dark chrome without a dark NSToolbar). */
 .v3 .cn-pagebar{height:38px;min-height:38px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px 0 calc(12px + var(--mac-tl-pad,0px));border-bottom:1px solid var(--line);background:var(--sidebar);-webkit-user-select:none;user-select:none}
 .v3 .cn-pnav{display:flex;align-items:center;gap:2px;min-width:0;overflow-x:auto;scrollbar-width:none}
-.v3 .cn-pnav::-webkit-scrollbar{display:none}
+.v3 .cn-pnav::-webkit-scrollbar{width:0;height:0;display:none}
 .v3 .cn-pnav-link{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:6px;font:500 12.5px var(--f-ui);color:var(--fg-2);text-decoration:none;white-space:nowrap;flex:none}
 .v3 .cn-pnav-link:hover{background:var(--cn-hover);color:var(--fg);text-decoration:none}
 .v3 .cn-pnav-link.is-active{background:var(--cn-active);color:var(--fg)}
@@ -46,7 +46,8 @@
 .v3 .cn-usage-btn:hover{background:var(--cn-hover);color:var(--fg)}
 .v3 .cn-usage-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .v3 .cn-usage-ext{font:500 11px var(--f-mono);color:var(--muted);flex:none}
-.v3 .cn-usage-pop{position:absolute;left:8px;right:8px;bottom:calc(100% + 6px);z-index:45;padding:10px 12px;border:1px solid var(--line-2);border-radius:11px;background:var(--panel);box-shadow:var(--shadow-float);display:flex;flex-direction:column;gap:8px;max-height:min(360px,55vh);overflow:auto}
+.v3 .cn-usage-pop{position:absolute;left:8px;right:8px;bottom:calc(100% + 6px);z-index:45;padding:10px 12px;border:1px solid var(--line-2);border-radius:11px;background:var(--panel);box-shadow:var(--shadow-float);display:flex;flex-direction:column;gap:8px;max-height:min(360px,55vh);overflow:auto;scrollbar-width:none}
+.v3 .cn-usage-pop::-webkit-scrollbar{width:0;height:0;display:none}
 .v3 .cn-usage-pop-h{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}
 .v3 .cn-usage-pop-h b{font-weight:600;color:var(--fg)}
 .v3 .cn-usage-pop-lk{font:500 11.5px var(--f-ui);color:var(--cn-link);text-decoration:none}
@@ -56,7 +57,7 @@
 
 /* Top thread tab bar (38px Cursor Native strip). */
 .v3 .cn-tabs{flex:1;min-width:0;height:100%;display:flex;align-items:center;gap:2px;overflow-x:auto;scrollbar-width:none;-webkit-user-select:none;user-select:none}
-.v3 .cn-tabs::-webkit-scrollbar{display:none}
+.v3 .cn-tabs::-webkit-scrollbar{width:0;height:0;display:none}
 .v3 .cn-tab{display:inline-flex;align-items:center;gap:6px;height:28px;max-width:220px;min-width:64px;padding:0 6px 0 9px;border-radius:7px;color:var(--fg-2);font:450 12.5px var(--f-ui);cursor:pointer;flex:0 1 auto;transition:background-color .1s ease,color .1s ease}
 .v3 .cn-tab:hover{background:var(--cn-hover);color:var(--fg)}
 .v3 .cn-tab.is-active{background:var(--cn-active);color:var(--fg);font-weight:500}
@@ -72,15 +73,17 @@
 .v3 .cn-tab-add:hover{background:var(--cn-hover);color:var(--fg)}
 
 /* Right utility rail & docked Approvals side panel. */
-.v3 .cn-ws-right{display:flex;min-height:0;min-width:0;background:var(--canvas)}
-.v3 .cn-rail{width:148px;flex:none;border-left:1px solid var(--line);padding:12px 8px;display:flex;flex-direction:column;gap:8px;background:var(--canvas);overflow-y:auto}
-.v3 .cn-rail-head{font:500 11.5px var(--f-ui);color:var(--muted);padding:2px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.v3 .cn-rail-list{display:flex;flex-direction:column;gap:1px}
-.v3 .cn-rail-item{display:flex;align-items:center;gap:8px;width:100%;height:29px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--fg-2);font:450 13px var(--f-ui);text-align:left;cursor:pointer}
+.v3 .cn-ws-right{display:flex;min-height:0;min-width:0;overflow:hidden;background:var(--canvas)}
+.v3 .cn-rail{width:176px;flex:none;border-left:0;padding:14px 12px 14px 10px;display:flex;flex-direction:column;gap:8px;background:var(--canvas);overflow-y:auto;overflow-x:hidden;scrollbar-width:none}
+.v3 .cn-rail::-webkit-scrollbar{width:0;height:0;display:none}
+.v3 .cn-rail-head{font:500 11.5px/1.3 var(--f-ui);color:var(--muted);padding:2px 8px 4px;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v3 .cn-rail-list{display:flex;flex-direction:column;gap:1px;min-width:0}
+.v3 .cn-rail-item{display:flex;align-items:center;gap:8px;width:100%;min-width:0;height:29px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--fg-2);font:450 13px var(--f-ui);text-align:left;cursor:pointer;overflow:hidden}
 .v3 .cn-rail-item:hover:not(:disabled){background:var(--cn-hover);color:var(--fg)}
 .v3 .cn-rail-item.is-active{background:var(--cn-active);color:var(--fg);font-weight:500}
 .v3 .cn-rail-item:disabled{opacity:.42;cursor:default}
 .v3 .cn-rail-item > svg{flex:none;color:var(--muted)}
+.v3 .cn-rail-item > span:first-of-type{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .v3 .cn-appr-side{width:348px;flex:none;padding:0;display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--line);background:var(--panel)}
 .v3 .cn-appr-h{display:flex;align-items:center;gap:8px;height:38px;min-height:38px;padding:0 10px 0 14px;border-bottom:1px solid var(--line);font-size:13px;flex:none}
 .v3 .cn-appr-h b{font-weight:600;color:var(--fg)}
@@ -94,11 +97,11 @@
 .v3 .cn-appr-empty{padding:24px 12px;text-align:center;font-size:12.5px;color:var(--muted)}
 
 /* Left-edge clickable message-jump tick bar rail (Cursor Native). */
-.v3 .cn-feed-stage{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
+.v3 .cn-feed-stage{position:relative;flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden}
 .v3 .cn-jump-rail{position:absolute;left:var(--cn-rail-left,10px);top:16px;bottom:16px;z-index:12;display:flex;align-items:center;pointer-events:none}
 .v3 .cn-jump-list{display:flex;flex-direction:column;gap:2px;padding:6px 2px;overflow-y:auto;max-height:100%;scrollbar-width:none;pointer-events:auto}
 .v3 .cn-jump-list.is-dense{gap:1px;--cn-tick-h:6px}
-.v3 .cn-jump-list::-webkit-scrollbar{display:none}
+.v3 .cn-jump-list::-webkit-scrollbar{width:0;height:0;display:none}
 .v3 .cn-tick-hit{display:flex;align-items:center;width:24px;height:var(--cn-tick-h,9px);padding:0;border:0;background:transparent;cursor:pointer;flex:none}
 .v3 .cn-tick-hit:focus-visible{outline:1.5px solid var(--accent);border-radius:3px}
 .v3 .cn-tick-hit .cn-tick-bar{display:block;height:2px;width:10px;border-radius:99px;background:var(--cn-tick);transition:width .12s ease,background-color .12s ease,height .12s ease}
@@ -124,7 +127,8 @@
 .v3 .cn-subtray-stop:hover{background:var(--err-soft);color:var(--err)}
 .v3 .cn-subtray-min{border:0;background:transparent;width:22px;height:22px;border-radius:5px;color:var(--muted);font-size:14px;line-height:1;cursor:pointer;display:inline-grid;place-items:center}
 .v3 .cn-subtray-min:hover{background:var(--cn-hover);color:var(--fg)}
-.v3 .cn-subtray-body{max-height:min(220px,28vh);overflow-y:auto;overscroll-behavior:contain}
+.v3 .cn-subtray-body{max-height:min(220px,28vh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+.v3 .cn-subtray-body::-webkit-scrollbar{width:0;height:0;display:none}
 .v3 .cn-subtray-body .wcx-t{max-height:180px}
 .v3 .cn-work-pill{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border:1px solid var(--line);border-radius:999px;background:var(--panel-2);color:var(--fg-2);font:500 12px var(--f-ui);cursor:pointer}
 .v3 .cn-work-pill:hover{border-color:var(--line-2);color:var(--fg)}
@@ -136,7 +140,7 @@
 /* Bottom-left subtle link hover toast (keeps top-left macOS traffic lights clear). */
 .v3 .cn-url-toast{position:fixed;left:14px;bottom:12px;max-width:min(560px,calc(100vw - 28px));padding:4px 10px;border:1px solid var(--line-2);border-radius:6px;background:var(--panel);color:var(--fg-2);font:11.5px/1.35 var(--f-mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:var(--shadow);pointer-events:none;z-index:80}
 
-@media (max-width:1100px){
+@media (max-width:1199px){
   .v3 .cn-rail{display:none}
   .v3 .cn-ws-right{display:contents}
 }

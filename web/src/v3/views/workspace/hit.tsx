@@ -83,7 +83,7 @@ export function useHitFocus(o: {
       // Wait for the group to open before scrolling.
       window.setTimeout(() => {
         const el = o.scroller.current?.querySelector(`[data-iid="${CSS.escape(id)}"]`);
-        el?.scrollIntoView({ block: "center" });
+        el?.scrollIntoView({ block: "center", inline: "nearest" });
       }, 60);
       return;
     }

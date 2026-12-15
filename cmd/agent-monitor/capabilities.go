@@ -55,6 +55,7 @@ const (
 	degradedActionOpenApp      = "open-app"
 	degradedActionContinueACP  = "continue-acp"
 	degradedActionOpenSettings = "open-settings"
+	degradedActionOpenParent   = "open-parent"
 )
 
 type ThreadDegradedState struct {
@@ -93,6 +94,25 @@ func cursorDesktopDegraded(st map[string]any) *ThreadDegradedState {
 			Message:     "Cursor Desktop is not running.",
 			ActionLabel: "Continue in Cursor ACP",
 			Action:      degradedActionContinueACP,
+		}
+	case capBool(st, "isSubagent"):
+		return &ThreadDegradedState{
+			Code:        "cursor-subagent",
+			Message:     "Cursor Desktop subagents do not accept direct messages. Stop this subagent or message the parent chat.",
+			ActionLabel: "Open parent chat",
+			Action:      degradedActionOpenParent,
+		}
+	case capBool(st, "archived"):
+		return &ThreadDegradedState{
+			Code:        "cursor-archived",
+			Message:     "Archived Cursor Desktop chats are read-only.",
+			ActionLabel: "Continue in Cursor ACP",
+			Action:      degradedActionContinueACP,
+		}
+	case capBool(st, "draft"):
+		return &ThreadDegradedState{
+			Code:    "cursor-draft",
+			Message: "Send the first message in Cursor Desktop before messaging from agent-monitor.",
 		}
 	default:
 		return &ThreadDegradedState{
@@ -588,11 +608,12 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 		deskAx := capBool(st, "deskAx")
 		bridge := capBool(st, "bridge")
 		running := (sess != nil && sess.State == StateRunning) || cursorActiveWakelock(rawID)
+		isSub := capBool(st, "isSubagent")
 		cap.CanSend = canSend
-		cap.CanStop = running && (deskAx || bridge)
+		cap.CanStop = running && (deskAx || (bridge && !isSub))
 		cap.CanResume = capBool(st, "canResume")
 		cap.CanQueue = canSend
-		cap.CanSteer = deskAx || bridge
+		cap.CanSteer = canSend && (deskAx || bridge)
 		curModel := firstOf(cm.Model, model)
 		curMode := firstOf(cm.Mode, mode)
 		cap.Controls.Model = ControlCap{Supported: curModel != "", Editable: false, Current: curModel, Options: []string{}}

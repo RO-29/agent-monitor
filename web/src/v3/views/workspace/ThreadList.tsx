@@ -177,8 +177,8 @@ function useOpenBeside(): (id: string) => boolean {
   const nav = useNavigate();
   return (id) => {
     if (!threadId || threadId === id) return false;
-    if (!window.matchMedia("(min-width:1101px)").matches) {
-      showToast("The window is too narrow", "Two threads side by side need a window wider than 1100 px.");
+    if (!window.matchMedia("(min-width:1200px)").matches) {
+      showToast("The window is too narrow", "Two threads side by side need a window at least 1200 px wide.");
       return true;
     }
     nav(`/w/${enc(threadId)}?beside=${enc(id)}`);

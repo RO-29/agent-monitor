@@ -1,5 +1,5 @@
 // Watched (terminal) sessions in the same conversation view as driven threads.
-import { ScrollJump, useKeepPlace, useStickBottom } from "./ScrollJump";
+import { markFeedScroll, ScrollJump, useKeepPlace, useStickBottom } from "./ScrollJump";
 import { SessionLifeBtn } from "./SessionLife";
 import { agentCommands } from "./agentCommands";
 import { FillCtx } from "../../components/Markdown";
@@ -212,6 +212,14 @@ function useTouch() {
   return n;
 }
 
+function fmtQueueAge(ms: number): string {
+  const m = Math.floor(ms / 60_000);
+  if (m < 60) return `${Math.max(1, m)}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  return `${Math.floor(h / 24)}d`;
+}
+
 function cursorTransportDetails(c: CursorChat): string {
   const parts: string[] = [];
   if (c.deliveryMode === "official-bridge") parts.push("Send: Cursor bridge");
@@ -276,7 +284,16 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const touch = useTouch();
   const ny = useNeedsYou();
   const prompts = useMemo(
-    () => ny.items.filter((i) => i.kind === "prompt" && (sessionKey(i) === sid || sessionKey(i) === row.id || i.threadId === row.id)),
+    () =>
+      ny.items.filter(
+        (i) =>
+          i.kind === "prompt" &&
+          (sessionKey(i) === sid ||
+            sessionKey(i) === row.id ||
+            i.threadId === row.id ||
+            i.subagentSessionId === sid ||
+            i.subagentSessionId === row.id),
+      ),
     [ny.items, sid, row.id],
   );
   const asks = useMemo(() => (approvalsByThread(v).get(row.id) || []).filter((a) => a.state === "pending").map(askFromApproval), [v, row.id]);
@@ -406,13 +423,16 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const [contBusy, setContBusy] = useState(false);
   const [openBusy, setOpenBusy] = useState(false);
   const [stopCurBusy, setStopCurBusy] = useState(false);
+  const [stopAllSubBusy, setStopAllSubBusy] = useState(false);
   const [resumeCurBusy, setResumeCurBusy] = useState(false);
   const [dismissStopBusy, setDismissStopBusy] = useState(false);
   const [nqBusy, setNqBusy] = useState("");
+  const [nqErr, setNqErr] = useState("");
   const [cdBusy, setCdBusy] = useState("");
   useEffect(() => {
     setOptQueued(null);
     setOptListening(null);
+    setNqErr("");
   }, [sid]);
   useEffect(() => {
     setOptQueued(null);
@@ -420,6 +440,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   }, [cur.chat]);
   const effectiveQueued = optQueued ?? cur.chat?.queued ?? [];
   const cursorNativeQueued = cur.chat?.cursorQueued ?? [];
+  const queueNow = useTick(cursorNativeQueued.length > 0, 15_000);
   const effectiveListening = optListening ?? cur.chat?.listening ?? false;
 
   const stopCursor = async () => {
@@ -427,13 +448,31 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     setStopCurBusy(true);
     try {
       await cursorApi.stop(sid);
-      showToast("Stop sent to Cursor");
+      showToast(cur.chat?.isSubagent ? "Stop sent to Cursor subagent" : "Stop sent to Cursor");
     } catch (e) {
       showToast("Could not stop Cursor", (e as Error).message, { kind: "alert" });
     } finally {
       setStopCurBusy(false);
       cur.reload();
     }
+  };
+  const stopAllSubagents = async () => {
+    if (stopAllSubBusy) return;
+    setStopAllSubBusy(true);
+    try {
+      await cursorApi.stopSubagents(sid);
+      showToast("Stopped running Cursor subagents");
+    } catch (e) {
+      showToast("Could not stop Cursor subagents", (e as Error).message, { kind: "alert" });
+    } finally {
+      setStopAllSubBusy(false);
+      cur.reload();
+    }
+  };
+  const openParentChat = () => {
+    const p = cur.chat?.parentSessionId;
+    if (!p) return;
+    nav(`/w/${encodeURIComponent(v.threadOf[p] || p)}`);
   };
   const resumeCursor = async () => {
     if (resumeCurBusy) return;
@@ -464,11 +503,14 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     const tag = `${action}:${index}`;
     if (nqBusy) return;
     setNqBusy(tag);
+    setNqErr("");
     try {
       await cursorApi.nativeQueue(sid, { action, index, text: textVal });
       showToast(action === "steer" ? "Steering Cursor" : action === "send_now" ? "Sending now" : action === "remove" ? "Removed from Cursor queue" : "Updated Cursor queue");
     } catch (e) {
-      showToast("Cursor queue action failed", (e as Error).message, { kind: "alert" });
+      const msg = (e as Error).message || "Queue action failed";
+      setNqErr(msg);
+      showToast("Cursor queue action failed", msg, { kind: "alert" });
     } finally {
       setNqBusy("");
       cur.reload();
@@ -653,7 +695,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     if (busy || mode === "off" || att.uploading || (mode === "tmux" && !body && !ids.length)) return;
     if (mode === "cursor") {
       if (cursorIdleBlocked) {
-        if (cur.chat?.canContinueAcp) void continueInBackground(body);
+        if (cur.chat?.isSubagent && cur.chat?.parentSessionId) openParentChat();
+        else if (cur.chat?.canContinueAcp) void continueInBackground(body);
         else void openInCursor(body);
         return;
       }
@@ -784,6 +827,30 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         return { code: "cursor-offline", message: "Cursor is not running.", actionLabel: text.trim() ? "Copy draft & open Cursor" : "Open in Cursor", action: "cursor-open" };
       }
       if (cursorIdleBlocked) {
+        if (c.isSubagent) {
+          return {
+            code: "cursor-subagent",
+            message: "Cursor Desktop subagents do not accept direct messages. Stop this subagent or message the parent chat.",
+            actionLabel: c.parentSessionId ? "Open parent chat" : "",
+            action: c.parentSessionId ? "open-parent" : "",
+          };
+        }
+        if (c.archived) {
+          return {
+            code: "cursor-archived",
+            message: "Archived Cursor Desktop chats are read-only.",
+            actionLabel: c.canContinueAcp ? "Continue in Cursor ACP" : "",
+            action: c.canContinueAcp ? "continue-acp" : "",
+          };
+        }
+        if (c.draft) {
+          return {
+            code: "cursor-draft",
+            message: "Send the first message in Cursor Desktop before messaging from agent-monitor.",
+            actionLabel: "",
+            action: "",
+          };
+        }
         return {
           code: "cursor-idle",
           message: c.deskConnected && !c.deskAxTrusted
@@ -827,6 +894,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       else nav("/settings");
     } else if (action === "continue-acp" || action === "cursor-acp") {
       void continueInBackground(text.trim());
+    } else if (action === "open-parent") {
+      openParentChat();
     } else if (action === "open-settings") {
       nav("/settings");
     } else if (action === "open-desk") {
@@ -1014,6 +1083,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         ref={scroller}
         onScroll={(e) => {
           const el = e.currentTarget;
+          markFeedScroll(el);
           pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
           if (pinned.current !== atBottom) setAtBottom(pinned.current);
         }}
@@ -1144,7 +1214,14 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       </ChildCtx.Provider>
       <SelectBar sel={sel} blocks={blocks} title={title} />
       <div className="wdock">
-      {!oldTab && <RunningKids sid={tab || latestSession(row)} data={kids} />}
+      {!oldTab && (
+        <RunningKids
+          sid={tab || latestSession(row)}
+          data={kids}
+          onStopAll={mode === "cursor" && !cur.chat?.isSubagent ? () => void stopAllSubagents() : undefined}
+          stopAllBusy={stopAllSubBusy}
+        />
+      )}
       {q.cli?.draft && mode === "tmux" && (
         <div className="wdraft" role="status">
           <span className="wdraft-k">In the terminal box</span>
@@ -1227,12 +1304,24 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                 )}
               </>
             )}
-            {cursorNativeQueued.length > 0 && (
+            {cursorNativeQueued.length > 0 && (() => {
+              const chatIdle = !cursorActive && !effectiveListening;
+              const allStale = chatIdle && cursorNativeQueued.every((it) => !!it.queuedAtMs && queueNow - it.queuedAtMs > 2 * 60_000);
+              return (
               <div className="wcur-q" aria-label="Queued in Cursor">
                 <div className="wcur-qh">
-                  <span>Queued in Cursor · {cursorNativeQueued.length}</span>
+                  <span>{allStale ? "Stale in Cursor" : "Queued in Cursor"} · {cursorNativeQueued.length}</span>
                 </div>
-                {cursorNativeQueued.map((it, i) => (
+                {nqErr && (
+                  <div className="hg-tray-sub" role="alert">
+                    {nqErr}
+                  </div>
+                )}
+                {cursorNativeQueued.map((it, i) => {
+                  const ageMs = it.queuedAtMs ? Math.max(0, queueNow - it.queuedAtMs) : 0;
+                  const showAge = !!it.queuedAtMs && ageMs > 2 * 60_000;
+                  const isStale = showAge && chatIdle;
+                  return (
                   <div key={it.id || `cq-${i}`} className="wcur-qi">
                     <span className="wcur-pos tab-num">{i === 0 ? "next" : `#${i + 1}`}</span>
                     <span className="wcur-qt">
@@ -1240,6 +1329,11 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                     </span>
                     {!!it.images && !!it.text && (
                       <span className="wcur-pos">{it.images} {it.images === 1 ? "image" : "images"}</span>
+                    )}
+                    {showAge && (
+                      <span className="wcur-pos">
+                        {isStale ? `Stale in Cursor · queued ${fmtQueueAge(ageMs)} ago` : `queued ${fmtQueueAge(ageMs)} ago`}
+                      </span>
                     )}
                     <span className="wcur-qa">
                       <button type="button" className="btn sm ghost" disabled={!!nqBusy} onClick={() => void runNativeQueue("steer", i)}>
@@ -1253,9 +1347,11 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                       </button>
                     </span>
                   </div>
-                ))}
+                  );
+                })}
               </div>
-            )}
+              );
+            })()}
             {effectiveQueued.length > 0 && (
               <div className="wcur-q" aria-label="Queued in agent-monitor">
                 <div className="wcur-qh">
@@ -1322,13 +1418,15 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                 ? "Message the agent · ! command · / commands · @ file"
                 : "Message the agent · @ file"
               : mode === "cursor"
-                ? cursorIdleBlocked
-                  ? "Continue in background (optional message)"
-                  : effectiveListening
-                    ? "Reply to Cursor…"
-                    : cursorActive && !cursorDirectReady
-                      ? "Queue a message for Cursor…"
-                      : "Message the Cursor chat"
+                ? cur.chat?.isSubagent
+                  ? "Subagents do not accept direct messages. Open the parent chat or stop this subagent."
+                  : cursorIdleBlocked
+                    ? "Continue in background (optional message)"
+                    : effectiveListening
+                      ? "Reply to Cursor…"
+                      : cursorActive && !cursorDirectReady
+                        ? "Queue a message for Cursor…"
+                        : "Message the Cursor chat"
                 : mode === "claude-desktop"
                   ? cd.chat?.canSend === false
                     ? "Open in Claude Desktop to message this session"
@@ -1378,10 +1476,28 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           {(row.agent === "claude" || row.agent === "codex" || cursorCli) && (
             <SessionLifeBtn sid={sid} live={mode === "tmux"} owned={owned} prompt={text} files={att.ids} onResumed={() => (setText(clearSent(text)), att.clear())} />
           )}
+          {mode === "cursor" && cursorActive && (caps.data?.canStop ?? true) && (
+            <button type="button" className="btn sm ghost" disabled={stopCurBusy} onClick={() => void stopCursor()} title={cur.chat?.isSubagent ? "Stop this running Cursor subagent" : "Stop the running Cursor turn"}>
+              {stopCurBusy ? "Stopping…" : "■ Stop"}
+            </button>
+          )}
           {mode === "continue" ? (
             <button className="btn sm pri" onClick={() => void send()} disabled={busy || att.uploading} title="agent-monitor resumes this session in its folder">
               {busy ? "Continuing…" : "Continue here"}
             </button>
+          ) : cursorIdleBlocked && cur.chat?.isSubagent ? (
+            <>
+              {cur.chat.parentSessionId && (
+                <button type="button" className="btn sm pri" onClick={openParentChat} title={cur.chat.parentTitle ? `Open parent chat: ${cur.chat.parentTitle}` : "Open parent chat"}>
+                  Open parent chat
+                </button>
+              )}
+              {cur.chat.canContinueAcp && (
+                <button type="button" className="btn sm ghost" onClick={() => void continueInBackground(text.trim())} disabled={contBusy || busy} title="Continue in Cursor ACP">
+                  {contBusy ? "Starting…" : "Continue in Cursor ACP"}
+                </button>
+              )}
+            </>
           ) : cursorIdleBlocked && cur.chat?.canContinueAcp ? (
             <button className="btn sm pri" onClick={() => void continueInBackground(text.trim())} disabled={contBusy || busy} title="Continue this idle Cursor chat in the background (⌘↵)">
               {contBusy ? "Starting…" : "Continue in background"}
@@ -1392,11 +1508,6 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             </button>
           ) : (
             <>
-            {mode === "cursor" && cursorActive && (
-              <button type="button" className="btn sm ghost" disabled={stopCurBusy} onClick={() => void stopCursor()} title="Stop the running Cursor turn">
-                {stopCurBusy ? "Stopping…" : "■ Stop"}
-              </button>
-            )}
             {mode === "cursor" && !cursorActive && cur.chat?.canResume && !cur.chat?.stopped && (
               <button type="button" className="btn sm ghost" disabled={resumeCurBusy} onClick={() => void resumeCursor()} title="Resume a stopped or interrupted Cursor turn">
                 {resumeCurBusy ? "Resuming…" : "↻ Resume"}

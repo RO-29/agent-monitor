@@ -212,10 +212,11 @@ func parseCursorNativeQueue(rawJSON []byte) []cursorNativeQueuedItem {
 		return []cursorNativeQueuedItem{}
 	}
 	var rows []struct {
-		ID              string `json:"id"`
-		Query           string `json:"query"`
-		RichText        string `json:"richText"`
-		QueuedAtMs      int64  `json:"queuedAtMs"`
+		ID              string          `json:"id"`
+		Query           string          `json:"query"`
+		RichText        string          `json:"richText"`
+		QueuedAtMs      int64           `json:"queuedAtMs"`
+		Delivery        json.RawMessage `json:"delivery"`
 		ContextOverride *struct {
 			SelectedImages []json.RawMessage `json:"selectedImages"`
 		} `json:"contextOverride"`
@@ -225,6 +226,10 @@ func parseCursorNativeQueue(rawJSON []byte) []cursorNativeQueuedItem {
 	}
 	out := make([]cursorNativeQueuedItem, 0, len(rows))
 	for _, r := range rows {
+		// Match Cursor Glass's t.delivery === undefined filter so steered/in-flight items do not ghost.
+		if del := bytes.TrimSpace(r.Delivery); len(del) > 0 && !bytes.Equal(del, []byte("null")) {
+			continue
+		}
 		txt := strings.TrimSpace(r.Query)
 		if txt == "" {
 			txt = extractCursorRichText(r.RichText)
@@ -251,6 +256,19 @@ var cursorNativeQueueCache = struct {
 	stamp string
 	m     map[string][]cursorNativeQueuedItem
 }{m: map[string][]cursorNativeQueuedItem{}}
+
+var cursorNativeQueueSettle = 200 * time.Millisecond
+
+func clearCursorNativeQueueCache(raw string) {
+	cursorNativeQueueCache.Lock()
+	cursorNativeQueueCache.stamp = ""
+	if raw == "" {
+		cursorNativeQueueCache.m = map[string][]cursorNativeQueuedItem{}
+	} else {
+		delete(cursorNativeQueueCache.m, raw)
+	}
+	cursorNativeQueueCache.Unlock()
+}
 
 // cursorNativeQueue reads Cursor Desktop's own composerData.queueItems for raw, cached by DB/WAL stamp.
 func cursorNativeQueue(raw string) []cursorNativeQueuedItem {
@@ -388,6 +406,10 @@ func cursorIsDraftID(raw string) bool {
 type cursorDeskMeta struct {
 	archived        bool
 	subagent        bool
+	parentID        string
+	parentTitle     string
+	parentWs        string
+	subagentName    string
 	status          string
 	unfinishedRunAt int64
 	lastUpdatedAt   int64
@@ -398,6 +420,32 @@ var cursorFlagsCache = struct {
 	stamp string
 	m     map[string]cursorDeskMeta
 }{m: map[string]cursorDeskMeta{}}
+
+func cursorSubagentParentFor(raw string, meta cursorDeskMeta) string {
+	if p := cursorRootParent(raw); p != "" {
+		return p
+	}
+	cursorSubs.mu.Lock()
+	sub, ok := cursorSubs.byChild[raw]
+	cursorSubs.mu.Unlock()
+	if ok && sub.Parent != "" && sub.Parent != raw {
+		if root := cursorRootParent(sub.Parent); root != "" {
+			return root
+		}
+		return sub.Parent
+	}
+	return meta.parentID
+}
+
+func cursorSubagentNameFor(raw string, meta cursorDeskMeta) string {
+	if t := sessionTitle(sid(ToolCursor, raw)); t != "" {
+		return t
+	}
+	cursorSubs.mu.Lock()
+	name := strings.TrimSpace(cursorSubs.byChild[raw].Name)
+	cursorSubs.mu.Unlock()
+	return firstOf(name, meta.subagentName)
+}
 
 // cursorDesktopRunMeta reads archived/subagent flags and run status for raw from state.vscdb.
 func cursorDesktopRunMeta(raw string) cursorDeskMeta {
@@ -423,10 +471,33 @@ func cursorDesktopRunMeta(raw string) cursorDeskMeta {
 	var meta cursorDeskMeta
 	if db, err := openCursorDesktop(); err == nil {
 		var arch, sub, hdrUpd int64
-		if db.QueryRow(`SELECT COALESCE(isArchived,0), COALESCE(isSubagent,0), MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0)) FROM composerHeaders WHERE composerId=? LIMIT 1`, raw).Scan(&arch, &sub, &hdrUpd) == nil {
+		var hdrVal string
+		if db.QueryRow(`SELECT COALESCE(isArchived,0), COALESCE(isSubagent,0), MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0)), COALESCE(value,'') FROM composerHeaders WHERE composerId=? LIMIT 1`, raw).Scan(&arch, &sub, &hdrUpd, &hdrVal) == nil {
 			meta.archived = arch != 0
 			meta.subagent = sub != 0
 			meta.lastUpdatedAt = hdrUpd
+			if hdrVal != "" {
+				var h struct {
+					Name         string `json:"name"`
+					SubagentInfo struct {
+						ParentComposerID         string `json:"parentComposerId"`
+						RootParentConversationID string `json:"rootParentConversationId"`
+					} `json:"subagentInfo"`
+				}
+				if json.Unmarshal([]byte(hdrVal), &h) == nil {
+					meta.subagentName = strings.TrimSpace(h.Name)
+					if h.SubagentInfo.ParentComposerID != "" || h.SubagentInfo.RootParentConversationID != "" {
+						meta.subagent = true
+						if rootID, rootName, rootWs, ok := cursorResolveRootDB(db, raw, h.SubagentInfo.ParentComposerID, h.SubagentInfo.RootParentConversationID); ok && rootID != "" {
+							meta.parentID = rootID
+							meta.parentTitle = strings.TrimSpace(rootName)
+							meta.parentWs = rootWs
+						} else {
+							meta.parentID = firstOf(h.SubagentInfo.RootParentConversationID, h.SubagentInfo.ParentComposerID)
+						}
+					}
+				}
+			}
 		}
 		var st string
 		var unf, dataUpd int64
@@ -472,7 +543,8 @@ func cursorChatState(raw string) map[string]any {
 	running := (s != nil && s.State == StateRunning) || cursorActiveWakelock(raw)
 	meta := cursorDesktopRunMeta(raw)
 	archived, subagent := meta.archived, meta.subagent
-	unsendable := cursorIsDraftID(raw) || archived || subagent
+	draft := cursorIsDraftID(raw)
+	unsendable := draft || archived || subagent
 	subRunning := !unsendable && cursorHasRunningSubagents(raw)
 	stopInfo, stopped, _ := cursorEffectiveStop(raw, running, subRunning, open, meta)
 	if unsendable {
@@ -508,7 +580,7 @@ func cursorChatState(raw string) map[string]any {
 		approvalMode = "desk-ax"
 	}
 
-	return map[string]any{
+	out := map[string]any{
 		"sessionId":       sid(ToolCursor, raw),
 		"listening":       open,
 		"listeningSince":  since,
@@ -534,7 +606,18 @@ func cursorChatState(raw string) map[string]any {
 		"stopReqId":       stopInfo.RequestID,
 		"stoppedAt":       stopInfo.At,
 		"canResume":       !unsendable && (deskReady || ext),
+		"isSubagent":      subagent,
+		"archived":        archived,
+		"draft":           draft,
 	}
+	if subagent {
+		if parentRaw := cursorSubagentParentFor(raw, meta); parentRaw != "" {
+			parentSID := sid(ToolCursor, parentRaw)
+			out["parentSessionId"] = parentSID
+			out["parentTitle"] = firstOf(sessionTitle(parentSID), meta.parentTitle)
+		}
+	}
+	return out
 }
 
 // cursorHoldMinutes: how long a finished turn may wait for a message; 0 turns waiting off.
@@ -871,9 +954,33 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 	return "", http.StatusConflict, errors.New("this Cursor chat is idle. Open AgentMonitor.app with Accessibility enabled to send to idle Cursor chats, or use Continue in Cursor ACP")
 }
 
-// cursorStopChat stops an active Cursor chat via cursor-ext or desk AX.
+// cursorStopChat stops an active Cursor chat via cursor-ext or desk AX, routing subagents to stop-subagent.
 func cursorStopChat(raw string) (int, error) {
 	now := time.Now()
+	meta := cursorDesktopRunMeta(raw)
+	if meta.subagent {
+		parentRaw := cursorSubagentParentFor(raw, meta)
+		if parentRaw == "" {
+			return http.StatusConflict, errors.New("cannot locate parent Cursor chat for this subagent")
+		}
+		if !deskAXReady(now) {
+			return http.StatusBadGateway, errCursorBridgeOff
+		}
+		parentTitle := firstOf(sessionTitle(sid(ToolCursor, parentRaw)), meta.parentTitle)
+		subName := cursorSubagentNameFor(raw, meta)
+		if err := deskAXRunOp(deskAXOp{
+			Op:           "stop-subagent",
+			ComposerID:   parentRaw,
+			Title:        parentTitle,
+			SubagentID:   raw,
+			SubagentName: subName,
+		}, 12*time.Second); err != nil {
+			return http.StatusBadGateway, err
+		}
+		publishCursorChat(raw)
+		publishCursorChat(parentRaw)
+		return http.StatusOK, nil
+	}
 	s := sessionFor(sid(ToolCursor, raw))
 	cwd := ""
 	if s != nil {
@@ -894,6 +1001,28 @@ func cursorStopChat(raw string) (int, error) {
 		return http.StatusOK, nil
 	}
 	return http.StatusBadGateway, errCursorBridgeOff
+}
+
+// cursorStopSubagents stops all running subagents on a Cursor parent composer via desk AX.
+func cursorStopSubagents(raw string) (int, error) {
+	meta := cursorDesktopRunMeta(raw)
+	if cursorIsDraftID(raw) || meta.archived || meta.subagent {
+		return http.StatusConflict, errors.New("stop-subagents requires an active parent Cursor chat")
+	}
+	now := time.Now()
+	if !deskAXReady(now) {
+		return http.StatusBadGateway, errCursorBridgeOff
+	}
+	title := sessionTitle(sid(ToolCursor, raw))
+	if err := deskAXRunOp(deskAXOp{
+		Op:         "stop-all-subagents",
+		ComposerID: raw,
+		Title:      title,
+	}, 12*time.Second); err != nil {
+		return http.StatusBadGateway, err
+	}
+	publishCursorChat(raw)
+	return http.StatusOK, nil
 }
 
 func cursorAfterResume(raw string) {
@@ -969,25 +1098,44 @@ func cursorNativeQueueAction(raw, action string, index *int, text string) (int, 
 		cwd = s.Cwd
 	}
 	title := sessionTitle(sid(ToolCursor, raw))
+	var match []string
+	items := cursorNativeQueue(raw)
+	idx := 0
+	if index != nil {
+		idx = *index
+	}
+	if idx >= 0 && idx < len(items) {
+		if snippet := strings.TrimSpace(items[idx].Text); snippet != "" {
+			match = []string{snippet}
+		}
+	}
+	// Skip dead composer.queue.* VS Code commands when desk AX is ready; fall back to ext only if desk AX is off.
+	if deskAXReady(now) {
+		if err := deskAXRunOp(deskAXOp{
+			Op: "queueAction", ComposerID: raw, Title: title, Action: action, Index: index, Text: text, Match: match,
+		}, 12*time.Second); err != nil {
+			return http.StatusBadGateway, err
+		}
+		if cursorNativeQueueSettle > 0 {
+			time.Sleep(cursorNativeQueueSettle)
+		}
+		clearCursorNativeQueueCache(raw)
+		publishCursorChat(raw)
+		return http.StatusOK, nil
+	}
 	extOp := map[string]string{
 		"steer":            "queueSteer",
 		"send_now":         "queueInterrupt",
 		"move_to_new_chat": "queueMoveToNewChat",
 	}[action]
 	if extOp != "" && cursorExtWindows(now) > 0 {
-		if err := cursorExtRunWithIndex(extOp, raw, text, cwd, index, true, 8*time.Second); err == nil {
-			publishCursorChat(raw)
-			return http.StatusOK, nil
-		} else if !deskAXReady(now) {
+		if err := cursorExtRunWithIndex(extOp, raw, text, cwd, index, true, 8*time.Second); err != nil {
 			return http.StatusBadGateway, err
 		}
-	}
-	if deskAXReady(now) {
-		if err := deskAXRunOp(deskAXOp{
-			Op: "queueAction", ComposerID: raw, Title: title, Action: action, Index: index, Text: text,
-		}, 10*time.Second); err != nil {
-			return http.StatusBadGateway, err
+		if cursorNativeQueueSettle > 0 {
+			time.Sleep(cursorNativeQueueSettle)
 		}
+		clearCursorNativeQueueCache(raw)
 		publishCursorChat(raw)
 		return http.StatusOK, nil
 	}
@@ -1036,6 +1184,18 @@ func cursorContinueACP(raw, followUp string) (*OThread, int, error) {
 	if s != nil {
 		cwd = s.Cwd
 		title = s.Title
+	}
+	if cwd == "" {
+		meta := cursorDesktopRunMeta(raw)
+		if meta.subagent {
+			if parentRaw := cursorSubagentParentFor(raw, meta); parentRaw != "" {
+				if ps := sessionFor(sid(ToolCursor, parentRaw)); ps != nil && ps.Cwd != "" {
+					cwd = ps.Cwd
+				} else if meta.parentWs != "" {
+					cwd = cursorWorkspaceFolder(meta.parentWs)
+				}
+			}
+		}
 	}
 	if cwd == "" {
 		cwd = homeDir()
@@ -1150,13 +1310,42 @@ func buildCursorHandoffPrompt(title string, items []*OItem, followUp string) str
 	return b.String()
 }
 
-// cursorOpen shows the chat in Cursor and copies the text, for an idle chat the user finishes at the Mac.
+// cursorOpen shows the chat in Cursor and copies the text, routing subagents through their parent chat.
 func cursorOpen(raw, text string) error {
 	cwd := ""
 	title := ""
 	if s := sessionFor(sid(ToolCursor, raw)); s != nil {
 		cwd = s.Cwd
 		title = s.Title
+	}
+	meta := cursorDesktopRunMeta(raw)
+	parentRaw := ""
+	if meta.subagent {
+		parentRaw = cursorSubagentParentFor(raw, meta)
+	}
+	if meta.subagent && parentRaw != "" {
+		parentTitle := firstOf(sessionTitle(sid(ToolCursor, parentRaw)), meta.parentTitle)
+		subName := cursorSubagentNameFor(raw, meta)
+		if text == "" && deskAXReady(time.Now()) {
+			if err := deskAXRunOp(deskAXOp{
+				Op:           "open",
+				ComposerID:   parentRaw,
+				Title:        parentTitle,
+				SubagentID:   raw,
+				SubagentName: subName,
+			}, 10*time.Second); err == nil {
+				return nil
+			}
+		}
+		if cursorExtWindows(time.Now()) > 0 {
+			if text != "" {
+				if err := cursorExtRun("clipboard", "", text, cwd, false, 5*time.Second); err != nil {
+					return err
+				}
+			}
+			return cursorExtRun("open", parentRaw, "", cwd, false, 8*time.Second)
+		}
+		return cursorOpenPlain(text)
 	}
 	if cursorExtWindows(time.Now()) > 0 {
 		if text != "" {
@@ -1224,6 +1413,13 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 			writeJSON(w, map[string]any{"status": st})
 		case "stop":
 			code, err := cursorStopChat(raw)
+			if err != nil {
+				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true})
+		case "stop-subagents":
+			code, err := cursorStopSubagents(raw)
 			if err != nil {
 				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 				return

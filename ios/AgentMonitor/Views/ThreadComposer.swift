@@ -117,8 +117,15 @@ struct Composer: View {
     private var cursorActive: Bool { busyCLI || hasRunningSubagents || (cursorChat?.subagentRunning == true) }
     private var cursorSendBlocked: Bool { cursorDesktop && cursorChat?.canSend == false }
     private var cursorIdleActive: Bool { cursorIdle }
-    private var showContinuePrimary: Bool { cursorDesktop && (cursorSendBlocked || cursorIdleActive) && cursorChat?.canContinueAcp == true }
-    private var showOpenPrimary: Bool { cursorDesktop && cursorSendBlocked && !(cursorChat?.canContinueAcp ?? false) }
+    private var showOpenParentPrimary: Bool {
+        cursorDesktop && cursorSendBlocked && (cursorChat?.isSubagent == true) && !(cursorChat?.parentSessionId ?? "").isEmpty
+    }
+    private var showContinuePrimary: Bool {
+        !showOpenParentPrimary && cursorDesktop && (cursorSendBlocked || cursorIdleActive) && cursorChat?.canContinueAcp == true
+    }
+    private var showOpenPrimary: Bool {
+        !showOpenParentPrimary && cursorDesktop && cursorSendBlocked && !(cursorChat?.canContinueAcp ?? false)
+    }
     private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !tray.ids.isEmpty }
     private var canSend: Bool {
         reachable
@@ -129,7 +136,7 @@ struct Composer: View {
     }
     private var canStopNow: Bool {
         if drivenID != nil { return !closed && (busyCLI || drivenStatus == "waiting") }
-        if cursorDesktop { return cursorActive }
+        if cursorDesktop { return cursorActive && (capabilities?.canStop ?? true) }
         if claudeDesktop { return claudeDeskActive }
         return busyCLI && sessionID != nil && !isCursorDesktopSession && !isClaudeDesktopSession && reachable
     }
@@ -246,6 +253,16 @@ struct Composer: View {
         if c.deskConnected && !c.deskAxTrusted {
             return ("Enable Accessibility for agent-monitor on your Mac to send directly.", "Grant Accessibility", "enable-ax")
         }
+        if c.isSubagent {
+            let hasParent = !(c.parentSessionId ?? "").isEmpty
+            return ("Cursor Desktop subagents do not accept direct messages. Stop this subagent or message the parent chat.", hasParent ? "Open parent chat" : nil, hasParent ? "open-parent" : nil)
+        }
+        if c.archived {
+            return ("Archived Cursor Desktop chats are read-only.", c.canContinueAcp ? "Continue in Cursor ACP" : nil, c.canContinueAcp ? "continue-acp" : nil)
+        }
+        if c.draft {
+            return ("Send the first message in Cursor Desktop before messaging from agent-monitor.", nil, nil)
+        }
         if c.canContinueAcp {
             return ("Chat is idle in Cursor. Open in Cursor or continue in background.", "Continue in background", "continue-acp")
         }
@@ -283,6 +300,10 @@ struct Composer: View {
 
     private func runDegradedAction(_ action: String) async {
         switch action {
+        case "open-parent":
+            if let pid = cursorChat?.parentSessionId, !pid.isEmpty {
+                store.openThread(pid)
+            }
         case "continue-acp", "continue_acp", "continue_background", "cursor-acp":
             await continueInBackground()
         case "open-app":
@@ -727,7 +748,24 @@ struct Composer: View {
     }
 
     @ViewBuilder private var primaryActionButton: some View {
-        if showContinuePrimary {
+        if showOpenParentPrimary, let pid = cursorChat?.parentSessionId {
+            Button { store.openThread(pid) } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.up.left.square").amIcon(13, .semibold)
+                    Text("Open parent chat")
+                        .font(Typo.ui(13, .semibold)).lineLimit(1)
+                }
+                .foregroundStyle(Tok.onAccent)
+                .padding(.horizontal, 12).frame(height: 36)
+                .background(Tok.accent, in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(acting)
+            .hoverEffect(.lift)
+            .accessibilityLabel("Open parent chat")
+        } else if showContinuePrimary {
             Button { Task { await continueInBackground() } } label: {
                 HStack(spacing: 5) {
                     if acting {
@@ -868,9 +906,15 @@ struct Composer: View {
                 }
             }
             if !c.cursorQueued.isEmpty {
+                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                let chatIdle = !cursorActive && !c.listening
+                let allStale = chatIdle && c.cursorQueued.allSatisfy { $0.queuedAtMs > 0 && (nowMs - $0.queuedAtMs) > 120_000 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Eyebrow(text: "Queued in Cursor · \(c.cursorQueued.count)")
+                    Eyebrow(text: "\(allStale ? "Stale in Cursor" : "Queued in Cursor") · \(c.cursorQueued.count)")
                     ForEach(Array(c.cursorQueued.enumerated()), id: \.offset) { i, it in
+                        let ageMs = it.queuedAtMs > 0 ? max(0, nowMs - it.queuedAtMs) : 0
+                        let showAge = it.queuedAtMs > 0 && ageMs > 120_000
+                        let isStale = showAge && chatIdle
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text(i == 0 ? "next" : "#\(i + 1)")
@@ -887,6 +931,11 @@ struct Composer: View {
                                         .font(Typo.xs).foregroundStyle(Tok.muted).fixedSize()
                                 }
                             }
+                            if showAge {
+                                Text(isStale ? "Stale in Cursor · queued \(formatQueueAge(ageMs)) ago" : "queued \(formatQueueAge(ageMs)) ago")
+                                    .font(Typo.xs)
+                                    .foregroundStyle(isStale ? Tok.need : Tok.muted)
+                            }
                             HStack(spacing: 6) {
                                 Spacer(minLength: 0)
                                 Button("Steer") { Task { await cursorNativeAct("steer", index: i, text: it.text) } }
@@ -899,7 +948,7 @@ struct Composer: View {
                         }
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(Tok.panel3, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Tok.run.opacity(0.35), lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke((isStale ? Tok.need : Tok.run).opacity(0.35), lineWidth: 1))
                     }
                 }
             }
@@ -1006,6 +1055,14 @@ struct Composer: View {
             }
         }
         .padding(.horizontal, 6)
+    }
+
+    private func formatQueueAge(_ ms: Int64) -> String {
+        let mins = max(1, ms / 60_000)
+        if mins < 60 { return "\(mins)m" }
+        let hours = mins / 60
+        if hours < 24 { return "\(hours)h" }
+        return "\(hours / 24)d"
     }
 
     private func cursorNativeAct(_ action: String, index: Int, text: String) async {
@@ -1553,6 +1610,7 @@ struct Composer: View {
         if isCursorDesktopSession && cursorChat == nil { return "Checking Cursor chat…" }
         if isClaudeDesktopSession && claudeDesk == nil { return "Checking Claude Desktop…" }
         if claudeDesktop { return claudeDeskActive ? "Queue a message for Claude Desktop" : "Message Claude Desktop" }
+        if showOpenParentPrimary { return "Subagents do not accept direct messages" }
         if showContinuePrimary { return "Optional message to continue in background" }
         if showOpenPrimary { return "Optional text to open in Cursor" }
         if cursorDesktop {

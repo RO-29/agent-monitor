@@ -81,10 +81,13 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         win.title = "agent-monitor"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
+        if #available(macOS 11.0, *) { win.titlebarSeparatorStyle = .none }
+        win.isMovableByWindowBackground = false
         win.tabbingMode = .preferred
         super.init(window: win)
         win.delegate = self
 
+        vibrancy.frame = win.contentView?.bounds ?? NSRect(x: 0, y: 0, width: 1360, height: 860)
         vibrancy.material = .windowBackground
         vibrancy.blendingMode = .withinWindow
         vibrancy.state = .followsWindowActiveState
@@ -95,7 +98,7 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = true
-        web.allowsMagnification = true
+        web.allowsMagnification = false
         web.setValue(false, forKey: "drawsBackground")
         if #available(macOS 13.3, *) { web.isInspectable = kDebug }
         vibrancy.addSubview(web)
@@ -116,10 +119,13 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
 
         if let a = autosave {
             if !win.setFrameUsingName(a) { win.center() }
+            clampToVisibleScreen(win)
             win.setFrameAutosaveName(a)
         } else {
             win.center()
+            clampToVisibleScreen(win)
         }
+        syncTrafficLights()
         go(path)
     }
     required init?(coder: NSCoder) { fatalError("unused") }
@@ -133,6 +139,31 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
 
     func setNeedsCount(_ n: Int) {
         // Sidebar and page chrome read live Needs You counts directly from the daemon stream.
+    }
+
+    // Clamps restored or initial window frames so right and bottom edges never clip off-screen.
+    private func clampToVisibleScreen(_ win: NSWindow) {
+        guard !win.styleMask.contains(.fullScreen),
+              let screen = win.screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        let vf = screen.visibleFrame
+        var f = win.frame
+        f.size.width = min(max(f.size.width, win.minSize.width), vf.width)
+        f.size.height = min(max(f.size.height, win.minSize.height), vf.height)
+        f.origin.x = min(max(f.origin.x, vf.minX), vf.maxX - f.size.width)
+        f.origin.y = min(max(f.origin.y, vf.minY), vf.maxY - f.size.height)
+        if f != win.frame { win.setFrame(f, display: false) }
+    }
+
+    // Ensures native traffic lights remain visible in windowed mode inside the 38px safe zone.
+    private func syncTrafficLights() {
+        guard let win = window else { return }
+        let full = win.styleMask.contains(.fullScreen)
+        guard !full else { return }
+        for kind: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let btn = win.standardWindowButton(kind) else { continue }
+            btn.isHidden = false
+            btn.alphaValue = 1
+        }
     }
 
     // Keeps --mac-titlebar-h and --mac-tl-pad synced with fullscreen state.
@@ -149,9 +180,10 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         onChange?()
     }
 
-    func windowDidResize(_ n: Notification) { syncTitlebarInset() }
+    func windowDidResize(_ n: Notification) { syncTitlebarInset(); syncTrafficLights() }
     func windowDidEnterFullScreen(_ n: Notification) { syncTitlebarInset() }
-    func windowDidExitFullScreen(_ n: Notification) { syncTitlebarInset() }
+    func windowDidExitFullScreen(_ n: Notification) { syncTitlebarInset(); syncTrafficLights() }
+    func windowDidBecomeKey(_ n: Notification) { syncTrafficLights() }
 
     func windowWillClose(_ n: Notification) {
         watches.removeAll()
@@ -249,7 +281,7 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         window?.appearance = app
         vibrancy.appearance = app
         if mode == "light" {
-            window?.backgroundColor = NSColor(srgbRed: 0.965, green: 0.965, blue: 0.965, alpha: 1)
+            window?.backgroundColor = NSColor(srgbRed: 0.969, green: 0.969, blue: 0.969, alpha: 1)
         } else if mode == "dark" {
             window?.backgroundColor = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.094, alpha: 1)
         } else {

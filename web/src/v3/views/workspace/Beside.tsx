@@ -1,4 +1,4 @@
-// The second chat of the side-by-side view (/w/<id>?beside=<id2>), on screens wider than 1100 px.
+// The second chat of the side-by-side view (/w/<id>?beside=<id2>), on screens wider than 1200 px.
 import { useLive } from "../../../lib/ws";
 import { useOrch, useOrchThread } from "../../api/orch";
 import { PaneCtx } from "../../components/EditTitle";

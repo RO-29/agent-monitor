@@ -990,6 +990,7 @@ struct NeedsYouItem: Decodable, Identifiable {
     /// Built on the phone from the older endpoints when the daemon has no /api/needs-you.
     var legacy: Bool?
     var subagent: String? = nil
+    var subagentSessionId: String? = nil
     var queueIndex: Int? = nil
     var queueTotal: Int? = nil
 

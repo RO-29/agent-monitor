@@ -16,6 +16,7 @@ export interface NeedsYouItem {
   cwd?: string;
   title?: string;
   subagent?: string;
+  subagentSessionId?: string;
   queueIndex?: number;
   queueTotal?: number;
   at: number;
@@ -95,7 +96,7 @@ export async function refreshNeedsYou(): Promise<void> {
       l
         .map(
           (i) =>
-            `${i.key}:${i.answerable ? 1 : 0}:${i.question?.step ?? ""}:${i.question?.sentAt ?? ""}:${i.message ?? ""}:${i.promptKey ?? ""}:${i.subagent ?? ""}:${i.queueIndex ?? ""}/${i.queueTotal ?? ""}`,
+            `${i.key}:${i.answerable ? 1 : 0}:${i.question?.step ?? ""}:${i.question?.sentAt ?? ""}:${i.message ?? ""}:${i.promptKey ?? ""}:${i.subagent ?? ""}:${i.subagentSessionId ?? ""}:${i.queueIndex ?? ""}/${i.queueTotal ?? ""}`,
         )
         .join("|");
     if (st.status !== "ok" || st.error || sig(items) !== sig(st.items)) emit({ items, count: items.length < raw.length ? items.length : (d.count ?? items.length), status: "ok", error: "" });
@@ -196,6 +197,7 @@ export function needThreadIds(items: NeedsYouItem[], threadOf: Record<string, st
     if (d && drivenRowOf[d]) out.add(drivenRowOf[d]);
     const sid = sessionKey(i);
     if (sid) out.add(threadOf[sid] || sid);
+    if (i.subagentSessionId) out.add(threadOf[i.subagentSessionId] || i.subagentSessionId);
   }
   return out;
 }

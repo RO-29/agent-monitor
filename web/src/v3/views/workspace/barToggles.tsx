@@ -2,9 +2,9 @@
 import { useEffect, useState } from "react";
 import { SHORT, setHidden, toggleBar, useLayout } from "../../layout";
 
-// The details panel docks at 1101 px and wider; below that the button opens a drawer.
+// The details panel docks at 1200 px and wider; below that the button opens a drawer.
 function useDocked() {
-  const q = "(min-width:1101px)";
+  const q = "(min-width:1200px)";
   const [on, setOn] = useState(() => window.matchMedia(q).matches);
   useEffect(() => {
     const m = window.matchMedia(q);
@@ -76,7 +76,7 @@ export function ListShowBtn() {
   );
 }
 
-/** Details panel toggle at the far right of the header; below 1101 px it opens the drawer. */
+/** Details panel toggle at the far right of the header; below 1200 px it opens the drawer. */
 export function DetailsBtn({ onSide }: { onSide: () => void }) {
   const l = useLayout();
   const shown = useDocked() && !l.right;

@@ -228,12 +228,18 @@ struct CursorChatState: Decodable {
     var stopReqId = ""
     var stoppedAt: Int64 = 0
     var canResume = false
+    var isSubagent = false
+    var parentSessionId: String? = nil
+    var parentTitle: String? = nil
+    var archived = false
+    var draft = false
 
     private enum K: String, CodingKey {
         case listening, listeningSince, queued, cursorQueued, bridge, officialBridge, extInstalled
         case deskAx, deskConnected, deskAxTrusted, cursorRunning, fullAuto, subagentRunning
         case deliveryMode, approvalMode, canContinueAcp, canSend
         case stopped, stopStatus, stopReason, stopDetail, stopReqId, stoppedAt, canResume
+        case isSubagent, parentSessionId, parentTitle, archived, draft
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
@@ -261,6 +267,11 @@ struct CursorChatState: Decodable {
         stopReqId = (try? c.decode(String.self, forKey: .stopReqId)) ?? ""
         stoppedAt = (try? c.decode(Int64.self, forKey: .stoppedAt)) ?? 0
         canResume = (try? c.decode(Bool.self, forKey: .canResume)) ?? false
+        isSubagent = (try? c.decode(Bool.self, forKey: .isSubagent)) ?? false
+        parentSessionId = try? c.decode(String.self, forKey: .parentSessionId)
+        parentTitle = try? c.decode(String.self, forKey: .parentTitle)
+        archived = (try? c.decode(Bool.self, forKey: .archived)) ?? false
+        draft = (try? c.decode(Bool.self, forKey: .draft)) ?? false
     }
 }
 
@@ -280,6 +291,10 @@ extension APIClient {
 
     func cursorStop(_ sessionID: String) async throws {
         try await post("/api/cursor/chat/\(enc(sessionID))/stop", body: [:])
+    }
+
+    func cursorStopSubagents(_ sessionID: String) async throws {
+        try await post("/api/cursor/chat/\(enc(sessionID))/stop-subagents", body: [:])
     }
 
     func stopCursorChat(id: String) async throws {

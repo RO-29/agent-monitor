@@ -8,6 +8,7 @@ import { req } from "../../api/orch";
 import { agentName } from "../../live";
 import { Boundary } from "../../components/Boundary";
 import { blocksOf, RunBlock, useTick } from "./DrivenChat";
+import { markFeedScroll } from "./ScrollJump";
 import { Composer } from "./Composer";
 import { ListShowBtn, TopReveal } from "./barToggles";
 import { TermQuestionCard, termQuestionShown, useTermQuestion } from "./TermQuestion";
@@ -79,6 +80,7 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
         ref={scroller}
         onScroll={(e) => {
           const el = e.currentTarget;
+          markFeedScroll(el);
           pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
         }}
       >

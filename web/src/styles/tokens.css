@@ -111,6 +111,7 @@ body,
 #root {
   height: 100%;
   margin: 0;
+  overflow: hidden;
 }
 body {
   background: var(--bg-0);
@@ -154,13 +155,27 @@ textarea {
   color: var(--muted);
   font-weight: 600;
 }
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+/* Keep native macOS overlay scrollbars in the desktop app; use thin transparent-track scrollbars elsewhere. */
+:root:not([data-shell="mac"]) ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+  background: transparent;
 }
-::-webkit-scrollbar-thumb {
+:root:not([data-shell="mac"]) ::-webkit-scrollbar-track,
+:root:not([data-shell="mac"]) ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+:root:not([data-shell="mac"]) ::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
+}
+:root:not([data-shell="mac"]) *:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+:root:not([data-shell="mac"]) ::-webkit-scrollbar-thumb:hover {
   background: var(--border-strong);
-  border-radius: 4px;
 }
 
 /* A new build is served; main.tsx adds this button to a visible window. */

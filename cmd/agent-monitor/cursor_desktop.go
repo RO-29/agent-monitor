@@ -372,6 +372,12 @@ func scanCursorDesktopSeen(s *Store, since int64, seen map[string]int64) (int64,
 	newest := int64(0)
 	now := time.Now().UnixMilli()
 	wakelocks := cursorActiveWakelocks()
+	wsByID := make(map[string]string, len(hdrs))
+	for _, r := range hdrs {
+		if r.ws != "" {
+			wsByID[r.id] = r.ws
+		}
+	}
 	for _, r := range hdrs {
 		id, ws, val, subType := r.id, r.ws, r.val, r.subType
 		created, updated, isSub := r.created, r.updated, r.isSub
@@ -453,6 +459,23 @@ func scanCursorDesktopSeen(s *Store, since int64, seen map[string]int64) (int64,
 		}
 		if isSub != 0 {
 			cursorRecordSub(cursorSub{ID: id, Parent: parent, Name: name, Type: subType, Started: created})
+			if !in.HasCwd {
+				parentCwd := ""
+				if ps := s.Get(sid(ToolCursor, parent)); ps != nil && ps.Cwd != "" {
+					parentCwd = ps.Cwd
+				} else if pws := wsByID[parent]; pws != "" {
+					parentCwd = cursorWorkspaceFolder(pws)
+				} else if rootID, _, rootWs, ok := cursorResolveRootDB(db, id, parent, ""); ok {
+					if ps := s.Get(sid(ToolCursor, rootID)); ps != nil && ps.Cwd != "" {
+						parentCwd = ps.Cwd
+					} else if rootWs != "" {
+						parentCwd = cursorWorkspaceFolder(rootWs)
+					}
+				}
+				if parentCwd != "" {
+					in.Cwd, in.HasCwd = parentCwd, true
+				}
+			}
 			if p := cursorSubTranscript(id); p != "" {
 				in.TranscriptPath = p
 			}

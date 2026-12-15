@@ -39,6 +39,11 @@ export interface CursorChat {
   stopReqId?: string;
   stoppedAt?: number;
   canResume?: boolean;
+  isSubagent?: boolean;
+  parentSessionId?: string;
+  parentTitle?: string;
+  archived?: boolean;
+  draft?: boolean;
 }
 const enc = encodeURIComponent;
 const base = (sid: string) => `/api/cursor/chat/${enc(sid)}`;
@@ -50,6 +55,7 @@ export const cursorApi = {
   send: (sid: string, text: string, deliveryMode?: "send" | "queue" | "steer") =>
     req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, deliveryMode ? { text, deliveryMode } : { text }),
   stop: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/stop`, {}),
+  stopSubagents: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/stop-subagents`, {}),
   resume: (sid: string) => req<{ ok: boolean; alreadyRunning?: boolean }>("POST", `${base(sid)}/resume`, {}),
   dismissStop: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/dismiss-stop`, {}),
   nativeQueue: (sid: string, body: { action: CursorNativeQueueAction; index: number; text?: string }) =>

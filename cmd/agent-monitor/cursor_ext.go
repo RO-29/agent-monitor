@@ -1482,8 +1482,12 @@ func needsYouCursor(held map[string]bool) []NeedsYouItem {
 		if baseCount[itemKey] > 1 {
 			itemKey += ":" + fp
 		}
+		subSID := ""
+		if c.SubagentID != "" {
+			subSID = sid(ToolCursor, c.SubagentID)
+		}
 		it := NeedsYouItem{Kind: "prompt", Key: itemKey, SessionID: id, Agent: string(ToolCursor), Cwd: cursorWorkspaceFolder(c.Ws),
-			Title: firstOf(c.Name, sessionTitle(id)), Subagent: c.SubagentName, At: c.Updated,
+			Title: firstOf(c.Name, sessionTitle(id)), Subagent: c.SubagentName, SubagentSessionID: subSID, At: c.Updated,
 			Message: firstOf(c.Message, "Cursor waits for your approval in this chat."),
 			PromptKey: "cursor-wait:" + c.ID + ":" + fp, Answerable: live}
 		if !live {

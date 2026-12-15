@@ -22,9 +22,10 @@ type NeedsYouItem struct {
 	ThreadID   string             `json:"threadId,omitempty"` // a driven thread for "error" items; the resumed thread for a Resume start menu
 	Agent      string             `json:"agent,omitempty"`
 	Cwd        string             `json:"cwd,omitempty"`
-	Title      string             `json:"title,omitempty"`
-	Subagent   string             `json:"subagent,omitempty"`
-	QueueIndex int                `json:"queueIndex,omitempty"`
+	Title             string             `json:"title,omitempty"`
+	Subagent          string             `json:"subagent,omitempty"`
+	SubagentSessionID string             `json:"subagentSessionId,omitempty"`
+	QueueIndex        int                `json:"queueIndex,omitempty"`
 	QueueTotal int                `json:"queueTotal,omitempty"`
 	At         int64              `json:"at"`
 	Answerable bool               `json:"answerable"`

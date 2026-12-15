@@ -71,7 +71,7 @@ export function useUtilityRailOpen(): boolean {
 export function UtilityRailToggle() {
   const open = useUtilityRailOpen();
   const onClick = () => {
-    if (!window.matchMedia("(min-width:1101px)").matches && drawer.open) {
+    if (!window.matchMedia("(min-width:1200px)").matches && drawer.open) {
       drawer.open();
       return;
     }

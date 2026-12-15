@@ -101,6 +101,11 @@ struct ThreadChatView: View {
     }
     private var title: String { renamed ?? thread?.name ?? driven?.title ?? session?.headline ?? (hostID != nil ? hostTitle : "Thread") }
     private var agent: String { thread?.agent ?? driven?.agent ?? session?.tool ?? "claude" }
+    private var isCursorSubagentThread: Bool {
+        if let p = thread?.parentThread, !p.isEmpty { return true }
+        if let sid = sessionID, store.cachedCursorChat(sid)?.isSubagent == true { return true }
+        return false
+    }
     private var asks: [Approval] {
         if let t = thread { return store.approvals(forThread: t) }
         if let d = drivenID {
@@ -124,6 +129,7 @@ struct ThreadChatView: View {
         return store.needsYouItems.filter { it in
             guard it.kind == "prompt", !(it.sessionId ?? "").hasPrefix("host:") else { return false }
             if let sid = it.sessionId, sids.contains(sid) { return true }
+            if let subSid = it.subagentSessionId, sids.contains(subSid) { return true }
             return it.threadId == threadID
         }
     }
@@ -800,7 +806,18 @@ struct ThreadChatView: View {
                                            }
                                        }
                                    }
-                               }) { store.workspacePath.append(store.resolveThreadID($0)) }
+                               } ?? (agentKey(agent) == "cursor" && !isCursorSubagentThread ? sessionID.map { sid in
+                                   {
+                                       Task {
+                                           do {
+                                               try await api.cursorStopSubagents(sid)
+                                               ToastCenter.shared.show("Stopped running Cursor subagents", icon: "stop.circle")
+                                           } catch {
+                                               ToastCenter.shared.show("Could not stop subagents: \(error.localizedDescription)", icon: "xmark.octagon")
+                                           }
+                                       }
+                                   }
+                               } : nil)) { store.workspacePath.append(store.resolveThreadID($0)) }
                 Composer(target: target, agent: agent,
                          busyCLI: running || session?.state == .awaitingPermission,
                          hasRunningSubagents: drivenID != nil

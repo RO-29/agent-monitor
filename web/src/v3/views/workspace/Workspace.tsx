@@ -33,7 +33,7 @@ import { ThreadTabs, useOpenTabs } from "./ThreadTabs";
 import { ApprovalsSidePanel, RightUtilityRail, UtilityRailToggle } from "./RightUtilityRail";
 import { onTitlebarDoubleClick, onTitlebarMouseDown } from "../../macDrag";
 
-const SPLIT_MQ = "(min-width:1101px)";
+const SPLIT_MQ = "(min-width:1200px)";
 function useSplitFits(): boolean {
   const [fits, setFits] = useState(() => window.matchMedia(SPLIT_MQ).matches);
   useEffect(() => {
@@ -91,7 +91,7 @@ export default function Workspace() {
   const onNewest = tabSid === newest;
   const wfeed = useWatchedFeed(tabSid, watchedSel?.id || "", onNewest && !!wl?.running, onNewest && !!(wl?.owned || wl?.running));
   const kids = useSessionChildren(watchedSel ? tabSid : "", onNewest && !!wl?.running);
-  // Below 1100px the right panel is a drawer opened from the top bar.
+  // Below 1200px the right panel is a drawer opened from the top bar.
   const [sideOpen, setSideOpen] = useState(false);
   useEffect(() => setSideOpen(false), [sel]);
   const closeSide = () => setSideOpen(false);
