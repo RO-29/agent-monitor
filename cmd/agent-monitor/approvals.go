@@ -355,14 +355,22 @@ type hookPayload struct {
 	TurnID                string `json:"turn_id"`
 	ToolUseID             string `json:"tool_use_id"`
 	// Cursor hook fields
-	ConversationID string   `json:"conversation_id"`
-	Command        string   `json:"command"`
-	WorkspaceRoots []string `json:"workspace_roots"`
-	MCPServer      string   `json:"mcp_server_name"`
-	CursorVersion  string   `json:"cursor_version"`
-	SubagentType   string   `json:"subagent_type"`
-	Reason         string   `json:"reason"`
-	raw            map[string]any
+	ConversationID   string   `json:"conversation_id"`
+	Command          string   `json:"command"`
+	WorkspaceRoots   []string `json:"workspace_roots"`
+	MCPServer        string   `json:"mcp_server_name"`
+	CursorVersion    string   `json:"cursor_version"`
+	SubagentType     string   `json:"subagent_type"`
+	SubagentID       string   `json:"subagent_id"`
+	ParentAgentID    string   `json:"parent_agent_id"`
+	ParentToolCallID string   `json:"parent_tool_call_id"`
+	Model            string   `json:"model"`
+	InputTokens      int64    `json:"input_tokens"`
+	OutputTokens     int64    `json:"output_tokens"`
+	CacheReadTokens  int64    `json:"cache_read_tokens"`
+	CacheWriteTokens int64    `json:"cache_write_tokens"`
+	Reason           string   `json:"reason"`
+	raw              map[string]any
 }
 
 // cursorBase sets the session and folder of a Cursor hook.
@@ -609,6 +617,7 @@ func (s *ApprovalStore) finishChoice(id, state, by, msg, choice string, d *appro
 	snap := copyApproval(p.a)
 	s.pushRecentLocked(snap)
 	s.mu.Unlock()
+	thCacheVer.Add(1)
 	if d != nil {
 		select {
 		case p.reply <- *d:
@@ -1186,6 +1195,7 @@ func (s *ApprovalStore) addPendingLocked(pa *pendingApproval) {
 	s.nextSeq++
 	pa.seq = s.nextSeq
 	s.pending[pa.a.ID] = pa
+	thCacheVer.Add(1)
 }
 
 func (s *ApprovalStore) list() map[string]any {

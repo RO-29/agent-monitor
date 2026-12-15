@@ -59,7 +59,7 @@ export interface CapabilitiesState {
   reload: () => void;
 }
 
-const WATCHED_EVENTS = new Set(["snapshot", "upsert", "cursor", "claude-desk", "needs-you", "context"]);
+const GLOBAL_EVENTS = new Set(["snapshot", "wake", "needs-you"]);
 
 export async function fetchThreadCapabilities(id: string): Promise<{ data: ThreadCapabilities | null; missing: boolean }> {
   if (!id || mockWanted()) return { data: null, missing: false };
@@ -72,7 +72,7 @@ export async function fetchThreadCapabilities(id: string): Promise<{ data: Threa
   }
 }
 
-export function useThreadCapabilities(id: string | undefined, enabled = true): CapabilitiesState {
+export function useThreadCapabilities(id: string | undefined, enabled = true, sessionId?: string): CapabilitiesState {
   const [data, setData] = useState<ThreadCapabilities | null>(null);
   const [loading, setLoading] = useState(false);
   const [missing, setMissing] = useState(false);
@@ -106,6 +106,14 @@ export function useThreadCapabilities(id: string | undefined, enabled = true): C
 
   useEffect(() => {
     if (!id || !enabled) return;
+    const targets = new Set<string>([id]);
+    const bareId = id.includes(":") ? id.slice(id.indexOf(":") + 1) : id;
+    if (bareId) targets.add(bareId);
+    if (sessionId) {
+      targets.add(sessionId);
+      const bareSess = sessionId.includes(":") ? sessionId.slice(sessionId.indexOf(":") + 1) : sessionId;
+      if (bareSess) targets.add(bareSess);
+    }
     const schedule = () => {
       if (document.hidden || missingRef.current || throttleRef.current !== undefined) return;
       throttleRef.current = window.setTimeout(() => {
@@ -114,8 +122,23 @@ export function useThreadCapabilities(id: string | undefined, enabled = true): C
       }, 1500);
     };
     const off = onLiveEvent((e) => {
-      const kind = (e as { kind?: string }).kind || "";
-      if (WATCHED_EVENTS.has(kind)) schedule();
+      const ev = e as unknown as { kind?: string; session?: { id?: string; sessionId?: string }; sessionId?: string; key?: string };
+      const kind = ev.kind || "";
+      if (GLOBAL_EVENTS.has(kind)) {
+        schedule();
+        return;
+      }
+      if (kind === "upsert") {
+        if ((ev.session?.id && targets.has(ev.session.id)) || (ev.session?.sessionId && targets.has(ev.session.sessionId))) schedule();
+        return;
+      }
+      if (kind === "context") {
+        if (!ev.sessionId || targets.has(ev.sessionId)) schedule();
+        return;
+      }
+      if (kind === "cursor" || kind === "claude-desk") {
+        if (!ev.key || targets.has(ev.key)) schedule();
+      }
     });
     const timer = window.setInterval(() => {
       if (!document.hidden && !missingRef.current) void load(false);
@@ -133,7 +156,7 @@ export function useThreadCapabilities(id: string | undefined, enabled = true): C
         throttleRef.current = undefined;
       }
     };
-  }, [id, enabled, load]);
+  }, [id, enabled, sessionId, load]);
 
   const reload = useCallback(() => {
     void load(true);

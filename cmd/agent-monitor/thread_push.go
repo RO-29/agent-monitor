@@ -41,6 +41,19 @@ func jsonSig(v any) string {
 	return fmt.Sprintf("%x", sha1.Sum(b))
 }
 
+func statDBAndWAL(dbPath string) string {
+	if dbPath == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, f := range []string{dbPath, dbPath + "-wal"} {
+		if fi, err := os.Stat(f); err == nil {
+			fmt.Fprintf(&b, "%s=%d:%d;", filepath.Base(f), fi.Size(), fi.ModTime().UnixNano())
+		}
+	}
+	return b.String()
+}
+
 // threadParts returns one signature per part of an open watched thread: its transcript, terminal queue and question.
 func threadParts(id string) map[string]string {
 	out := map[string]string{}
@@ -48,6 +61,22 @@ func threadParts(id string) map[string]string {
 		if composerID, ok := strings.CutPrefix(p, cursorDeskPrefix); ok {
 			if st := cursorDesktopItemsStamp(composerID); st != "" {
 				out["items"] = st
+			}
+		} else if _, ok := opencodeDBSessionID(p); ok || strings.HasPrefix(p, "opencode-db:") {
+			if sig := statDBAndWAL(opencodeDBPath()); sig != "" {
+				out["items"] = sig
+			}
+		} else if dbPath, _, ok := hermesParseTranscript(p); ok {
+			if sig := statDBAndWAL(dbPath); sig != "" {
+				out["items"] = sig
+			}
+		} else if rest, ok := strings.CutPrefix(p, "hermes:"); ok {
+			dbPath := hermesDBPath()
+			if i := strings.LastIndexByte(rest, '#'); i > 0 {
+				dbPath = rest[:i]
+			}
+			if sig := statDBAndWAL(dbPath); sig != "" {
+				out["items"] = sig
 			}
 		} else if st, err := os.Stat(p); err == nil {
 			sig := fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
@@ -62,7 +91,12 @@ func threadParts(id string) map[string]string {
 		}
 	}
 	if cv, _, err := cliQueueView(id, false); err == nil && cv != nil {
-		out["queue"] = jsonSig(cv)
+		out["queue"] = jsonSig(struct {
+			Items      []CLIQueueItem `json:"items"`
+			Draft      string         `json:"draft"`
+			Reachable  bool           `json:"reachable"`
+			StatusLine []string       `json:"statusLine"`
+		}{cv.Items, cv.Draft, cv.Reachable, cv.StatusLine})
 	}
 	if q, _, _, err := termQuestionFor(id); err == nil {
 		out["question"] = jsonSig(q)

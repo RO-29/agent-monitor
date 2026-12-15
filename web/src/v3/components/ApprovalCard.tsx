@@ -5,6 +5,7 @@ import { showToast } from "../../app/toast";
 import { projectName, shortCwd } from "../../lib/format";
 import { dropPerm } from "../../lib/ws";
 import { ApiError, v3 } from "../api/client";
+import { claudeDeskApi } from "../api/claudeDesk";
 import { cursorApi } from "../api/cursor";
 import { dropNeedsYou, refreshNeedsYou, useNeedsYou, type NeedsYouItem } from "../api/needsYou";
 import type { Approval, DecideBody } from "../api/types";
@@ -307,9 +308,11 @@ export function PaneAnswerCard({ s, onOpenPane, compact }: { s: Session; onOpenP
 }
 
 export const isCursorPrompt = (item: NeedsYouItem): boolean => !!item.promptKey?.startsWith("cursor-wait:") || item.agent === "cursor";
+export const isClaudeDeskPrompt = (item: NeedsYouItem): boolean => !!item.promptKey?.startsWith("claude-wait:");
 
 export interface PromptMeta {
   cursor: boolean;
+  claudeDesk: boolean;
   isCmd: boolean;
   subagent?: string;
   verb: string;
@@ -327,9 +330,11 @@ const SHELL_PROMPT_RE = /^(?:Run command\b|Run\s+(?:shell|terminal)\b)/i;
 const EDIT_PROMPT_RE = /^Edit\s+/i;
 const SHELL_PREAMBLE_RE = /^(?:set\s+-[a-z]+|export\s+PATH=|PATH=|#)/i;
 
-/** Contextual labels and parsed command body for terminal and Cursor native prompts. */
+/** Contextual labels and parsed command body for terminal, Cursor, and Claude Desktop prompts. */
 export function promptMeta(item: NeedsYouItem): PromptMeta {
   const cursor = isCursorPrompt(item);
+  const claudeDesk = !cursor && isClaudeDeskPrompt(item);
+  const desktop = cursor || claudeDesk;
   const menu = item.menu?.options.length ? item.menu : undefined;
   let raw = (item.message || (menu ? [menu.title, menu.text].filter(Boolean).join("\n") : "")).trim();
   let subagent = item.subagent?.trim() || undefined;
@@ -341,27 +346,48 @@ export function promptMeta(item: NeedsYouItem): PromptMeta {
     }
   }
   const hasRunPrefix = RUN_CMD_PREFIX.test(raw);
-  const isCmd = hasRunPrefix || (cursor && SHELL_PROMPT_RE.test(raw));
-  const isEdit = !isCmd && cursor && EDIT_PROMPT_RE.test(raw);
+  const isCmd = hasRunPrefix || (desktop && SHELL_PROMPT_RE.test(raw));
+  const isEdit = !isCmd && desktop && EDIT_PROMPT_RE.test(raw);
   const body = hasRunPrefix ? raw.replace(RUN_CMD_PREFIX, "").trim() : raw;
-  const unanswerableHint = item.why || (cursor ? "Respond in Cursor on your Mac." : "Answer it in the terminal.");
+  const unanswerableHint =
+    item.why ||
+    (cursor
+      ? "Respond in Cursor on your Mac."
+      : claudeDesk
+        ? "Respond in Claude Desktop on your Mac."
+        : "Answer it in the terminal.");
+  if (claudeDesk) {
+    return {
+      cursor: false,
+      claudeDesk: true,
+      isCmd,
+      subagent,
+      verb: isCmd ? "wants to run" : isEdit ? "wants to edit" : "needs approval",
+      body,
+      allowLabel: isCmd ? "Run" : isEdit ? "Apply" : "Approve",
+      allowBusy: isCmd ? "Running…" : isEdit ? "Applying…" : "Approving…",
+      denyLabel: "Reject",
+      denyBusy: "Rejecting…",
+      unanswerableHint,
+    };
+  }
   if (!cursor) {
-    return { cursor: false, isCmd: false, subagent, verb: "asks in the terminal", body, allowLabel: "Yes", allowBusy: "Sending…", denyLabel: "No", denyBusy: "Sending…", unanswerableHint };
+    return { cursor: false, claudeDesk: false, isCmd: false, subagent, verb: "asks in the terminal", body, allowLabel: "Yes", allowBusy: "Sending…", denyLabel: "No", denyBusy: "Sending…", unanswerableHint };
   }
   if (isCmd) {
-    return { cursor: true, isCmd: true, subagent, verb: "wants to run", body, allowLabel: "Run", allowBusy: "Running…", denyLabel: "Skip", denyBusy: "Skipping…", unanswerableHint };
+    return { cursor: true, claudeDesk: false, isCmd: true, subagent, verb: "wants to run", body, allowLabel: "Run", allowBusy: "Running…", denyLabel: "Skip", denyBusy: "Skipping…", unanswerableHint };
   }
   if (isEdit) {
-    return { cursor: true, isCmd: false, subagent, verb: "wants to edit", body, allowLabel: "Apply", allowBusy: "Applying…", denyLabel: "Reject", denyBusy: "Rejecting…", unanswerableHint };
+    return { cursor: true, claudeDesk: false, isCmd: false, subagent, verb: "wants to edit", body, allowLabel: "Apply", allowBusy: "Applying…", denyLabel: "Reject", denyBusy: "Rejecting…", unanswerableHint };
   }
-  return { cursor: true, isCmd: false, subagent, verb: "needs approval", body, allowLabel: "Approve", allowBusy: "Approving…", denyLabel: "Reject", denyBusy: "Rejecting…", unanswerableHint };
+  return { cursor: true, claudeDesk: false, isCmd: false, subagent, verb: "needs approval", body, allowLabel: "Approve", allowBusy: "Approving…", denyLabel: "Reject", denyBusy: "Rejecting…", unanswerableHint };
 }
 
 /** One-line queue preview showing the real command or tool detail instead of "Run command:". */
 export function promptPreviewLine(item: NeedsYouItem): string {
   const meta = promptMeta(item);
   const lines = meta.body.split("\n").map((l) => l.trim()).filter(Boolean);
-  let pick = lines[0] || (meta.cursor ? "Cursor approval" : "Asks in the terminal");
+  let pick = lines[0] || (meta.cursor ? "Cursor approval" : meta.claudeDesk ? "Claude Desktop approval" : "Asks in the terminal");
   if (meta.isCmd && lines.length > 1) {
     const meaningful = lines.find((l) => !SHELL_PREAMBLE_RE.test(l));
     if (meaningful) pick = meaningful;
@@ -396,17 +422,19 @@ export function PromptPreview({ text, label = "Prompt", lines = 8, chars: max = 
   );
 }
 
-/** A needs-you item of kind "prompt": terminal or Cursor prompt styled to match workspace .wask cards. */
+/** A needs-you item of kind "prompt": terminal, Cursor, or Claude Desktop prompt styled to match workspace .wask cards. */
 export function PromptCard({
   item,
   onOpenPane,
   onOpenCursor,
+  onOpenClaudeDesk,
   compact,
   onSent,
 }: {
   item: NeedsYouItem;
   onOpenPane?: () => void;
   onOpenCursor?: () => void;
+  onOpenClaudeDesk?: () => void;
   compact?: boolean;
   onSent?: (r: "ok" | string) => void;
 }) {
@@ -418,6 +446,8 @@ export function PromptCard({
   const menu = item.menu?.options.length ? item.menu : undefined;
   const safe = menu?.options.find((o) => o.id !== "deny");
   const meta = promptMeta(item);
+  const isTerminal = !meta.cursor && !meta.claudeDesk;
+  const who = meta.claudeDesk ? "Claude Desktop" : agentName(item.agent || "claude");
   const proj = projectName(item.cwd || "");
 
   const sendKeys = async (keys: string[], label: string) => {
@@ -460,7 +490,7 @@ export function PromptCard({
 
   const go = async (answer: "yes" | "no" | "option", option?: string) => {
     if (!item.answerable || !sid) return;
-    if (answer === "yes" && movedCursor && !meta.cursor) return sendKeys(["Enter"], "yes");
+    if (answer === "yes" && movedCursor && isTerminal) return sendKeys(["Enter"], "yes");
     setMovedCursor(false);
     setBusyAct(option ? `opt:${option}` : answer);
     try {
@@ -501,15 +531,28 @@ export function PromptCard({
       setBusyAct(null);
     }
   };
+  const openClaudeDesk = async () => {
+    if (onOpenClaudeDesk) return onOpenClaudeDesk();
+    if (!sid) return;
+    setBusyAct("open");
+    try {
+      await claudeDeskApi.open(sid);
+      showToast("Opened in Claude Desktop", "Switched to this chat in Claude Desktop on your Mac.");
+    } catch (e) {
+      showToast("Could not open Claude Desktop", (e as Error).message, { kind: "alert" });
+    } finally {
+      setBusyAct(null);
+    }
+  };
 
-  const hasSecondary = (meta.cursor && !!sid) || !!onOpenPane || !item.answerable || meta.cursor;
+  const hasSecondary = ((meta.cursor || meta.claudeDesk) && !!sid) || (isTerminal && !!onOpenPane) || !item.answerable;
 
   return (
-    <div className={`wask wprompt${compact ? " compact" : ""}`} role="group" aria-label={`${agentName(item.agent || "claude")} ${meta.verb}`}>
+    <div className={`wask wprompt${compact ? " compact" : ""}`} role="group" aria-label={`${who} ${meta.verb}`}>
       <div className="hd">
         <span className="st need">● Needs you</span>
         <AgentIcon agent={item.agent || "claude"} size={14} />
-        <span className="wprompt-who">{agentName(item.agent || "claude")}</span>
+        <span className="wprompt-who">{who}</span>
         <span className="wprompt-verb">{meta.verb}</span>
         {meta.subagent && <span className="muted xs">[{meta.subagent}]</span>}
         {item.queueTotal && item.queueTotal > 1 && item.queueIndex ? (
@@ -538,7 +581,7 @@ export function PromptCard({
       ) : item.answerable ? (
         <>
           <div className="btns">
-            {!meta.cursor && sid && (
+            {isTerminal && sid && (
               <>
                 <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void sendKeys(["Up"], "up")} aria-label="Up" title="Move cursor up in terminal">
                   ↑
@@ -549,13 +592,13 @@ export function PromptCard({
               </>
             )}
             <button type="button" className="btn allow" disabled={busy} onClick={() => void go("yes")}>
-              {busyAct === "yes" ? meta.allowBusy : movedCursor && !meta.cursor ? "Enter" : meta.allowLabel}
+              {busyAct === "yes" ? meta.allowBusy : movedCursor && isTerminal ? "Enter" : meta.allowLabel}
             </button>
             <button type="button" className="btn deny" disabled={busy} onClick={() => void go("no")}>
               {busyAct === "no" ? meta.denyBusy : meta.denyLabel}
             </button>
           </div>
-          {!meta.cursor && sid && (
+          {isTerminal && sid && (
             <div className="wa-reply">
               <input
                 className="inp"
@@ -582,12 +625,17 @@ export function PromptCard({
               {busyAct === "open" ? "Opening…" : "Open in Cursor"}
             </button>
           )}
-          {!meta.cursor && onOpenPane && (
+          {meta.claudeDesk && sid && (
+            <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void openClaudeDesk()}>
+              {busyAct === "open" ? "Opening…" : "Open in Claude Desktop"}
+            </button>
+          )}
+          {isTerminal && onOpenPane && (
             <button type="button" className="btn sm ghost" disabled={busy} onClick={onOpenPane}>
               Open terminal
             </button>
           )}
-          {(!item.answerable || meta.cursor) && sid && (
+          {(!item.answerable || meta.cursor || meta.claudeDesk) && sid && (
             <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void dismiss()}>
               {busyAct === "dismiss" ? "Dismissing…" : "Dismiss"}
             </button>

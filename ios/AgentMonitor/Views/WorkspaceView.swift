@@ -460,12 +460,17 @@ struct WorkspaceView: View {
     private func resumeCursorThread(_ it: NeedsYouItem) async {
         guard let sid = it.sessionId ?? it.threadId, !sid.isEmpty else { return }
         do {
-            _ = try await APIClient.shared.cursorResume(sid)
+            let already = try await APIClient.shared.cursorResume(sid, key: it.promptKey)
             store.dropNeedsYou(key: it.key, promptKey: it.promptKey)
-            ToastCenter.shared.show("Resumed in Cursor", icon: "play.circle.fill")
+            ToastCenter.shared.show(already ? "Already running in Cursor" : "Resumed in Cursor", icon: "play.circle.fill")
+            await store.loadNeedsYou()
+        } catch let e as APIError where e.status == 409 {
+            store.dropNeedsYou(key: it.key, promptKey: it.promptKey)
+            ToastCenter.shared.show("Already resolved", icon: "checkmark.circle")
             await store.loadNeedsYou()
         } catch {
             ToastCenter.shared.show("Could not resume: \(error.localizedDescription)", icon: "xmark.octagon")
+            await store.restoreNeedsYou(key: it.key, promptKey: it.promptKey)
         }
     }
 
@@ -616,6 +621,9 @@ struct ThreadRow: View {
                 case "mcp": return "Asks permission for a tool"
                 case "question": return it?.question?.isPlan == true ? "Has a plan to review" : "Asks a question"
                 case "prompt":
+                    if it?.promptKey?.hasPrefix("claude-wait:") == true {
+                        return "Asks in Claude Desktop"
+                    }
                     return (it?.promptKey?.hasPrefix("cursor-wait:") == true || agentKey(it?.agent ?? "") == "cursor")
                         ? "Waits for approval in Cursor" : "Asks in the terminal"
                 default: return "Needs you"

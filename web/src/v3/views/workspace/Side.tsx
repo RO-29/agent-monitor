@@ -240,7 +240,7 @@ function TermKV({ row }: { row: Row }) {
     if (!sid) return;
     let live = true;
     const load = () =>
-      fetch(`/api/session/${encodeURIComponent(sid)}/place`, { credentials: "same-origin" })
+      fetch(`/api/session/${encodeURIComponent(sid)}/place`, { cache: "no-store", credentials: "same-origin" })
         .then((r) => (r.ok ? r.json() : null))
         .then((j) => live && j && setP(j as SessionPlace))
         .catch(() => {});
@@ -254,7 +254,7 @@ function TermKV({ row }: { row: Row }) {
     if (!sid || !state) return;
     let live = true;
     const t = window.setTimeout(() => {
-      fetch(`/api/session/${encodeURIComponent(sid)}/place`, { credentials: "same-origin" })
+      fetch(`/api/session/${encodeURIComponent(sid)}/place`, { cache: "no-store", credentials: "same-origin" })
         .then((r) => (r.ok ? r.json() : null))
         .then((j) => live && j && setP(j as SessionPlace))
         .catch(() => {});

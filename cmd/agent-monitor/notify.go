@@ -28,6 +28,8 @@ type notifyEvent struct {
 	Count      int      // events this one stands for (a fan-out group); 0 = 1
 	Keys       []string // approval ids; the alert resolves itself when all of them end
 	URL          string   // an https link a tapped alert opens (the iPhone install page)
+	HighRisk     bool
+	HasOptions   bool
 	reminder     bool
 	multiRequest bool
 }
@@ -62,6 +64,9 @@ type ONotification struct {
 	Prompt bool `json:"prompt,omitempty"`
 	// AtMac: the person used the Mac when it came, so the phone holds it until they leave.
 	AtMac bool `json:"atMac,omitempty"`
+	// HighRisk and HasOptions gate quick Allow actions on approval notifications.
+	HighRisk   *bool `json:"highRisk,omitempty"`
+	HasOptions *bool `json:"hasOptions,omitempty"`
 }
 
 // NotifySettings: nil booleans mean the default (on).
@@ -294,8 +299,24 @@ func eventActionableIDs(e notifyEvent) []string {
 			out = append(out, v)
 		}
 	}
-	add(e.ApprovalID)
-	add(e.PromptKey)
+	if strings.TrimSpace(e.ApprovalID) != "" {
+		add(e.ApprovalID)
+		if len(e.Keys) > 1 {
+			for _, k := range e.Keys {
+				add(k)
+			}
+		}
+		return out
+	}
+	if strings.TrimSpace(e.PromptKey) != "" {
+		add(e.PromptKey)
+		if len(e.Keys) > 1 {
+			for _, k := range e.Keys {
+				add(k)
+			}
+		}
+		return out
+	}
 	for _, k := range e.Keys {
 		add(k)
 	}
@@ -351,6 +372,8 @@ func foldEvents(kind string, held []notifyEvent) notifyEvent {
 	sessionID := held[0].SessionID
 	approvalID := held[0].ApprovalID
 	promptKey := held[0].PromptKey
+	highRisk := false
+	hasOptions := false
 	var titles []string
 	for _, e := range held {
 		total += max(1, e.Count)
@@ -369,10 +392,17 @@ func foldEvents(kind string, held []notifyEvent) notifyEvent {
 		if e.PromptKey != promptKey {
 			promptKey = ""
 		}
+		if e.HighRisk {
+			highRisk = true
+		}
+		if e.HasOptions {
+			hasOptions = true
+		}
 		titles = append(titles, e.Title)
 	}
 	if !single {
 		subkind, sessionID, approvalID, promptKey = "", "", "", ""
+		highRisk, hasOptions = false, false
 	}
 	head := map[string]string{"needs-you": "%d requests need you", "finished": "%d threads finished", "error": "%d threads stopped with an error",
 		"spend": "%d spend limit notices", "task": "%d tasks to review"}[kind]
@@ -406,6 +436,8 @@ func foldEvents(kind string, held []notifyEvent) notifyEvent {
 		Count:        total,
 		Keys:         keys,
 		URL:          url,
+		HighRisk:     highRisk,
+		HasOptions:   hasOptions,
 		multiRequest: !single,
 	}
 }
@@ -431,6 +463,11 @@ func (n *Notifier) deliver(ev notifyEvent) {
 		no.ApprovalID = ""
 		no.PromptKey = ""
 	} else {
+		if no.Subkind == "approval" {
+			hr, ho := ev.HighRisk, ev.HasOptions
+			no.HighRisk = &hr
+			no.HasOptions = &ho
+		}
 		for _, k := range ev.Keys {
 			switch {
 			case strings.HasPrefix(k, "cursor-err:"):
@@ -1190,6 +1227,17 @@ func validNotifySettings(s NotifySettings) error {
 
 // ── orchestrator events ──
 
+func approvalIsHighRisk(a *Approval) bool {
+	if a == nil {
+		return false
+	}
+	r := strings.ToLower(strings.TrimSpace(a.Risk))
+	if r == "" {
+		r, _ = shownRisk(a.Kind, a.ToolName, strings.Join(strings.Fields(firstOf(a.fullText, a.Summary)), " "))
+	}
+	return r == "high"
+}
+
 func (m *OrchManager) notifyNeedsYou(id string, a *Approval) {
 	if m.notifier == nil {
 		return
@@ -1219,6 +1267,8 @@ func (m *OrchManager) notifyNeedsYou(id string, a *Approval) {
 		Title:      title,
 		Body:       clipString(a.Summary, 300),
 		Keys:       []string{a.ID},
+		HighRisk:   subkind == "approval" && approvalIsHighRisk(a),
+		HasOptions: subkind == "approval" && len(a.Options) > 0,
 	})
 }
 
@@ -1340,6 +1390,8 @@ func notifyWatchedApproval(a *Approval) {
 		Title:      title,
 		Body:       clipString(a.Summary, 300),
 		Keys:       []string{a.ID},
+		HighRisk:   subkind == "approval" && approvalIsHighRisk(a),
+		HasOptions: subkind == "approval" && len(a.Options) > 0,
 	})
 }
 
@@ -1360,7 +1412,7 @@ func notifyCursorStopped(raw string, info cursorStopInfo) {
 		Subkind:   "cursor-stopped",
 		ThreadID:  id,
 		SessionID: id,
-		PromptKey: key,
+		PromptKey: cursorResumeKey(raw, info),
 		Title:     title,
 		Body:      clipString(body, 300),
 		Keys:      []string{key},

@@ -48,26 +48,33 @@ func withIndex(h func(http.ResponseWriter, *http.Request, *searchIndex)) http.Ha
 // ── thread + repo caches ──────────────────────────────────────────────────
 
 var searchCache = struct {
-	mu        sync.Mutex
-	threadOf  map[string]string
-	members   map[string][]string
-	threadsAt time.Time
-	repos     map[string]bool
-	reposAt   time.Time
+	mu       sync.Mutex
+	storePtr *Store
+	threadOf map[string]string
+	members  map[string][]string
+	seq      uint64
+	repos    map[string]bool
+	reposAt  time.Time
 }{}
 
 func refreshThreads() {
+	st := store
+	var curSeq uint64
+	if st != nil {
+		curSeq = st.Seq()
+	}
 	searchCache.mu.Lock()
 	defer searchCache.mu.Unlock()
-	if time.Since(searchCache.threadsAt) < 30*time.Second && searchCache.threadOf != nil {
+	if searchCache.threadOf != nil && searchCache.storePtr == st && searchCache.seq == curSeq {
 		return
 	}
+	searchCache.storePtr = st
 	searchCache.threadOf, searchCache.members = map[string]string{}, map[string][]string{}
-	searchCache.threadsAt = time.Now()
-	if store == nil {
+	searchCache.seq = curSeq
+	if st == nil {
 		return
 	}
-	threads, threadOf := computeThreads(store.All(), panesBySession())
+	threads, threadOf := computeThreads(st.All(), panesBySession())
 	searchCache.threadOf = threadOf
 	for _, t := range threads {
 		searchCache.members[t.ID] = t.Sessions

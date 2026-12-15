@@ -44,7 +44,9 @@ func resetClaudeDeskGlobals(t *testing.T) {
 		claudeDeskQueue.Unlock()
 
 		claudeDeskDismissed.Lock()
+		claudeDeskDismissed.loadedPath = ""
 		claudeDeskDismissed.items = map[string]time.Time{}
+		claudeDeskDismissed.ephemeral = map[string]time.Time{}
 		claudeDeskDismissed.Unlock()
 	})
 }

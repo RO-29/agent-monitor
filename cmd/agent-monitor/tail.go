@@ -79,8 +79,28 @@ func tailLoop() {
 	}
 }
 
+// WakeTail resets a tailed file's backoff so the next 1 s tick polls it immediately.
+func WakeTail(path string) {
+	if path == "" {
+		return
+	}
+	now := time.Now()
+	tailer.mu.Lock()
+	for t := range tailer.entries {
+		if t.path == path {
+			t.next = now
+			t.lastGrow = now
+		}
+	}
+	tailer.mu.Unlock()
+}
+
 func (t *tailEntry) poll(now time.Time) {
-	defer func() { t.next = now.Add(tailInterval(now.Sub(t.lastGrow))) }()
+	defer func() {
+		tailer.mu.Lock()
+		t.next = now.Add(tailInterval(now.Sub(t.lastGrow)))
+		tailer.mu.Unlock()
+	}()
 	st, err := os.Stat(t.path)
 	if err != nil {
 		return
@@ -92,7 +112,9 @@ func (t *tailEntry) poll(now time.Time) {
 	if st.Size() == t.pos {
 		return
 	}
+	tailer.mu.Lock()
 	t.lastGrow = now
+	tailer.mu.Unlock()
 	f, err := os.Open(t.path)
 	if err != nil {
 		return

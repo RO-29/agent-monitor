@@ -24,6 +24,7 @@ type ClaudeHookPayload struct {
 	PermissionMode   string          `json:"permission_mode,omitempty"`
 	AgentID          string          `json:"agent_id,omitempty"`
 	AgentType        string          `json:"agent_type,omitempty"`
+	CursorVersion    string          `json:"cursor_version,omitempty"`
 	Reason           string          `json:"reason"`
 	Source           string          `json:"source"` // SessionStart: startup, resume, clear or compact
 }
@@ -65,6 +66,7 @@ func handleHook(s *Store, tool Tool, p ClaudeHookPayload) {
 		if tool == ToolClaude {
 			learnClaudeDir(p.TranscriptPath)
 		}
+		WakeTail(p.TranscriptPath)
 	}
 
 	switch evt {
@@ -162,6 +164,9 @@ func handleHook(s *Store, tool Tool, p ClaudeHookPayload) {
 		in.EventKind, in.EventText = kind, msg
 		s.Upsert(in)
 	}
+	if tool == ToolClaude && evt != "SessionEnd" && p.TranscriptPath != "" && !claudeTailed(p.SessionID) {
+		ensureClaudeTail(s, p.TranscriptPath, p.SessionID, cwd)
+	}
 }
 
 // claudeLocalRecord is a transcript user line written by a ! command or a local slash command (/clear, /compact).
@@ -229,7 +234,7 @@ func ensureClaudeTail(s *Store, transcriptPath, sessionID, cwd string) {
 		case "system":
 			sub, _ := j["subtype"].(string)
 			switch sub {
-			case "turn_duration", "stop_hook_summary", "informational", "compact_boundary", "":
+			case "turn_duration", "stop_hook_summary", "informational", "compact_boundary", "away_summary", "":
 				if prev := s.Get(sid(ToolClaude, sessionID)); prev != nil {
 					if prev.State == StateCompleted || prev.State == StateAbandoned {
 						return
@@ -248,7 +253,7 @@ func ensureClaudeTail(s *Store, transcriptPath, sessionID, cwd string) {
 			}
 			return
 		case "last-prompt", "file-history-snapshot", "attachment", "cost-state", "repl-mode", "session-owner", "atis-latch",
-			"api-request", "api-request-shape", "api-request-blob", "mode", "environment", "model", "date", "instructions":
+			"api-request", "api-request-shape", "api-request-blob", "api-request-route", "mode", "environment", "model", "date", "instructions":
 			// Bookkeeping written during or after exit must never refresh LastActivityAt or wake clients.
 			if prev := s.Get(sid(ToolClaude, sessionID)); prev != nil {
 				if prev.State == StateCompleted || prev.State == StateAbandoned {

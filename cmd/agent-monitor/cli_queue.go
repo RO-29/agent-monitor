@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"regexp"
@@ -651,7 +652,7 @@ func cliQueueView(id string, all bool) (*CLIQueueView, string, error) {
 		}
 		return v, t, nil
 	}
-	if ref.Tool != ToolClaude || !ref.Resolved || ref.Path == "" {
+	if ref.Tool != ToolClaude || !ref.Resolved {
 		t := cliIO.target(firstOf(ref.ID, id))
 		v.Reachable = t != "" // Cursor and others take sends with no queue view
 		if t != "" {
@@ -668,9 +669,13 @@ func cliQueueView(id string, all bool) (*CLIQueueView, string, error) {
 		screen, _ = cliIO.screen(target)
 		v.StatusLine, v.Activity = paneStatusLine(ToolClaude, screen), paneActivity(screen)
 	}
-	items, err := cliQueueOf(ref.Path)
-	if err != nil {
-		return v, "", err
+	var items []CLIQueueItem
+	if ref.Path != "" {
+		var err error
+		items, err = cliQueueOf(ref.Path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return v, "", err
+		}
 	}
 	if len(items) > 0 {
 		// Claude Code never keeps a queue while it waits at its prompt: what is left is from an earlier process.

@@ -1076,14 +1076,15 @@ func TestNotificationMetadataPopulated(t *testing.T) {
 	if w := byAppr["ap_watch_1"]; w.Subkind != "question" || w.SessionID != "codex:c1" || w.ApprovalID != "ap_watch_1" {
 		t.Fatalf("watched question meta mismatch: %+v", w)
 	}
-	if cursorStop == nil || cursorStop.SessionID != "cursor:cur-err-1" || cursorStop.PromptKey != "cursor-err:cur-err-1" || cursorStop.Resolved {
+	wantStopKey := cursorResumeKey("cur-err-1", cursorStopInfo{At: now})
+	if cursorStop == nil || cursorStop.SessionID != "cursor:cur-err-1" || cursorStop.PromptKey != wantStopKey || cursorStop.Resolved {
 		t.Fatalf("cursor-stopped meta mismatch: %+v", cursorStop)
 	}
 
 	n.Resolve("cursor-err:cur-err-1")
 	items2, _, _ := n.List(0, 20)
 	for _, it := range items2 {
-		if it.PromptKey == "cursor-err:cur-err-1" && !it.Resolved {
+		if it.PromptKey == wantStopKey && !it.Resolved {
 			t.Fatalf("expected cursor-stopped notification to resolve: %+v", it)
 		}
 	}

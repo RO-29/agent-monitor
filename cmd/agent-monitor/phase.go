@@ -17,9 +17,11 @@ const (
 // It reads caches only, so the WebSocket path can call it for each event.
 func needSet() map[string]bool {
 	out := map[string]bool{}
+	held := map[string]bool{}
 	for id, n := range pendingBySession() {
 		if n > 0 {
 			out[id] = true
+			held[id] = true
 		}
 	}
 	if permStore != nil {
@@ -39,7 +41,7 @@ func needSet() map[string]bool {
 		}
 	}
 	tqCache.mu.Unlock()
-	for _, c := range cursorWaiting(false) {
+	for _, c := range cursorWaitingCached() {
 		if !cursorIsDismissed(c.ID, cursorWaitFP(c)) {
 			out[sid(ToolCursor, c.ID)] = true
 			if c.SubagentID != "" {
@@ -49,6 +51,11 @@ func needSet() map[string]bool {
 	}
 	for _, e := range cursorActiveStoppedErrors() {
 		out[sid(ToolCursor, e.Raw)] = true
+	}
+	for _, it := range needsYouClaudeDesktop(held) {
+		if it.SessionID != "" {
+			out[it.SessionID] = true
+		}
 	}
 	for _, d := range needsYouDrift() {
 		if d.SessionID != "" {

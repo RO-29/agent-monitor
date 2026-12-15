@@ -54,6 +54,8 @@ struct ThreadChatView: View {
     @State private var confirmClose = false
     @State private var spendBlock: SpendBlock?
     @State private var allowOnceBusy = false
+    @State private var stoppedBusy: Set<String> = []
+    @State private var stoppedErrors: [String: String] = [:]
     /// Messages sent from the app that the transcript does not show yet.
     @State private var pending: [PendingMsg] = []
     /// The first item that arrived after the last visit; a "New" line shows above it.
@@ -130,6 +132,17 @@ struct ThreadChatView: View {
             guard it.kind == "prompt", !(it.sessionId ?? "").hasPrefix("host:") else { return false }
             if let sid = it.sessionId, sids.contains(sid) { return true }
             if let subSid = it.subagentSessionId, sids.contains(subSid) { return true }
+            return it.threadId == threadID
+        }
+    }
+    /// Stopped Cursor Desktop cards belonging to this open thread.
+    private var cursorStoppedItems: [NeedsYouItem] {
+        guard peer == nil, hostID == nil else { return [] }
+        var sids = Set(thread?.sessionIDs ?? [])
+        if let sid = sessionID { sids.insert(sid) }
+        return store.needsYouItems.filter { it in
+            guard it.kind == "error", it.promptKey?.hasPrefix("cursor-resume:") == true else { return false }
+            if let sid = it.sessionId, sids.contains(sid) { return true }
             return it.threadId == threadID
         }
     }
@@ -597,6 +610,41 @@ struct ThreadChatView: View {
         await store.loadThreads()
     }
 
+    private func resumeCursorStopped(_ it: NeedsYouItem, _ sid: String) async {
+        stoppedBusy.insert(it.key); defer { stoppedBusy.remove(it.key) }
+        do {
+            let already = try await api.cursorResume(sid, key: it.promptKey)
+            stoppedErrors.removeValue(forKey: it.key)
+            store.dropNeedsYou(key: it.key, promptKey: it.promptKey)
+            ToastCenter.shared.show(already ? "Already running in Cursor" : "Resumed in Cursor", icon: "play.circle.fill")
+            NotificationCenter.default.post(name: .cursorChatUpdated, object: nil, userInfo: ["key": sid])
+            await store.loadNeedsYou()
+        } catch let e as APIError where e.status == 409 {
+            stoppedErrors.removeValue(forKey: it.key)
+            store.dropNeedsYou(key: it.key, promptKey: it.promptKey)
+            ToastCenter.shared.show("Already resolved", icon: "checkmark.circle")
+            NotificationCenter.default.post(name: .cursorChatUpdated, object: nil, userInfo: ["key": sid])
+            await store.loadNeedsYou()
+        } catch {
+            stoppedErrors[it.key] = error.localizedDescription
+            await store.restoreNeedsYou(key: it.key, promptKey: it.promptKey)
+        }
+    }
+
+    private func dismissCursorStopped(_ it: NeedsYouItem, _ sid: String) async {
+        stoppedBusy.insert(it.key); defer { stoppedBusy.remove(it.key) }
+        do {
+            try await api.cursorDismissStop(sid)
+            stoppedErrors.removeValue(forKey: it.key)
+            store.dropNeedsYou(key: it.key, promptKey: it.promptKey)
+            NotificationCenter.default.post(name: .cursorChatUpdated, object: nil, userInfo: ["key": sid])
+            await store.loadNeedsYou()
+        } catch {
+            stoppedErrors[it.key] = error.localizedDescription
+            await store.restoreNeedsYou(key: it.key, promptKey: it.promptKey)
+        }
+    }
+
     /// Two-line title: thread name, then a status dot with the agent and repo.
     /// Ms of the last thing the agent wrote; a working agent silent for minutes may be stuck.
     private var lastActive: Int64 { session?.lastActivityAt ?? thread?.lastAt ?? 0 }
@@ -612,7 +660,7 @@ struct ThreadChatView: View {
         let quietMin = running && lastActive > 0 ? Int((now.timeIntervalSince1970 * 1000 - Double(lastActive)) / 60_000) : 0
         let work = quietMin >= 2 ? "Working · quiet \(quietMin) m" : "Working"
         let hasRunningKids = drivenID == nil && kids.contains { $0.status == "running" && $0.endedAt == nil }
-        let status: (String, Color)? = (!asks.isEmpty || !sessionPrompts.isEmpty) ? ("Needs you", Tok.need) : running ? (work, quietMin >= 2 ? Tok.need : Tok.run) : hasRunningKids ? ("Working", Tok.run) : nil
+        let status: (String, Color)? = (!asks.isEmpty || !sessionPrompts.isEmpty || !cursorStoppedItems.isEmpty) ? ("Needs you", Tok.need) : running ? (work, quietMin >= 2 ? Tok.need : Tok.run) : hasRunningKids ? ("Working", Tok.run) : nil
         return VStack(spacing: 1) {
             HStack(spacing: 4) {
                 Text(title).font(.headline).foregroundStyle(Tok.fg).lineLimit(1).minimumScaleFactor(0.85)
@@ -765,9 +813,27 @@ struct ThreadChatView: View {
         ForEach(asks) { a in HookApprovalCard(a: a, showHeader: false, fromTitle: approvalFromTitle(a)) }
         let visiblePrompts = asks.isEmpty
             ? sessionPrompts
-            : sessionPrompts.filter { ($0.promptKey ?? "").hasPrefix("cursor-wait:") }
+            : sessionPrompts.filter {
+                let pk = $0.promptKey ?? ""
+                return pk.hasPrefix("cursor-wait:") || pk.hasPrefix("claude-wait:")
+            }
         ForEach(visiblePrompts) { it in
             PromptNeedCard(item: it, showHeader: false, api: api)
+        }
+        ForEach(cursorStoppedItems) { it in
+            let sid = it.sessionId ?? it.threadId ?? sessionID ?? ""
+            if !sid.isEmpty {
+                ErrorNeedCard(
+                    item: it,
+                    working: stoppedBusy.contains(it.key),
+                    error: stoppedErrors[it.key],
+                    canResume: it.answerable,
+                    onResume: it.answerable ? { await resumeCursorStopped(it, sid) } : nil,
+                    onOpen: {},
+                    onDismiss: { await dismissCursorStopped(it, sid) },
+                    showOpen: false
+                )
+            }
         }
         // The card polls /question itself and shows only while a question is open in the terminal.
         if let rh = resumeHostID { HostWaitCard(hostID: rh, resumed: true) }
@@ -930,6 +996,9 @@ struct ThreadChatView: View {
                     if new > old, atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
                 }
                 .onChange(of: sessionPrompts.count) { old, new in
+                    if new > old, atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
+                }
+                .onChange(of: cursorStoppedItems.count) { old, new in
                     if new > old, atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
                 }
                 .environment(\.canFillComposer, true)

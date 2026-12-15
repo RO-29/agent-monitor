@@ -2,27 +2,72 @@ import AppIntents
 import Foundation
 import WidgetKit
 
-/// Reads and answers approvals with the same APIClient and Config (server, token) the app uses. Never logs the token.
+/// Reads and answers approvals and prompts with the same APIClient and Config the app uses. Never logs the token.
 enum AnswerCore {
-    struct Waiting { var id: String; var title: String; var at: Int64; var approval: Approval }
+    struct Waiting {
+        var id: String
+        var kind: String // "approval" | "prompt"
+        var title: String
+        var at: Int64
+        var approval: Approval?
+        var sessionId: String? = nil
+        var promptKey: String? = nil
+        var itemKey: String? = nil
+        var hasMenu: Bool = false
+    }
 
-    /// Waiting approvals, oldest first, plus the daemon's Needs you count.
+    static func isPromptID(_ id: String) -> Bool {
+        id.hasPrefix("cursor-wait:") || id.hasPrefix("claude-wait:") || id.hasPrefix("tp:")
+    }
+
+    /// Encodes a prompt target ID with a prefix so expired prompts never fall through to /api/approvals.
+    static func promptTargetID(for it: NeedsYouItem) -> String {
+        if let pk = it.promptKey, !pk.isEmpty {
+            if isPromptID(pk) { return pk }
+            return it.key.hasPrefix("tp:") ? "\(it.key)#\(pk)" : "tp:\(it.key)#\(pk)"
+        }
+        return isPromptID(it.key) ? it.key : "tp:\(it.key)"
+    }
+
+    private static func matches(_ w: Waiting, target t: String) -> Bool {
+        if w.id == t { return true }
+        if let pk = w.promptKey, !pk.isEmpty {
+            if pk == t { return true }
+            if let k = w.itemKey, !k.isEmpty, "\(k)#\(pk)" == t { return true }
+        }
+        return false
+    }
+
+    /// Waiting approvals and answerable prompts, oldest first, plus the daemon's Needs you count.
     static func waiting() async throws -> (items: [Waiting], count: Int) {
         do {
             let r = try await APIClient.shared.needsYou()
-            let items = (r.items ?? []).filter { $0.kind == "approval" && $0.approval != nil }.map(waiting)
+            let items: [Waiting] = (r.items ?? []).compactMap { it -> Waiting? in
+                if it.kind == "approval", let a = it.approval {
+                    return Waiting(id: a.id, kind: "approval", title: it.title ?? title(a), at: it.at, approval: a)
+                }
+                if it.kind == "prompt", it.answerable, let sid = it.sessionId, !sid.isEmpty {
+                    return Waiting(
+                        id: promptTargetID(for: it),
+                        kind: "prompt",
+                        title: it.displayTitle,
+                        at: it.at,
+                        approval: nil,
+                        sessionId: sid,
+                        promptKey: it.promptKey,
+                        itemKey: it.key,
+                        hasMenu: !(it.menu?.options.isEmpty ?? true)
+                    )
+                }
+                return nil
+            }
             return (items.sorted { $0.at < $1.at }, r.count ?? (r.items ?? []).count)
         } catch {
             // An older daemon has no /api/needs-you: fall back to the hook approvals list.
             let p = try await APIClient.shared.approvals().pending ?? []
-            let items = p.filter(\.isPending).map { Waiting(id: $0.id, title: title($0), at: $0.createdAt, approval: $0) }
+            let items = p.filter(\.isPending).map { Waiting(id: $0.id, kind: "approval", title: title($0), at: $0.createdAt, approval: $0) }
             return (items.sorted { $0.at < $1.at }, items.count)
         }
-    }
-
-    private static func waiting(_ it: NeedsYouItem) -> Waiting {
-        let a = it.approval!
-        return Waiting(id: a.id, title: it.title ?? title(a), at: it.at, approval: a)
     }
 
     private static func title(_ a: Approval) -> String {
@@ -34,25 +79,44 @@ enum AnswerCore {
         a.highRisk || a.kind == "question" || a.kind == "plan" || !(a.options ?? []).isEmpty
     }
 
-    /// Answers `id`, or the oldest waiting approval when nil. Returns a short result line.
+    /// Answers `id`, or the oldest waiting approval or prompt when nil. Returns a short result line.
     static func answer(id: String?, allow: Bool) async -> String {
         guard Config.authHeader != nil else { return "No server login. Open Agent Monitor and sign in." }
         do {
             var target = id
-            var name = ""
-            var approval: Approval?
+            var match: Waiting?
             let list = try await waiting().items
             if let t = target {
-                if let match = list.first(where: { $0.id == t }) {
-                    name = match.title
-                    approval = match.approval
-                }
+                match = list.first(where: { matches($0, target: t) })
             } else {
                 guard let first = list.first else { return "Nothing is waiting for you." }
                 target = first.id
-                name = first.title
-                approval = first.approval
+                match = first
             }
+            guard let targetID = target else { return "Nothing is waiting for you." }
+            let name = match?.title ?? ""
+            if let m = match, m.kind == "prompt" {
+                if allow && m.hasMenu {
+                    return "Choice: open Agent Monitor to review and answer."
+                }
+                guard let sid = m.sessionId, !sid.isEmpty else {
+                    return "Open Agent Monitor to review and answer this prompt."
+                }
+                do {
+                    try await APIClient.shared.answerPrompt(sid, yes: allow, key: m.promptKey)
+                } catch let e as APIError where e.status == 409 || e.status == 404 {
+                    await refresh(answered: targetID)
+                    return "That prompt is no longer waiting."
+                }
+                await refresh(answered: targetID)
+                let verb = allow ? "Approved" : "Denied"
+                return name.isEmpty ? "\(verb)." : "\(verb): \(name)"
+            }
+            if match == nil, isPromptID(targetID) {
+                await refresh(answered: targetID)
+                return "That prompt is no longer waiting."
+            }
+            let approval = match?.approval
             if allow, let a = approval, requiresApp(a) {
                 let what = a.highRisk ? "High-risk request" : a.kind == "question" ? "Question" : a.kind == "plan" ? "Plan" : "Choice"
                 return "\(what): open Agent Monitor to review and answer."
@@ -60,8 +124,8 @@ enum AnswerCore {
             if allow, approval == nil {
                 return "Open Agent Monitor to review and answer this request."
             }
-            _ = try await APIClient.shared.decide(target!, allow ? .allow() : .deny())
-            await refresh(answered: target!)
+            _ = try await APIClient.shared.decide(targetID, allow ? .allow() : .deny())
+            await refresh(answered: targetID)
             let verb = allow ? "Approved" : "Denied"
             return name.isEmpty ? "\(verb)." : "\(verb): \(name)"
         } catch {
@@ -75,6 +139,7 @@ enum AnswerCore {
         do {
             var sid = (sessionID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             var title = ""
+            var promptKey: String?
             if sid.isEmpty {
                 let r = try await APIClient.shared.needsYou()
                 let match = (r.items ?? [])
@@ -85,10 +150,17 @@ enum AnswerCore {
                 }
                 sid = id
                 title = m.displayTitle
+                promptKey = m.promptKey
             }
-            _ = try await APIClient.shared.cursorResume(sid)
-            await refresh(resumed: sid)
-            return title.isEmpty ? "Resumed in Cursor." : "Resumed: \(title)"
+            do {
+                let already = try await APIClient.shared.cursorResume(sid, key: promptKey)
+                await refresh(resumed: sid)
+                if already { return title.isEmpty ? "Already running in Cursor." : "Already running: \(title)" }
+                return title.isEmpty ? "Resumed in Cursor." : "Resumed: \(title)"
+            } catch let e as APIError where e.status == 409 {
+                await refresh(resumed: sid)
+                return "That stopped session is already resolved."
+            }
         } catch {
             return "Could not resume: \(error.localizedDescription)"
         }

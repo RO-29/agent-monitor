@@ -328,10 +328,14 @@ struct NowTabView: View {
     private func resumeStopped(_ it: NeedsYouItem, sid: String) async {
         busyIDs.insert(it.key); defer { busyIDs.remove(it.key) }
         do {
-            _ = try await APIClient.shared.cursorResume(sid)
+            let already = try await APIClient.shared.cursorResume(sid, key: it.promptKey)
             store.dropNeedsYou(key: it.key, promptKey: it.promptKey)
-            ToastCenter.shared.show("Resumed in Cursor", icon: "play.circle.fill")
+            ToastCenter.shared.show(already ? "Already running in Cursor" : "Resumed in Cursor", icon: "play.circle.fill")
+        } catch let e as APIError where e.status == 409 {
+            store.dropNeedsYou(key: it.key, promptKey: it.promptKey)
+            ToastCenter.shared.show("Already resolved", icon: "checkmark.circle")
         } catch {
+            store.unsuppressNeedsYou(key: it.key, promptKey: it.promptKey)
             ToastCenter.shared.show("Could not resume: \(error.localizedDescription)", icon: "xmark.octagon")
         }
         await store.loadNeedsYou()

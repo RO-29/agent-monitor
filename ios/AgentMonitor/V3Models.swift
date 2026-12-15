@@ -265,9 +265,13 @@ struct DecideBody: Encodable {
 struct AlertItem: Codable, Identifiable, Hashable {
     var id: String
     var kind: String            // needs-you | finished | error | spend
+    var subkind: String?
     var title: String
     var body: String?
     var threadId: String?
+    var sessionId: String?
+    var approvalId: String?
+    var promptKey: String?
     var url: String?
     var at: Int64
     var read: Bool?
@@ -276,6 +280,8 @@ struct AlertItem: Codable, Identifiable, Hashable {
     var atMac: Bool?
     var resolved: Bool?         // every approval it was about has ended
     var prompt: Bool?           // about a terminal prompt: the banner offers Yes and No
+    var highRisk: Bool? = nil
+    var hasOptions: Bool? = nil
 
     var isRead: Bool { read ?? false }
     var isAlert: Bool { kind == "needs-you" || kind == "error" || kind == "spend" }
@@ -996,7 +1002,10 @@ struct NeedsYouItem: Decodable, Identifiable {
 
     var id: String {
         if let pk = promptKey, !pk.isEmpty {
-            return pk.hasPrefix("cursor-wait:") ? pk : "\(key)#\(pk)"
+            if pk.hasPrefix("cursor-wait:") || pk.hasPrefix("claude-wait:") || pk.hasPrefix("cursor-resume:") {
+                return pk
+            }
+            return "\(key)#\(pk)"
         }
         return key
     }

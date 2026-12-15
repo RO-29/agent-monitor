@@ -301,9 +301,30 @@ func bioPolicy(r *http.Request, need Level) (bool, string, string) {
 	case strings.HasPrefix(p, "/api/permission/") && strings.HasSuffix(p, "/respond"):
 		risk, sess := permRiskOf(strings.TrimSuffix(strings.TrimPrefix(p, "/api/permission/"), "/respond"))
 		return riskNeedsBio(risk), risk, sess
+	case strings.HasPrefix(p, "/api/session/prompt/"):
+		body, _ := readBody(r)
+		var in struct {
+			Answer string `json:"answer"`
+			Key    string `json:"key"`
+		}
+		ans := ""
+		if json.Unmarshal(body, &in) == nil {
+			ans = strings.ToLower(strings.TrimSpace(in.Answer))
+			// Only desktop wait dismissals are exempt; terminal dismiss lifts sessionWaitsForPermission.
+			if ans == "dismiss" && (strings.HasPrefix(in.Key, "cursor-wait:") || strings.HasPrefix(in.Key, "claude-wait:")) {
+				return false, "", ""
+			}
+		}
+		if raw, ok := strings.CutPrefix(strings.TrimPrefix(p, "/api/session/prompt/"), "cursor:"); ok && raw != "" {
+			if ans == "accept_all" || ans == "always" || ans == "allowlist" {
+				return riskNeedsBio("high"), "high", "cursor:" + raw
+			}
+			risk := cursorPromptRisk(raw, in.Key)
+			return riskNeedsBio(risk), risk, "cursor:" + raw
+		}
+		return true, "high", ""
 	case strings.HasPrefix(p, "/api/hosts/") && strings.HasSuffix(p, "/answer"),
 		strings.HasPrefix(p, "/api/session/") && strings.HasSuffix(p, "/answer"),
-		strings.HasPrefix(p, "/api/session/prompt/"),
 		p == "/api/orch/terminal",
 		strings.HasPrefix(p, "/api/orch/threads/") && strings.HasSuffix(p, "/allow-once"),
 		strings.HasPrefix(p, "/api/secrets/") && strings.HasSuffix(p, "/answer"),
@@ -341,6 +362,58 @@ func permRiskOf(id string) (string, string) {
 		}
 	}
 	return "high", ""
+}
+
+func cursorWaitRisk(c cursorWait) string {
+	kind := "permission"
+	switch strings.ToLower(strings.TrimSpace(c.PromptKind)) {
+	case "question":
+		kind = "question"
+	case "plan":
+		kind = "plan"
+	}
+	tool := strings.TrimSpace(c.ToolName)
+	switch strings.ToLower(tool) {
+	case "run_terminal_cmd", "run_terminal_command_v2", "run_terminal_command", "shell", "bash", "execute_command", "terminal":
+		tool = "Bash"
+	case "read_file", "read_file_v2", "read":
+		tool = "Read"
+	case "grep", "ripgrep_raw_search", "grep_search":
+		tool = "Grep"
+	case "glob", "glob_file_search", "file_search":
+		tool = "Glob"
+	case "list_dir", "ls":
+		tool = "LS"
+	case "web_search":
+		tool = "WebSearch"
+	case "web_fetch", "fetch_url":
+		tool = "WebFetch"
+	case "edit_file", "edit_file_v2", "search_replace", "write", "write_file", "apply_patch":
+		tool = "Edit"
+	}
+	summary := strings.Join(strings.Fields(firstOf(c.ToolHint, c.Message)), " ")
+	r, _ := classifyRisk(kind, tool, summary)
+	return firstOf(r, "medium")
+}
+
+func cursorPromptRisk(raw, key string) string {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return "high"
+	}
+	waits := cursorWaiting(true)
+	for i := range waits {
+		w := &waits[i]
+		if w.ID != raw && w.SubagentID != raw {
+			continue
+		}
+		fp := cursorWaitFP(*w)
+		fullKey := "cursor-wait:" + w.ID + ":" + fp
+		if key == fullKey || (fp != "" && key == fp) {
+			return cursorWaitRisk(*w)
+		}
+	}
+	return "high"
 }
 
 func riskRank(r string) int {

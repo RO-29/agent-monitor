@@ -1,5 +1,6 @@
-// Orchestrator (driven threads) API: types per V3-SPEC "Orchestrator" phases 0 to 2, REST calls, SSE store.
+// Orchestrator (driven threads) API: REST calls, /ws mux stream with SSE fallback.
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { hasLiveMux, liveMuxPending, onLiveEvent, onLiveMuxChange } from "../../lib/ws";
 import { ApiError, isMissing } from "./client";
 import type { DecideBody } from "./types";
 
@@ -616,14 +617,28 @@ function upsert<T extends { id: string }>(arr: T[], v: T): T[] {
 
 /** Applies one event to the store. Exported so the dev mock can drive the same path. */
 const recent: OEvent[] = [];
+const threadReloadAt = new Map<string, number>();
+let lastStreamSeq = 0;
 export function applyEvent(e: OEvent) {
+  if (!s.mock && e.seq > 0) {
+    if (recent.some((x) => x.seq === e.seq && x.threadId === e.threadId && x.type === e.type)) return;
+    if (lastStreamSeq > 0 && e.seq < lastStreamSeq) {
+      // Live stream seq dropped: daemon reset its event log, so discard pre-reset buffer.
+      recent.length = 0;
+      threadReloadAt.clear();
+      s.seq = e.seq;
+      lastStreamSeq = e.seq;
+    } else if (e.seq > lastStreamSeq) {
+      lastStreamSeq = e.seq;
+    }
+  }
   recent.push(e);
   if (recent.length > 800) recent.splice(0, recent.length - 800);
-  applyOne(e);
+  applyOne(e, false);
 }
 /** queue.ts registers here, so queue events need no import cycle. */
 export const queueSink: { fn?: (threadId: string, items: never[]) => void } = {};
-function applyOne(e: OEvent) {
+function applyOne(e: OEvent, replaying = false) {
   if (e.seq > s.seq) s.seq = e.seq;
   const d = e.data || {};
   if (e.type === "queue.updated") {
@@ -635,37 +650,43 @@ function applyOne(e: OEvent) {
   }
   if (e.type === "run.ended") loadCostsSoon();
   const det = s.details.get(e.threadId);
-  if (det && e.seq > det.seq) {
-    const n: ODetail = { ...det, seq: e.seq };
-    switch (e.type) {
-      case "thread.updated":
-        if (d.thread) n.thread = d.thread;
-        break;
-      case "run.started":
-      case "run.ended":
-        if (d.run) n.runs = upsert(n.runs, d.run);
-        break;
-      case "item.started":
-      case "item.completed":
-        if (d.item) {
-          // A completed item carries the full text; a re-sent started item must not wipe streamed text.
-          const was = n.items.find((x) => x.id === d.item!.id);
-          const item = e.type === "item.started" && was && !d.item.text ? { ...d.item, text: was.text } : d.item;
-          n.items = upsert(n.items, capItem(item));
-        }
-        break;
-      case "item.delta":
-        if (d.itemId && d.text) {
-          const out = d.field === "output";
-          n.items = n.items.map((x) => (x.id !== d.itemId ? x : out ? { ...x, output: ((x.output || "") + d.text).slice(-8192) } : capItem({ ...x, text: (x.text || "") + d.text })));
-        }
-        break;
-      case "request.opened":
-      case "request.closed":
-        if (d.request) n.requests = upsert(n.requests, d.request);
-        break;
+  if (det) {
+    if (e.seq > det.seq) {
+      const n: ODetail = { ...det, seq: e.seq };
+      switch (e.type) {
+        case "thread.updated":
+          if (d.thread) n.thread = d.thread;
+          break;
+        case "run.started":
+        case "run.ended":
+          if (d.run) n.runs = upsert(n.runs, d.run);
+          break;
+        case "item.started":
+        case "item.completed":
+          if (d.item) {
+            // A completed item carries the full text; a re-sent started item must not wipe streamed text.
+            const was = n.items.find((x) => x.id === d.item!.id);
+            const item = e.type === "item.started" && was && !d.item.text ? { ...d.item, text: was.text } : d.item;
+            n.items = upsert(n.items, capItem(item));
+          }
+          break;
+        case "item.delta":
+          if (d.itemId && d.text) {
+            const out = d.field === "output";
+            n.items = n.items.map((x) => (x.id !== d.itemId ? x : out ? { ...x, output: ((x.output || "") + d.text).slice(-8192) } : capItem({ ...x, text: (x.text || "") + d.text })));
+          }
+          break;
+        case "request.opened":
+        case "request.closed":
+          if (d.request) n.requests = upsert(n.requests, d.request);
+          break;
+      }
+      s.details = new Map(s.details).set(e.threadId, n);
+    } else if (e.seq < det.seq && !replaying && !s.mock && Date.now() - (threadReloadAt.get(e.threadId) || 0) > 2000) {
+      // Reload after a seq reset so future events are not dropped forever.
+      threadReloadAt.set(e.threadId, Date.now());
+      void loadOrchThread(e.threadId);
     }
-    s.details = new Map(s.details).set(e.threadId, n);
   }
   if (e.type === "thread.updated" && d.thread?.status === "closed") prune();
   emit();
@@ -703,19 +724,56 @@ function view(id: string) {
 }
 
 let es: EventSource | null = null;
+let esOpened = false;
+let initialLoadStarted = false;
+let threadsInflight = false;
+let threadsAgain = false;
+const detailInflight = new Set<string>();
+const detailAgain = new Set<string>();
+let wsConnectedOnce = false;
+let usingMux = false;
+let everSawMux = false;
+let wasHidden = false;
+let lastResyncAt = 0;
 let retry = 0;
 let retryTimer: number | undefined;
+let fallbackTimer: number | undefined;
+
+function closeStream() {
+  window.clearTimeout(retryTimer);
+  retryTimer = undefined;
+  if (es) {
+    es.close();
+    es = null;
+  }
+}
+
+function resyncAll(force = false) {
+  if (s.mock) return;
+  const now = Date.now();
+  if (!force && now - lastResyncAt < 500) return;
+  lastResyncAt = now;
+  void loadOrchThreads();
+  for (const id of viewing.keys()) {
+    if (s.status === "ok" || s.details.has(id) || detailInflight.has(id)) void loadOrchThread(id);
+  }
+}
+
 function openStream() {
-  if (s.mock || typeof EventSource === "undefined") return;
-  es?.close();
+  if (s.mock || typeof EventSource === "undefined" || hasLiveMux("orch")) return;
+  closeStream();
   const src = new EventSource(orchApi.streamUrl(s.seq));
   es = src;
   src.onopen = () => {
+    if (es !== src) return;
     retry = 0;
     s.connected = true;
     emit();
+    if (esOpened) resyncAll(true);
+    esOpened = true;
   };
   src.onmessage = (m) => {
+    if (es !== src) return;
     try {
       applyEvent(JSON.parse(m.data) as OEvent);
     } catch {
@@ -723,14 +781,49 @@ function openStream() {
     }
   };
   src.onerror = () => {
+    if (es !== src) return;
     // Reconnect ourselves so the replay starts after the last seq we applied.
     src.close();
-    if (es === src) es = null;
+    es = null;
     s.connected = false;
     emit();
     window.clearTimeout(retryTimer);
     retryTimer = window.setTimeout(openStream, Math.min(15_000, 1000 * 2 ** retry++));
   };
+}
+
+function syncTransport() {
+  if (s.mock || !started) return;
+  if (hasLiveMux("orch")) {
+    window.clearTimeout(fallbackTimer);
+    fallbackTimer = undefined;
+    closeStream();
+    usingMux = true;
+    everSawMux = true;
+    if (!s.connected) {
+      s.connected = true;
+      emit();
+    }
+    return;
+  }
+  if (usingMux) {
+    usingMux = false;
+    if (s.connected) {
+      s.connected = false;
+      emit();
+    }
+  }
+  if (es || s.status === "missing") return;
+  if (liveMuxPending() || everSawMux) {
+    if (fallbackTimer === undefined) {
+      fallbackTimer = window.setTimeout(() => {
+        fallbackTimer = undefined;
+        if (!hasLiveMux("orch") && !es && s.status !== "missing") openStream();
+      }, everSawMux ? 5000 : 1500);
+    }
+    return;
+  }
+  openStream();
 }
 
 let costTimer = 0;
@@ -751,6 +844,12 @@ async function loadCosts() {
 
 export async function loadOrchThreads() {
   if (s.mock) return;
+  initialLoadStarted = true;
+  if (threadsInflight) {
+    threadsAgain = true;
+    return;
+  }
+  threadsInflight = true;
   void loadCosts();
   try {
     const r = await orchApi.threads();
@@ -761,30 +860,44 @@ export async function loadOrchThreads() {
       if (n ? toMs(o.updatedAt) > toMs(n.updatedAt) : Date.now() - toMs(o.createdAt) < 30_000) m.set(id, o);
     }
     s.threads = m;
-    if (!es) s.seq = Math.max(s.seq, r.seq || 0);
+    // Never rewind s.seq or wipe recent on an in-flight REST response that lagged live /ws events.
+    s.seq = Math.max(s.seq, r.seq || 0);
     s.status = "ok";
     s.error = "";
     emit();
-    if (!es) openStream();
+    syncTransport();
   } catch (e) {
     s.status = isMissing(e) ? "missing" : "error";
     s.error = (e as Error).message;
     emit();
-    if (s.status === "error") {
+    if (s.status === "error" && !threadsAgain) {
       window.clearTimeout(retryTimer);
       retryTimer = window.setTimeout(loadOrchThreads, 15_000);
     }
+  } finally {
+    threadsInflight = false;
+  }
+  if (threadsAgain) {
+    threadsAgain = false;
+    void loadOrchThreads();
   }
 }
 
 export async function loadOrchThread(id: string) {
   if (s.mock) return;
+  if (detailInflight.has(id)) {
+    detailAgain.add(id);
+    return;
+  }
+  detailInflight.add(id);
   if (!s.details.has(id)) {
     s.detailStatus = new Map(s.detailStatus).set(id, "loading");
     emit();
   }
   try {
     const r = await orchApi.thread(id);
+    threadReloadAt.set(id, Date.now());
+    s.seq = Math.max(s.seq, r.seq || 0);
     s.details = new Map(s.details).set(id, { thread: r.thread, children: r.children, runs: r.runs || [], items: (r.items || []).map(capItem), requests: r.requests || [], seq: r.seq || 0, status: "ok" });
     s.threads = new Map(s.threads).set(id, r.thread);
     // Children may be missing from the list snapshot; never overwrite a fresher copy from the stream.
@@ -796,12 +909,15 @@ export async function loadOrchThread(id: string) {
     ds.delete(id);
     s.detailStatus = ds;
     // Replay events that arrived while the snapshot was in flight.
-    for (const e of recent.slice()) if (e.threadId === id && e.seq > (r.seq || 0)) applyOne(e);
+    for (const e of recent.slice()) if (e.threadId === id && e.seq > (r.seq || 0)) applyOne(e, true);
   } catch (e) {
     s.detailStatus = new Map(s.detailStatus).set(id, isMissing(e) ? "notfound" : "error");
     s.error = (e as Error).message;
+  } finally {
+    detailInflight.delete(id);
   }
   emit();
+  if (detailAgain.delete(id)) void loadOrchThread(id);
 }
 
 /** Adds a thread returned by POST /threads so the list shows it before the stream does. */
@@ -857,6 +973,35 @@ export function startOrch() {
     void (import.meta.env.DEV ? import("./orchMock") : Promise.reject()).then((m) => m.installMock());
     return;
   }
+  wsConnectedOnce = hasLiveMux("orch");
+  onLiveMuxChange(syncTransport);
+  onLiveEvent((e) => {
+    if (e.kind === "orch") {
+      if (e.orch && typeof e.orch === "object") applyEvent(e.orch as OEvent);
+    } else if (e.kind === "snapshot") {
+      const muxOn = hasLiveMux("orch");
+      if (!muxOn) {
+        everSawMux = false;
+        window.clearTimeout(fallbackTimer);
+        fallbackTimer = undefined;
+      }
+      syncTransport();
+      // Resync on reconnect or first live mux snapshot after an initial REST load started.
+      const shouldResync = wsConnectedOnce || (muxOn && initialLoadStarted);
+      wsConnectedOnce = true;
+      if (shouldResync) resyncAll(true);
+    } else if (e.kind === "wake") {
+      resyncAll();
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) wasHidden = true;
+    else if (wasHidden) {
+      wasHidden = false;
+      resyncAll();
+    }
+  });
+  syncTransport();
   void loadOrchThreads();
 }
 

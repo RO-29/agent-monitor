@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -69,18 +70,24 @@ var thCache = struct {
 	flight map[[2]bool]*thCall
 }{m: map[[2]bool]thCached{}, flight: map[[2]bool]*thCall{}}
 
+var thCacheVer atomic.Uint64
+
 type thCached struct {
 	at  time.Time
+	st  *Store
 	seq uint64
+	ver uint64
 	res map[string]any
 }
 
 // cachedThreadsResponse shares one build among clients: each web tab and the iPhone poll every few seconds.
 func cachedThreadsResponse(all, driven bool) map[string]any {
 	k := [2]bool{all, driven}
-	seq := store.Seq()
+	st := store
+	seq := st.Seq()
+	ver := thCacheVer.Load()
 	thCache.Lock()
-	if c, ok := thCache.m[k]; ok && (time.Since(c.at) < time.Second || (c.seq == seq && time.Since(c.at) < 5*time.Second)) {
+	if c, ok := thCache.m[k]; ok && c.st == st && c.seq == seq && c.ver == ver && time.Since(c.at) < 5*time.Second {
 		thCache.Unlock()
 		return c.res
 	}
@@ -96,7 +103,7 @@ func cachedThreadsResponse(all, driven bool) map[string]any {
 	res := threadsResponse(all, driven)
 	call.res = res
 	thCache.Lock()
-	thCache.m[k] = thCached{at: time.Now(), seq: seq, res: res}
+	thCache.m[k] = thCached{at: time.Now(), st: st, seq: seq, ver: ver, res: res}
 	delete(thCache.flight, k)
 	thCache.Unlock()
 	close(call.done)
@@ -105,6 +112,7 @@ func cachedThreadsResponse(all, driven bool) map[string]any {
 
 // invalidateThreads makes the next list read build fresh, after a change the user waits to see.
 func invalidateThreads() {
+	thCacheVer.Add(1)
 	thCache.Lock()
 	clear(thCache.m)
 	thCache.Unlock()

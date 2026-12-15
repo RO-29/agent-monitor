@@ -15,6 +15,9 @@ const client = (() => {
 // Reports go out one at a time, so an empty report from a closing page can never land after the next page's list.
 let chain: Promise<unknown> = Promise.resolve();
 let clearTimer = 0;
+const active = new Map<symbol, string[]>();
+let heartbeat = 0;
+
 const post = (ids: string[]) =>
   (chain = chain.then(() =>
     fetch("/api/viewing", { method: "POST", credentials: "same-origin", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client, ids }) }).catch(() => {}),
@@ -26,19 +29,42 @@ const send = (ids: string[]) => {
   else void post(ids);
 };
 
+function unionIds(): string[] {
+  const seen = new Set<string>();
+  for (const list of active.values()) {
+    for (const id of list) if (id) seen.add(id);
+  }
+  return [...seen];
+}
+
+function report() {
+  send(document.hidden ? [] : unionIds());
+}
+
+function syncListeners() {
+  if (active.size > 0 && !heartbeat) {
+    heartbeat = window.setInterval(() => !document.hidden && report(), 30_000);
+    document.addEventListener("visibilitychange", report);
+  } else if (active.size === 0 && heartbeat) {
+    window.clearInterval(heartbeat);
+    heartbeat = 0;
+    document.removeEventListener("visibilitychange", report);
+  }
+}
+
 export function useViewing(ids: (string | undefined)[]) {
   const key = ids.filter(Boolean).join("|");
   useEffect(() => {
     const list = key ? key.split("|") : [];
     if (!list.length) return;
-    const report = () => send(document.hidden ? [] : list);
+    const token = Symbol();
+    active.set(token, list);
+    syncListeners();
     report();
-    const t = window.setInterval(() => !document.hidden && report(), 30_000);
-    document.addEventListener("visibilitychange", report);
     return () => {
-      window.clearInterval(t);
-      document.removeEventListener("visibilitychange", report);
-      send([]);
+      active.delete(token);
+      syncListeners();
+      report();
     };
   }, [key]);
 }

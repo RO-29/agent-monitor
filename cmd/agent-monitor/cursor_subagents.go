@@ -16,6 +16,7 @@ import (
 
 type cursorSub struct {
 	ID, Parent, Name, Type string
+	ToolCallID             string
 	Started                int64
 	Path                   string // agent-transcripts subagents file; empty for a desktop-database subagent
 	Prompt                 string
@@ -36,6 +37,16 @@ func cursorSubagentParent(val string) (name, parent string) {
 	}
 	_ = json.Unmarshal([]byte(val), &h)
 	return h.Name, h.SubagentInfo.ParentComposerID
+}
+
+func cursorSubagentToolCallID(val string) string {
+	var h struct {
+		SubagentInfo struct {
+			ToolCallID string `json:"toolCallId"`
+		} `json:"subagentInfo"`
+	}
+	_ = json.Unmarshal([]byte(val), &h)
+	return strings.TrimSpace(h.SubagentInfo.ToolCallID)
 }
 
 func cursorRecordSub(c cursorSub) {
@@ -408,6 +419,10 @@ func cursorSubagentHasNewerRun(subID string, st cursorSubTaskState, sess *Sessio
 	switch strings.ToLower(strings.TrimSpace(meta.status)) {
 	case "running", "generating", "streaming", "loading":
 		return true
+	case "aborted":
+		if meta.unfinishedRunAt > 0 {
+			return true
+		}
 	}
 	var doneMs int64
 	if !st.createdAt.IsZero() {
@@ -464,6 +479,129 @@ func cursorHasRunningSubagents(parentRaw string) bool {
 	return false
 }
 
+type cursorParentTaskLink struct {
+	itemID     string
+	runID      string
+	msgID      string
+	toolCallID string
+}
+
+func cursorParentTaskLinksDB(db *sql.DB, parentThreadID, parentRaw string) (bySubID, byToolCallID map[string]cursorParentTaskLink) {
+	bySubID = map[string]cursorParentTaskLink{}
+	byToolCallID = map[string]cursorParentTaskLink{}
+	if db == nil || parentRaw == "" {
+		return bySubID, byToolCallID
+	}
+	heads := cursorConvHeaders(db, parentRaw)
+	if len(heads) == 0 {
+		var raw []byte
+		if db.QueryRow(`SELECT json_extract(value,'$.fullConversationHeadersOnly') FROM cursorDiskKV WHERE key=?`, "composerData:"+parentRaw).Scan(&raw) == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &heads)
+		}
+	}
+	if len(heads) == 0 {
+		return bySubID, byToolCallID
+	}
+	rawByID := fetchCursorBubblesBatch(db, parentRaw, heads)
+	curRunID, curMsgID := "", ""
+	for i, h := range heads {
+		raw := rawByID[h.BubbleID]
+		if len(raw) == 0 {
+			continue
+		}
+		bid := sanitizeCursorID(h.BubbleID)
+		if bid == "" {
+			bid = fmt.Sprintf("b%d", i)
+		}
+		var b struct {
+			Type int    `json:"type"`
+			Text string `json:"text"`
+			Tool *struct {
+				Name           string          `json:"name"`
+				ToolCallID     string          `json:"toolCallId"`
+				Result         json.RawMessage `json:"result"`
+				AdditionalData *struct {
+					SubagentComposerID string `json:"subagentComposerId"`
+				} `json:"additionalData"`
+			} `json:"toolFormerData"`
+		}
+		if json.Unmarshal(raw, &b) != nil {
+			continue
+		}
+		if b.Type == 1 {
+			if txt, isNotice := cleanCursorUserText(b.Text); txt != "" && !isNotice {
+				curRunID = sanitizeCursorID(parentThreadID + "@" + bid)
+				curMsgID = sanitizeCursorID(parentThreadID + "@" + bid + ".0")
+			}
+			continue
+		}
+		if b.Tool == nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(b.Tool.Name)) {
+		case "task", "task_v2", "subagent":
+		default:
+			continue
+		}
+		subID := ""
+		if b.Tool.AdditionalData != nil {
+			subID = strings.TrimSpace(b.Tool.AdditionalData.SubagentComposerID)
+		}
+		if subID == "" && len(b.Tool.Result) > 0 {
+			var res struct {
+				AgentID string `json:"agentId"`
+			}
+			if json.Unmarshal(cursorUnwrapJSON(b.Tool.Result), &res) == nil {
+				subID = strings.TrimSpace(res.AgentID)
+			}
+		}
+		tcID := strings.TrimSpace(b.Tool.ToolCallID)
+		link := cursorParentTaskLink{
+			itemID:     sanitizeCursorID(parentThreadID + "@" + bid + ".t"),
+			runID:      curRunID,
+			msgID:      curMsgID,
+			toolCallID: tcID,
+		}
+		if subID != "" {
+			bySubID[subID] = link
+		}
+		if tcID != "" {
+			byToolCallID[tcID] = link
+		}
+	}
+	return bySubID, byToolCallID
+}
+
+func cursorSubHeadersMetaDB(db *sql.DB, ids []string) (updated map[string]int64, toolCall map[string]string) {
+	updated = map[string]int64{}
+	toolCall = map[string]string{}
+	if db == nil || len(ids) == 0 {
+		return updated, toolCall
+	}
+	ph := strings.Repeat("?,", len(ids))
+	ph = ph[:len(ph)-1]
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := db.Query(`SELECT composerId, MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0)), COALESCE(value,'') FROM composerHeaders WHERE composerId IN (`+ph+`)`, args...)
+	if err != nil {
+		return updated, toolCall
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, val string
+		var ts int64
+		if rows.Scan(&id, &ts, &val) == nil {
+			updated[id] = ts
+			if tc := cursorSubagentToolCallID(val); tc != "" {
+				toolCall[id] = tc
+			}
+		}
+	}
+	return updated, toolCall
+}
+
 // cursorChildren answers GET /api/session/{id}/children for a Cursor parent.
 func cursorChildren(ref watchedRef) *SessionChildren {
 	out := &SessionChildren{ID: ref.ID, Agent: ref.Tool, Children: []*SessionChild{}}
@@ -474,7 +612,20 @@ func cursorChildren(ref watchedRef) *SessionChildren {
 	cursorDown := cursorDesktopConfirmedStopped(time.Now())
 	dbDetail := cursorTaskSubagentDetail(ref.RawID)
 	wakelocks := cursorActiveWakelocks()
-	for _, c := range cursorSubsOf(ref.RawID) {
+	subs := cursorSubsOf(ref.RawID)
+	subIDs := make([]string, 0, len(subs))
+	for _, c := range subs {
+		subIDs = append(subIDs, c.ID)
+	}
+	var bySubID, byToolCallID map[string]cursorParentTaskLink
+	var subUpdated map[string]int64
+	var subToolCall map[string]string
+	if db, err := openCursorDesktop(); err == nil {
+		bySubID, byToolCallID = cursorParentTaskLinksDB(db, ref.ID, ref.RawID)
+		subUpdated, subToolCall = cursorSubHeadersMetaDB(db, subIDs)
+		_ = db.Close()
+	}
+	for _, c := range subs {
 		id := sid(ToolCursor, c.ID)
 		basis := "parentComposerId"
 		if c.Path != "" {
@@ -484,6 +635,18 @@ func cursorChildren(ref watchedRef) *SessionChildren {
 			Prompt: clipString(c.Prompt, 600), SubagentType: c.Type, StartedAt: c.Started, LinkBasis: basis, Status: "completed", HasTranscript: true}
 		sess := sessionFor(id)
 		fillFromSession(ch, sess)
+		tcID := firstOf(c.ToolCallID, subToolCall[c.ID])
+		if link, ok := bySubID[c.ID]; ok {
+			ch.ParentItemID, ch.ParentRunID, ch.ParentMsgID = link.itemID, link.runID, link.msgID
+			if ch.ToolUseID == "" {
+				ch.ToolUseID = firstOf(link.toolCallID, tcID)
+			}
+		} else if tcID != "" {
+			if link, ok := byToolCallID[tcID]; ok {
+				ch.ParentItemID, ch.ParentRunID, ch.ParentMsgID = link.itemID, link.runID, link.msgID
+				ch.ToolUseID = tcID
+			}
+		}
 		ended := cursorSessionExplicitlyEnded(c.ID)
 		if st, known := dbDetail[c.ID]; known {
 			if st.active && !cursorDown && !ended {
@@ -495,6 +658,15 @@ func cursorChildren(ref watchedRef) *SessionChildren {
 			}
 		} else if (cursorDown || ended) && ch.Status == "running" {
 			ch.Status = "completed"
+		}
+		if ch.Status != "running" {
+			var sessAct int64
+			if sess != nil {
+				sessAct = sess.LastActivityAt
+			}
+			if endAt := firstOfInt64(subUpdated[c.ID], sessAct); endAt > 0 {
+				ch.EndedAt = endAt
+			}
 		}
 		out.Children = append(out.Children, ch)
 	}

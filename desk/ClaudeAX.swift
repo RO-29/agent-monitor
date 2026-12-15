@@ -508,9 +508,6 @@ final class ClaudeAXBridge {
                     }
                 }
             }
-            if pool.count == 1 && findComposer(in: pool[0]) != nil {
-                return (pool[0], nil)
-            }
             return (nil, "could not verify active Claude Desktop session \"\(title)\"")
         }
         if let withComp = pool.first(where: { findComposer(in: $0) != nil }) {
@@ -632,11 +629,17 @@ final class ClaudeAXBridge {
         "allow for session", "allow for this session", "allow always"
     ]
     private static let allowAllExact: Set<String> = allowPrimaryExact.union(allowExtendedExact)
+    private static let explicitAllowExact: Set<String> = [
+        "allow once", "allow for session", "allow for this session", "allow always", "approve", "allow"
+    ]
     private static let rejectStrongExact: Set<String> = [
         "deny", "reject", "don't allow", "do not allow", "decline", "skip"
     ]
     private static let rejectFallbackExact: Set<String> = ["cancel", "no"]
     private static let rejectAllExact: Set<String> = rejectStrongExact.union(rejectFallbackExact)
+    private static let pairedRejectExact: Set<String> = [
+        "deny", "reject", "don't allow", "do not allow", "decline", "cancel"
+    ]
     private static let buttonDenyWords: Set<String> = ["settings", "preferences", "search", "sidebar", "tab", "help", "feedback"]
     private static let shortcutWords = ["enter", "return", "escape", "esc", "backspace", "cmd", "ctrl", "shift", "opt"]
     private static let walkLeafRoles: Set<String> = ["AXStaticText", "AXImage", "AXScrollBar", "AXSplitter", "AXMenuBar"]
@@ -657,23 +660,55 @@ final class ClaudeAXBridge {
     private func findPendingCard(in win: AXUIElement, composer: AXUIElement?, maxNodes: Int) -> ClaudePendingCard? {
         let wantAllow = Self.allowAllExact
         let wantReject = Self.rejectAllExact
-        var allowHit: AXUIElement?
-        var labels: [String] = []
-        var seen: Set<String> = []
+        var allowHits: [(el: AXUIElement, label: String, cleaned: String)] = []
+        var rejectHits: [(el: AXUIElement, label: String, cleaned: String)] = []
         axWalk(win, maxNodes: maxNodes) { el, role, title, desc in
             guard Self.approvalButtonRoles.contains(role), axEnabled(el) else { return true }
             if let lbl = matchingApprovalLabel(for: el, title: title, desc: desc, want: wantAllow) {
-                if allowHit == nil { allowHit = el }
-                if seen.insert(lbl).inserted { labels.append(lbl) }
+                allowHits.append((el, lbl, normalizeApprovalLabel(lbl)))
             } else if let lbl = matchingApprovalLabel(for: el, title: title, desc: desc, want: wantReject) {
-                if seen.insert(lbl).inserted { labels.append(lbl) }
+                rejectHits.append((el, lbl, normalizeApprovalLabel(lbl)))
             }
             return true
         }
-        // Require at least one Allow/Approve/Submit button so standalone Cancel/No chrome buttons do not false-positive.
-        guard let anchor = allowHit, !labels.isEmpty else { return nil }
+        guard !allowHits.isEmpty else { return nil }
+
+        // Accept explicit approval buttons directly; generic buttons require a paired reject/cancel button in the same card.
+        var anchor: (el: AXUIElement, label: String, cleaned: String)?
+        var anchorContainer: AXUIElement?
+        if let explicit = allowHits.first(where: { Self.explicitAllowExact.contains($0.cleaned) }) {
+            anchor = explicit
+            anchorContainer = approvalCardContainer(around: explicit.el)
+        } else {
+            for cand in allowHits {
+                guard let container = approvalCardContainer(around: cand.el) else { continue }
+                let hasPairedReject = rejectHits.contains {
+                    Self.pairedRejectExact.contains($0.cleaned) && isDescendant($0.el, of: container)
+                }
+                if hasPairedReject {
+                    anchor = cand
+                    anchorContainer = container
+                    break
+                }
+            }
+        }
+        guard let confirmed = anchor else { return nil }
+
+        var labels: [String] = []
+        var seen: Set<String> = []
+        if let container = anchorContainer {
+            for hit in allowHits where CFEqual(hit.el, confirmed.el) || isDescendant(hit.el, of: container) {
+                if seen.insert(hit.label).inserted { labels.append(hit.label) }
+            }
+            for hit in rejectHits where isDescendant(hit.el, of: container) {
+                if seen.insert(hit.label).inserted { labels.append(hit.label) }
+            }
+        }
+        if labels.isEmpty {
+            labels.append(confirmed.label)
+        }
         let winTitle = axString(win, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
-        let cardTxt = approvalCardText(around: anchor)
+        let cardTxt = approvalCardText(around: confirmed.el)
         let summary = cardTxt.isEmpty ? "Claude Desktop is waiting for approval." : String(cardTxt.prefix(240))
         return ClaudePendingCard(windowTitle: winTitle, summary: summary, buttons: labels)
     }
@@ -875,18 +910,38 @@ final class ClaudeAXBridge {
         return out
     }
 
-    private func approvalCardText(around el: AXUIElement) -> String {
+    private func isDescendant(_ el: AXUIElement, of ancestor: AXUIElement, maxDepth: Int = 16) -> Bool {
+        var cur = axParent(el)
+        for _ in 0..<maxDepth {
+            guard let node = cur else { return false }
+            if CFEqual(node, ancestor) { return true }
+            let role = axString(node, kAXRoleAttribute)
+            if role == "AXWebArea" || role == "AXWindow" || role == "AXApplication" { return false }
+            cur = axParent(node)
+        }
+        return false
+    }
+
+    private func approvalCardContainer(around el: AXUIElement) -> AXUIElement? {
         var bestContainer: AXUIElement?
         var anc = axParent(el)
         for _ in 0..<6 {
             guard let cur = anc else { break }
             let role = axString(cur, kAXRoleAttribute)
+            if role == "AXDialog" || role == "AXSheet" {
+                if (axFrame(cur)?.height ?? 0) <= 600 { bestContainer = cur }
+                break
+            }
             if Self.containerBoundaryRoles.contains(role) { break }
             if let f = axFrame(cur), f.height > 440 { break }
             bestContainer = cur
             anc = axParent(cur)
         }
-        guard let root = bestContainer else { return "" }
+        return bestContainer
+    }
+
+    private func approvalCardText(around el: AXUIElement) -> String {
+        guard let root = approvalCardContainer(around: el) else { return "" }
         var parts: [String] = []
         var queue = axChildren(root)
         var idx = 0

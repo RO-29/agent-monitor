@@ -24,6 +24,7 @@ private struct BridgeOp: Decodable {
     let match: [String]?
     let requireMatch: Bool?
     let mode: String?
+    let answer: String?
     let action: String?
     let index: Int?
     let reason: String?
@@ -31,6 +32,47 @@ private struct BridgeOp: Decodable {
     let deliveryMode: String?
     let subagentId: String?
     let subagentName: String?
+    let targetTabId: String?
+}
+
+private struct GlassConversationPanes: Decodable {
+    let tabAgentIds: [String]?
+    let activeTabId: String?
+}
+
+private struct ComposerHeaderName: Decodable {
+    let name: String?
+}
+
+private enum GlassTabState: Equatable {
+    case active(String)
+    case noRow
+    case error
+}
+
+private enum GlassPanesReadResult {
+    case found(GlassConversationPanes)
+    case noRow
+    case error
+}
+
+private struct PreservedCursorFocus {
+    let appEl: AXUIElement
+    let cursorPID: pid_t
+    let window: AXUIElement?
+    let wasMinimized: Bool
+    let wasMain: Bool
+    let isGlassWindow: Bool
+    let selectedGlassAgent: String?
+    let activeGlassTabID: String?
+}
+
+private enum ActiveWindowMatch {
+    case matched(AXUIElement)
+    case wrongGlassTab(AXUIElement, activeTabID: String)
+    case noGlassTabRow(AXUIElement)
+    case glassTabError
+    case none
 }
 
 private struct BridgePollResp: Decodable {
@@ -54,6 +96,7 @@ private struct InspectWindow: Encodable {
 
 private struct InspectData: Encodable {
     let selectedGlassAgent: String?
+    let activeGlassTab: String?
     let cursorPid: Int32
     let windows: [InspectWindow]
     let matchedChat: Bool
@@ -78,7 +121,9 @@ final class CursorAXBridge {
     private var running = false
     private var activeTask: URLSessionDataTask?
     private var warmedPID: pid_t = 0
+    private var cursorFocusTouched = false
     private let statusLock = NSLock()
+    private var focusRestoreGen: UInt64 = 0
     private var loopActive = false
     private var lastPollOK = false
 
@@ -224,7 +269,172 @@ final class CursorAXBridge {
     }
 
     private func activateApp(_ app: NSRunningApplication, allWindows: Bool = false) {
+        cursorFocusTouched = true
         _ = app.activate(options: allWindows ? [.activateAllWindows] : [])
+    }
+
+    private func raiseWindow(_ win: AXUIElement) {
+        cursorFocusTouched = true
+        AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+        AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+    }
+
+    private func restorePreviousApp(_ prevApp: NSRunningApplication, cursorPID: pid_t) {
+        guard !prevApp.isTerminated else { return }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == cursorPID else { return }
+        if prevApp.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+            _ = prevApp.activate(options: [])
+            DispatchQueue.main.async {
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == cursorPID else { return }
+                if #available(macOS 14.0, *) {
+                    NSApp.activate()
+                } else {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            }
+            return
+        }
+        _ = prevApp.activate(options: [])
+    }
+
+    private func bumpFocusRestoreGen() -> UInt64 {
+        statusLock.lock(); defer { statusLock.unlock() }
+        focusRestoreGen &+= 1
+        return focusRestoreGen
+    }
+
+    private func currentFocusRestoreGen() -> UInt64 {
+        statusLock.lock(); defer { statusLock.unlock() }
+        return focusRestoreGen
+    }
+
+    @discardableResult
+    private func restoreCursorWindow(_ prev: PreservedCursorFocus) -> Bool {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == prev.cursorPID else { return false }
+        guard let prevWin = prev.window, !prev.wasMinimized else { return false }
+        guard cursorWindows(prev.appEl).contains(where: { CFEqual($0, prevWin) }) else { return false }
+        let currentWin = asAXElement(axAttr(prev.appEl, kAXFocusedWindowAttribute))
+        let focusedChanged = currentWin.map { !CFEqual($0, prevWin) } ?? true
+        let mainLost = prev.wasMain && !axBool(prevWin, kAXMainAttribute)
+        guard focusedChanged || mainLost else { return false }
+        if axBool(prevWin, kAXMinimizedAttribute) {
+            AXUIElementSetAttributeValue(prevWin, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        }
+        AXUIElementSetAttributeValue(prevWin, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(prevWin, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        AXUIElementPerformAction(prevWin, kAXRaiseAction as CFString)
+        return true
+    }
+
+    private func restoreCursorGlassView(_ prev: PreservedCursorFocus) {
+        guard prev.isGlassWindow, let prevWin = prev.window, !prev.wasMinimized else { return }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == prev.cursorPID else { return }
+        guard cursorWindows(prev.appEl).contains(where: { CFEqual($0, prevWin) }) else { return }
+        guard let prevAgent = prev.selectedGlassAgent, !prevAgent.isEmpty else { return }
+        let curAgent = selectedGlassAgentID()
+
+        if curAgent == prevAgent {
+            guard let prevTab = prev.activeGlassTabID, !prevTab.isEmpty else { return }
+            let curTab: String?
+            switch activeGlassTabID(forParent: prevAgent) {
+            case .active(let id): curTab = id
+            case .noRow: curTab = prevAgent
+            case .error: curTab = nil
+            }
+            guard let curTab, curTab != prevTab else { return }
+            Thread.sleep(forTimeInterval: 0.06)
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == prev.cursorPID else { return }
+            _ = restoreGlassTabQuietly(in: prevWin, parentID: prevAgent, targetTabID: prevTab)
+            return
+        }
+
+        // Same Glass window switched chats; restore via sidebar click only (never a deeplink).
+        guard let curAgent, !curAgent.isEmpty else { return }
+        guard let prevTitle = composerTitle(forID: prevAgent), !prevTitle.isEmpty else { return }
+        Thread.sleep(forTimeInterval: 0.06)
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == prev.cursorPID else { return }
+        guard clickSidebarMatch(in: prevWin, needle: normalize(prevTitle), sidebarOnly: true) else { return }
+        if let prevTab = prev.activeGlassTabID, !prevTab.isEmpty {
+            for _ in 0..<5 {
+                if selectedGlassAgentID() == prevAgent { break }
+                Thread.sleep(forTimeInterval: 0.08)
+            }
+            guard selectedGlassAgentID() == prevAgent else { return }
+            let afterState = activeGlassTabID(forParent: prevAgent)
+            let alreadyOnPrevTab = (afterState == .active(prevTab)) || (afterState == .noRow && prevTab == prevAgent)
+            if !alreadyOnPrevTab && afterState != .error {
+                _ = restoreGlassTabQuietly(in: prevWin, parentID: prevAgent, targetTabID: prevTab)
+            }
+        }
+    }
+
+    // Restores the previous app or Cursor window/tab when background ops or deeplinks steal focus.
+    private func withPreservedFocus<T>(cursorApp: NSRunningApplication, restoreFocus: Bool, _ body: () -> T) -> T {
+        let gen = bumpFocusRestoreGen()
+        guard restoreFocus else { return body() }
+        let cursorPID = cursorApp.processIdentifier
+        let current = NSWorkspace.shared.frontmostApplication
+        let prevApp: NSRunningApplication? = {
+            guard let current, !current.isTerminated, current.processIdentifier != cursorPID else { return nil }
+            return current
+        }()
+        let prevCursorFocus: PreservedCursorFocus? = {
+            guard let current, !current.isTerminated, current.processIdentifier == cursorPID else { return nil }
+            let appEl = AXUIElementCreateApplication(cursorPID)
+            let focusedWin = asAXElement(axAttr(appEl, kAXFocusedWindowAttribute))
+                ?? asAXElement(axAttr(appEl, kAXMainWindowAttribute))
+            let wasMinimized = focusedWin.map { axBool($0, kAXMinimizedAttribute) } ?? false
+            let wasMain = focusedWin.map { axBool($0, kAXMainAttribute) } ?? false
+            let glassWin = focusedWin.map { isGlassWindow($0) } ?? false
+            let selAgent = selectedGlassAgentID()
+            let activeTab: String? = selAgent.flatMap { parent -> String? in
+                switch activeGlassTabID(forParent: parent) {
+                case .active(let tabID): return tabID
+                case .noRow: return parent
+                case .error: return nil
+                }
+            }
+            return PreservedCursorFocus(
+                appEl: appEl,
+                cursorPID: cursorPID,
+                window: focusedWin,
+                wasMinimized: wasMinimized,
+                wasMain: wasMain,
+                isGlassWindow: glassWin,
+                selectedGlassAgent: selAgent,
+                activeGlassTabID: activeTab
+            )
+        }()
+        let hadTouched = cursorFocusTouched
+        cursorFocusTouched = false
+        defer {
+            let touched = cursorFocusTouched
+            cursorFocusTouched = hadTouched || touched
+            if let prevApp, !prevApp.isTerminated {
+                let isCursorFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == cursorPID
+                if isCursorFront {
+                    restorePreviousApp(prevApp, cursorPID: cursorPID)
+                }
+                if isCursorFront || touched {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+                        guard let self, self.currentFocusRestoreGen() == gen else { return }
+                        self.restorePreviousApp(prevApp, cursorPID: cursorPID)
+                    }
+                }
+            } else if let prevCursorFocus {
+                let glassChanged = prevCursorFocus.selectedGlassAgent != nil
+                    && selectedGlassAgentID() != prevCursorFocus.selectedGlassAgent
+                let windowRestored = restoreCursorWindow(prevCursorFocus)
+                restoreCursorGlassView(prevCursorFocus)
+                if windowRestored || touched || glassChanged {
+                    queue.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+                        guard let self, self.currentFocusRestoreGen() == gen else { return }
+                        self.restoreCursorWindow(prevCursorFocus)
+                    }
+                }
+            }
+        }
+        return body()
     }
 
     private func postResult(id: String, ok: Bool, error: String?, data: InspectData?, done: @escaping () -> Void) {
@@ -263,14 +473,23 @@ final class CursorAXBridge {
             let appEl = self.warmChromiumAX(app: app)
             let composerID = (op.composerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let title = (op.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let subagentID = (op.subagentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let subagentName = (op.subagentName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawTargetTab = (op.targetTabId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let expectedTabID = !rawTargetTab.isEmpty ? rawTargetTab : composerID
 
             switch op.op {
             case "inspect":
                 let info = self.performInspect(appEl: appEl, pid: app.processIdentifier, composerID: composerID, title: title)
                 done(true, nil, info)
             case "open":
-                if let err = self.performOpen(app: app, appEl: appEl, composerID: composerID, title: title, subagentName: subagentName) {
+                let err = self.withPreservedFocus(cursorApp: app, restoreFocus: false) {
+                    self.performOpen(
+                        app: app, appEl: appEl, composerID: composerID, title: title,
+                        expectedTabID: expectedTabID, subagentName: subagentName
+                    )
+                }
+                if let err {
                     done(false, err, nil)
                 } else {
                     done(true, nil, nil)
@@ -282,64 +501,133 @@ final class CursorAXBridge {
                     return
                 }
                 let deliveryMode = (op.deliveryMode ?? "send").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if let err = self.performSend(app: app, appEl: appEl, composerID: composerID, title: title, text: text, deliveryMode: deliveryMode) {
+                let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
+                    self.performSend(
+                        app: app, appEl: appEl, composerID: composerID, title: title,
+                        expectedTabID: expectedTabID, subagentName: subagentName,
+                        text: text, deliveryMode: deliveryMode
+                    )
+                }
+                if let err {
                     done(false, err, nil)
                 } else {
                     done(true, nil, nil)
                 }
             case "accept":
-                let mode = (op.mode ?? "once").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if let err = self.performApproval(app: app, appEl: appEl, composerID: composerID, title: title, accept: true, mode: mode, match: op.match ?? [], requireMatch: op.requireMatch ?? false) {
+                let rawMode = (op.mode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let rawAnswer = (op.answer ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let mode: String
+                if !rawMode.isEmpty {
+                    mode = rawMode
+                } else if ["allowlist", "always", "accept_plan", "accept_all"].contains(rawAnswer) {
+                    mode = rawAnswer
+                } else {
+                    mode = "once"
+                }
+                let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
+                    self.performApproval(
+                        app: app, appEl: appEl, composerID: composerID, title: title,
+                        expectedTabID: expectedTabID, subagentID: subagentID, subagentName: subagentName,
+                        accept: true, mode: mode, match: op.match ?? [], requireMatch: op.requireMatch ?? false
+                    )
+                }
+                if let err {
                     done(false, err, nil)
                 } else {
                     done(true, nil, nil)
                 }
             case "reject":
-                if let err = self.performApproval(app: app, appEl: appEl, composerID: composerID, title: title, accept: false, mode: "once", match: op.match ?? [], requireMatch: op.requireMatch ?? false) {
+                let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
+                    self.performApproval(
+                        app: app, appEl: appEl, composerID: composerID, title: title,
+                        expectedTabID: expectedTabID, subagentID: subagentID, subagentName: subagentName,
+                        accept: false, mode: "once", match: op.match ?? [], requireMatch: op.requireMatch ?? false
+                    )
+                }
+                if let err {
                     done(false, err, nil)
                 } else {
                     done(true, nil, nil)
                 }
             case "stop":
-                if let err = self.performStop(app: app, appEl: appEl, composerID: composerID, title: title) {
+                let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
+                    self.performStop(
+                        app: app, appEl: appEl, composerID: composerID, title: title,
+                        expectedTabID: expectedTabID, subagentName: subagentName
+                    )
+                }
+                if let err {
                     done(false, err, nil)
                 } else {
                     done(true, nil, nil)
                 }
             case "stop-subagent":
-                if let err = self.performStopSubagent(app: app, appEl: appEl, composerID: composerID, title: title, subagentName: subagentName) {
+                let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
+                    self.performStopSubagent(app: app, appEl: appEl, composerID: composerID, title: title, subagentName: subagentName)
+                }
+                if let err {
                     done(false, err, nil)
                 } else {
                     done(true, nil, nil)
                 }
             case "stop-all-subagents":
-                if let err = self.performStopAllSubagents(app: app, appEl: appEl, composerID: composerID, title: title) {
+                let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
+                    self.performStopAllSubagents(app: app, appEl: appEl, composerID: composerID, title: title)
+                }
+                if let err {
                     done(false, err, nil)
                 } else {
                     done(true, nil, nil)
                 }
             case "resume":
-                if let err = self.performResume(app: app, appEl: appEl, composerID: composerID, title: title) {
+                let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
+                    self.performResume(
+                        app: app, appEl: appEl, composerID: composerID, title: title,
+                        expectedTabID: expectedTabID, subagentName: subagentName
+                    )
+                }
+                if let err {
                     done(false, err, nil)
                 } else {
                     done(true, nil, nil)
                 }
             case "rejectWithReason":
                 let reason = (op.reason ?? op.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if let err = self.performRejectWithReason(app: app, appEl: appEl, composerID: composerID, title: title, reason: reason, match: op.match ?? [], requireMatch: op.requireMatch ?? false) {
+                let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
+                    self.performRejectWithReason(
+                        app: app, appEl: appEl, composerID: composerID, title: title,
+                        expectedTabID: expectedTabID, subagentID: subagentID, subagentName: subagentName,
+                        reason: reason, match: op.match ?? [], requireMatch: op.requireMatch ?? false
+                    )
+                }
+                if let err {
                     done(false, err, nil)
                 } else {
                     done(true, nil, nil)
                 }
             case "answerQuestion":
-                if let err = self.performAnswerQuestion(app: app, appEl: appEl, composerID: composerID, title: title, answers: op.answers ?? [:], fallbackText: op.text ?? "") {
+                let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
+                    self.performAnswerQuestion(
+                        app: app, appEl: appEl, composerID: composerID, title: title,
+                        expectedTabID: expectedTabID, subagentName: subagentName,
+                        answers: op.answers ?? [:], fallbackText: op.text ?? ""
+                    )
+                }
+                if let err {
                     done(false, err, nil)
                 } else {
                     done(true, nil, nil)
                 }
             case "queueAction":
                 let action = (op.action ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if let err = self.performQueueAction(app: app, appEl: appEl, composerID: composerID, title: title, action: action, index: op.index ?? 0, text: op.text ?? "", match: op.match ?? []) {
+                let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
+                    self.performQueueAction(
+                        app: app, appEl: appEl, composerID: composerID, title: title,
+                        expectedTabID: expectedTabID, subagentName: subagentName,
+                        action: action, index: op.index ?? 0, text: op.text ?? "", match: op.match ?? []
+                    )
+                }
+                if let err {
                     done(false, err, nil)
                 } else {
                     done(true, nil, nil)
@@ -354,6 +642,10 @@ final class CursorAXBridge {
 
     private func performInspect(appEl: AXUIElement, pid: pid_t, composerID: String, title: String) -> InspectData {
         let selected = selectedGlassAgentID()
+        let activeTab: String? = selected.flatMap { parent -> String? in
+            if case .active(let id) = activeGlassTabID(forParent: parent) { return id }
+            return nil
+        }
         let wins = ensureWebTreesLoaded(appEl: appEl)
         let needle = normalize(title)
         var rows: [InspectWindow] = []
@@ -387,11 +679,23 @@ final class CursorAXBridge {
                 webChildren: webAreaChildCount(w)
             ))
         }
-        return InspectData(selectedGlassAgent: selected, cursorPid: pid, windows: rows, matchedChat: matched)
+        return InspectData(selectedGlassAgent: selected, activeGlassTab: activeTab, cursorPid: pid, windows: rows, matchedChat: matched)
     }
 
-    private func performSend(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String, text: String, deliveryMode: String = "send") -> String? {
-        let (win, err) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title)
+    private func performSend(
+        app: NSRunningApplication,
+        appEl: AXUIElement,
+        composerID: String,
+        title: String,
+        expectedTabID: String = "",
+        subagentName: String = "",
+        text: String,
+        deliveryMode: String = "send"
+    ) -> String? {
+        let (win, err) = resolveChatWindow(
+            app: app, appEl: appEl, composerID: composerID, title: title,
+            expectedTabID: expectedTabID, subagentName: subagentName, requireExactTab: true
+        )
         guard let win else {
             return err ?? "could not verify active Cursor chat"
         }
@@ -426,6 +730,7 @@ final class CursorAXBridge {
         }
         if axBool(composer, kAXFocusedAttribute) {
             postKey(pid: pid, keyCode: 36, flags: [])
+            Thread.sleep(forTimeInterval: 0.06)
             return nil
         }
         // Final attempt: activate and press Return while composer holds focus.
@@ -433,6 +738,7 @@ final class CursorAXBridge {
         Thread.sleep(forTimeInterval: 0.08)
         AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         postKey(pid: pid, keyCode: 36, flags: [])
+        Thread.sleep(forTimeInterval: 0.06)
         return nil
     }
 
@@ -465,22 +771,147 @@ final class CursorAXBridge {
         return true
     }
 
-    private func performApproval(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String, accept: Bool, mode: String = "once", match: [String], requireMatch: Bool) -> String? {
-        let (win, err) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title)
+    private func performApproval(
+        app: NSRunningApplication,
+        appEl: AXUIElement,
+        composerID: String,
+        title: String,
+        expectedTabID: String = "",
+        subagentID: String = "",
+        subagentName: String = "",
+        accept: Bool,
+        mode: String = "once",
+        match: [String],
+        requireMatch: Bool
+    ) -> String? {
+        let rawTargetTab = expectedTabID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subID = subagentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subName = subagentName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subTabID = (!rawTargetTab.isEmpty && rawTargetTab != composerID) ? rawTargetTab : subID
+        let isSubagentPrompt = !subTabID.isEmpty || !subName.isEmpty
+        let targetTabID = !rawTargetTab.isEmpty ? rawTargetTab : composerID
+        let hasMatchHint = match.contains { normalize($0).count >= 2 }
+        let canUseParentTray = !subName.isEmpty || hasMatchHint
+
+        let (win, err) = resolveChatWindow(
+            app: app, appEl: appEl, composerID: composerID, title: title,
+            expectedTabID: targetTabID, subagentName: subName,
+            requireExactTab: !isSubagentPrompt || (!subTabID.isEmpty && !canUseParentTray)
+        )
         guard let win else {
             return err ?? "could not verify active Cursor chat"
         }
-        var (btn, findErr) = findApprovalButtonWithSettle(in: win, accept: accept, mode: mode, match: match, requireMatch: requireMatch)
+
+        let glassWin = isGlassWindow(win)
+        var tabState: GlassTabState? = (glassWin && !composerID.isEmpty) ? activeGlassTabID(forParent: composerID) : nil
+        if case .error? = tabState {
+            return "could not verify active Cursor Glass tab state; try again or respond in Cursor"
+        }
+        if !isSubagentPrompt && glassWin && !composerID.isEmpty,
+           case .active(let curTab)? = tabState,
+           curTab != composerID {
+            return "Cursor is showing another tab (\(curTab)) instead of the parent chat; switch tabs in Cursor and try again"
+        }
+
+        // Subagent approval cards live either in the subagent's own tab or the parent's Subagent Tray.
+        if isSubagentPrompt && glassWin && !composerID.isEmpty, case .active(let curTab)? = tabState {
+            let validCurrent = (canUseParentTray && curTab == composerID) || (!subTabID.isEmpty && curTab == subTabID)
+            if !validCurrent {
+                var switched = false
+                if !subTabID.isEmpty && subTabID != composerID {
+                    switched = switchGlassTab(
+                        in: win, app: app, appEl: appEl,
+                        parentID: composerID, targetTabID: subTabID,
+                        parentTitle: title, subagentName: subName
+                    )
+                }
+                if !switched && canUseParentTray {
+                    switched = switchGlassTab(
+                        in: win, app: app, appEl: appEl,
+                        parentID: composerID, targetTabID: composerID,
+                        parentTitle: title, subagentName: subName
+                    )
+                }
+                if switched {
+                    settleSwitchedChat(in: win)
+                }
+                let refreshed = activeGlassTabID(forParent: composerID)
+                tabState = refreshed
+                switch refreshed {
+                case .error:
+                    return "could not verify active Cursor Glass tab state; try again or respond in Cursor"
+                case .active(let afterTab):
+                    let validAfter = (canUseParentTray && afterTab == composerID) || (!subTabID.isEmpty && afterTab == subTabID)
+                    if !validAfter {
+                        let targetDesc = subName.isEmpty ? subTabID : "\"\(subName)\""
+                        return "Cursor is showing another tab (\(afterTab)) instead of \(targetDesc); switch tabs in Cursor and try again"
+                    }
+                case .noRow:
+                    if !canUseParentTray {
+                        let targetDesc = subName.isEmpty ? subTabID : "\"\(subName)\""
+                        return "Cursor has no open conversation tab for \(targetDesc); open it in Cursor and try again"
+                    }
+                }
+            }
+        }
+
+        var inDedicatedSubagentTab: Bool = {
+            guard glassWin && !composerID.isEmpty && !subTabID.isEmpty && subTabID != composerID,
+                  case .active(let cur)? = tabState else { return false }
+            return cur == subTabID
+        }()
+        var (btn, findErr) = findApprovalButtonWithSettle(
+            in: win, accept: accept, mode: mode, match: match,
+            requireMatch: requireMatch, subagentName: subName,
+            inDedicatedSubagentTab: inDedicatedSubagentTab
+        )
+
+        // If a subagent prompt was not found in the current valid view, try the alternate valid view (subagent tab vs parent tray).
+        if btn == nil && isSubagentPrompt && glassWin && !composerID.isEmpty && !subTabID.isEmpty && subTabID != composerID,
+           let curState = tabState {
+            let altTabID: String?
+            if curState == .active(composerID) || curState == .noRow {
+                altTabID = subTabID
+            } else if curState == .active(subTabID) && findErr == nil && canUseParentTray {
+                altTabID = composerID
+            } else {
+                altTabID = nil
+            }
+            if let alt = altTabID, switchGlassTab(
+                in: win, app: app, appEl: appEl,
+                parentID: composerID, targetTabID: alt,
+                parentTitle: title, subagentName: subName
+            ) {
+                settleSwitchedChat(in: win)
+                let afterAlt = activeGlassTabID(forParent: composerID)
+                tabState = afterAlt
+                if afterAlt == .error {
+                    return "could not verify active Cursor Glass tab state; try again or respond in Cursor"
+                }
+                if afterAlt == .active(alt) {
+                    inDedicatedSubagentTab = (afterAlt == .active(subTabID))
+                    (btn, findErr) = findApprovalButtonWithSettle(
+                        in: win, accept: accept, mode: mode, match: match,
+                        requireMatch: requireMatch, subagentName: subName,
+                        inDedicatedSubagentTab: inDedicatedSubagentTab
+                    )
+                }
+            }
+        }
+
+        // Only wake a cold unfocused window when no button was found and no explicit ambiguity error was returned.
         if btn == nil && findErr == nil && (!app.isActive || !isFocusedWindow(appEl: appEl, win: win)) {
-            // Unfocused or off-Space Electron windows can defer button AX nodes until raised.
             _ = unminimizeIfNeeded(win)
             app.unhide()
             activateApp(app)
-            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
-            AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+            raiseWindow(win)
             _ = ensureWebTreesLoaded(appEl: appEl)
             Thread.sleep(forTimeInterval: 0.25)
-            (btn, findErr) = findApprovalButtonWithSettle(in: win, accept: accept, mode: mode, match: match, requireMatch: requireMatch)
+            (btn, findErr) = findApprovalButtonWithSettle(
+                in: win, accept: accept, mode: mode, match: match,
+                requireMatch: requireMatch, subagentName: subName,
+                inDedicatedSubagentTab: inDedicatedSubagentTab
+            )
         }
         guard let btn else {
             return findErr ?? (accept
@@ -492,10 +923,13 @@ final class CursorAXBridge {
             return nil
         }
         activateApp(app)
-        AXUIElementPerformAction(win, kAXRaiseAction as CFString)
-        AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+        raiseWindow(win)
         Thread.sleep(forTimeInterval: 0.14)
-        let (fresh, retryErr) = findApprovalButton(in: win, accept: accept, mode: mode, match: match, requireMatch: requireMatch)
+        let (fresh, retryErr) = findApprovalButton(
+            in: win, accept: accept, mode: mode, match: match,
+            requireMatch: requireMatch, subagentName: subName,
+            inDedicatedSubagentTab: inDedicatedSubagentTab
+        )
         guard let fresh else {
             return retryErr ?? "Cursor rejected Accessibility button press"
         }
@@ -504,12 +938,20 @@ final class CursorAXBridge {
         }
         if app.isActive, isFocusedWindow(appEl: appEl, win: win), let f = axFrame(fresh) {
             clickPoint(CGPoint(x: f.midX, y: f.midY))
+            Thread.sleep(forTimeInterval: 0.06)
             return nil
         }
         return "Cursor rejected Accessibility button press"
     }
 
-    private func performOpen(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String, subagentName: String = "") -> String? {
+    private func performOpen(
+        app: NSRunningApplication,
+        appEl: AXUIElement,
+        composerID: String,
+        title: String,
+        expectedTabID: String = "",
+        subagentName: String = ""
+    ) -> String? {
         app.unhide()
         activateApp(app)
         let wins = recoverCursorWindows(app: app, appEl: appEl, composerID: composerID)
@@ -567,9 +1009,39 @@ final class CursorAXBridge {
                 return "Cursor is showing another chat"
             }
         }
-        // Best-effort: open the subagent preview row inside the parent's tray after opening the parent chat.
-        if !subagentName.isEmpty {
-            let (win, _) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title)
+        // Best-effort: switch to the requested conversation tab or open the subagent row in the tray.
+        let targetTabID = expectedTabID.isEmpty ? composerID : expectedTabID
+        if hasGlass && !composerID.isEmpty {
+            let freshWins = ensureWebTreesLoaded(appEl: appEl)
+            if let win = freshWins.first(where: { isGlassWindow($0) }) {
+                let tabState = activeGlassTabID(forParent: composerID)
+                let needsSwitch: Bool = {
+                    guard !targetTabID.isEmpty else { return false }
+                    switch tabState {
+                    case .active(let cur):
+                        return cur != targetTabID
+                    case .noRow:
+                        return targetTabID != composerID
+                    case .error:
+                        return false
+                    }
+                }()
+                if needsSwitch {
+                    _ = switchGlassTab(
+                        in: win, app: app, appEl: appEl,
+                        parentID: composerID, targetTabID: targetTabID,
+                        parentTitle: title, subagentName: subagentName
+                    )
+                } else if !subagentName.isEmpty && targetTabID == composerID {
+                    let comp = findComposer(in: win)
+                    expandSubagentTray(in: win, composer: comp)
+                    if let row = findSubagentTrayRow(in: win, composer: comp, subagentName: subagentName) {
+                        _ = pressSelfOrAncestor(row)
+                    }
+                }
+            }
+        } else if !subagentName.isEmpty {
+            let (win, _) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title, requireExactTab: false)
             if let win {
                 let comp = findComposer(in: win)
                 expandSubagentTray(in: win, composer: comp)
@@ -584,13 +1056,13 @@ final class CursorAXBridge {
     private func pressWithRaiseFallback(_ el: AXUIElement, app: NSRunningApplication, appEl: AXUIElement, win: AXUIElement, refind: () -> AXUIElement?) -> Bool {
         if axPress(el) { return true }
         activateApp(app)
-        AXUIElementPerformAction(win, kAXRaiseAction as CFString)
-        AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+        raiseWindow(win)
         Thread.sleep(forTimeInterval: 0.14)
         let target = refind() ?? el
         if axPress(target) { return true }
         if app.isActive, isFocusedWindow(appEl: appEl, win: win), let f = axFrame(target) {
             clickPoint(CGPoint(x: f.midX, y: f.midY))
+            Thread.sleep(forTimeInterval: 0.06)
             return true
         }
         return false
@@ -601,7 +1073,10 @@ final class CursorAXBridge {
         guard !subTrim.isEmpty else {
             return "subagent name required to stop Cursor subagent safely"
         }
-        let (win, err) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title)
+        let (win, err) = resolveChatWindow(
+            app: app, appEl: appEl, composerID: composerID, title: title,
+            expectedTabID: composerID, requireExactTab: true
+        )
         guard let win else {
             return err ?? "could not verify active parent Cursor chat"
         }
@@ -610,8 +1085,7 @@ final class CursorAXBridge {
         var (btn, findErr) = findSubagentStopButton(in: win, composer: comp, subagentName: subTrim)
         if btn == nil && findErr == nil {
             activateApp(app)
-            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
-            AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+            raiseWindow(win)
             Thread.sleep(forTimeInterval: 0.14)
             expandSubagentTray(in: win, composer: comp)
             (btn, findErr) = findSubagentStopButton(in: win, composer: comp, subagentName: subTrim)
@@ -629,7 +1103,10 @@ final class CursorAXBridge {
     }
 
     private func performStopAllSubagents(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String) -> String? {
-        let (win, err) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title)
+        let (win, err) = resolveChatWindow(
+            app: app, appEl: appEl, composerID: composerID, title: title,
+            expectedTabID: composerID, requireExactTab: true
+        )
         guard let win else {
             return err ?? "could not verify active parent Cursor chat"
         }
@@ -638,8 +1115,7 @@ final class CursorAXBridge {
         var stopAllBtn = findStopAllSubagentsButton(in: win, composer: comp)
         if stopAllBtn == nil {
             activateApp(app)
-            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
-            AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+            raiseWindow(win)
             Thread.sleep(forTimeInterval: 0.14)
             expandSubagentTray(in: win, composer: comp)
             stopAllBtn = findStopAllSubagentsButton(in: win, composer: comp)
@@ -670,8 +1146,18 @@ final class CursorAXBridge {
         return nil
     }
 
-    private func performStop(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String) -> String? {
-        let (win, err) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title)
+    private func performStop(
+        app: NSRunningApplication,
+        appEl: AXUIElement,
+        composerID: String,
+        title: String,
+        expectedTabID: String = "",
+        subagentName: String = ""
+    ) -> String? {
+        let (win, err) = resolveChatWindow(
+            app: app, appEl: appEl, composerID: composerID, title: title,
+            expectedTabID: expectedTabID, subagentName: subagentName, requireExactTab: true
+        )
         guard let win else {
             return err ?? "could not verify active Cursor chat"
         }
@@ -681,8 +1167,7 @@ final class CursorAXBridge {
                 return nil
             }
             activateApp(app)
-            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
-            AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+            raiseWindow(win)
             Thread.sleep(forTimeInterval: 0.12)
             if let retryBtn = findChatStopButton(in: win, composer: comp) {
                 if axPress(retryBtn) {
@@ -690,27 +1175,53 @@ final class CursorAXBridge {
                 }
                 if app.isActive, isFocusedWindow(appEl: appEl, win: win), let f = axFrame(retryBtn) {
                     clickPoint(CGPoint(x: f.midX, y: f.midY))
+                    Thread.sleep(forTimeInterval: 0.06)
                     return nil
                 }
             }
         }
         activateApp(app)
-        AXUIElementPerformAction(win, kAXRaiseAction as CFString)
-        AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+        raiseWindow(win)
         Thread.sleep(forTimeInterval: 0.12)
         guard isFocusedWindow(appEl: appEl, win: win) else {
             return "could not focus Cursor chat window to stop generation"
         }
         postKey(pid: app.processIdentifier, keyCode: 51, flags: [.maskCommand, .maskShift]) // Cmd+Shift+Backspace
+        Thread.sleep(forTimeInterval: 0.06)
         return nil
     }
 
-    private func performResume(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String) -> String? {
-        let (win, err) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title)
+    private func performResume(
+        app: NSRunningApplication,
+        appEl: AXUIElement,
+        composerID: String,
+        title: String,
+        expectedTabID: String = "",
+        subagentName: String = ""
+    ) -> String? {
+        let (win, err) = resolveChatWindow(
+            app: app, appEl: appEl, composerID: composerID, title: title,
+            expectedTabID: expectedTabID, subagentName: subagentName, requireExactTab: true
+        )
         guard let win else {
             return err ?? "could not verify active Cursor chat"
         }
-        guard let btn = findResumeButtonWithSettle(in: win) else {
+        var btn = findResumeButtonWithSettle(in: win)
+        if btn == nil {
+            if findChatStopButton(in: win, composer: findComposer(in: win)) != nil {
+                return "Cursor chat is already running"
+            }
+            if !app.isActive || !isFocusedWindow(appEl: appEl, win: win) {
+                _ = unminimizeIfNeeded(win)
+                app.unhide()
+                activateApp(app)
+                raiseWindow(win)
+                _ = ensureWebTreesLoaded(appEl: appEl)
+                Thread.sleep(forTimeInterval: 0.25)
+                btn = findResumeButtonWithSettle(in: win)
+            }
+        }
+        guard let btn else {
             if findChatStopButton(in: win, composer: findComposer(in: win)) != nil {
                 return "Cursor chat is already running"
             }
@@ -720,8 +1231,7 @@ final class CursorAXBridge {
             return nil
         }
         activateApp(app)
-        AXUIElementPerformAction(win, kAXRaiseAction as CFString)
-        AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+        raiseWindow(win)
         Thread.sleep(forTimeInterval: 0.14)
         guard let fresh = findResumeButton(in: win, composer: findComposer(in: win)) else {
             return "Cursor rejected Accessibility button press"
@@ -731,18 +1241,37 @@ final class CursorAXBridge {
         }
         if app.isActive, isFocusedWindow(appEl: appEl, win: win), let f = axFrame(fresh) {
             clickPoint(CGPoint(x: f.midX, y: f.midY))
+            Thread.sleep(forTimeInterval: 0.06)
             return nil
         }
         return "Cursor rejected Accessibility button press"
     }
 
-    private func performRejectWithReason(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String, reason: String, match: [String], requireMatch: Bool) -> String? {
-        if let err = performApproval(app: app, appEl: appEl, composerID: composerID, title: title, accept: false, mode: "once", match: match, requireMatch: requireMatch) {
+    private func performRejectWithReason(
+        app: NSRunningApplication,
+        appEl: AXUIElement,
+        composerID: String,
+        title: String,
+        expectedTabID: String = "",
+        subagentID: String = "",
+        subagentName: String = "",
+        reason: String,
+        match: [String],
+        requireMatch: Bool
+    ) -> String? {
+        if let err = performApproval(
+            app: app, appEl: appEl, composerID: composerID, title: title,
+            expectedTabID: expectedTabID, subagentID: subagentID, subagentName: subagentName,
+            accept: false, mode: "once", match: match, requireMatch: requireMatch
+        ) {
             return err
         }
         guard !reason.isEmpty else { return nil }
         Thread.sleep(forTimeInterval: 0.18)
-        let (win, _) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title)
+        let (win, _) = resolveChatWindow(
+            app: app, appEl: appEl, composerID: composerID, title: title,
+            expectedTabID: expectedTabID, subagentName: subagentName, requireExactTab: false
+        )
         if let win {
             let mainComp = findComposer(in: win)
             if let focused = asAXElement(axAttr(appEl, kAXFocusedUIElementAttribute)) {
@@ -754,21 +1283,39 @@ final class CursorAXBridge {
                        AXUIElementSetAttributeValue(focused, kAXValueAttribute as CFString, reason as CFTypeRef) == .success {
                         Thread.sleep(forTimeInterval: 0.08)
                         postKey(pid: pid, keyCode: 36, flags: [])
+                        Thread.sleep(forTimeInterval: 0.06)
                         return nil
                     }
                     if pasteIntoComposer(app: app, pid: pid, composer: focused, text: reason) {
                         Thread.sleep(forTimeInterval: 0.08)
                         postKey(pid: pid, keyCode: 36, flags: [])
+                        Thread.sleep(forTimeInterval: 0.06)
                         return nil
                     }
                 }
             }
         }
-        return performSend(app: app, appEl: appEl, composerID: composerID, title: title, text: reason, deliveryMode: "send")
+        return performSend(
+            app: app, appEl: appEl, composerID: composerID, title: title,
+            expectedTabID: expectedTabID, subagentName: subagentName,
+            text: reason, deliveryMode: "send"
+        )
     }
 
-    private func performAnswerQuestion(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String, answers: [String: String], fallbackText: String) -> String? {
-        let (win, err) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title)
+    private func performAnswerQuestion(
+        app: NSRunningApplication,
+        appEl: AXUIElement,
+        composerID: String,
+        title: String,
+        expectedTabID: String = "",
+        subagentName: String = "",
+        answers: [String: String],
+        fallbackText: String
+    ) -> String? {
+        let (win, err) = resolveChatWindow(
+            app: app, appEl: appEl, composerID: composerID, title: title,
+            expectedTabID: expectedTabID, subagentName: subagentName, requireExactTab: true
+        )
         guard let win else {
             return err ?? "could not verify active Cursor chat"
         }
@@ -862,7 +1409,18 @@ final class CursorAXBridge {
         return nil
     }
 
-    private func performQueueAction(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String, action: String, index: Int, text: String, match: [String] = []) -> String? {
+    private func performQueueAction(
+        app: NSRunningApplication,
+        appEl: AXUIElement,
+        composerID: String,
+        title: String,
+        expectedTabID: String = "",
+        subagentName: String = "",
+        action: String,
+        index: Int,
+        text: String,
+        match: [String] = []
+    ) -> String? {
         let want: Set<String>
         switch action {
         case "steer":
@@ -878,7 +1436,10 @@ final class CursorAXBridge {
         default:
             return "unknown queue action: \(action)"
         }
-        let (win, err) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title)
+        let (win, err) = resolveChatWindow(
+            app: app, appEl: appEl, composerID: composerID, title: title,
+            expectedTabID: expectedTabID, subagentName: subagentName, requireExactTab: true
+        )
         guard let win else {
             return err ?? "could not verify active Cursor chat"
         }
@@ -898,8 +1459,7 @@ final class CursorAXBridge {
         if listbox == nil {
             // Raise once in case Cursor hid the popover while unfocused, then retry pill + listbox.
             activateApp(app)
-            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
-            AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+            raiseWindow(win)
             Thread.sleep(forTimeInterval: 0.14)
             listbox = findQueueListbox(in: win, composer: findComposer(in: win))
             if listbox == nil, let pill = findQueueTrayPill(in: win, composer: findComposer(in: win)) {
@@ -956,8 +1516,7 @@ final class CursorAXBridge {
         } else if action == "remove" {
             // Step 4: activate Cursor, verify focus stays strictly on the queue row/listbox (never composer/text), then send Cmd+Backspace.
             activateApp(app)
-            AXUIElementPerformAction(win, kAXRaiseAction as CFString)
-            AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+            raiseWindow(win)
             Thread.sleep(forTimeInterval: 0.12)
             let freshComp = findComposer(in: win)
             guard let freshList = findQueueListbox(in: win, composer: freshComp) else {
@@ -1029,9 +1588,21 @@ final class CursorAXBridge {
         return nil
     }
 
-    private func findApprovalButtonWithSettle(in win: AXUIElement, accept: Bool, mode: String = "once", match: [String], requireMatch: Bool) -> (AXUIElement?, String?) {
+    private func findApprovalButtonWithSettle(
+        in win: AXUIElement,
+        accept: Bool,
+        mode: String = "once",
+        match: [String],
+        requireMatch: Bool,
+        subagentName: String = "",
+        inDedicatedSubagentTab: Bool = false
+    ) -> (AXUIElement?, String?) {
         let comp = findComposer(in: win)
-        let first = findApprovalButton(in: win, composer: comp, accept: accept, mode: mode, match: match, requireMatch: requireMatch)
+        let first = findApprovalButton(
+            in: win, composer: comp, accept: accept, mode: mode, match: match,
+            requireMatch: requireMatch, subagentName: subagentName,
+            inDedicatedSubagentTab: inDedicatedSubagentTab
+        )
         if first.0 != nil {
             return first
         }
@@ -1041,7 +1612,11 @@ final class CursorAXBridge {
         // Expand Cursor Glass's collapsed Subagent Tray pill when waiting subagent cards are virtualized off-screen.
         if let pill = findSubagentTrayPill(in: win, composer: comp), axPress(pill) {
             Thread.sleep(forTimeInterval: 0.25)
-            let afterTray = findApprovalButton(in: win, composer: comp, accept: accept, mode: mode, match: match, requireMatch: requireMatch)
+            let afterTray = findApprovalButton(
+                in: win, composer: comp, accept: accept, mode: mode, match: match,
+                requireMatch: requireMatch, subagentName: subagentName,
+                inDedicatedSubagentTab: inDedicatedSubagentTab
+            )
             if afterTray.0 != nil {
                 return afterTray
             }
@@ -1052,7 +1627,11 @@ final class CursorAXBridge {
             if Date() >= deadline { break }
             guard let moreBtn = findTrayShowMoreButton(in: win, composer: comp), axPress(moreBtn) else { break }
             Thread.sleep(forTimeInterval: 0.20)
-            let afterMore = findApprovalButton(in: win, composer: comp, accept: accept, mode: mode, match: match, requireMatch: requireMatch)
+            let afterMore = findApprovalButton(
+                in: win, composer: comp, accept: accept, mode: mode, match: match,
+                requireMatch: requireMatch, subagentName: subagentName,
+                inDedicatedSubagentTab: inDedicatedSubagentTab
+            )
             if afterMore.0 != nil {
                 return afterMore
             }
@@ -1061,7 +1640,11 @@ final class CursorAXBridge {
 
         if let scrollBtn = findScrollToBottomButton(in: win, composer: comp), axPress(scrollBtn) {
             Thread.sleep(forTimeInterval: 0.20)
-            let afterScroll = findApprovalButton(in: win, composer: comp, accept: accept, mode: mode, match: match, requireMatch: requireMatch)
+            let afterScroll = findApprovalButton(
+                in: win, composer: comp, accept: accept, mode: mode, match: match,
+                requireMatch: requireMatch, subagentName: subagentName,
+                inDedicatedSubagentTab: inDedicatedSubagentTab
+            )
             if afterScroll.0 != nil {
                 return afterScroll
             }
@@ -1074,7 +1657,11 @@ final class CursorAXBridge {
             if Date() >= deadline { break }
             Thread.sleep(forTimeInterval: 0.20)
             let freshComp = findComposer(in: win) ?? comp
-            let retry = findApprovalButton(in: win, composer: freshComp, accept: accept, mode: mode, match: match, requireMatch: requireMatch)
+            let retry = findApprovalButton(
+                in: win, composer: freshComp, accept: accept, mode: mode, match: match,
+                requireMatch: requireMatch, subagentName: subagentName,
+                inDedicatedSubagentTab: inDedicatedSubagentTab
+            )
             if retry.0 != nil || retry.1 != nil {
                 return retry
             }
@@ -1091,6 +1678,7 @@ final class CursorAXBridge {
 
     private func unminimizeIfNeeded(_ win: AXUIElement) -> Bool {
         guard axBool(win, kAXMinimizedAttribute) else { return false }
+        cursorFocusTouched = true
         AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         AXUIElementPerformAction(win, kAXRaiseAction as CFString)
         return true
@@ -1098,6 +1686,7 @@ final class CursorAXBridge {
 
     private func reopenCursorApp(_ app: NSRunningApplication) -> Bool {
         guard let url = app.bundleURL else { return false }
+        cursorFocusTouched = true
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = true
         let sem = DispatchSemaphore(value: 0)
@@ -1112,6 +1701,7 @@ final class CursorAXBridge {
 
     private func openGlassAgentDeeplink(_ composerID: String, activates: Bool = false) -> Bool {
         guard !composerID.isEmpty else { return false }
+        cursorFocusTouched = true
         var comps = URLComponents()
         comps.scheme = "cursor"
         comps.host = "anysphere.cursor-deeplink"
@@ -1165,7 +1755,7 @@ final class CursorAXBridge {
             app.unhide()
             activateApp(app, allWindows: true)
             for w in wins where !isAuxiliaryEmptyWindow(w) {
-                AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+                raiseWindow(w)
             }
             for _ in 0..<4 {
                 Thread.sleep(forTimeInterval: 0.25)
@@ -1184,17 +1774,90 @@ final class CursorAXBridge {
         Thread.sleep(forTimeInterval: 0.15)
     }
 
-    private func resolveChatWindow(app: NSRunningApplication, appEl: AXUIElement, composerID: String, title: String) -> (AXUIElement?, String?) {
-        let wins = recoverCursorWindows(app: app, appEl: appEl, composerID: composerID)
-        guard !wins.isEmpty else {
-            return (nil, "could not find an open Cursor window")
-        }
+    private func resolveChatWindow(
+        app: NSRunningApplication,
+        appEl: AXUIElement,
+        composerID: String,
+        title: String,
+        expectedTabID: String = "",
+        subagentName: String = "",
+        requireExactTab: Bool = true
+    ) -> (AXUIElement?, String?) {
+        let targetTabID = expectedTabID.isEmpty ? composerID : expectedTabID
         let needle = normalize(title)
-        if let win = matchActiveWindow(wins: wins, composerID: composerID, needle: needle) {
-            return (win, nil)
+
+        // Check existing windows purely in background before touching focus, recovery, or deeplinks.
+        var wins = ensureWebTreesLoaded(appEl: appEl)
+        if !wins.isEmpty {
+            switch matchActiveWindow(wins: wins, composerID: composerID, needle: needle, expectedTabID: targetTabID) {
+            case .matched(let win):
+                return (win, nil)
+            case .wrongGlassTab(let win, _), .noGlassTabRow(let win):
+                if !requireExactTab { return (win, nil) }
+                return ensureGlassTabMatch(
+                    in: win, app: app, appEl: appEl,
+                    parentID: composerID, targetTabID: targetTabID,
+                    parentTitle: title, subagentName: subagentName
+                )
+            case .glassTabError:
+                return (nil, "could not verify active Cursor Glass tab state; try again or respond in Cursor")
+            case .none:
+                break
+            }
         }
+
+        let needsRecover = wins.isEmpty
+            || !wins.contains(where: { webAreaChildCount($0) > 0 })
+            || (!composerID.isEmpty && wins.contains(where: { isGlassWindow($0) && (axBool($0, kAXMinimizedAttribute) || webAreaChildCount($0) == 0) }))
+        if needsRecover {
+            wins = recoverCursorWindows(app: app, appEl: appEl, composerID: composerID)
+            guard !wins.isEmpty else {
+                return (nil, "could not find an open Cursor window")
+            }
+            switch matchActiveWindow(wins: wins, composerID: composerID, needle: needle, expectedTabID: targetTabID) {
+            case .matched(let win):
+                return (win, nil)
+            case .wrongGlassTab(let win, _), .noGlassTabRow(let win):
+                if !requireExactTab { return (win, nil) }
+                return ensureGlassTabMatch(
+                    in: win, app: app, appEl: appEl,
+                    parentID: composerID, targetTabID: targetTabID,
+                    parentTitle: title, subagentName: subagentName
+                )
+            case .glassTabError:
+                return (nil, "could not verify active Cursor Glass tab state; try again or respond in Cursor")
+            case .none:
+                break
+            }
+        }
+
+        // Try background AX sidebar switching BEFORE deeplinks so Cursor Glass does not steal focus via open-url.
+        if !title.isEmpty && selectChat(appEl: appEl, title: title) {
+            for _ in 0..<8 {
+                Thread.sleep(forTimeInterval: 0.15)
+                let fresh = cursorWindows(appEl)
+                switch matchActiveWindow(wins: fresh, composerID: composerID, needle: needle, expectedTabID: targetTabID) {
+                case .matched(let win):
+                    settleSwitchedChat(in: win)
+                    return (win, nil)
+                case .wrongGlassTab(let win, _), .noGlassTabRow(let win):
+                    settleSwitchedChat(in: win)
+                    if !requireExactTab { return (win, nil) }
+                    return ensureGlassTabMatch(
+                        in: win, app: app, appEl: appEl,
+                        parentID: composerID, targetTabID: targetTabID,
+                        parentTitle: title, subagentName: subagentName
+                    )
+                case .glassTabError:
+                    return (nil, "could not verify active Cursor Glass tab state; try again or respond in Cursor")
+                case .none:
+                    break
+                }
+            }
+        }
+
         let hasGlass = wins.contains(where: { isGlassWindow($0) })
-        // Cursor Glass handles cursor://anysphere.cursor-deeplink/agent?id=<uuid>; escalate to activates if backgrounded.
+        // Fall back to Cursor Glass deeplink only when background AX sidebar switching did not match.
         if hasGlass && !composerID.isEmpty {
             for activates in [false, true] {
                 if activates {
@@ -1205,23 +1868,27 @@ final class CursorAXBridge {
                 for _ in 0..<12 {
                     Thread.sleep(forTimeInterval: 0.15)
                     let fresh = ensureWebTreesLoaded(appEl: appEl)
-                    if let win = matchActiveWindow(wins: fresh, composerID: composerID, needle: needle) {
+                    switch matchActiveWindow(wins: fresh, composerID: composerID, needle: needle, expectedTabID: targetTabID) {
+                    case .matched(let win):
                         settleSwitchedChat(in: win)
                         return (win, nil)
+                    case .wrongGlassTab(let win, _), .noGlassTabRow(let win):
+                        settleSwitchedChat(in: win)
+                        if !requireExactTab { return (win, nil) }
+                        return ensureGlassTabMatch(
+                            in: win, app: app, appEl: appEl,
+                            parentID: composerID, targetTabID: targetTabID,
+                            parentTitle: title, subagentName: subagentName
+                        )
+                    case .glassTabError:
+                        return (nil, "could not verify active Cursor Glass tab state; try again or respond in Cursor")
+                    case .none:
+                        break
                     }
                 }
             }
         }
-        if !title.isEmpty && selectChat(appEl: appEl, title: title) {
-            for _ in 0..<6 {
-                Thread.sleep(forTimeInterval: 0.15)
-                let fresh = cursorWindows(appEl)
-                if let win = matchActiveWindow(wins: fresh, composerID: composerID, needle: needle) {
-                    settleSwitchedChat(in: win)
-                    return (win, nil)
-                }
-            }
-        }
+
         if !composerID.isEmpty, hasGlass, let active = selectedGlassAgentID(), !active.isEmpty, active != composerID {
             let label = title.isEmpty ? composerID : "\"\(title)\""
             return (nil, "Cursor is showing another chat; switch to \(label) in Cursor and try again")
@@ -1237,7 +1904,20 @@ final class CursorAXBridge {
         return wt == "cursor agents" || wt.contains("cursor agents")
     }
 
-    private func matchActiveWindow(wins: [AXUIElement], composerID: String, needle: String) -> AXUIElement? {
+    private func verifyGlassWindowTab(_ win: AXUIElement, composerID: String, expectedTabID: String) -> ActiveWindowMatch {
+        guard !composerID.isEmpty else { return .matched(win) }
+        let targetTab = expectedTabID.isEmpty ? composerID : expectedTabID
+        switch activeGlassTabID(forParent: composerID) {
+        case .active(let activeTab):
+            return activeTab == targetTab ? .matched(win) : .wrongGlassTab(win, activeTabID: activeTab)
+        case .noRow:
+            return targetTab == composerID ? .matched(win) : .noGlassTabRow(win)
+        case .error:
+            return .glassTabError
+        }
+    }
+
+    private func matchActiveWindow(wins: [AXUIElement], composerID: String, needle: String, expectedTabID: String = "") -> ActiveWindowMatch {
         let loaded = wins.filter { webAreaChildCount($0) > 0 }
         let pool = loaded.isEmpty ? wins : loaded
         let glassWins = pool.filter { isGlassWindow($0) }
@@ -1247,40 +1927,50 @@ final class CursorAXBridge {
         if !composerID.isEmpty && !glassWins.isEmpty {
             if let sel = selectedGlassAgentID(), !sel.isEmpty {
                 if sel == composerID {
-                    if glassWins.count == 1 { return glassWins[0] }
-                    if !needle.isEmpty {
-                        var titleMatch: AXUIElement?
-                        for w in glassWins where windowShowsChat(w, needle: needle) {
-                            if findComposer(in: w) != nil { return w }
-                            if titleMatch == nil { titleMatch = w }
+                    let picked: AXUIElement? = {
+                        if glassWins.count == 1 { return glassWins[0] }
+                        if !needle.isEmpty {
+                            var titleMatch: AXUIElement?
+                            for w in glassWins where windowShowsChat(w, needle: needle) {
+                                if findComposer(in: w) != nil { return w }
+                                if titleMatch == nil { titleMatch = w }
+                            }
+                            if let titleMatch { return titleMatch }
                         }
-                        if let titleMatch { return titleMatch }
+                        for w in glassWins where findComposer(in: w) != nil { return w }
+                        return glassWins.first
+                    }()
+                    if let win = picked {
+                        return verifyGlassWindowTab(win, composerID: composerID, expectedTabID: expectedTabID)
                     }
-                    for w in glassWins where findComposer(in: w) != nil { return w }
-                    return glassWins.first
                 }
                 // Glass is on another chat; still allow an open Classic IDE window matching this chat title.
                 if !needle.isEmpty {
                     for w in classicWins where windowShowsChat(w, needle: needle) {
-                        return w
+                        return .matched(w)
                     }
                 }
-                return nil
+                return .none
             }
         }
         if !needle.isEmpty {
             for w in classicWins where windowShowsChat(w, needle: needle) {
-                return w
+                return .matched(w)
             }
             for w in glassWins where windowShowsChat(w, needle: needle) {
-                return w
+                return verifyGlassWindowTab(w, composerID: composerID, expectedTabID: expectedTabID)
             }
-            return nil
+            return .none
         }
         if glassWins.isEmpty && classicWins.count == 1 {
-            return classicWins[0]
+            return .matched(classicWins[0])
         }
-        return pool.count == 1 ? pool[0] : nil
+        if pool.count == 1 {
+            return isGlassWindow(pool[0])
+                ? verifyGlassWindowTab(pool[0], composerID: composerID, expectedTabID: expectedTabID)
+                : .matched(pool[0])
+        }
+        return .none
     }
 
     private func isAuxiliaryEmptyWindow(_ w: AXUIElement) -> Bool {
@@ -1338,12 +2028,15 @@ final class CursorAXBridge {
         findWebAreas(in: win).reduce(0) { $0 + axChildren($1).count }
     }
 
+    private func cursorStateDBPath() -> String {
+        (NSHomeDirectory() as NSString)
+            .appendingPathComponent("Library/Application Support/Cursor/User/globalStorage/state.vscdb")
+    }
+
     // Authoritative active chat UUID written by Cursor Glass in globalStorage/state.vscdb.
     private func selectedGlassAgentID() -> String? {
-        let path = (NSHomeDirectory() as NSString)
-            .appendingPathComponent("Library/Application Support/Cursor/User/globalStorage/state.vscdb")
         var db: OpaquePointer?
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+        guard sqlite3_open_v2(cursorStateDBPath(), &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
             if let db { sqlite3_close(db) }
             return nil
         }
@@ -1360,6 +2053,399 @@ final class CursorAXBridge {
         }
         let val = String(cString: cstr).trimmingCharacters(in: CharacterSet(charactersIn: "\" \n\r\t"))
         return val.isEmpty ? nil : val
+    }
+
+    private func composerTitle(forID composerID: String) -> String? {
+        let trimmed = composerID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(cursorStateDBPath(), &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 500)
+        let sql = "SELECT value FROM composerHeaders WHERE composerId = ?1 LIMIT 1"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+        return trimmed.withCString { cstr -> String? in
+            defer {
+                sqlite3_reset(stmt)
+                sqlite3_clear_bindings(stmt)
+            }
+            guard sqlite3_bind_text(stmt, 1, cstr, -1, nil) == SQLITE_OK else { return nil }
+            guard sqlite3_step(stmt) == SQLITE_ROW, let valPtr = sqlite3_column_text(stmt, 0) else { return nil }
+            let raw = String(cString: valPtr)
+            guard let data = raw.data(using: .utf8),
+                  let hdr = try? JSONDecoder().decode(ComposerHeaderName.self, from: data),
+                  let name = hdr.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else { return nil }
+            return name
+        }
+    }
+
+    private func readGlassConversationPanes(forParent parentID: String) -> GlassPanesReadResult {
+        let trimmedParent = parentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedParent.isEmpty else { return .error }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(cursorStateDBPath(), &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return .error
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 1000)
+
+        let sql = "SELECT value FROM ItemTable WHERE key = ?1 LIMIT 1"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return .error
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        let keys = [
+            "glass.agentConversationPanes.\(trimmedParent)",
+            "glass.projectConversationPanes.\(trimmedParent)",
+        ]
+        for key in keys {
+            let stepResult: GlassPanesReadResult = key.withCString { cstr -> GlassPanesReadResult in
+                sqlite3_reset(stmt)
+                sqlite3_clear_bindings(stmt)
+                defer {
+                    sqlite3_reset(stmt)
+                    sqlite3_clear_bindings(stmt)
+                }
+                guard sqlite3_bind_text(stmt, 1, cstr, -1, nil) == SQLITE_OK else { return .error }
+                let rc = sqlite3_step(stmt)
+                if rc == SQLITE_DONE { return .noRow }
+                guard rc == SQLITE_ROW, let valPtr = sqlite3_column_text(stmt, 0) else { return .error }
+                let raw = String(cString: valPtr)
+                guard let data = raw.data(using: .utf8),
+                      let panes = try? JSONDecoder().decode(GlassConversationPanes.self, from: data) else {
+                    return .error
+                }
+                return .found(panes)
+            }
+            switch stepResult {
+            case .found(let panes):
+                return .found(panes)
+            case .error:
+                return .error
+            case .noRow:
+                continue
+            }
+        }
+        return .noRow
+    }
+
+    // Active conversation tab state for a Cursor Glass parent chat in globalStorage/state.vscdb.
+    private func activeGlassTabID(forParent parentID: String) -> GlassTabState {
+        switch readGlassConversationPanes(forParent: parentID) {
+        case .found(let panes):
+            guard let active = panes.activeTabId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !active.isEmpty else {
+                return .error
+            }
+            return .active(active)
+        case .noRow:
+            return .noRow
+        case .error:
+            return .error
+        }
+    }
+
+    private static let tabBarDenyExact: Set<String> = [
+        "close", "close tab", "new tab", "new chat", "new agent", "add tab",
+        "sidebar", "toggle sidebar", "settings", "preferences", "search",
+        "split", "diff", "changes", "all changes", "files", "terminal",
+        "browser", "preview", "open", "share", "copy", "more", "menu",
+        "minimize", "maximize", "zoom", "back", "forward", "history",
+        "checkpoints", "git", "branch", "commit", "review", "layout", "help",
+        "editor", "open in editor"
+    ]
+
+    private func isConversationTabRole(_ el: AXUIElement, role: String) -> Bool {
+        if role == "AXTab" { return true }
+        if axString(el, kAXSubroleAttribute) == "AXTabButton" { return true }
+        if normalize(axString(el, "AXRoleDescription")).contains("tab") { return true }
+        var p = axParent(el)
+        for _ in 0..<2 {
+            guard let cur = p else { break }
+            let pr = axString(cur, kAXRoleAttribute)
+            if pr == "AXTabGroup" || normalize(axString(cur, "AXRoleDescription")).contains("tab") {
+                return true
+            }
+            p = axParent(cur)
+        }
+        return false
+    }
+
+    private func findGlassConversationTabs(in win: AXUIElement) -> [(el: AXUIElement, label: String, frame: CGRect, isTabRole: Bool)] {
+        guard let winFrame = axFrame(win) else { return [] }
+        let checkSidebar = winFrame.width >= 600
+        let compFrame = findComposer(in: win).flatMap { axFrame($0) }
+        var tabs: [(el: AXUIElement, label: String, frame: CGRect, isTabRole: Bool)] = []
+        axWalk(win, maxNodes: kWalkLimit) { el, role, _, _ in
+            guard role == "AXTab" || role == "AXButton" || role == "AXRadioButton", axEnabled(el) else { return true }
+            guard let f = axFrame(el), f.width >= 32, f.height >= 16, f.height <= 56 else { return true }
+            guard f.minY >= winFrame.minY && f.maxY <= winFrame.minY + 150 else { return true }
+            if checkSidebar && (f.minX - winFrame.minX) < 160 { return true }
+            if let cf = compFrame, f.minX > cf.maxX + 120 { return true }
+            let label = buttonDisplayText(el)
+            let norm = normalize(label)
+            if norm.isEmpty || norm == "close" || norm.hasPrefix("close ") || norm.hasPrefix("dismiss ")
+                || norm == "new tab" || norm == "add tab" {
+                return true
+            }
+            let isTab = isConversationTabRole(el, role: role)
+            if !isTab && Self.tabBarDenyExact.contains(norm) { return true }
+            tabs.append((el, label, f, isTab))
+            return true
+        }
+        tabs.sort { $0.frame.minX < $1.frame.minX }
+        return tabs
+    }
+
+    private func waitForGlassTab(parentID: String, targetTabID: String, timeout: TimeInterval = 1.2) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            if activeGlassTabID(forParent: parentID) == .active(targetTabID) { return true }
+            if Date() >= deadline { return false }
+            Thread.sleep(forTimeInterval: 0.10)
+        }
+    }
+
+    private func pickGlassConversationTab(
+        from tabs: [(el: AXUIElement, label: String, frame: CGRect, isTabRole: Bool)],
+        wantLabel: String,
+        isParentTab: Bool,
+        parentID: String? = nil,
+        targetTabID: String? = nil
+    ) -> (el: AXUIElement, label: String, frame: CGRect, isTabRole: Bool)? {
+        var picked: (el: AXUIElement, label: String, frame: CGRect, isTabRole: Bool)?
+        if !wantLabel.isEmpty {
+            var bestScore = 0
+            for tab in tabs {
+                let normTab = normalize(tab.label)
+                var score = 0
+                if normTab == wantLabel {
+                    score = 1000
+                } else if matchesTitle(tab.label, needle: wantLabel) {
+                    score = 800
+                } else {
+                    let strict = matchSubagentTextStrict(tab.label, needle: wantLabel)
+                    if strict > 0 {
+                        score = strict
+                    } else if wantLabel.count >= 6 && normTab.count >= 6
+                        && (wantLabel.hasPrefix(normTab) || normTab.hasPrefix(wantLabel)) {
+                        score = 400
+                    }
+                }
+                if score > 0 && tab.isTabRole { score += 100 }
+                if score > bestScore {
+                    bestScore = score
+                    picked = tab
+                }
+            }
+        }
+        let roleTabs = tabs.filter(\.isTabRole)
+        if picked == nil,
+           let parentID, let targetTabID,
+           case .found(let panes) = readGlassConversationPanes(forParent: parentID),
+           let ids = panes.tabAgentIds,
+           let idx = ids.firstIndex(of: targetTabID),
+           roleTabs.count == ids.count,
+           idx < roleTabs.count {
+            picked = roleTabs[idx]
+        }
+        // Parent conversation is always the first entry in tabAgentIds, so fall back to the leftmost tab.
+        if picked == nil && isParentTab {
+            if let firstRole = roleTabs.first {
+                picked = firstRole
+            } else if tabs.count >= 2 {
+                var bestRow: [(el: AXUIElement, label: String, frame: CGRect, isTabRole: Bool)] = []
+                for anchor in tabs {
+                    let row = tabs.filter { abs($0.frame.midY - anchor.frame.midY) <= 10 }
+                    if row.count > bestRow.count { bestRow = row }
+                }
+                if bestRow.count >= 2 {
+                    picked = bestRow.min(by: { $0.frame.minX < $1.frame.minX })
+                }
+            }
+        }
+        return picked
+    }
+
+    @discardableResult
+    private func restoreGlassTabQuietly(in win: AXUIElement, parentID: String, targetTabID: String) -> Bool {
+        let tabs = findGlassConversationTabs(in: win)
+        guard !tabs.isEmpty else { return false }
+        let wantLabel = normalize(composerTitle(forID: targetTabID) ?? "")
+        guard let target = pickGlassConversationTab(
+            from: tabs,
+            wantLabel: wantLabel,
+            isParentTab: targetTabID == parentID,
+            parentID: parentID,
+            targetTabID: targetTabID
+        ) else { return false }
+        guard pressSelfOrAncestor(target.el) else { return false }
+        return waitForGlassTab(parentID: parentID, targetTabID: targetTabID, timeout: 0.5)
+    }
+
+    private func clickGlassTabBar(
+        in win: AXUIElement,
+        app: NSRunningApplication,
+        appEl: AXUIElement,
+        parentID: String,
+        targetTabID: String,
+        wantLabel: String,
+        isParentTab: Bool
+    ) -> Bool {
+        let tabs = findGlassConversationTabs(in: win)
+        guard !tabs.isEmpty else { return false }
+        guard let target = pickGlassConversationTab(
+            from: tabs,
+            wantLabel: wantLabel,
+            isParentTab: isParentTab,
+            parentID: parentID,
+            targetTabID: targetTabID
+        ) else {
+            return false
+        }
+        if pressSelfOrAncestor(target.el) {
+            if waitForGlassTab(parentID: parentID, targetTabID: targetTabID, timeout: 1.2) { return true }
+        } else if pressWithRaiseFallback(target.el, app: app, appEl: appEl, win: win, refind: { target.el }) {
+            if waitForGlassTab(parentID: parentID, targetTabID: targetTabID, timeout: 1.2) { return true }
+        }
+        return false
+    }
+
+    private func switchGlassTab(
+        in win: AXUIElement,
+        app: NSRunningApplication,
+        appEl: AXUIElement,
+        parentID: String,
+        targetTabID: String,
+        parentTitle: String,
+        subagentName: String
+    ) -> Bool {
+        let initial = activeGlassTabID(forParent: parentID)
+        switch initial {
+        case .active(let cur) where cur == targetTabID:
+            return true
+        case .error:
+            return false
+        case .active, .noRow:
+            break
+        }
+        let isParentTab = (targetTabID == parentID)
+        let wantLabel = normalize(isParentTab ? parentTitle : subagentName)
+
+        if clickGlassTabBar(
+            in: win, app: app, appEl: appEl,
+            parentID: parentID, targetTabID: targetTabID,
+            wantLabel: wantLabel, isParentTab: isParentTab
+        ) {
+            return true
+        }
+
+        // For a subagent tab not yet open in the tab bar, expand the parent's Subagent Tray and click its row.
+        if !isParentTab && !subagentName.isEmpty {
+            switch activeGlassTabID(forParent: parentID) {
+            case .active(let cur) where cur != parentID:
+                _ = clickGlassTabBar(
+                    in: win, app: app, appEl: appEl,
+                    parentID: parentID, targetTabID: parentID,
+                    wantLabel: normalize(parentTitle), isParentTab: true
+                )
+                Thread.sleep(forTimeInterval: 0.15)
+            case .error:
+                return false
+            case .active, .noRow:
+                break
+            }
+            let preTrayState = activeGlassTabID(forParent: parentID)
+            if preTrayState == .active(parentID) || preTrayState == .noRow {
+                let comp = findComposer(in: win)
+                expandSubagentTray(in: win, composer: comp)
+                if let row = findSubagentTrayRow(in: win, composer: comp, subagentName: subagentName) {
+                    if pressSelfOrAncestor(row) && waitForGlassTab(parentID: parentID, targetTabID: targetTabID, timeout: 1.2) {
+                        return true
+                    }
+                    if pressWithRaiseFallback(row, app: app, appEl: appEl, win: win, refind: {
+                        self.findSubagentTrayRow(in: win, composer: self.findComposer(in: win), subagentName: subagentName)
+                    }) && waitForGlassTab(parentID: parentID, targetTabID: targetTabID, timeout: 1.2) {
+                        return true
+                    }
+                }
+            }
+        }
+
+        // Wake a cold unfocused window once if tab bar nodes had not materialized yet.
+        if (!wantLabel.isEmpty || isParentTab || initial != .noRow) && (!app.isActive || !isFocusedWindow(appEl: appEl, win: win)) {
+            _ = unminimizeIfNeeded(win)
+            app.unhide()
+            activateApp(app)
+            raiseWindow(win)
+            _ = ensureWebTreesLoaded(appEl: appEl)
+            Thread.sleep(forTimeInterval: 0.20)
+            if clickGlassTabBar(
+                in: win, app: app, appEl: appEl,
+                parentID: parentID, targetTabID: targetTabID,
+                wantLabel: wantLabel, isParentTab: isParentTab
+            ) {
+                return true
+            }
+            if !isParentTab && !subagentName.isEmpty {
+                let wakeTrayState = activeGlassTabID(forParent: parentID)
+                if wakeTrayState == .active(parentID) || wakeTrayState == .noRow {
+                    let comp = findComposer(in: win)
+                    expandSubagentTray(in: win, composer: comp)
+                    if let row = findSubagentTrayRow(in: win, composer: comp, subagentName: subagentName),
+                       pressSelfOrAncestor(row),
+                       waitForGlassTab(parentID: parentID, targetTabID: targetTabID, timeout: 1.2) {
+                        return true
+                    }
+                }
+            }
+        }
+
+        return activeGlassTabID(forParent: parentID) == .active(targetTabID)
+    }
+
+    private func ensureGlassTabMatch(
+        in win: AXUIElement,
+        app: NSRunningApplication,
+        appEl: AXUIElement,
+        parentID: String,
+        targetTabID: String,
+        parentTitle: String,
+        subagentName: String
+    ) -> (AXUIElement?, String?) {
+        if switchGlassTab(
+            in: win, app: app, appEl: appEl,
+            parentID: parentID, targetTabID: targetTabID,
+            parentTitle: parentTitle, subagentName: subagentName
+        ) {
+            settleSwitchedChat(in: win)
+            return (win, nil)
+        }
+        let targetDesc: String
+        if targetTabID == parentID {
+            targetDesc = parentTitle.isEmpty ? "the parent chat tab" : "parent tab \"\(parentTitle)\""
+        } else {
+            targetDesc = subagentName.isEmpty ? "subagent tab \(targetTabID)" : "subagent tab \"\(subagentName)\""
+        }
+        switch activeGlassTabID(forParent: parentID) {
+        case .active(let cur):
+            return (nil, "Cursor is showing a different tab (\(cur)) instead of \(targetDesc); switch tabs in Cursor and try again")
+        case .noRow:
+            return (nil, "Cursor has no open conversation tab for \(targetDesc); open \(targetDesc) in Cursor and try again")
+        case .error:
+            return (nil, "could not verify active Cursor Glass tab for \(targetDesc); switch tabs in Cursor and try again")
+        }
     }
 
     private func selectChat(appEl: AXUIElement, title: String) -> Bool {
@@ -1410,7 +2496,7 @@ final class CursorAXBridge {
         return matched
     }
 
-    private func clickSidebarMatch(in win: AXUIElement, needle: String) -> Bool {
+    private func clickSidebarMatch(in win: AXUIElement, needle: String, sidebarOnly: Bool = false) -> Bool {
         let winX = axFrame(win)?.origin.x ?? 0
         var sideExact: AXUIElement?
         var sideFuzzy: (el: AXUIElement, score: Int)?
@@ -1448,7 +2534,8 @@ final class CursorAXBridge {
             }
             return true
         }
-        guard let target = sideExact ?? sideFuzzy?.el ?? otherExact ?? otherFuzzy?.el else { return false }
+        let fallback = sidebarOnly ? nil : (otherExact ?? otherFuzzy?.el)
+        guard let target = sideExact ?? sideFuzzy?.el ?? fallback else { return false }
         return pressSelfOrAncestor(target)
     }
 
@@ -1778,7 +2865,16 @@ final class CursorAXBridge {
         }
     }
 
-    private func findApprovalButton(in win: AXUIElement, composer: AXUIElement? = nil, accept: Bool, mode: String = "once", match: [String] = [], requireMatch: Bool = false) -> (AXUIElement?, String?) {
+    private func findApprovalButton(
+        in win: AXUIElement,
+        composer: AXUIElement? = nil,
+        accept: Bool,
+        mode: String = "once",
+        match: [String] = [],
+        requireMatch: Bool = false,
+        subagentName: String = "",
+        inDedicatedSubagentTab: Bool = false
+    ) -> (AXUIElement?, String?) {
         let target = approvalTarget(accept: accept, mode: mode)
         let wantPrimary = target.primary
         let denyWords = target.denyWords
@@ -1812,14 +2908,26 @@ final class CursorAXBridge {
         let main = chosen.filter { ($0.frame.map { $0.origin.x - winX >= 180 }) ?? false }
         var pool = main.isEmpty ? chosen : main
 
-        let hints = match.map { normalize($0) }.filter { $0.count >= 2 }
-        if requireMatch || !hints.isEmpty {
+        // Explicit accept_all targets a chat-wide "Accept all"/"Allow all" button rather than a single tool card.
+        if accept && mode == "accept_all" && !hasDistinctCards(pool) {
+            return (pool[0].el, nil)
+        }
+
+        let matchHints = match.map { normalize($0) }.filter { $0.count >= 2 }
+        let subHintRaw = normalize(subagentName)
+        let subHint = subHintRaw.count >= 2 ? subHintRaw : ""
+        let effectiveHints = !matchHints.isEmpty ? matchHints : (subHint.isEmpty ? [] : [subHint])
+
+        if requireMatch || !effectiveHints.isEmpty {
             let ambigMsg = "multiple Cursor prompts are open in this chat and could not be matched uniquely; respond in Cursor"
-            if requireMatch && hints.isEmpty {
+            if requireMatch && effectiveHints.isEmpty {
+                if inDedicatedSubagentTab && !hasDistinctCards(pool) {
+                    return (pool[0].el, nil)
+                }
                 return (nil, ambigMsg)
             }
             let poolItems = pool
-            let scored = pool.map { cand -> (el: AXUIElement, frame: CGRect?, score: Int) in
+            let cards = pool.map { cand -> (el: AXUIElement, frame: CGRect?, txt: String) in
                 var others = poolItems.filter { !CFEqual($0.el, cand.el) }
                 if !otherAllow.isEmpty, let cy = cand.frame?.midY {
                     for b in otherAllow where !CFEqual(b.el, cand.el) {
@@ -1828,19 +2936,44 @@ final class CursorAXBridge {
                         }
                     }
                 }
-                let txt = approvalCardText(around: cand.el, otherButtons: others)
-                return (cand.el, cand.frame, scoreHints(hints, against: txt))
+                return (cand.el, cand.frame, approvalCardText(around: cand.el, otherButtons: others))
             }
-            let bestScore = scored.map(\.score).max() ?? 0
+            var scored = cards.map { (el: $0.el, frame: $0.frame, txt: $0.txt, score: scoreHints(effectiveHints, against: $0.txt)) }
+            var bestScore = scored.map(\.score).max() ?? 0
+            // Fall back to subagentName scope hint when tray rows omit rawArgs text.
+            if bestScore == 0 && !matchHints.isEmpty && !subHint.isEmpty {
+                scored = cards.map { (el: $0.el, frame: $0.frame, txt: $0.txt, score: scoreHints([subHint], against: $0.txt)) }
+                bestScore = scored.map(\.score).max() ?? 0
+            }
             if requireMatch {
-                guard bestScore > 0 else { return (nil, ambigMsg) }
-                let top = scored.filter { $0.score == bestScore }
+                if bestScore == 0 {
+                    if inDedicatedSubagentTab && !hasDistinctCards(pool) {
+                        return (pool[0].el, nil)
+                    }
+                    return (nil, ambigMsg)
+                }
+                var top = scored.filter { $0.score == bestScore }
+                if hasDistinctCards(top.map { ($0.el, $0.frame) }) && !subHint.isEmpty {
+                    let subScored = top.map { (el: $0.el, frame: $0.frame, txt: $0.txt, score: scoreHints([subHint], against: $0.txt)) }
+                    let bestSub = subScored.map(\.score).max() ?? 0
+                    if bestSub > 0 {
+                        top = subScored.filter { $0.score == bestSub }
+                    }
+                }
                 if hasDistinctCards(top.map { ($0.el, $0.frame) }) {
                     return (nil, ambigMsg)
                 }
                 pool = top.map { ($0.el, $0.frame) }
             } else if bestScore > 0 {
-                pool = scored.filter { $0.score == bestScore }.map { ($0.el, $0.frame) }
+                var top = scored.filter { $0.score == bestScore }
+                if hasDistinctCards(top.map { ($0.el, $0.frame) }) && !subHint.isEmpty {
+                    let subScored = top.map { (el: $0.el, frame: $0.frame, txt: $0.txt, score: scoreHints([subHint], against: $0.txt)) }
+                    let bestSub = subScored.map(\.score).max() ?? 0
+                    if bestSub > 0 {
+                        top = subScored.filter { $0.score == bestSub }
+                    }
+                }
+                pool = top.map { ($0.el, $0.frame) }
             }
         }
         if pool.count == 1 { return (pool[0].el, nil) }

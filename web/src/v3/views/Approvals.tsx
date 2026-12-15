@@ -11,7 +11,8 @@ import { api } from "../../api/client";
 import { fmtAgo, projectName, shortCwd } from "../../lib/format";
 import { dropPerm, useLive } from "../../lib/ws";
 import { ApiError } from "../api/client";
-import { cursorApi } from "../api/cursor";
+import { claudeDeskApi } from "../api/claudeDesk";
+import { cursorApi, isCursorAlreadyResolved } from "../api/cursor";
 import { dropNeedsYou, refreshNeedsYou, useNeedsYou, type NeedsYouItem } from "../api/needsYou";
 import { p7, type TermAnswerBody, type TermQuestion } from "../api/p7";
 import type { Approval } from "../api/types";
@@ -404,7 +405,8 @@ function waited(at: number): string {
   return d >= 1 ? `Waiting ${d} ${d === 1 ? "day" : "days"}` : fmtAgo(at, " ago");
 }
 
-function Head({ agent, verb, title, at, pos, total, risk, plain, subagent, chatQueue }: { agent: string; verb: string; title: string; at: number; pos: number; total: number; risk?: Approval["risk"]; plain?: boolean; subagent?: string; chatQueue?: string }) {
+function Head({ agent, who, verb, title, at, pos, total, risk, plain, subagent, chatQueue }: { agent: string; who?: string; verb: string; title: string; at: number; pos: number; total: number; risk?: Approval["risk"]; plain?: boolean; subagent?: string; chatQueue?: string }) {
+  const label = who || agentName(agent);
   return (
     <div className="apv-head">
       <span className="apv-glyph">
@@ -413,7 +415,7 @@ function Head({ agent, verb, title, at, pos, total, risk, plain, subagent, chatQ
       <span className="apv-who">
         {plain ? (
           <span className="apv-verb trunc">
-            <b>{agentName(agent)}</b>
+            <b>{label}</b>
             {title ? ` · ${title}` : ""}
           </span>
         ) : (
@@ -423,7 +425,7 @@ function Head({ agent, verb, title, at, pos, total, risk, plain, subagent, chatQ
               {subagent ? ` · ${subagent}` : ""}
             </span>
             <span className="apv-verb">
-              <b>{agentName(agent)}</b> {verb}
+              <b>{label}</b> {verb}
             </span>
           </>
         )}
@@ -638,10 +640,10 @@ function ErrorFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract
   const resume = () =>
     commit("Resumed", async () => {
       try {
-        await cursorApi.resume(it.sessionId || tid);
+        await cursorApi.resume(it.sessionId || tid, it.promptKey);
         return "ok";
       } catch (e) {
-        return resultOf(e);
+        return isCursorAlreadyResolved(e) ? "elsewhere" : (e as Error).message;
       }
     });
   const dismiss = () =>
@@ -692,6 +694,7 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
   const [reply, setReply] = useState("");
   const [replyBusy, setReplyBusy] = useState(false);
   const meta = promptMeta(it);
+  const isTerminal = !meta.cursor && !meta.claudeDesk;
   useEffect(() => {
     setMovedCursor(false);
     setReply("");
@@ -723,8 +726,8 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
     });
   };
   const yes = () =>
-    commit(movedCursor && !meta.cursor ? "Enter" : meta.allowLabel, async () => {
-      if (movedCursor && !meta.cursor) {
+    commit(movedCursor && isTerminal ? "Enter" : meta.allowLabel, async () => {
+      if (movedCursor && isTerminal) {
         try {
           await api.sendKeys(sid, ["Enter"]);
           setMovedCursor(false);
@@ -749,6 +752,18 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
       setOpening(false);
     }
   };
+  const openClaudeDesk = async () => {
+    if (!sid || opening) return;
+    setOpening(true);
+    setOpenErr("");
+    try {
+      await claudeDeskApi.open(sid);
+    } catch (e) {
+      setOpenErr((e as Error).message || "Could not open Claude Desktop");
+    } finally {
+      setOpening(false);
+    }
+  };
   const menu = it.menu?.options.length ? it.menu : undefined;
   const pick = (o: { id: string; label: string }) => commit(o.label, () => answerPrompt(sid, "option", it.promptKey, o.id));
   const deny = menu && menu.options.find((o) => o.id === "deny");
@@ -758,12 +773,13 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
     <>
       <Head
         agent={agentOf(req)}
+        who={meta.claudeDesk ? "Claude Desktop" : undefined}
         verb={meta.verb}
         title={title || projectName(it.cwd || "")}
         at={req.at}
         pos={pos}
         total={total}
-        plain={!meta.cursor}
+        plain={isTerminal}
         subagent={meta.subagent}
         chatQueue={it.queueTotal && it.queueTotal > 1 && it.queueIndex ? `#${it.queueIndex} of ${it.queueTotal}` : undefined}
       />
@@ -781,7 +797,7 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
       ) : !on ? null : (
         <>
           <div className="apv-acts">
-            {!meta.cursor && sid && (
+            {isTerminal && sid && (
               <>
                 <button type="button" className="apv-btn wa-navk" onClick={() => void sendKey("Up")} aria-label="Up" title="Move cursor up in terminal">
                   ↑
@@ -792,13 +808,13 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
               </>
             )}
             <button className="apv-btn yes" onClick={yes}>
-              {movedCursor && !meta.cursor ? "Enter" : meta.allowLabel} <span className="kbd">↵</span>
+              {movedCursor && isTerminal ? "Enter" : meta.allowLabel} <span className="kbd">↵</span>
             </button>
             <button className="apv-btn no" onClick={no}>
               {meta.denyLabel} <span className="kbd">D</span>
             </button>
           </div>
-          {!meta.cursor && sid && (
+          {isTerminal && sid && (
             <div className="wa-reply">
               <input
                 className="inp"
@@ -820,11 +836,16 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
       )}
       {!on && <div className="apv-note xs">{meta.unanswerableHint}</div>}
       {openErr && <div className="apv-note xs">{openErr}</div>}
-      {(!on || meta.cursor) && (
+      {(!on || meta.cursor || meta.claudeDesk) && (
         <div className="apv-acts">
           {meta.cursor && sid && (
             <button className="apv-btn" disabled={opening} onClick={() => void openCursor()}>
               {opening ? "Opening…" : "Open in Cursor"}
+            </button>
+          )}
+          {meta.claudeDesk && sid && (
+            <button className="apv-btn" disabled={opening} onClick={() => void openClaudeDesk()}>
+              {opening ? "Opening…" : "Open in Claude Desktop"}
             </button>
           )}
           <button className="apv-btn no" onClick={dismiss}>

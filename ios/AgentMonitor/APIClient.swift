@@ -218,23 +218,24 @@ struct APIClient {
     func send(_ id: String, text: String, enter: Bool) async throws {
         try await post("/api/session/send/\(enc(id))", body: ["text": text, "enter": enter])
     }
-    /// Answers the open terminal prompt; the daemon reads the screen and refuses a changed prompt.
+    /// Answers the open terminal or desktop prompt; the daemon checks the prompt key first.
+    func answerPrompt(_ id: String, answer: String, key: String?) async throws {
+        var body: [String: Any] = ["answer": answer]
+        if let key, !key.isEmpty { body["key"] = key }
+        try await post("/api/session/prompt/\(enc(id))", body: body, timeout: 45)
+    }
     func answerPrompt(_ id: String, yes: Bool, key: String?) async throws {
-        var body: [String: Any] = ["answer": yes ? "yes" : "no"]
-        if let key { body["key"] = key }
-        try await post("/api/session/prompt/\(enc(id))", body: body)
+        try await answerPrompt(id, answer: yes ? "yes" : "no", key: key)
     }
     /// Picks a menu option on the open terminal prompt; the daemon moves the cursor and checks it first.
     func answerPromptOption(_ id: String, option: String, key: String?) async throws {
         var body: [String: Any] = ["answer": "option", "option": option]
-        if let key { body["key"] = key }
-        try await post("/api/session/prompt/\(enc(id))", body: body)
+        if let key, !key.isEmpty { body["key"] = key }
+        try await post("/api/session/prompt/\(enc(id))", body: body, timeout: 45)
     }
     /// Clears a prompt card answered elsewhere; a prompt still on a watched screen comes back.
     func dismissPrompt(_ id: String, key: String? = nil) async throws {
-        var body: [String: Any] = ["answer": "dismiss"]
-        if let key, !key.isEmpty { body["key"] = key }
-        try await post("/api/session/prompt/\(enc(id))", body: body)
+        try await answerPrompt(id, answer: "dismiss", key: key)
     }
     func keys(_ id: String, _ keys: [String]) async throws {
         try await post("/api/session/keys/\(enc(id))", body: ["keys": keys])

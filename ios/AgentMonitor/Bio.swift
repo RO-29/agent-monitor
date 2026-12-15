@@ -90,6 +90,10 @@ enum Bio {
         return p.ctx
     }
 
+    private static func storeContext(_ ctx: LAContext) {
+        lock.withLock { passed = (ctx, Date().addingTimeInterval(grace)) }
+    }
+
     /// A new LAContext that passed Face ID; the Secure Enclave key then signs with it and shows no second prompt.
     private static func passedContext(reason: String) async throws -> LAContext {
         let ctx = LAContext()
@@ -97,7 +101,7 @@ enum Bio {
         await MainActor.run { prompting = true }
         defer { Task { @MainActor in prompting = false } }
         try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
-        lock.lock(); passed = (ctx, Date().addingTimeInterval(grace)); lock.unlock()
+        storeContext(ctx)
         return ctx
     }
 
@@ -108,6 +112,8 @@ enum Bio {
         if p == "/api/runs/start" { return "Run a command on the Mac" }
         if p == "/api/bg/stop" { return "Stop a command on the Mac" }
         if p.hasPrefix("/api/logins/") { return p.hasSuffix("/callback") ? "Finish a sign-in on the Mac" : "Type into a terminal on the Mac" }
+        if p.hasPrefix("/api/session/prompt/") { return "Approve or reject an agent prompt" }
+        if p.hasPrefix("/api/cursor/chat/") { return "Control a Cursor Desktop chat" }
         if p.hasSuffix("/decide") || p.hasSuffix("/respond") || p.hasSuffix("/answer") || p.contains("/keys/") || p.contains("/send/") { return "Approve an agent request" }
         return "Change a setting on the Mac"
     }

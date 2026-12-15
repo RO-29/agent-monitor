@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -276,6 +277,65 @@ var cursorWaitCache struct {
 	list  []cursorWait
 }
 
+var (
+	cursorWaitRefreshMu   sync.Mutex
+	cursorWaitRefreshOnce sync.Once
+)
+
+type cursorPendingCacheEntry struct {
+	updatedAt int64
+	headCount int
+	lastBid   string
+	logStamp  string
+	infos     []cursorPendingInfo
+}
+
+var cursorPendingCache = struct {
+	sync.Mutex
+	m map[string]cursorPendingCacheEntry
+}{m: map[string]cursorPendingCacheEntry{}}
+
+func cursorWaitFileStampParts() (string, string) {
+	dbStamp := cursorDesktopFileStamp()
+	if dbStamp == "" {
+		return "", ""
+	}
+	logStamp := cursorRendererLogStamp()
+	if logStamp != "" {
+		return dbStamp + "|rlog:" + logStamp, logStamp
+	}
+	return dbStamp, ""
+}
+
+func cursorWaitFileStamp() string {
+	stamp, _ := cursorWaitFileStampParts()
+	return stamp
+}
+
+// cursorWaitingCached returns the last scanned waits without opening SQLite on hot paths.
+func cursorWaitingCached() []cursorWait {
+	cursorWaitCache.Lock()
+	list := cursorWaitCache.list
+	cursorWaitCache.Unlock()
+	return list
+}
+
+func startCursorWaitRefresher() {
+	cursorWaitRefreshOnce.Do(func() {
+		go func() {
+			var lastStamp string
+			for ; ; time.Sleep(time.Second) {
+				st := cursorWaitFileStamp()
+				if st == "" || st == lastStamp {
+					continue
+				}
+				lastStamp = st
+				cursorWaiting(false)
+			}
+		}()
+	})
+}
+
 func cursorResolveRootDB(db *sql.DB, startID, directParent, rootParent string) (rootID, rootName, rootWs string, ok bool) {
 	visited := map[string]bool{startID: true}
 	cur := firstOf(directParent, rootParent)
@@ -340,19 +400,29 @@ func formatSubagentWaitMessage(subName, msg string) string {
 
 // cursorWaiting lists desktop chats (including non-archived subagents) blocked on a Cursor native approval.
 func cursorWaiting(fresh bool) []cursorWait {
-	stamp := cursorDesktopFileStamp()
-	cursorWaitCache.Lock()
-	if !fresh && stamp != "" && cursorWaitCache.stamp == stamp {
-		list := cursorWaitCache.list
+	stamp, logStamp := cursorWaitFileStampParts()
+	if !fresh {
+		cursorWaitCache.Lock()
+		if (stamp != "" && cursorWaitCache.stamp == stamp) || (stamp == "" && !cursorWaitCache.at.IsZero() && time.Since(cursorWaitCache.at) < 500*time.Millisecond) {
+			list := cursorWaitCache.list
+			cursorWaitCache.Unlock()
+			return list
+		}
 		cursorWaitCache.Unlock()
-		return list
 	}
-	if !fresh && time.Since(cursorWaitCache.at) < time.Second {
-		list := cursorWaitCache.list
+
+	cursorWaitRefreshMu.Lock()
+	defer cursorWaitRefreshMu.Unlock()
+	stamp, logStamp = cursorWaitFileStampParts()
+	if !fresh {
+		cursorWaitCache.Lock()
+		if (stamp != "" && cursorWaitCache.stamp == stamp) || (stamp == "" && !cursorWaitCache.at.IsZero() && time.Since(cursorWaitCache.at) < 500*time.Millisecond) {
+			list := cursorWaitCache.list
+			cursorWaitCache.Unlock()
+			return list
+		}
 		cursorWaitCache.Unlock()
-		return list
 	}
-	cursorWaitCache.Unlock()
 
 	db, err := openCursorDesktop()
 	if err != nil {
@@ -469,7 +539,7 @@ func cursorWaiting(fresh bool) []cursorWait {
 	hasChildBubbleForParent := map[string]bool{}
 	var legacyCands []cand
 	for _, c := range cands {
-		if infos := cursorPendingBubbleInfo(db, c.id); len(infos) > 0 {
+		if infos := cursorPendingBubbleInfoFor(db, c.id, c.updated, !fresh, logStamp); len(infos) > 0 {
 			tid, tname, tws, subID, subName, valid := resolveTarget(c)
 			if !valid {
 				continue
@@ -543,7 +613,7 @@ func cursorWaiting(fresh bool) []cursorWait {
 		}
 		return a.BubbleKey < b.BubbleKey
 	})
-	if cur := cursorDesktopFileStamp(); cur == "" || cur == stamp {
+	if cur := cursorWaitFileStamp(); cur == "" || cur == stamp {
 		cursorWaitCache.Lock()
 		cursorWaitCache.at = time.Now()
 		cursorWaitCache.stamp = stamp
@@ -706,6 +776,10 @@ func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 
 // cursorPendingBubbleInfo returns all pending native prompt bubbles in the current turn in oldest-first order.
 func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo {
+	return cursorPendingBubbleInfoFor(db, composerID, 0, false, "")
+}
+
+func cursorPendingBubbleInfoFor(db *sql.DB, composerID string, updatedAt int64, useCache bool, logStamp string) []cursorPendingInfo {
 	var heads []cursorBubbleHead
 	if pages := cursorConvHeaderPages(db, composerID); len(pages) > 0 {
 		from := max(0, len(pages)-3)
@@ -722,6 +796,16 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 	if len(heads) == 0 {
 		return nil
 	}
+	lastBid := heads[len(heads)-1].BubbleID
+	cacheKey := cursorDesktopDir() + "\x00" + composerID
+	if useCache && updatedAt > 0 {
+		cursorPendingCache.Lock()
+		if e, ok := cursorPendingCache.m[cacheKey]; ok && len(e.infos) == 0 && e.updatedAt == updatedAt && e.headCount == len(heads) && e.lastBid == lastBid && e.logStamp == logStamp {
+			cursorPendingCache.Unlock()
+			return e.infos
+		}
+		cursorPendingCache.Unlock()
+	}
 	var out []cursorPendingInfo
 	seenKey := map[string]bool{}
 	seenToolAfter := false
@@ -729,6 +813,10 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 	for i := len(heads) - 1; i >= start; i-- {
 		if heads[i].Type == 1 {
 			break
+		}
+		if heads[i].groupingTerminal() {
+			seenToolAfter = true
+			continue
 		}
 		bid := heads[i].BubbleID
 		if bid == "" {
@@ -744,6 +832,8 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 			CreatedAt string `json:"createdAt"`
 			Tool      *struct {
 				Name           string          `json:"name"`
+				Title          string          `json:"title"`
+				Description    string          `json:"description"`
 				Status         string          `json:"status"`
 				ToolCallID     string          `json:"toolCallId"`
 				RawArgs        string          `json:"rawArgs"`
@@ -751,6 +841,7 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 				Result         json.RawMessage `json:"result"`
 				AdditionalData *struct {
 					Status                  string            `json:"status"`
+					StartedAtMs             int64             `json:"startedAtMs"`
 					BlockReason             string            `json:"blockReason"`
 					SmartModeApprovalReason string            `json:"smartModeApprovalReason"`
 					ReasonForAcceptReject   json.RawMessage   `json:"reasonForAcceptReject"`
@@ -791,9 +882,11 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 		hasReason := false
 		computerApp := ""
 		planURI := ""
+		var startedAtMs int64
 		var candidates []string
 		if b.Tool.AdditionalData != nil {
 			adSt = strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.Status))
+			startedAtMs = b.Tool.AdditionalData.StartedAtMs
 			blockReason = b.Tool.AdditionalData.BlockReason
 			smartReason = strings.TrimSpace(b.Tool.AdditionalData.SmartModeApprovalReason)
 			hasReason = cursorHasJSONObject(b.Tool.AdditionalData.ReasonForAcceptReject)
@@ -834,9 +927,9 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 				}
 			}
 		default:
-			if (st == "loading" || st == "pending" || st == "waiting") && b.Tool.AdditionalData != nil {
+			if (st == "loading" || st == "pending" || st == "waiting") && b.Tool.AdditionalData != nil && startedAtMs == 0 {
 				switch adSt {
-				case "cancelled", "canceled", "rejected", "aborted", "success", "error", "failed", "done", "completed":
+				case "running", "cancelled", "canceled", "rejected", "aborted", "success", "error", "failed", "done", "completed":
 				default:
 					if reviewPending {
 						pending = true
@@ -851,6 +944,10 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 			}
 		}
 		if !pending {
+			continue
+		}
+		createdMs := firstOfInt64(cursorBubbleTimeMillis(b.CreatedAt), cursorBubbleTimeMillis(heads[i].CreatedAt))
+		if cursorApprovalResumedAfter(composerID, createdMs) {
 			continue
 		}
 		sum := sha256.Sum256([]byte(firstOf(b.Tool.ToolCallID, bid)))
@@ -871,6 +968,10 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 			smartReason = strings.TrimSpace(firstOf(str(args["smartModeApprovalReason"]), str(args["smart_mode_approval_reason"])))
 		}
 		msg := cursorPendingSummaryWithMeta(b.Tool.Name, args, planURI, computerApp)
+		fallbackDesc := strings.TrimSpace(firstOf(b.Tool.Title, b.Tool.Description, str(args["description"]), str(args["title"])))
+		if strings.TrimSpace(b.Tool.RawArgs) == "" && fallbackDesc != "" && !strings.Contains(msg, fallbackDesc) {
+			msg += "\n" + clipString(fallbackDesc, 180)
+		}
 		if smartReason != "" {
 			msg += "\nAuto-review: " + clipString(smartReason, 180)
 		}
@@ -878,6 +979,9 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 			msg += "\n" + why
 		}
 		hint := cursorPendingToolHintWithMeta(b.Tool.Name, args, planURI, computerApp)
+		if hint == "" && strings.TrimSpace(b.Tool.RawArgs) == "" {
+			hint = cursorFirstLineHint(fallbackDesc)
+		}
 		var hints []string
 		addHint := func(h string) {
 			h = strings.TrimSpace(h)
@@ -901,6 +1005,13 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 		} else if strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__") {
 			addHint(formatCursorMCPName(b.Tool.Name))
 		}
+		if strings.TrimSpace(b.Tool.RawArgs) == "" {
+			addHint(b.Tool.Title)
+			addHint(b.Tool.Description)
+			if len(hints) == 0 {
+				addHint(b.Tool.Name)
+			}
+		}
 		if computerApp != "" {
 			addHint(computerApp)
 		}
@@ -908,11 +1019,26 @@ func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo 
 			bkey: bkey, toolCallID: b.Tool.ToolCallID, promptKind: cursorPromptKindForTool(b.Tool.Name),
 			msg: msg, toolName: b.Tool.Name, toolHint: hint, planURI: planURI,
 			allowlistCandidates: candidates, hints: hints,
-			createdAt: cursorBubbleTimeMillis(b.CreatedAt), seq: i,
+			createdAt: createdMs, seq: i,
 		})
 	}
 	for l, r := 0, len(out)-1; l < r; l, r = l+1, r-1 {
 		out[l], out[r] = out[r], out[l]
+	}
+	if updatedAt > 0 {
+		cursorPendingCache.Lock()
+		if len(out) > 0 {
+			// Never retain pending prompts in cache so in-place bubble status updates clear immediately.
+			delete(cursorPendingCache.m, cacheKey)
+		} else {
+			if len(cursorPendingCache.m) > 512 {
+				clear(cursorPendingCache.m)
+			}
+			cursorPendingCache.m[cacheKey] = cursorPendingCacheEntry{
+				updatedAt: updatedAt, headCount: len(heads), lastBid: lastBid, logStamp: logStamp, infos: nil,
+			}
+		}
+		cursorPendingCache.Unlock()
 	}
 	return out
 }
@@ -1311,6 +1437,9 @@ func clearCursorWaitCache() {
 	cursorWaitCache.stamp = ""
 	cursorWaitCache.at = time.Time{}
 	cursorWaitCache.Unlock()
+	cursorPendingCache.Lock()
+	clear(cursorPendingCache.m)
+	cursorPendingCache.Unlock()
 }
 
 type cursorGateEntry struct {
@@ -1526,19 +1655,24 @@ func isTransientCursorWindowErr(err error) bool {
 
 // cursorAnswerWait answers a Cursor prompt card via ext or desk AX (yes, no, dismiss, allowlist, always, accept_plan, accept_all).
 func cursorAnswerWait(id, answer, key string) (int, error) {
+	code, _, err := cursorAnswerWaitStatus(id, answer, key)
+	return code, err
+}
+
+func cursorAnswerWaitStatus(id, answer, key string) (int, bool, error) {
 	raw := strings.TrimPrefix(id, "cursor:")
 	if !strings.HasPrefix(key, "cursor-wait:"+raw+":") {
-		return http.StatusConflict, errors.New("this Cursor prompt changed; reload and look again")
+		return http.StatusConflict, false, errors.New("this Cursor prompt changed; reload and look again")
 	}
 	fp := strings.TrimPrefix(key, "cursor-wait:"+raw+":")
 	if fp == "" {
-		return http.StatusConflict, errors.New("this Cursor prompt changed; reload and look again")
+		return http.StatusConflict, false, errors.New("this Cursor prompt changed; reload and look again")
 	}
 	if answer == "dismiss" {
 		cursorDismissWait(raw, key)
 		clearCursorWaitCache()
 		publishV3("needs-you", "", nil)
-		return http.StatusOK, nil
+		return http.StatusOK, false, nil
 	}
 	var extOp, axOp, axMode string
 	preferDesk := false
@@ -1556,7 +1690,7 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 	case "accept_all":
 		extOp, axOp, axMode = "acceptAll", "accept", "accept_all"
 	default:
-		return http.StatusBadRequest, errors.New("answer must be yes, no, dismiss, allowlist, always, accept_plan or accept_all for a Cursor prompt")
+		return http.StatusBadRequest, false, errors.New("answer must be yes, no, dismiss, allowlist, always, accept_plan or accept_all for a Cursor prompt")
 	}
 	sentKey := sid(ToolCursor, raw) + "\x00" + key
 	unlock := lockCursorChat(raw)
@@ -1568,23 +1702,26 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 	if e, ok := promptAnswered[sentKey]; ok && e.state != "failed" && time.Since(e.at) < 10*time.Second {
 		promptAnswerMu.Unlock()
 		unlock()
-		return http.StatusConflict, errors.New("an answer to this prompt was already sent")
+		if e.state == "sent" && e.answer != "" && e.answer == answer {
+			return http.StatusOK, true, nil
+		}
+		return http.StatusConflict, false, errors.New("an answer to this prompt was already sent")
 	}
 	if cursorIsDismissed(raw, fp) {
 		promptAnswerMu.Unlock()
 		unlock()
-		return http.StatusConflict, errors.New("an answer to this prompt was already sent")
+		return http.StatusConflict, false, errors.New("an answer to this prompt was already sent")
 	}
-	promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "sending"}
+	promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "sending", answer: answer}
 	savePromptAnswered()
 	promptAnswerMu.Unlock()
-	fail := func(code int, err error) (int, error) {
+	fail := func(code int, err error) (int, bool, error) {
 		promptAnswerMu.Lock()
 		promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "failed"}
 		savePromptAnswered()
 		promptAnswerMu.Unlock()
 		unlock()
-		return code, err
+		return code, false, err
 	}
 	waits := cursorWaiting(true)
 	c, ok := cursorWaitingMatchIn(waits, raw, fp)
@@ -1607,8 +1744,11 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 	now := time.Now()
 	runDesk := func(cur cursorWait, curMulti bool) error {
 		title := firstOf(cur.Name, sessionTitle(sid(ToolCursor, cur.ID)))
+		targetTab := firstOf(cur.SubagentID, cur.ID)
 		return deskAXRunOp(deskAXOp{
-			Op: axOp, ComposerID: cur.ID, Title: title, Match: cur.Hints, RequireMatch: curMulti, Mode: axMode,
+			Op: axOp, ComposerID: cur.ID, TargetTabID: targetTab, Title: title,
+			Match: cur.Hints, RequireMatch: curMulti, Mode: axMode,
+			SubagentID: cur.SubagentID, SubagentName: cur.SubagentName,
 		}, 20*time.Second)
 	}
 	runDeskWithRetry := func(cur cursorWait, curMulti bool) (int, error) {
@@ -1664,7 +1804,7 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 		return fail(http.StatusBadGateway, errCursorBridgeOff)
 	}
 	promptAnswerMu.Lock()
-	promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "sent"}
+	promptAnswered[sentKey] = promptAnswerEntry{at: time.Now(), state: "sent", answer: answer}
 	savePromptAnswered()
 	promptAnswerMu.Unlock()
 	cursorDismissWait(raw, key)
@@ -1675,14 +1815,15 @@ func cursorAnswerWait(id, answer, key string) (int, error) {
 	clearCursorWaitCache()
 	unlock()
 	publishV3("needs-you", "", nil)
-	return http.StatusOK, nil
+	return http.StatusOK, false, nil
 }
 
 var cursorAfterMu = struct {
 	sync.Mutex
-	seq uint64
-	gen map[string]uint64
-}{gen: map[string]uint64{}}
+	seq    uint64
+	gen    map[string]uint64
+	cancel map[string]context.CancelFunc
+}{gen: map[string]uint64{}, cancel: map[string]context.CancelFunc{}}
 var cursorAfterWG sync.WaitGroup
 
 var (
@@ -1692,6 +1833,10 @@ var (
 
 func cancelCursorAfter(raw string) {
 	cursorAfterMu.Lock()
+	if fn := cursorAfterMu.cancel[raw]; fn != nil {
+		fn()
+		delete(cursorAfterMu.cancel, raw)
+	}
 	delete(cursorAfterMu.gen, raw)
 	cursorAfterMu.Unlock()
 }
@@ -1702,6 +1847,10 @@ func cancelCursorAfterIf(raw string, expectedGen uint64) {
 	}
 	cursorAfterMu.Lock()
 	if cursorAfterMu.gen[raw] == expectedGen {
+		if fn := cursorAfterMu.cancel[raw]; fn != nil {
+			fn()
+			delete(cursorAfterMu.cancel, raw)
+		}
 		delete(cursorAfterMu.gen, raw)
 	}
 	cursorAfterMu.Unlock()
@@ -1738,26 +1887,37 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 			wasActive = true
 		}
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	cursorAfterMu.Lock()
+	if prevCancel := cursorAfterMu.cancel[hookRaw]; prevCancel != nil {
+		prevCancel()
+	}
 	cursorAfterMu.seq++
 	myGen := cursorAfterMu.seq
 	cursorAfterMu.gen[hookRaw] = myGen
+	cursorAfterMu.cancel[hookRaw] = cancel
 	cursorAfterMu.Unlock()
 	pollInterval := cursorAfterPollInterval
 	pollMax := cursorAfterPollMax
 	cursorAfterWG.Add(1)
 	go func() {
 		defer cursorAfterWG.Done()
+		defer cancel()
 		defer func() {
 			cursorAfterMu.Lock()
 			if cursorAfterMu.gen[hookRaw] == myGen {
 				delete(cursorAfterMu.gen, hookRaw)
+				delete(cursorAfterMu.cancel, hookRaw)
 			}
 			cursorAfterMu.Unlock()
 		}()
 		attempts := 0
 		for range pollMax {
-			time.Sleep(pollInterval)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(pollInterval):
+			}
 			cursorAfterMu.Lock()
 			stale := cursorAfterMu.gen[hookRaw] != myGen
 			cursorAfterMu.Unlock()
@@ -1786,7 +1946,7 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 				}
 				return cursorWait{}, false
 			}
-			c, ok := findMatch(cursorWaiting(true))
+			c, ok := findMatch(cursorWaiting(false))
 			if !ok {
 				continue
 			}
@@ -1798,7 +1958,7 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 				unlock()
 				return
 			}
-			waits := cursorWaiting(true)
+			waits := cursorWaiting(false)
 			c, ok = findMatch(waits)
 			if !ok {
 				unlock()
@@ -1812,7 +1972,10 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 			if cursorExtWindows(now) > 0 && !multi {
 				err = cursorExtRun("accept", c.ID, "", a.Cwd, true, 8*time.Second)
 			} else if deskAXReady(now) {
-				err = deskAXRunApproval("accept", c.ID, title, c.Hints, multi, 15*time.Second)
+				err = deskAXRunOp(deskAXOp{
+					Op: "accept", ComposerID: c.ID, TargetTabID: firstOf(c.SubagentID, c.ID), Title: title,
+					Match: c.Hints, RequireMatch: multi, SubagentID: c.SubagentID, SubagentName: c.SubagentName,
+				}, 15*time.Second)
 			} else {
 				unlock()
 				return

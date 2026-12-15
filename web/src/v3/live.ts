@@ -8,7 +8,6 @@ import { showToast } from "../app/toast";
 import { onLiveEvent } from "../lib/ws";
 import { isMissing, v3 } from "./api/client";
 import type { Approval, Monitor, V3Thread } from "./api/types";
-import { whenVisible } from "../lib/poll";
 
 export type LoadStatus = "loading" | "ok" | "missing" | "error";
 
@@ -148,7 +147,7 @@ export async function loadApprovals() {
     apprAgain = false;
     return void loadApprovals();
   }
-  apprTimer = window.setTimeout(() => whenVisible(() => void loadApprovals()), s.apprStatus === "ok" ? 20_000 : 30_000);
+  apprTimer = window.setTimeout(() => !document.hidden && void loadApprovals(), s.apprStatus === "ok" ? 20_000 : 30_000);
 }
 
 // Driven rows from the daemon win; client-built rows fill in for daemons that do not list them yet.
@@ -249,14 +248,23 @@ export async function loadThreads() {
     thAgain = false;
     return void loadThreads();
   }
-  thTimer = window.setTimeout(() => whenVisible(() => void loadThreads()), 30_000);
+  thTimer = window.setTimeout(() => !document.hidden && void loadThreads(), 30_000);
 }
 // A throttle, not a debounce: steady events from many agents must not push the reload out forever.
 let debounce: number | undefined;
+let hiddenDirty = false;
 function soonThreads() {
+  if (document.hidden) {
+    hiddenDirty = true;
+    return;
+  }
   if (debounce !== undefined) return;
   debounce = window.setTimeout(() => {
     debounce = undefined;
+    if (document.hidden) {
+      hiddenDirty = true;
+      return;
+    }
     void loadThreads();
   }, 2500);
 }
@@ -267,6 +275,19 @@ export function startV3Live() {
   started = true;
   void loadApprovals();
   void loadThreads();
+  let lastWake = 0;
+  const wakeResync = () => {
+    if (document.hidden) return;
+    const now = Date.now();
+    if (now - lastWake < 500) return;
+    lastWake = now;
+    if (hiddenDirty) hiddenDirty = false;
+    window.clearTimeout(debounce);
+    debounce = undefined;
+    void loadThreads();
+    void loadApprovals();
+  };
+  document.addEventListener("visibilitychange", wakeResync);
   onLiveEvent((raw: WsEvent) => {
     const e = raw as unknown as { kind: string; approval?: Approval; monitor?: Monitor };
     if (e.kind === "approval" && e.approval) upsertApproval(e.approval);
@@ -277,8 +298,14 @@ export function startV3Live() {
       emit();
     } else if (e.kind === "upsert" || e.kind === "remove") soonThreads();
     else if (e.kind === "snapshot") {
-      void loadApprovals();
-      soonThreads();
+      if (document.hidden) {
+        hiddenDirty = true;
+      } else {
+        void loadApprovals();
+        soonThreads();
+      }
+    } else if (e.kind === "wake") {
+      wakeResync();
     }
   });
 }

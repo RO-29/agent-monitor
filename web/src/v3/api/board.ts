@@ -37,7 +37,7 @@ export interface BEdit {
 }
 
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const r = await fetch(url, { method, credentials: "same-origin", headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(url, { method, cache: "no-store", credentials: "same-origin", headers: body ? { "Content-Type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error((j as { error?: string }).error || `HTTP ${r.status}`);
   return j as T;
@@ -77,11 +77,25 @@ export function reloadTasks() {
 
 function arm() {
   void reloadTasks();
-  const off = onLiveEvent((e) => (e as { kind: string }).kind === "board" && void reloadTasks());
+  let lastWake = 0;
+  const wakeReload = () => {
+    if (document.hidden) return;
+    const now = Date.now();
+    if (now - lastWake < 300) return;
+    lastWake = now;
+    void reloadTasks();
+  };
+  const off = onLiveEvent((e) => {
+    const k = (e as { kind: string }).kind;
+    if (k === "board") void reloadTasks();
+    else if (k === "snapshot" || k === "wake") wakeReload();
+  });
+  document.addEventListener("visibilitychange", wakeReload);
   // The socket can miss a change while it reconnects; one slow read covers that.
   const t = window.setInterval(() => !document.hidden && void reloadTasks(), 120_000);
   return () => {
     off();
+    document.removeEventListener("visibilitychange", wakeReload);
     window.clearInterval(t);
   };
 }

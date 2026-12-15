@@ -5,7 +5,7 @@ import { api } from "../../../api/client";
 import type { DetailTool, SessionDetail, Span, TraceFull } from "../../../api/types";
 import { cleanMessageText } from "../../../lib/format";
 import { onLiveEvent } from "../../../lib/ws";
-import { isMissing } from "../../api/client";
+import { ApiError, isMissing } from "../../api/client";
 import { toMs, type OFile, type OItem, type OItemKind, type ORun } from "../../api/orch";
 import { p7, type WatchedItems } from "../../api/p7";
 
@@ -332,6 +332,9 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
   const [busy, setBusy] = useState(false);
   const st = useRef({ items: new Map<string, OItem>(), runs: new Map<string, ORun>(), cursor: 0, more: false, earlier: undefined as number | undefined, loaded: false });
   const inflight = useRef(false);
+  const again = useRef(false);
+  const threadIdRef = useRef(threadId);
+  threadIdRef.current = threadId;
   const legacy = useLegacyFeed(mode === "legacy" && !machine ? sessionId : "", threadId, running);
 
   const apply = (r: WatchedItems, first: boolean) => {
@@ -408,39 +411,89 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
     setVer((v) => v + 1);
     if (!sessionId) return;
     let alive = true;
+    let done = false;
+    let probing = false;
     let retry = 0;
     let tries = 0;
-    // A new session writes its transcript only after the first turn starts, so the first read retries.
-    const probe = () =>
-      p7.watchedItems(sessionId, undefined, machine).then(
+    let offProbeLive: (() => void) | undefined;
+    let offProbePush: (() => void) | undefined;
+    const stopProbeWatch = () => {
+      done = true;
+      window.clearTimeout(retry);
+      offProbeLive?.();
+      offProbePush?.();
+      document.removeEventListener("visibilitychange", onProbeVis);
+    };
+    const onProbeVis = () => {
+      if (!document.hidden && !done) void probe();
+    };
+    // A new session writes its transcript only after the first turn starts, so initial 404s retry instead of downgrading.
+    const probe = () => {
+      if (!alive || done || probing) return;
+      probing = true;
+      window.clearTimeout(retry);
+      return p7.watchedItems(sessionId, undefined, machine).then(
         (r) => {
-          if (!alive) return;
+          probing = false;
+          if (!alive || done) return;
+          stopProbeWatch();
           setError("");
           apply(r, true);
           setMode("items");
         },
         (e: Error) => {
-          if (!alive) return;
-          // The legacy transcript read is local only, so a peer 404 must show as an error, not as a blank feed.
-          if (isMissing(e)) return machine ? setError(`${machine} has no transcript for this session, or it runs an older agent-monitor (${e.message})`) : setMode("legacy");
-          setError(!e.message || /no such file/i.test(e.message) ? "waiting" : e.message);
+          probing = false;
+          if (!alive || done) return;
+          const routeMissing =
+            isMissing(e) &&
+            (!(e instanceof ApiError) ||
+              e.status === 405 ||
+              e.status === 501 ||
+              e.message === "endpoint not available" ||
+              /404 page not found/i.test(e.message));
+          if (routeMissing) {
+            stopProbeWatch();
+            if (machine) setError(`${machine} has no transcript for this session, or it runs an older agent-monitor (${e.message})`);
+            else setMode("legacy");
+            return;
+          }
+          setError(isMissing(e) || !e.message || /no such file/i.test(e.message) ? "waiting" : e.message);
           retry = window.setTimeout(probe, Math.min(30_000, 2000 * 1.5 ** tries++));
         },
       );
+    };
+    offProbeLive = onLiveEvent((e) => {
+      if (done) return;
+      if (e.kind === "snapshot" || e.kind === "wake" || (e.kind === "upsert" && e.session.id === sessionId)) void probe();
+    });
+    offProbePush = onThreadChange([sessionId, threadIdRef.current], ["items"], () => !done && void probe(), 500, machine);
+    document.addEventListener("visibilitychange", onProbeVis);
     void probe();
     return () => {
       alive = false;
-      window.clearTimeout(retry);
+      stopProbeWatch();
     };
-  }, [sessionId]);
+  }, [sessionId, machine]);
 
   // Incremental reads: every 2 s while live, every 5 s otherwise, plus one read on each live update.
   useEffect(() => {
     if (mode !== "items" || !sessionId) return;
     let alive = true;
+    let lastWake = 0;
+    inflight.current = false;
+    again.current = false;
     const poll = async () => {
-      if (inflight.current || document.hidden) return;
+      if (!alive) return;
+      if (document.hidden) {
+        again.current = true;
+        return;
+      }
+      if (inflight.current) {
+        again.current = true;
+        return;
+      }
       inflight.current = true;
+      again.current = false;
       try {
         const r = await p7.watchedItems(sessionId, { after: st.current.cursor }, machine);
         if (alive) {
@@ -450,27 +503,51 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
       } catch (e) {
         if (alive) setError((e as Error).message);
       } finally {
-        inflight.current = false;
+        if (alive) {
+          inflight.current = false;
+          if (again.current && !document.hidden) {
+            again.current = false;
+            void poll();
+          }
+        }
       }
     };
-    // ! commands and turns that fire no hook still land in the transcript, so idle sessions poll too; a pushing daemon reports each write.
     let last = Date.now();
+    const wakePoll = () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now - lastWake < 300) return;
+      lastWake = now;
+      last = now;
+      void poll();
+    };
+    // ! commands and turns that fire no hook still land in the transcript, so idle sessions poll too; a pushing daemon reports each write.
     const t = window.setInterval(() => {
+      if (document.hidden) {
+        again.current = true;
+        return;
+      }
       if (threadPushOn() && Date.now() - last < PUSHED_POLL_MS) return;
       last = Date.now();
       void poll();
     }, live ? 2000 : 5000);
+    document.addEventListener("visibilitychange", wakePoll);
     const off = onLiveEvent((e) => {
-      if (e.kind === "upsert" && e.session.id === sessionId) void poll();
+      if (e.kind === "snapshot") void poll();
+      else if (e.kind === "wake") wakePoll();
+      else if (e.kind === "upsert" && e.session.id === sessionId) void poll();
     });
     const offPush = onThreadChange([sessionId, threadId], ["items"], () => void poll(), 500, machine);
     return () => {
       alive = false;
+      inflight.current = false;
+      again.current = false;
       window.clearInterval(t);
+      document.removeEventListener("visibilitychange", wakePoll);
       off();
       offPush();
     };
-  }, [mode, sessionId, live]);
+  }, [mode, sessionId, threadId, live, machine]);
 
   const loadEarlier = async () => {
     const s = st.current;

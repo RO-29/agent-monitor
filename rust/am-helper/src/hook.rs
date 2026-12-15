@@ -230,8 +230,43 @@ fn sed_value(m: &[u8]) -> Vec<u8> {
     v
 }
 
+// Check cursor_version and transcript_path only at top-level JSON object depth.
+fn is_cursor_hook_payload(payload: &[u8]) -> bool {
+    let maybe = payload.windows(14).any(|w| w == b"cursor_version")
+        || payload.windows(7).any(|w| w == b".cursor");
+    if !maybe {
+        return false;
+    }
+    let Ok(v) = crate::json::parse_depth(payload, false, 1024) else {
+        return false;
+    };
+    if !v.is_obj() {
+        return false;
+    }
+    if let Some(cv) = v.get("cursor_version") {
+        let non_empty = match cv {
+            crate::json::Json::Str(s) => !s.trim().is_empty(),
+            crate::json::Json::Null | crate::json::Json::Bool(false) => false,
+            _ => true,
+        };
+        if non_empty {
+            return true;
+        }
+    }
+    if let Some(tp) = v.get("transcript_path").and_then(|x| x.as_str()) {
+        if tp.contains("/.cursor/") {
+            return true;
+        }
+    }
+    false
+}
+
 fn claude() -> i32 {
     let payload = read_payload();
+    // Ignore Cursor invoking Claude hooks so it never stalls or creates phantom claude: sessions.
+    if is_cursor_hook_payload(&payload) {
+        return 0;
+    }
     let base = monitor_url();
     let (ct, tt) = (Duration::from_millis(500), Duration::from_secs(5));
     let events = cat(&[&base, b"/events/claude", &host_query()]);
@@ -596,5 +631,19 @@ mod tests {
         assert!(!grep_fq(b"", b""));
         assert!(grep_fq(b"\n", b""));
         assert!(!grep_fq(b"s\nid\n", b"sid"));
+    }
+
+    #[test]
+    fn cursor_hook_payload_matches_top_level_only() {
+        assert!(is_cursor_hook_payload(br#"{"session_id":"s1","cursor_version":"2.5.0","hook_event_name":"PreToolUse"}"#));
+        assert!(is_cursor_hook_payload(br#"{"session_id":"s1","transcript_path":"/Users/rohit/.cursor/projects/p/a.jsonl"}"#));
+        assert!(is_cursor_hook_payload(br#"{"session_id":"s1","transcript_path":"\/Users\/rohit\/.cursor\/projects\/p\/a.jsonl"}"#));
+        // Nested keys or strings inside tool_input / tool_response must not be treated as Cursor payloads.
+        assert!(!is_cursor_hook_payload(br#"{"session_id":"s1","transcript_path":"/Users/rohit/.claude/projects/p/a.jsonl","tool_input":{"cursor_version":"2.5.0","transcript_path":"/Users/rohit/.cursor/projects/p/a.jsonl"}}"#));
+        assert!(!is_cursor_hook_payload(br#"{"session_id":"s1","transcript_path":"/Users/rohit/.claude/projects/p/a.jsonl","tool_response":{"text":"{\"cursor_version\":\"2.5.0\"} /.cursor/projects/x"}}"#));
+        assert!(!is_cursor_hook_payload(br#"{"session_id":"s1","items":[{"cursor_version":"2.5.0"}]}"#));
+        assert!(!is_cursor_hook_payload(br#"{"session_id":"s1","cursor_version":"","transcript_path":"/Users/rohit/.claude/a.jsonl"}"#));
+        assert!(!is_cursor_hook_payload(br#"{"session_id":"s1","cursor_version":null}"#));
+        assert!(!is_cursor_hook_payload(br#"{"session_id":"s1","hook_event_name":"SessionStart"}"#));
     }
 }

@@ -65,6 +65,7 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
     // The offline page sits at the daemon's base URL; it must not be saved as the tab's page.
     private var offlineShown = false
     private var crashes: [Date] = []
+    private var lastWakeAt: Date = .distantPast
 
     // Path, query and fragment of the current daemon page, or nil for anything else.
     var path: String? {
@@ -183,7 +184,18 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
     func windowDidResize(_ n: Notification) { syncTitlebarInset(); syncTrafficLights() }
     func windowDidEnterFullScreen(_ n: Notification) { syncTitlebarInset() }
     func windowDidExitFullScreen(_ n: Notification) { syncTitlebarInset(); syncTrafficLights() }
-    func windowDidBecomeKey(_ n: Notification) { syncTrafficLights() }
+    func windowDidBecomeKey(_ n: Notification) {
+        syncTrafficLights()
+        notifyWake()
+    }
+
+    func notifyWake() {
+        guard !offlineShown, !web.isLoading, window?.isVisible == true else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastWakeAt) >= 1.5 else { return }
+        lastWakeAt = now
+        web.evaluateJavaScript("window.__amWake && window.__amWake()", completionHandler: nil)
+    }
 
     func windowWillClose(_ n: Notification) {
         watches.removeAll()
@@ -192,7 +204,7 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
 
     @objc func goBack() { web.goBack() }
     @objc func goForward() { web.goForward() }
-    @objc func reloadPage() { web.reload() }
+    @objc func reloadPage() { web.reloadFromOrigin() }
     @objc func newThread() { go("/w/new") }
     @objc func toggleLeft() { toggleBar("left") }
     @objc func toggleRight() { toggleBar("right") }

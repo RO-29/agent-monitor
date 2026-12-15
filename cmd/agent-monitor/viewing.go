@@ -23,15 +23,21 @@ const viewTTL = 45 * time.Second
 
 func setViewing(client string, ids []string, now time.Time) {
 	viewing.Lock()
-	defer viewing.Unlock()
 	if len(ids) == 0 {
 		delete(viewing.by, client)
+		viewing.Unlock()
 		return
 	}
 	if len(ids) > 8 {
 		ids = ids[:8]
 	}
 	viewing.by[client] = viewReport{ids: ids, until: now.Add(viewTTL)}
+	viewing.Unlock()
+	for _, id := range ids {
+		if p := transcriptOfSession(id); p != "" {
+			WakeTail(p)
+		}
+	}
 }
 
 // threadOnScreen is true when some device shows this thread or session now.

@@ -791,13 +791,21 @@ func TestNeedsYouNeverEmitsTerminalPromptForCursorDesktop(t *testing.T) {
 	subHookOnlyID := "sub-notp-hook-1"
 	cliID := "cli-term-ok-1"
 
-	// Create a real agent-transcripts jsonl file for subJSONLID so scanCursorDesktopSeen overwrites cursordb:.
+	// Create a real agent-transcripts jsonl file for subJSONLID (has DB bubbles) and subHookOnlyID (no DB bubbles).
 	subDir := filepath.Join(os.Getenv("HOME"), ".cursor", "projects", "proj-notp", "agent-transcripts", subJSONLID)
 	if err := os.MkdirAll(subDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	subJSONLPath := filepath.Join(subDir, subJSONLID+".jsonl")
 	if err := os.WriteFile(subJSONLPath, []byte(`{"role":"assistant","message":{"content":[{"type":"text","text":"working"}]}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hookOnlyDir := filepath.Join(os.Getenv("HOME"), ".cursor", "projects", "proj-notp", "agent-transcripts", subHookOnlyID)
+	if err := os.MkdirAll(hookOnlyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookOnlyJSONLPath := filepath.Join(hookOnlyDir, subHookOnlyID+".jsonl")
+	if err := os.WriteFile(hookOnlyJSONLPath, []byte(`{"role":"assistant","message":{"content":[{"type":"text","text":"working"}]}}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -848,8 +856,11 @@ func TestNeedsYouNeverEmitsTerminalPromptForCursorDesktop(t *testing.T) {
 	if _, err := scanCursorDesktop(store, 0); err != nil {
 		t.Fatal(err)
 	}
-	if got := store.Get(sid(ToolCursor, subJSONLID)).TranscriptPath; got != subJSONLPath {
-		t.Fatalf("expected scanCursorDesktop to set .jsonl path, got %q", got)
+	if got := store.Get(sid(ToolCursor, subJSONLID)).TranscriptPath; got != cursorDeskPrefix+subJSONLID {
+		t.Fatalf("expected scanCursorDesktop to keep cursordb path when bubbles exist, got %q", got)
+	}
+	if got := store.Get(sid(ToolCursor, subHookOnlyID)).TranscriptPath; got != hookOnlyJSONLPath {
+		t.Fatalf("expected scanCursorDesktop to fall back to .jsonl path when DB has no bubbles, got %q", got)
 	}
 	// Remove subHookOnlyID from in-memory cursorSubs to also prove composerHeaders lookup blocks tp:.
 	cursorSubs.mu.Lock()

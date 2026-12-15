@@ -67,7 +67,23 @@ extension AppStore {
         let oldest = needsYouItems.min { $0.at < $1.at }
         let name = oldest.map { $0.title ?? (($0.cwd ?? "") as NSString).lastPathComponent } ?? ""
         let bg = sessionsByID.values.filter { $0.state != .completed && $0.state != .abandoned }.flatMap { $0.bgRunning ?? [] }
-        let firstApproval = needsYouItems.filter { $0.kind == "approval" && $0.approval != nil }.min { $0.at < $1.at }
+        let firstApproval = needsYouItems
+            .filter { ($0.kind == "approval" && $0.approval != nil) || ($0.kind == "prompt" && $0.answerable && !($0.sessionId ?? "").isEmpty) }
+            .min { $0.at < $1.at }
+        let firstApprovalID: String? = firstApproval.flatMap { it in
+            if it.kind == "approval" { return it.approval?.id }
+            return AnswerCore.promptTargetID(for: it)
+        }
+        let firstApprovalTitle: String? = firstApproval.map { it in
+            if let t = it.title, !t.isEmpty { return t }
+            if let s = it.approval?.summary, !s.isEmpty { return s }
+            if let m = it.message, !m.isEmpty {
+                let first = m.split(separator: "\n").first.map(String.init) ?? m
+                let trimmed = first.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+            return name
+        }
         let stoppedAll = needsYouItems.filter { $0.kind == "error" }
         let resumable = stoppedAll
             .filter { $0.answerable && $0.promptKey?.hasPrefix("cursor-resume:") == true }
@@ -83,14 +99,14 @@ extension AppStore {
         let step = active.map { ($0.liveActivity?.isEmpty == false ? $0.liveActivity! : $0.name) }
         return .init(
             working: workingList.count,
-            waiting: needsYouThreadCount,
+            waiting: max(needsYouThreadCount, firstApprovalID == nil ? 0 : 1),
             oldestName: name,
             oldestSince: oldest.map { Date(timeIntervalSince1970: TimeInterval($0.at) / 1000) },
             background: bg.isEmpty ? nil : bg.count,
             bgName: longest.map { $0.label.isEmpty ? $0.tool : $0.label },
             bgSince: longest.map { Date(timeIntervalSince1970: TimeInterval($0.startedAt) / 1000) },
-            approvalId: firstApproval?.approval?.id,
-            approvalTitle: firstApproval.map { $0.title ?? (($0.approval?.summary).flatMap { $0.isEmpty ? nil : $0 } ?? name) },
+            approvalId: firstApprovalID,
+            approvalTitle: firstApprovalTitle,
             stopped: stoppedAll.isEmpty ? nil : stoppedAll.count,
             stoppedSessionId: resumable.flatMap { $0.sessionId ?? $0.threadId },
             stoppedTitle: firstStopped?.displayTitle,

@@ -1,7 +1,10 @@
 // Subagents and agents a watched session started: the side panel list and the chips on the chat rows that started them.
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { fmtDuration, fmtTok, fmtUsd, modelShort, shortCwd } from "../../../lib/format";
+import { everyVisible } from "../../../lib/poll";
+import { onThreadChange } from "../../../lib/threadPush";
+import { onLiveEvent } from "../../../lib/ws";
 import { isMissing, useApi, type ApiState } from "../../api/client";
 import { req, type OItem, type ORun } from "../../api/orch";
 import { p7, type SessionChild, type SessionChildren, type WatchedItems } from "../../api/p7";
@@ -12,16 +15,41 @@ import { CopyMenu, promptEntries, useSelectCtx } from "./MsgActions";
 import { exportMarkdown } from "../../../lib/chatExport";
 import { toPlain, toSlack } from "../../../lib/slack";
 
-/** Children of one session; polled faster while the session runs. */
+/** Children of one session; reloaded on item updates, visibility changes, and polled faster while running. */
 export function useSessionChildren(sessionId: string, running: boolean): ApiState<SessionChildren> {
-  // A background subagent can run after its parent's turn ends: poll fast while any child runs.
-  // The fast poll is a second timer: a changed useApi dep would clear the data and loop.
-  const st = useApi(() => p7.sessionChildren(sessionId), [sessionId], { poll: 45_000, skip: !sessionId });
+  // Fast polling runs in a separate effect so changing running never clears data via useApi deps.
+  const st = useApi(() => p7.sessionChildren(sessionId), [sessionId], { skip: !sessionId });
   const fast = running || !!st.data?.children?.some((c) => c.status === "running");
   const { reload } = st;
+  const lastTrigger = useRef(0);
+
   useEffect(() => {
-    if (!fast || !sessionId) return;
-    const t = window.setInterval(() => !document.hidden && reload(), 5_000);
+    if (!sessionId) return;
+    const trigger = () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now - lastTrigger.current < 300) return;
+      lastTrigger.current = now;
+      reload();
+    };
+    const offPush = onThreadChange([sessionId], ["items"], trigger, 500);
+    const offLive = onLiveEvent((e) => {
+      if (e.kind === "snapshot" || e.kind === "wake") trigger();
+    });
+    const onVis = () => {
+      if (!document.hidden) trigger();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      offPush();
+      offLive();
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [sessionId, reload]);
+
+  useEffect(() => {
+    if (!sessionId) return;
+    const t = window.setInterval(() => !document.hidden && reload(), fast ? 5_000 : 45_000);
     return () => window.clearInterval(t);
   }, [fast, sessionId, reload]);
   return st;
@@ -106,41 +134,60 @@ const subagentItems = (sid: string, agentId: string, after?: number) =>
 function useSubagentFeed(sid: string, agentId: string, running: boolean) {
   const [feed, setFeed] = useState<SubFeed | null>(null);
   const [failed, setFailed] = useState<"" | "missing" | "error">("");
+  const stRef = useRef({
+    cursor: undefined as number | undefined,
+    more: false,
+    items: new Map<string, OItem>(),
+    runs: new Map<string, ORun>(),
+  });
+  const readRef = useRef<() => void>(() => {});
+
   useEffect(() => {
     setFeed(null);
     setFailed("");
-    if (!sid || !agentId) return;
+    stRef.current = { cursor: undefined, more: false, items: new Map(), runs: new Map() };
+    if (!sid || !agentId) {
+      readRef.current = () => {};
+      return;
+    }
     let alive = true;
-    let cursor: number | undefined;
-    let more = false;
-    const items = new Map<string, OItem>();
-    const runs = new Map<string, ORun>();
-    const read = () =>
-      subagentItems(sid, agentId, cursor).then(
+    const read = () => {
+      const st = stRef.current;
+      void subagentItems(sid, agentId, st.cursor).then(
         (r) => {
           if (!alive) return;
-          if (cursor == null || r.reset) {
-            items.clear();
-            runs.clear();
-            more = !!r.more;
+          if (st.cursor == null || r.reset) {
+            st.items.clear();
+            st.runs.clear();
+            st.more = !!r.more;
           }
-          for (const it of r.items || []) items.set(it.id, it);
-          for (const ru of r.runs || []) runs.set(ru.id, ru);
-          cursor = r.cursor;
-          setFeed({ items: [...items.values()], runs: [...runs.values()], more });
+          for (const it of r.items || []) st.items.set(it.id, it);
+          for (const ru of r.runs || []) st.runs.set(ru.id, ru);
+          st.cursor = r.cursor;
+          setFeed({ items: [...st.items.values()], runs: [...st.runs.values()], more: st.more });
           setFailed("");
         },
         (e: unknown) => {
-          if (alive && cursor == null) setFailed(isMissing(e) ? "missing" : "error");
+          if (alive && st.cursor == null) setFailed(isMissing(e) ? "missing" : "error");
         },
       );
-    void read();
-    const t = running ? window.setInterval(() => !document.hidden && void read(), 6_000) : 0;
+    };
+    readRef.current = read;
+    read();
     return () => {
       alive = false;
-      window.clearInterval(t);
     };
+  }, [sid, agentId]);
+
+  useEffect(() => {
+    if (!sid || !agentId) return;
+    if (!running) {
+      if (stRef.current.cursor != null) readRef.current();
+      return;
+    }
+    return everyVisible(() => readRef.current(), 6_000);
   }, [sid, agentId, running]);
+
   return { feed, failed };
 }
 

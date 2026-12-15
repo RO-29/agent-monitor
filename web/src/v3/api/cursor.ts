@@ -1,5 +1,7 @@
 // Cursor desktop chats: /api/cursor/chat/{sessionId}. Live through v3 events of kind "cursor" (key = sessionId).
 import { useCallback, useEffect, useRef, useState } from "react";
+import { everyVisible } from "../../lib/poll";
+import { ApiError } from "./client";
 import { req, type OThread } from "./orch";
 import { onLiveEvent } from "../../lib/ws";
 
@@ -56,7 +58,8 @@ export const cursorApi = {
     req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, deliveryMode ? { text, deliveryMode } : { text }),
   stop: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/stop`, {}),
   stopSubagents: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/stop-subagents`, {}),
-  resume: (sid: string) => req<{ ok: boolean; alreadyRunning?: boolean }>("POST", `${base(sid)}/resume`, {}),
+  resume: (sid: string, key?: string) =>
+    req<{ ok: boolean; alreadyRunning?: boolean; alreadyResolved?: boolean }>("POST", `${base(sid)}/resume`, key ? { key } : {}),
   dismissStop: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/dismiss-stop`, {}),
   nativeQueue: (sid: string, body: { action: CursorNativeQueueAction; index: number; text?: string }) =>
     req<{ ok: boolean }>("POST", `${base(sid)}/native-queue`, body),
@@ -67,6 +70,10 @@ export const cursorApi = {
   clear: (sid: string) => req<unknown>("POST", `${base(sid)}/clear`, {}),
   release: (sid: string) => req<unknown>("POST", `${base(sid)}/release`, {}),
 };
+
+export function isCursorAlreadyResolved(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 409 && !!(e.body as { alreadyResolved?: boolean } | undefined)?.alreadyResolved;
+}
 
 export type CursorChatStatus = "loading" | "ok" | "error";
 
@@ -97,10 +104,18 @@ export function useCursorChat(sid: string, on: boolean) {
     if (!on || !sid) return;
     load();
     const rawId = sid.startsWith("cursor:") ? sid.slice("cursor:".length) : sid;
-    const t = window.setInterval(() => !document.hidden && load(), 15_000);
+    let lastWake = 0;
+    const wakeLoad = () => {
+      const now = Date.now();
+      if (now - lastWake < 300) return;
+      lastWake = now;
+      load();
+    };
+    const stopPoll = everyVisible(wakeLoad, 15_000);
     const off = onLiveEvent((raw) => {
       const e = raw as unknown as { kind: string; key?: string; payload?: CursorChat };
       if (e.kind === "snapshot") return load();
+      if (e.kind === "wake") return wakeLoad();
       if (e.kind !== "cursor" || (e.key !== sid && e.key !== rawId)) return;
       if (e.payload && typeof e.payload.listening === "boolean") {
         genRef.current += 1;
@@ -110,7 +125,7 @@ export function useCursorChat(sid: string, on: boolean) {
     });
     return () => {
       genRef.current += 1;
-      window.clearInterval(t);
+      stopPoll();
       off();
     };
   }, [sid, on, load]);

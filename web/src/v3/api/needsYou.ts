@@ -127,14 +127,23 @@ function arm() {
       n++;
       if (!document.hidden && (!liveConnected() || n % 10 === 0)) void refreshNeedsYou();
     }, want);
-    const onVis = () => !document.hidden && void refreshNeedsYou();
-    document.addEventListener("visibilitychange", onVis);
+    let lastWake = 0;
+    const wakeRefresh = () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now - lastWake < 300) return;
+      lastWake = now;
+      void refreshNeedsYou();
+    };
+    document.addEventListener("visibilitychange", wakeRefresh);
     stopTimer = () => {
       window.clearInterval(t);
-      document.removeEventListener("visibilitychange", onVis);
+      document.removeEventListener("visibilitychange", wakeRefresh);
     };
     offLive = onLiveEvent((e) => {
-      if ((e as { kind: string }).kind === "needs-you" && !document.hidden) void refreshNeedsYou();
+      const k = (e as { kind: string }).kind;
+      if (k === "needs-you" && !document.hidden) void refreshNeedsYou();
+      else if (k === "snapshot" || k === "wake") wakeRefresh();
     });
   }
 }

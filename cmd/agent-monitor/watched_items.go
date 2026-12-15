@@ -135,8 +135,12 @@ func serveWatchedItems(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 	ref := resolveWatched(id)
-	if !ref.Resolved || ref.Path == "" {
+	if !ref.Resolved {
 		writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "no transcript for session"})
+		return
+	}
+	if ref.Path == "" {
+		writeJSON(w, &WatchedItems{ID: ref.ID, Agent: ref.Tool, Items: []*OItem{}, Runs: []*ORun{}})
 		return
 	}
 	if ref.Tool == ToolCursor {

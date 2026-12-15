@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -77,6 +79,12 @@ func cursorReadItems(id, path string) ([]*OItem, []*ORun, error) {
 	return cursorItemsFor(id, path)
 }
 
+func (ix *searchIndex) setMark(path, agent, session, cwd string, mtime int64) {
+	_, _ = ix.w.Exec(`INSERT INTO files(path, size, mtime, offset, session, agent, cwd, turn, head) VALUES(?,0,?,0,?,?,?,0,'')
+		ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime, session=excluded.session, agent=excluded.agent, cwd=excluded.cwd`,
+		path, mtime, session, agent, cwd)
+}
+
 // indexCursor re-indexes each Cursor session of the store whose last activity moved since the stored mark.
 func (ix *searchIndex) indexCursor() {
 	if store == nil {
@@ -98,9 +106,11 @@ func (ix *searchIndex) indexCursor() {
 		}
 		items, _, err := cursorReadItems(s.ID, s.TranscriptPath)
 		if err != nil {
-			if !os.IsNotExist(err) {
-				log.Printf("search: index cursor %s: %v", s.ID, err)
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, sql.ErrNoRows) {
+				ix.setMark(cursorIndexMark+s.ID, "cursor", s.ID, s.Cwd, s.LastActivityAt)
+				continue
 			}
+			log.Printf("search: index cursor %s: %v", s.ID, err)
 			continue
 		}
 		st := &searchFileState{path: cursorIndexMark + s.ID, agent: "cursor", session: s.ID, cwd: s.Cwd, mtime: s.LastActivityAt,

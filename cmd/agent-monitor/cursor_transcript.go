@@ -133,8 +133,12 @@ func cursorTranscriptBuild(threadID string, sc *bufio.Scanner, fileAt int64) ([]
 					ts = at
 				}
 			}
-			q, _ := cleanCursorUserText(rawText)
+			q, isSystemNotice := cleanCursorUserText(rawText)
 			if q == "" {
+				continue
+			}
+			if isSystemNotice {
+				add(&OItem{Kind: "other", Command: "notice", Status: "completed", Text: q, EndedAt: ts})
 				continue
 			}
 			end(ts)

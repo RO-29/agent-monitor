@@ -14,7 +14,7 @@ import { buildWRows, peerRows, treeOf, visualOrder } from "./rows";
 import { parsePeerKey, useFleet } from "../../api/fleet";
 import { rowFromSession } from "./handover";
 import { DrivenSide, WatchedSide } from "./Side";
-import { latestSession, WatchedChat, watchedLiveness } from "./WatchedChat";
+import { latestSession, usePane, WatchedChat, watchedLiveness } from "./WatchedChat";
 import { useWatchedFeed } from "./watched";
 import { useSessionChildren } from "./children";
 import { ThreadList } from "./ThreadList";
@@ -87,10 +87,11 @@ export default function Workspace() {
   useEffect(() => setTab(""), [sel, hit?.key]);
   const members = watchedSel?.thread?.sessions || [];
   const newest = watchedSel ? latestSession(watchedSel) : "";
+  const wpane = usePane(newest, !!watchedSel && !!newest);
   const tabSid = (tab && members.includes(tab) && tab) || (hit?.session && members.includes(hit.session) && hit.session) || newest;
   const onNewest = tabSid === newest;
-  const wfeed = useWatchedFeed(tabSid, watchedSel?.id || "", onNewest && !!wl?.running, onNewest && !!(wl?.owned || wl?.running));
-  const kids = useSessionChildren(watchedSel ? tabSid : "", onNewest && !!wl?.running);
+  const wfeed = useWatchedFeed(tabSid, watchedSel?.id || "", onNewest && !!wl?.running, onNewest && !!(wl?.owned || wl?.running || wpane.ok));
+  const kids = useSessionChildren(watchedSel ? tabSid : "", onNewest && !!(wl?.running || wpane.ok));
   // Below 1200px the right panel is a drawer opened from the top bar.
   const [sideOpen, setSideOpen] = useState(false);
   useEffect(() => setSideOpen(false), [sel]);

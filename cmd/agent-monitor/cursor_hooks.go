@@ -254,6 +254,17 @@ func cursorLifecycle(st *Store, ev string, p hookPayload) {
 		return
 	}
 	adoptCursorPane(p.SessionID)
+	if p.SubagentID != "" && p.ParentAgentID != "" {
+		cursorRecordSub(cursorSub{
+			ID: p.SubagentID, Parent: p.ParentAgentID, Type: p.SubagentType,
+			ToolCallID: p.ParentToolCallID, Started: time.Now().UnixMilli(),
+		})
+	} else if p.ParentAgentID != "" && p.ParentAgentID != p.SessionID {
+		cursorRecordSub(cursorSub{
+			ID: p.SessionID, Parent: p.ParentAgentID, Type: p.SubagentType,
+			ToolCallID: p.ParentToolCallID, Started: time.Now().UnixMilli(),
+		})
+	}
 	tp := p.TranscriptPath
 	if ev != "Stop" && !cursorFromCLI(p.CursorVersion) && cursorDesktopHasChat(p.SessionID) {
 		tp = cursorDeskPrefix + p.SessionID
@@ -271,6 +282,10 @@ func cursorLifecycle(st *Store, ev string, p hookPayload) {
 	default:
 		handleHook(st, ToolCursor, ClaudeHookPayload{SessionID: p.SessionID, Cwd: p.Cwd, TranscriptPath: tp,
 			HookEventName: ev, Reason: p.Reason})
+	}
+	upsertCursorUsage(st, p.SessionID, p.Model, p.InputTokens, p.OutputTokens, p.CacheReadTokens, p.CacheWriteTokens)
+	if p.ParentAgentID != "" {
+		publishCursorChat(p.ParentAgentID)
 	}
 	if approvalStore != nil {
 		approvalStore.terminalEvent(ToolCursor, p.SessionID, ev, "")

@@ -95,6 +95,7 @@ struct NeedsCards: View {
             ToastCenter.shared.show("Answered elsewhere.")
         } catch {
             errors[key] = error.localizedDescription
+            store.unsuppressNeedsYou(key: key)
             await store.loadNeedsYou()
         }
     }
@@ -107,6 +108,7 @@ struct NeedsCards: View {
             store.dropNeedsYou(key: it.key)
         } catch {
             errors[it.key] = error.localizedDescription
+            store.unsuppressNeedsYou(key: it.key, promptKey: it.promptKey)
         }
         await store.loadNeedsYou()
     }
@@ -114,12 +116,17 @@ struct NeedsCards: View {
     private func resumeCursor(_ it: NeedsYouItem, _ sid: String) async {
         working.insert(it.key); defer { working.remove(it.key) }
         do {
-            _ = try await APIClient.shared.cursorResume(sid)
+            let already = try await APIClient.shared.cursorResume(sid, key: it.promptKey)
             errors.removeValue(forKey: it.key)
             store.dropNeedsYou(key: it.key, promptKey: it.promptKey)
-            ToastCenter.shared.show("Resumed in Cursor", icon: "play.circle.fill")
+            ToastCenter.shared.show(already ? "Already running in Cursor" : "Resumed in Cursor", icon: "play.circle.fill")
+        } catch let e as APIError where e.status == 409 {
+            errors.removeValue(forKey: it.key)
+            store.dropNeedsYou(key: it.key, promptKey: it.promptKey)
+            ToastCenter.shared.show("Already resolved", icon: "checkmark.circle")
         } catch {
             errors[it.key] = error.localizedDescription
+            store.unsuppressNeedsYou(key: it.key, promptKey: it.promptKey)
         }
         await store.loadNeedsYou()
     }
@@ -132,6 +139,7 @@ struct NeedsCards: View {
             store.dropNeedsYou(key: it.key, promptKey: it.promptKey)
         } catch {
             errors[it.key] = error.localizedDescription
+            store.unsuppressNeedsYou(key: it.key, promptKey: it.promptKey)
         }
         await store.loadNeedsYou()
     }
@@ -150,6 +158,7 @@ struct PromptNeedCard: View {
 
     private var sid: String { item.sessionId ?? "" }
     private var cursorWait: Bool { (item.promptKey ?? "").hasPrefix("cursor-wait:") }
+    private var claudeWait: Bool { (item.promptKey ?? "").hasPrefix("claude-wait:") }
     private var waitingOnly: Bool { api.via == nil && store.sessionsByID[sid]?.state == .awaitingInput }
 
     var body: some View {
@@ -163,10 +172,12 @@ struct PromptNeedCard: View {
             status: status,
             onKeys: { keys in await sendKeys(keys) },
             onAnswer: { yes in await answerPrompt(yes: yes) },
+            onChoice: cursorWait ? { choice in await answerChoice(choice) } : nil,
             onReply: { text in await replyPane(text: text) },
             onDismiss: { await dismissPrompt() },
             onOption: { opt in await answerOption(opt) },
-            onOpenCursor: cursorWait ? { await openInCursor() } : nil
+            onOpenCursor: cursorWait ? { await openInCursor() } : nil,
+            onOpenClaudeDesk: claudeWait ? { await openInClaudeDesktop() } : nil
         )
         .onChange(of: item.promptKey) { _, _ in error = nil; status = nil }
     }
@@ -175,11 +186,15 @@ struct PromptNeedCard: View {
         if api.via == nil { store.dropNeedsYou(key: item.key, promptKey: item.promptKey) }
     }
 
+    private func restoreItem() {
+        if api.via == nil { store.unsuppressNeedsYou(key: item.key, promptKey: item.promptKey) }
+    }
+
     private func sendKeys(_ keys: [String]) async {
         guard !sid.isEmpty else { return }
         working = true; defer { working = false }
         do { try await api.keys(sid, keys); error = nil }
-        catch { self.error = error.localizedDescription }
+        catch { self.error = error.localizedDescription; restoreItem() }
         await store.loadNeedsYou()
     }
 
@@ -196,6 +211,25 @@ struct PromptNeedCard: View {
             ToastCenter.shared.show("Answered elsewhere.")
         } catch {
             self.error = error.localizedDescription
+            restoreItem()
+        }
+        await store.loadNeedsYou()
+    }
+
+    private func answerChoice(_ choice: String) async {
+        guard !sid.isEmpty else { return }
+        working = true; defer { working = false }
+        do {
+            try await api.answerPrompt(sid, answer: choice, key: item.promptKey)
+            error = nil; status = nil
+            dropItem()
+        } catch let e as APIError where e.status == 409 || e.status == 404 {
+            error = nil; status = nil
+            dropItem()
+            ToastCenter.shared.show("Answered elsewhere.")
+        } catch {
+            self.error = error.localizedDescription
+            restoreItem()
         }
         await store.loadNeedsYou()
     }
@@ -213,6 +247,7 @@ struct PromptNeedCard: View {
             ToastCenter.shared.show("Answered elsewhere.")
         } catch {
             self.error = error.localizedDescription
+            restoreItem()
         }
         await store.loadNeedsYou()
     }
@@ -229,6 +264,7 @@ struct PromptNeedCard: View {
             dropItem()
         } catch {
             self.error = error.localizedDescription
+            restoreItem()
         }
         await store.loadNeedsYou()
     }
@@ -242,6 +278,7 @@ struct PromptNeedCard: View {
             dropItem()
         } catch {
             self.error = error.localizedDescription
+            restoreItem()
         }
         await store.loadNeedsYou()
     }
@@ -253,6 +290,18 @@ struct PromptNeedCard: View {
             try await api.cursorOpen(sid)
             error = nil
             status = "Opened in Cursor on the Mac."
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func openInClaudeDesktop() async {
+        guard !sid.isEmpty else { return }
+        working = true; defer { working = false }
+        do {
+            try await api.claudeDeskOpen(sid)
+            error = nil
+            status = "Opened in Claude Desktop on the Mac."
         } catch {
             self.error = error.localizedDescription
         }
@@ -349,10 +398,12 @@ struct SessionApprovalCard: View {
     var status: String? = nil
     let onKeys: ([String]) async -> Void
     let onAnswer: (Bool) async -> Void
+    var onChoice: ((String) async -> Void)? = nil
     let onReply: (String) async -> Void
     var onDismiss: (() async -> Void)? = nil
     var onOption: ((String) async -> Void)? = nil
     var onOpenCursor: (() async -> Void)? = nil
+    var onOpenClaudeDesk: (() async -> Void)? = nil
 
     @State private var reply = ""
     @State private var capture = ""
@@ -365,8 +416,10 @@ struct SessionApprovalCard: View {
 
     private var canSend: Bool { !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !working }
     private var sid: String { item.sessionId ?? "" }
-    /// A "cursor-wait:" prompt comes from Cursor desktop rather than a tmux terminal.
+    /// "cursor-wait:" and "claude-wait:" come from desktop apps rather than a tmux terminal.
     private var cursorWait: Bool { (item.promptKey ?? "").hasPrefix("cursor-wait:") }
+    private var claudeWait: Bool { (item.promptKey ?? "").hasPrefix("claude-wait:") }
+    private var isDesktopWait: Bool { cursorWait || claudeWait }
     private var isCursorPrompt: Bool { cursorWait || agentKey(item.agent ?? "") == "cursor" }
     private var who: String { agentName(item.agent ?? "") }
     private var accent: Color { waitingOnly ? Tok.accent : Tok.need }
@@ -396,7 +449,16 @@ struct SessionApprovalCard: View {
         }
         return (sub, false, false, raw)
     }
+    private var isPlanPrompt: Bool {
+        let low = parsedPrompt.body.lowercased()
+        return low.hasPrefix("plan:")
+            || low == "review plan"
+            || low.hasPrefix("review plan\n")
+            || low.contains("approve plan")
+            || low.contains("accept plan")
+    }
     private var answerLabels: (yes: String, no: String) {
+        if claudeWait { return ("Allow", "Deny") }
         guard isCursorPrompt else { return ("Yes", "No") }
         let p = parsedPrompt
         if p.isCmd { return ("Run", "Skip") }
@@ -441,8 +503,10 @@ struct SessionApprovalCard: View {
                     let statusText = waitingOnly
                         ? "\(who) is waiting on you"
                         : isCursorPrompt
-                            ? (parsed.isCmd ? "Cursor\(subLabel) wants to run" : parsed.isEdit ? "Cursor\(subLabel) wants to edit" : "Cursor\(subLabel) waits for your approval")
-                            : "\(who) asks in the terminal"
+                            ? (parsed.isCmd ? "Cursor\(subLabel) wants to run" : parsed.isEdit ? "Cursor\(subLabel) wants to edit" : isPlanPrompt ? "Cursor\(subLabel) has a plan ready" : "Cursor\(subLabel) waits for your approval")
+                            : claudeWait
+                                ? (parsed.body.lowercased().contains("input") ? "Claude Desktop waits for your input" : "Claude Desktop waits for your approval")
+                                : "\(who) asks in the terminal"
                     Text(statusText)
                         .font(Typo.ui(12, .medium)).foregroundStyle(accent).lineLimit(3)
                     if !showHeader, let badge = queueBadge {
@@ -456,19 +520,29 @@ struct SessionApprovalCard: View {
                 if !parsed.body.isEmpty { promptBox(parsed.body, mono: parsed.isCmd) }
                 if let w = item.why, !w.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(whyText(w)).font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
-                } else if !isCursorPrompt {
+                } else if !isCursorPrompt && !claudeWait {
                     Text(whyText(item.legacy == true ? "Answer it in the terminal: agent-monitor cannot reach this session" : nil))
                         .font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
                 }
                 if !waitingOnly {
-                    Text(isCursorPrompt ? "Respond in Cursor on your Mac." : "Open the terminal on the Mac to answer.")
+                    let fallback = isCursorPrompt
+                        ? "Respond in Cursor on your Mac."
+                        : claudeWait
+                            ? "Respond in Claude Desktop on your Mac."
+                            : "Open the terminal on the Mac to answer."
+                    Text(fallback)
                         .font(Typo.ui(12.5, .medium)).foregroundStyle(Tok.fg)
                 }
-                if (cursorWait && onOpenCursor != nil) || (onDismiss != nil && !waitingOnly) {
+                if (cursorWait && onOpenCursor != nil) || (claudeWait && onOpenClaudeDesk != nil) || (onDismiss != nil && !waitingOnly) {
                     HStack(spacing: Tok.s2) {
                         if cursorWait, let onOpenCursor {
                             Button { Task { await onOpenCursor() } } label: {
                                 Label("Open in Cursor", systemImage: "macwindow").lineLimit(1).frame(maxWidth: .infinity)
+                            }.buttonStyle(.am(.ghost, full: true)).disabled(working)
+                        }
+                        if claudeWait, let onOpenClaudeDesk {
+                            Button { Task { await onOpenClaudeDesk() } } label: {
+                                Label("Open in Claude Desktop", systemImage: "macwindow").lineLimit(1).frame(maxWidth: .infinity)
                             }.buttonStyle(.am(.ghost, full: true)).disabled(working)
                         }
                         if let onDismiss, !waitingOnly {
@@ -490,7 +564,7 @@ struct SessionApprovalCard: View {
                 promptBox(capture.isEmpty ? (parsed.body.isEmpty ? "…" : parsed.body) : cleanTail(capture, 16), mono: parsed.isCmd || !capture.isEmpty)
 
                 // A digit picks and confirms an option, so no Enter follows it.
-                if !cursorWait {
+                if !isDesktopWait {
                     optionButtons
                         .disabled(working)
                         .sensoryFeedback(.impact(weight: .medium), trigger: tapped)
@@ -498,7 +572,7 @@ struct SessionApprovalCard: View {
 
                 let labels = answerLabels
                 HStack(spacing: Tok.s2) {
-                    if !cursorWait {
+                    if !isDesktopWait {
                     Button { movedCursor = true; Task { await onKeys(["Up"]) } } label: { Image(systemName: "chevron.up").frame(minWidth: 44, minHeight: 44) }
                         .buttonStyle(.am()).accessibilityLabel("Up")
                     Button { movedCursor = true; Task { await onKeys(["Down"]) } } label: { Image(systemName: "chevron.down").frame(minWidth: 44, minHeight: 44) }
@@ -521,17 +595,70 @@ struct SessionApprovalCard: View {
                 }
                 .disabled(working)
 
-                if cursorWait, let onOpenCursor {
-                    Button { Task { await onOpenCursor() } } label: {
-                        Label("Open in Cursor", systemImage: "macwindow").lineLimit(1).frame(maxWidth: .infinity)
+                if cursorWait, let onChoice {
+                    let hasQueue = (item.queueTotal ?? 0) > 1
+                    VStack(spacing: Tok.s2) {
+                        if isPlanPrompt {
+                            HStack(spacing: Tok.s2) {
+                                Button { tapped += 1; Task { await onChoice("accept_plan") } } label: {
+                                    Label("Accept Plan", systemImage: "checkmark.seal").lineLimit(1).frame(maxWidth: .infinity)
+                                }.buttonStyle(.am(.normal, full: true))
+                                if hasQueue {
+                                    Button { tapped += 1; Task { await onChoice("accept_all") } } label: {
+                                        Text("Accept All").lineLimit(1).frame(maxWidth: .infinity)
+                                    }.buttonStyle(.am(.normal, full: true))
+                                }
+                            }
+                        } else {
+                            HStack(spacing: Tok.s2) {
+                                if parsed.isCmd {
+                                    Button { tapped += 1; Task { await onChoice("allowlist") } } label: {
+                                        Text("Allowlist").lineLimit(1).frame(maxWidth: .infinity)
+                                    }.buttonStyle(.am(.normal, full: true))
+                                }
+                                Button { tapped += 1; Task { await onChoice("always") } } label: {
+                                    Text("Always").lineLimit(1).frame(maxWidth: .infinity)
+                                }.buttonStyle(.am(.normal, full: true))
+                                if hasQueue && !parsed.isCmd {
+                                    Button { tapped += 1; Task { await onChoice("accept_all") } } label: {
+                                        Text("Accept All").lineLimit(1).frame(maxWidth: .infinity)
+                                    }.buttonStyle(.am(.normal, full: true))
+                                }
+                            }
+                            if hasQueue && parsed.isCmd {
+                                Button { tapped += 1; Task { await onChoice("accept_all") } } label: {
+                                    Text("Accept All").lineLimit(1).frame(maxWidth: .infinity)
+                                }.buttonStyle(.am(.normal, full: true))
+                            }
+                        }
                     }
-                    .buttonStyle(.am(.ghost, full: true))
+                    .disabled(working)
+                }
+
+                if isDesktopWait, (cursorWait && onOpenCursor != nil) || (claudeWait && onOpenClaudeDesk != nil) || onDismiss != nil {
+                    HStack(spacing: Tok.s2) {
+                        if cursorWait, let onOpenCursor {
+                            Button { Task { await onOpenCursor() } } label: {
+                                Label("Open in Cursor", systemImage: "macwindow").lineLimit(1).frame(maxWidth: .infinity)
+                            }.buttonStyle(.am(.ghost, full: true))
+                        }
+                        if claudeWait, let onOpenClaudeDesk {
+                            Button { Task { await onOpenClaudeDesk() } } label: {
+                                Label("Open in Claude Desktop", systemImage: "macwindow").lineLimit(1).frame(maxWidth: .infinity)
+                            }.buttonStyle(.am(.ghost, full: true))
+                        }
+                        if let onDismiss {
+                            Button { Task { await onDismiss() } } label: {
+                                Text("Dismiss").lineLimit(1).frame(maxWidth: .infinity)
+                            }.buttonStyle(.am(.ghost, full: true))
+                        }
+                    }
                     .disabled(working)
                 }
                 }
 
                 // Free text answers "No, and tell the agent what to do instead".
-                if !cursorWait {
+                if !isDesktopWait {
                 HStack(spacing: Tok.s2) {
                     TextField("Type a reply…", text: $reply, axis: .vertical)
                         .amField().lineLimit(1...4)
@@ -557,7 +684,7 @@ struct SessionApprovalCard: View {
         .overlay(alignment: .topTrailing) { if working { ProgressView().padding(6) } }
         .askCard(accent)
         .sensoryFeedback(.impact(weight: .medium), trigger: tapped)
-        .task(id: sid) { if item.answerable && !sid.isEmpty && !cursorWait { await pollCapture() } }
+        .task(id: sid) { if item.answerable && !sid.isEmpty && !isDesktopWait { await pollCapture() } }
         .onChange(of: item.promptKey) { movedCursor = false } // a new prompt starts at choice 1
         .onDisappear { polling = false }
     }
@@ -657,6 +784,7 @@ struct ErrorNeedCard: View {
     var onResume: (() async -> Void)? = nil
     let onOpen: () -> Void
     let onDismiss: () async -> Void
+    var showOpen: Bool = true
 
     @State private var resumeTick = 0
     @State private var dismissTick = 0
@@ -665,24 +793,30 @@ struct ErrorNeedCard: View {
     private var cause: String { lines.first.map(String.init) ?? "" }
     private var rest: String { lines.count > 1 ? String(lines[1]).trimmingCharacters(in: .whitespacesAndNewlines) : "" }
 
+    private var headerRow: some View {
+        HStack(alignment: .top, spacing: 10) {
+            AgentGlyph(agent: item.agent ?? "", size: 18)
+                .frame(width: 32, height: 32)
+                .background(Tok.panel3, in: Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.displayTitle).font(.headline).foregroundStyle(Tok.fg).lineLimit(2).multilineTextAlignment(.leading)
+                (Text("\(agentName(item.agent ?? "")) stopped").foregroundStyle(Tok.err)
+                    + Text(" · " + relativeTime(item.at)).foregroundStyle(Tok.muted))
+                    .font(.subheadline.weight(.medium)).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button(action: onOpen) {
-                HStack(alignment: .top, spacing: 10) {
-                    AgentGlyph(agent: item.agent ?? "", size: 18)
-                        .frame(width: 32, height: 32)
-                        .background(Tok.panel3, in: Circle())
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.displayTitle).font(.headline).foregroundStyle(Tok.fg).lineLimit(2).multilineTextAlignment(.leading)
-                        (Text("\(agentName(item.agent ?? "")) stopped").foregroundStyle(Tok.err)
-                            + Text(" · " + relativeTime(item.at)).foregroundStyle(Tok.muted))
-                            .font(.subheadline.weight(.medium)).lineLimit(2)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
+            if showOpen {
+                Button(action: onOpen) { headerRow }
+                    .buttonStyle(.plain)
+            } else {
+                headerRow
             }
-            .buttonStyle(.plain)
             if !cause.isEmpty {
                 Text(cause).font(Typo.ui(13.5, .medium)).foregroundStyle(Tok.err)
             }
@@ -706,9 +840,17 @@ struct ErrorNeedCard: View {
                         Label("Resume", systemImage: "play.fill")
                     }
                     .buttonStyle(.am(.allow, big: true, full: true))
-                    ActionRow {
-                        Button(action: onOpen) { Text("Open") }
-                            .buttonStyle(.am(.normal, big: true, full: true))
+                    if showOpen {
+                        ActionRow {
+                            Button(action: onOpen) { Text("Open") }
+                                .buttonStyle(.am(.normal, big: true, full: true))
+                            Button {
+                                dismissTick += 1
+                                Task { await onDismiss() }
+                            } label: { Text("Dismiss") }
+                                .buttonStyle(.am(.deny, big: true, full: true))
+                        }
+                    } else {
                         Button {
                             dismissTick += 1
                             Task { await onDismiss() }
@@ -718,16 +860,25 @@ struct ErrorNeedCard: View {
                 }
                 .disabled(working)
             } else {
-                ActionRow {
-                    Button(action: onOpen) { Text("Open") }
-                        .buttonStyle(.am(.allow, big: true, full: true))
+                if showOpen {
+                    ActionRow {
+                        Button(action: onOpen) { Text("Open") }
+                            .buttonStyle(.am(.allow, big: true, full: true))
+                        Button {
+                            dismissTick += 1
+                            Task { await onDismiss() }
+                        } label: { Text("Dismiss") }
+                            .buttonStyle(.am(.deny, big: true, full: true))
+                    }
+                    .disabled(working)
+                } else {
                     Button {
                         dismissTick += 1
                         Task { await onDismiss() }
                     } label: { Text("Dismiss") }
                         .buttonStyle(.am(.deny, big: true, full: true))
+                        .disabled(working)
                 }
-                .disabled(working)
             }
             if let error { Text(error).font(Typo.ui(12.5)).foregroundStyle(Tok.err) }
         }

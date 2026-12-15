@@ -195,20 +195,35 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
-    /// A session waiting in its terminal; a tap opens that session's thread.
-    func sessionAsk(sessionID: String, question: Bool, title: String, body: String) {
-        post(id: "approval-\(sessionID)", kind: question ? .question : .needsYou, title: title, body: body, info: ["sessionId": sessionID],
+    /// A session waiting on a prompt or question; a tap opens that session's thread.
+    func sessionAsk(id: String? = nil, sessionID: String, question: Bool, title: String, body: String,
+                    promptKey: String? = nil, itemKind: String? = nil) {
+        var info: [String: String] = ["sessionId": sessionID]
+        if let promptKey, !promptKey.isEmpty { info["promptKey"] = promptKey }
+        if let itemKind, !itemKind.isEmpty { info["itemKind"] = itemKind }
+        post(id: "approval-\(id ?? sessionID)", kind: question ? .question : .needsYou, title: title, body: body, info: info,
              category: question ? nil : NotifyAction.prompt)
     }
 
-    /// An MCP permission request; a tap opens Approvals on it.
-    func approvalAsk(id: String, title: String, body: String) {
-        post(id: "approval-\(id)", kind: .needsYou, title: title, body: body, info: ["approvals": "1", "approvalId": id])
+    /// An approval or remote ask; a tap opens Approvals on it.
+    func approvalAsk(id: String, title: String, body: String, approvalID: String? = nil, itemKind: String? = nil) {
+        var info: [String: String] = ["approvals": "1", "approvalId": approvalID ?? id]
+        if let itemKind, !itemKind.isEmpty { info["itemKind"] = itemKind }
+        post(id: "approval-\(id)", kind: .needsYou, title: title, body: body, info: info)
     }
 
     /// A tool permission request on this server; Allow and Deny answer it from the banner.
-    func permissionAsk(id: String, title: String, body: String) {
-        post(id: "approval-\(id)", kind: .needsYou, title: title, body: body, info: ["approvals": "1", "approvalId": id], category: NotifyAction.permission)
+    func permissionAsk(id: String, title: String, body: String, approvalID: String? = nil, itemKind: String = "mcp") {
+        let info: [String: String] = ["approvals": "1", "approvalId": approvalID ?? id, "itemKind": itemKind]
+        post(id: "approval-\(id)", kind: .needsYou, title: title, body: body, info: info, category: NotifyAction.permission)
+    }
+
+    /// A stopped Cursor session; Resume continues it from the banner when answerable.
+    func resumeAsk(id: String, sessionID: String, title: String, body: String, promptKey: String?, canResume: Bool) {
+        var info: [String: String] = ["sessionId": sessionID, "itemKind": "error"]
+        if let promptKey, !promptKey.isEmpty { info["promptKey"] = promptKey }
+        post(id: "approval-\(id)", kind: .error, title: title, body: body, info: info,
+             category: canResume ? NotifyAction.stopped : nil)
     }
 
     /// The result of a banner action that did not work; a tap opens the thread.
@@ -219,12 +234,33 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// An alert from the daemon's notification centre; a tap opens its thread, else Approvals.
     func alert(id: String, kind: NotifyKind, title: String, body: String, threadId: String?, url: String? = nil,
-               prompt: Bool = false, force: Bool = false) {
+               prompt: Bool = false, force: Bool = false, sessionId: String? = nil, approvalId: String? = nil,
+               promptKey: String? = nil, subkind: String? = nil, allowQuickAction: Bool = false) {
         var info: [String: String] = [:]
         if let t = threadId, !t.isEmpty { info["threadId"] = t } else { info["alerts"] = "1" }
+        if let s = sessionId, !s.isEmpty { info["sessionId"] = s }
+        if let aid = approvalId, !aid.isEmpty { info["approvalId"] = aid }
+        if let pk = promptKey, !pk.isEmpty { info["promptKey"] = pk }
         if let u = url, u.hasPrefix("https://") { info["url"] = u }
-        // A thread alert gets Reply; one about a terminal prompt also gets Yes and No.
-        let category = (threadId ?? "").isEmpty || kind == .spend ? nil : prompt ? NotifyAction.needs : NotifyAction.reply
+        let hasTarget = !(sessionId ?? "").isEmpty || !(threadId ?? "").isEmpty
+        let isResume = subkind == "cursor-stopped" || (promptKey?.hasPrefix("cursor-resume:") == true)
+        let isPrompt = prompt || (promptKey?.hasPrefix("cursor-wait:") == true) || (promptKey?.hasPrefix("claude-wait:") == true)
+        let category: String?
+        if isResume, hasTarget {
+            info["itemKind"] = "error"
+            category = NotifyAction.stopped
+        } else if subkind == "approval", !(approvalId ?? "").isEmpty {
+            info["approvals"] = "1"
+            info["itemKind"] = "approval"
+            category = allowQuickAction ? NotifyAction.permission : nil
+        } else if isPrompt, hasTarget {
+            info["itemKind"] = "prompt"
+            category = (threadId ?? "").isEmpty ? NotifyAction.prompt : NotifyAction.needs
+        } else if (threadId ?? "").isEmpty || kind == .spend {
+            category = nil
+        } else {
+            category = NotifyAction.reply
+        }
         post(id: "alert-\(id)", kind: kind, title: title, body: body, info: info, force: force, category: category)
     }
 
@@ -288,18 +324,19 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 }
 
-/// Buttons on banners: answer a terminal prompt or a permission, or reply to a thread, without opening the app.
+/// Buttons on banners: answer a prompt or approval, resume a stopped chat, or reply without opening the app.
 enum NotifyAction {
-    static let prompt = "am.prompt", permission = "am.perm", reply = "am.reply", needs = "am.needs"
-    static let yes = "am.yes", no = "am.no", allow = "am.allow", deny = "am.deny", send = "am.send"
+    static let prompt = "am.prompt", permission = "am.perm", reply = "am.reply", needs = "am.needs", stopped = "am.stopped"
+    static let yes = "am.yes", no = "am.no", allow = "am.allow", deny = "am.deny", send = "am.send", resume = "am.resume"
 
     static func register() {
-        // Face ID cannot show in the background, so with Face ID for approvals these buttons open the app.
+        // Face ID cannot show in the background, so Allow and Yes open the app when enabled.
         let open: UNNotificationActionOptions = Bio.enabled ? [.authenticationRequired, .foreground] : [.authenticationRequired]
         let yesA = UNNotificationAction(identifier: yes, title: "Yes", options: open)
-        let noA = UNNotificationAction(identifier: no, title: "No", options: open.union(.destructive))
+        let noA = UNNotificationAction(identifier: no, title: "No", options: [.authenticationRequired, .destructive])
         let allowA = UNNotificationAction(identifier: allow, title: "Allow", options: open)
         let denyA = UNNotificationAction(identifier: deny, title: "Deny", options: [.authenticationRequired, .destructive])
+        let resumeA = UNNotificationAction(identifier: resume, title: "Resume", options: [.authenticationRequired])
         let replyA = UNTextInputNotificationAction(identifier: send, title: "Reply", options: [.authenticationRequired],
                                                    textInputButtonTitle: "Send", textInputPlaceholder: "Message the agent")
         UNUserNotificationCenter.current().setNotificationCategories([
@@ -307,6 +344,7 @@ enum NotifyAction {
             UNNotificationCategory(identifier: permission, actions: [allowA, denyA], intentIdentifiers: []),
             UNNotificationCategory(identifier: reply, actions: [replyA], intentIdentifiers: []),
             UNNotificationCategory(identifier: needs, actions: [yesA, noA, replyA], intentIdentifiers: []),
+            UNNotificationCategory(identifier: stopped, actions: [resumeA], intentIdentifiers: []),
         ])
     }
 
@@ -325,27 +363,48 @@ enum NotifyAction {
         let thread = (info["sessionId"] as? String) ?? (info["threadId"] as? String)
         let api = APIClient.shared
         var done = ""
-        if Bio.enabled, [yes, no, allow].contains(action) { await waitUntilActive() }
+        if Bio.enabled, [yes, allow].contains(action) { await waitUntilActive() }
         do {
             switch action {
             case allow, deny:
                 guard let id = info["approvalId"] as? String else { return }
-                try await api.respondPermission(id, allow: action == allow)
+                let itemKind = info["itemKind"] as? String
+                if itemKind == "mcp" {
+                    try await api.respondPermission(id, allow: action == allow)
+                } else {
+                    _ = try await api.decide(id, action == allow ? .allow() : .deny())
+                }
                 done = action == allow ? "Allowed" : "Denied"
             case yes, no:
                 guard let sid = thread else { return }
-                // The daemon answers only the prompt the card saw: take its fingerprint first.
+                let wantedKey = (info["promptKey"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let items = try await api.needsYou().items ?? []
-                guard let it = items.first(where: { $0.kind == "prompt" && $0.sessionId == sid }) else {
-                    await fail("No prompt is open in that terminal now.", thread)
+                let matched: NeedsYouItem?
+                if let wantedKey, !wantedKey.isEmpty {
+                    let exactOnly = wantedKey.hasPrefix("cursor-wait:") || wantedKey.hasPrefix("claude-wait:")
+                    matched = items.first(where: { $0.kind == "prompt" && ($0.promptKey == wantedKey || (!exactOnly && $0.key == wantedKey)) })
+                } else {
+                    matched = items.first(where: { $0.kind == "prompt" && $0.sessionId == sid })
+                }
+                guard let it = matched else {
+                    await fail((wantedKey?.isEmpty == false) ? "That prompt is no longer open." : "No prompt is open in that session now.", thread)
                     return
                 }
-                guard it.answerable, let key = it.promptKey else {
-                    await fail(it.why ?? "Answer it in the terminal.", thread)
+                guard it.answerable, let key = it.promptKey, !key.isEmpty else {
+                    await fail(it.why ?? "Answer it on the Mac.", thread)
                     return
                 }
-                try await api.answerPrompt(sid, yes: action == yes, key: key)
+                try await api.answerPrompt(it.sessionId ?? sid, yes: action == yes, key: key)
                 done = action == yes ? "Answered Yes" : "Answered No"
+            case resume:
+                guard let sid = thread, !sid.isEmpty else { return }
+                let key = (info["promptKey"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                do {
+                    let already = try await api.cursorResume(sid, key: key)
+                    done = already ? "Already running in Cursor" : "Resumed in Cursor"
+                } catch let e as APIError where e.status == 409 {
+                    done = "Already resolved"
+                }
             case send:
                 let body = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let raw = thread, !body.isEmpty else { return }

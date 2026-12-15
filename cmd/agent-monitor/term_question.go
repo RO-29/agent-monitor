@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"regexp"
@@ -745,7 +746,7 @@ func termQuestionFor(id string) (*TermQuestion, string, int, error) {
 		return q, pane.Target(), 0, nil
 	}
 	if ref.Path == "" {
-		return nil, "", http.StatusNotFound, errors.New("session not found")
+		return &TermQuestion{}, "", 0, nil
 	}
 	var (
 		q   *TermQuestion
@@ -758,6 +759,9 @@ func termQuestionFor(id string) (*TermQuestion, string, int, error) {
 		q, err = pendingCodexTerminalTool(ref.Path)
 	default:
 		return &TermQuestion{Why: "terminal questions are supported for Claude Code, Codex and Cursor CLI"}, "", 0, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return &TermQuestion{}, "", 0, nil
 	}
 	if err != nil {
 		return nil, "", http.StatusInternalServerError, err

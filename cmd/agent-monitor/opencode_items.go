@@ -358,6 +358,8 @@ func serveOpencodeItems(w http.ResponseWriter, ref watchedRef, after int64) {
 	res := &WatchedItems{ID: ref.ID, Agent: ToolOpencode, Items: items, Runs: runs, Cursor: cursorChatCursor(items, runs)}
 	if after >= 0 && after == res.Cursor {
 		items, runs = nil, nil
+	} else if after >= 0 {
+		res.Reset = true
 	}
 	if items == nil {
 		items = []*OItem{}

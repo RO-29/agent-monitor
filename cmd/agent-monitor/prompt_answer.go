@@ -315,8 +315,9 @@ func answerScreenMenu(t, scr, option string, code *int) error {
 }
 
 type promptAnswerEntry struct {
-	at    time.Time
-	state string // sending, sent or failed
+	at     time.Time
+	state  string // sending, sent or failed
+	answer string
 }
 
 var (
@@ -340,8 +341,9 @@ func loadPromptAnswered() {
 		return
 	}
 	var m map[string]struct {
-		At    int64  `json:"at"`
-		State string `json:"state"`
+		At     int64  `json:"at"`
+		State  string `json:"state"`
+		Answer string `json:"answer,omitempty"`
 	}
 	if json.Unmarshal(b, &m) != nil {
 		return
@@ -349,7 +351,7 @@ func loadPromptAnswered() {
 	for k, e := range m {
 		at := time.UnixMilli(e.At)
 		if _, ok := promptAnswered[k]; !ok && time.Since(at) < promptAnswerKeep {
-			promptAnswered[k] = promptAnswerEntry{at: at, state: e.State}
+			promptAnswered[k] = promptAnswerEntry{at: at, state: e.State, answer: e.Answer}
 		}
 	}
 }
@@ -362,7 +364,11 @@ func savePromptAnswered() {
 			delete(promptAnswered, k)
 			continue
 		}
-		out[k] = map[string]any{"at": e.at.UnixMilli(), "state": e.state}
+		row := map[string]any{"at": e.at.UnixMilli(), "state": e.state}
+		if e.answer != "" {
+			row["answer"] = e.answer
+		}
+		out[k] = row
 	}
 	_ = os.MkdirAll(stateDir(), 0o700)
 	_ = writeFileAtomic(promptAnsweredPath(), out)
@@ -419,8 +425,13 @@ func registerPromptAnswerRoute(mux *http.ServeMux) {
 				writeJSON(w, map[string]any{"ok": true})
 				return
 			}
-			if code, err := cursorAnswerWait(id, in.Answer, in.Key); err != nil {
+			code, already, err := cursorAnswerWaitStatus(id, in.Answer, in.Key)
+			if err != nil {
 				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
+				return
+			}
+			if already {
+				writeJSON(w, map[string]any{"ok": true, "alreadyAnswered": true})
 				return
 			}
 			logAnswer(id, requestDeviceName(r), in.Answer, "", "")

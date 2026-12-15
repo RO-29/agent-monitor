@@ -53,6 +53,7 @@ struct Composer: View {
     @State private var cursorIdle = false
     @State private var cursorNotFound = false
     @State private var cursorStateGen = 0
+    @State private var lastCursorNeedsRefresh = Date.distantPast
     @State private var claudeDesk: ClaudeDeskChatState?
     @State private var claudeDeskNotFound = false
     @State private var cliAll = false
@@ -327,16 +328,7 @@ struct Composer: View {
             store.tab = .settings
         case "resume":
             if let sid = sessionID {
-                acting = true
-                defer { acting = false }
-                do {
-                    let already = try await api.cursorResume(sid)
-                    error = nil
-                    status = already ? "Cursor is already running." : "Resumed in Cursor on the Mac."
-                    await loadCapabilities()
-                } catch {
-                    self.error = error.localizedDescription
-                }
+                await cursorResumeAction(sid)
             }
         default:
             await loadCapabilities()
@@ -713,6 +705,13 @@ struct Composer: View {
                     Task { await loadCursor(sid) }
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .needsYouUpdated)) { _ in
+                guard isCursorDesktopSession, let sid = sessionID else { return }
+                let now = Date()
+                guard now.timeIntervalSince(lastCursorNeedsRefresh) >= 0.4 else { return }
+                lastCursorNeedsRefresh = now
+                Task { await loadCursor(sid) }
+            }
             .onChange(of: busyCLI) { _, _ in
                 if isCursorDesktopSession, let sid = sessionID { Task { await loadCursor(sid) } }
                 if isClaudeDesktopSession, let sid = sessionID { Task { await loadClaudeDesk(sid) } }
@@ -871,6 +870,61 @@ struct Composer: View {
         }
     }
 
+    private func cursorResumeNeedItem(for sid: String) -> NeedsYouItem? {
+        store.needsYouItems.first {
+            $0.kind == "error" &&
+            $0.promptKey?.hasPrefix("cursor-resume:") == true &&
+            ($0.sessionId == sid || $0.threadId == sid || (draftID != nil && $0.threadId == draftID))
+        }
+    }
+
+    private func cursorResumeAction(_ sid: String) async {
+        acting = true
+        defer { acting = false }
+        let need = cursorResumeNeedItem(for: sid)
+        let fallbackKey = "cursor-err:" + (sid.hasPrefix("cursor:") ? String(sid.dropFirst("cursor:".count)) : sid)
+        let dropKey = need?.key ?? fallbackKey
+        do {
+            let already = try await api.cursorResume(sid, key: need?.promptKey)
+            error = nil
+            status = already ? "Already running in Cursor." : "Resumed in Cursor."
+            store.dropNeedsYou(key: dropKey, promptKey: need?.promptKey)
+            await store.loadNeedsYou()
+            await loadCapabilities()
+        } catch let e as APIError where e.status == 409 {
+            error = nil
+            status = "Already resolved."
+            store.dropNeedsYou(key: dropKey, promptKey: need?.promptKey)
+            await store.loadNeedsYou()
+            await loadCapabilities()
+        } catch {
+            self.error = error.localizedDescription
+            ToastCenter.shared.show("Could not resume: \(error.localizedDescription)", icon: "xmark.octagon")
+            await store.restoreNeedsYou(key: dropKey, promptKey: need?.promptKey)
+        }
+        await loadCursor(sid)
+    }
+
+    private func cursorDismissStopAction(_ sid: String) async {
+        acting = true
+        defer { acting = false }
+        let need = cursorResumeNeedItem(for: sid)
+        let fallbackKey = "cursor-err:" + (sid.hasPrefix("cursor:") ? String(sid.dropFirst("cursor:".count)) : sid)
+        let dropKey = need?.key ?? fallbackKey
+        do {
+            try await api.cursorDismissStop(sid)
+            error = nil
+            store.dropNeedsYou(key: dropKey, promptKey: need?.promptKey)
+            await store.loadNeedsYou()
+            await loadCapabilities()
+        } catch {
+            self.error = error.localizedDescription
+            ToastCenter.shared.show("Could not dismiss: \(error.localizedDescription)", icon: "xmark.octagon")
+            await store.restoreNeedsYou(key: dropKey, promptKey: need?.promptKey)
+        }
+        await loadCursor(sid)
+    }
+
     private func cursorBar(_ c: CursorChatState) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if c.listening {
@@ -884,24 +938,12 @@ struct Composer: View {
                         Button("Resume") {
                             guard let sid = sessionID else { return }
                             resumeHaptic += 1
-                            Task {
-                                acting = true
-                                defer { acting = false }
-                                do { _ = try await api.cursorResume(sid); error = nil; status = "Resumed in Cursor." }
-                                catch { self.error = error.localizedDescription }
-                                await loadCursor(sid)
-                            }
+                            Task { await cursorResumeAction(sid) }
                         }.buttonStyle(.am(.ghost)).disabled(acting)
                     }
                     Button("Dismiss") {
                         guard let sid = sessionID else { return }
-                        Task {
-                            acting = true
-                            defer { acting = false }
-                            do { try await api.cursorDismissStop(sid); error = nil }
-                            catch { self.error = error.localizedDescription }
-                            await loadCursor(sid)
-                        }
+                        Task { await cursorDismissStopAction(sid) }
                     }.buttonStyle(.am(.ghost)).disabled(acting)
                 }
             }

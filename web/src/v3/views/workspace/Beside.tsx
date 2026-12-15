@@ -6,7 +6,7 @@ import type { Row } from "../../model";
 import { DrivenChat, NotFoundChat } from "./DrivenChat";
 import { rowFromSession } from "./handover";
 import type { WRow } from "./rows";
-import { latestSession, WatchedChat, watchedLiveness } from "./WatchedChat";
+import { latestSession, usePane, WatchedChat, watchedLiveness } from "./WatchedChat";
 import { useWatchedFeed } from "./watched";
 import { useSessionChildren } from "./children";
 
@@ -19,8 +19,9 @@ export function BesideChat({ id, rows, watchedRows, onClose, onSwap }: { id: str
   const { detail, status } = useOrchThread(watched || id.startsWith("@") ? undefined : id);
   const wl = watched ? watchedLiveness(watched, live.connected) : null;
   const sid = watched ? latestSession(watched) : "";
-  const feed = useWatchedFeed(sid, watched?.id || "", !!wl?.running, !!(wl?.owned || wl?.running));
-  const kids = useSessionChildren(watched ? sid : "", !!wl?.running);
+  const pane = usePane(sid, !!watched && !!sid);
+  const feed = useWatchedFeed(sid, watched?.id || "", !!wl?.running, !!(wl?.owned || wl?.running || pane.ok));
+  const kids = useSessionChildren(watched ? sid : "", !!(wl?.running || pane.ok));
 
   let chat: React.ReactNode;
   if (watched) chat = <WatchedChat key={watched.id} row={watched} feed={feed} tab={sid} kids={kids.data} />;

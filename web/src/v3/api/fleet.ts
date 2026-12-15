@@ -1,5 +1,7 @@
 // Fleet: this machine and its peers as one set (GET /api/fleet/{machines,threads,usage}).
 import { useSyncExternalStore } from "react";
+import { everyVisible } from "../../lib/poll";
+import { onLiveEvent } from "../../lib/ws";
 import { mreq } from "./machines";
 import type { V3Thread } from "./types";
 import type { AgentUsage } from "./usage";
@@ -35,7 +37,9 @@ interface FleetState {
 }
 let state: FleetState = { machines: [], threads: [], at: 0, error: "" };
 const subs = new Set<() => void>();
-let timer = 0;
+let stopPoll: (() => void) | null = null;
+let offLive: (() => void) | null = null;
+let lastWake = 0;
 
 async function poll() {
   try {
@@ -47,15 +51,31 @@ async function poll() {
   subs.forEach((f) => f());
 }
 
+function wakePoll() {
+  if (document.hidden) return;
+  const now = Date.now();
+  if (now - lastWake < 300) return;
+  lastWake = now;
+  void poll();
+}
+
 function subscribe(f: () => void) {
   subs.add(f);
   if (subs.size === 1) {
     void poll();
-    timer = window.setInterval(() => !document.hidden && void poll(), 15_000);
+    stopPoll = everyVisible(wakePoll, 15_000);
+    offLive = onLiveEvent((e) => {
+      if (e.kind === "snapshot" || e.kind === "wake") wakePoll();
+    });
   }
   return () => {
     subs.delete(f);
-    if (!subs.size) window.clearInterval(timer);
+    if (!subs.size) {
+      stopPoll?.();
+      stopPoll = null;
+      offLive?.();
+      offLive = null;
+    }
   };
 }
 

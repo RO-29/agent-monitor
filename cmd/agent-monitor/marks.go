@@ -93,6 +93,7 @@ func applyMarks(req markReq, now int64) {
 	if err := writeFileAtomic(marksPath(), marks.m); err != nil {
 		log.Printf("marks: save: %v", err)
 	}
+	thCacheVer.Add(1)
 }
 
 // POST /api/v3/mark {ids, pinned?, settled?, snoozedUntil?}: ids are the thread id and its session ids.

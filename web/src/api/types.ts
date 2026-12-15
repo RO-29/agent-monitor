@@ -383,9 +383,9 @@ export interface Health {
   registeredPanes: number;
 }
 
-// ── WebSocket frames (/ws) ────────────────────────────────────────────────
+// WebSocket frames (/ws)
 export type WsEvent =
-  | { kind: "snapshot"; sessions: Session[] }
+  | { kind: "snapshot"; sessions: Session[]; mux?: string[] }
   | { kind: "upsert"; session: Session }
   | { kind: "remove"; id: string }
   | { kind: "perm-add"; request: PermissionRequest }
@@ -397,4 +397,10 @@ export type WsEvent =
   | { kind: "pane-name"; registration: PaneRegistration }
   | { kind: "segment"; sessionId: string; segments: number }
   | { kind: "chapter"; sessionId: string; segment: number }
-  | { kind: "context"; sessionId: string };
+  | { kind: "context"; sessionId: string }
+  | { kind: "orch"; orch?: unknown }
+  | { kind: "notify"; notify?: unknown }
+  | { kind: "pong" }
+  | { kind: "wake" };
+
+export type ServerEvent = WsEvent;

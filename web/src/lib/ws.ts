@@ -1,9 +1,15 @@
 // Live store: one WebSocket to /ws, mirrored into React via useSyncExternalStore.
-// Holds sessions, permission requests, talk inbox, connection state, and a
-// small pub/sub for trace events (segment / chapter) so any view can react.
 import { useSyncExternalStore } from "react";
 import type { PermissionRequest, Session, Talk, WsEvent } from "../api/types";
 import { isAttention } from "./format";
+
+export type ServerEvent = WsEvent;
+
+declare global {
+  interface Window {
+    __amWake?: () => void;
+  }
+}
 
 export interface LiveState {
   connected: boolean;
@@ -14,15 +20,26 @@ export interface LiveState {
 }
 
 type Listener = () => void;
-type EventListener = (e: WsEvent) => void;
+type EventListener = (e: ServerEvent) => void;
 
 const state: LiveState = { connected: false, sessions: new Map(), perms: new Map(), talks: new Map(), version: 0 };
 const listeners = new Set<Listener>();
 const eventListeners = new Set<EventListener>();
+const muxCapabilities = new Set<string>();
+const muxListeners = new Set<Listener>();
 let snapshot: LiveState = { ...state };
 let ws: WebSocket | null = null;
 let retryTimer: number | undefined;
+let watchdogTimer: number | undefined;
+let wakeProbeTimer: number | undefined;
 let retryMs = 1500;
+let lastMsgAt = 0;
+let connectStartedAt = 0;
+let lastWakeAt = 0;
+let seenSnapshot = false;
+let liveStarted = false;
+let wakeListenersArmed = false;
+const bootAt = Date.now();
 
 // Coalesce bursts of session upsert/remove frames into one Map clone per microtask.
 const pendingSessions = new Map<string, Session | null>();
@@ -32,6 +49,26 @@ function emit() {
   state.version++;
   snapshot = { ...state, sessions: state.sessions, perms: state.perms, talks: state.talks };
   listeners.forEach((l) => l());
+}
+
+function notifyMux() {
+  muxListeners.forEach((l) => {
+    try {
+      l();
+    } catch {
+      /* listener errors never break mux tracking */
+    }
+  });
+}
+
+function dispatchEvent(e: ServerEvent) {
+  eventListeners.forEach((l) => {
+    try {
+      l(e);
+    } catch {
+      /* listener errors never break the feed */
+    }
+  });
 }
 
 function sessionEqual(a: Session, b: Session): boolean {
@@ -144,14 +181,27 @@ function scheduleFlush() {
 }
 
 // Only a change to sessions, prompts or talks re-renders live views; other kinds go to event listeners alone.
-function handle(e: WsEvent) {
+function handle(e: ServerEvent) {
+  if (e.kind === "pong") return;
+  if (e.kind === "upsert") {
+    const pending = pendingSessions.get(e.session.id);
+    const old = pending === undefined ? state.sessions.get(e.session.id) : pending ?? undefined;
+    if (old && sessionEqual(old, e.session)) return;
+  }
   let changed = true;
+  let muxChanged = false;
   // A new socket sends the snapshot, then a hello saying whether the daemon pushes open-thread changes.
   const k = (e as { kind: string; threads?: boolean }).kind;
   if (k === "snapshot") threadPush = false;
   else if (k === "needs-you" && (e as { threads?: boolean }).threads) threadPush = true;
   switch (e.kind) {
     case "snapshot":
+      seenSnapshot = true;
+      muxCapabilities.clear();
+      if (Array.isArray(e.mux)) {
+        for (const m of e.mux) if (typeof m === "string") muxCapabilities.add(m);
+      }
+      muxChanged = true;
       pendingSessions.clear();
       state.sessions = new Map(e.sessions.map((s) => [s.id, s]));
       break;
@@ -189,43 +239,144 @@ function handle(e: WsEvent) {
       changed = false;
   }
   if (changed) emit();
-  eventListeners.forEach((l) => {
+  if (muxChanged) notifyMux();
+  dispatchEvent(e);
+}
+
+function forceReconnect() {
+  window.clearTimeout(retryTimer);
+  retryTimer = undefined;
+  window.clearTimeout(wakeProbeTimer);
+  wakeProbeTimer = undefined;
+  if (ws) {
+    const old = ws;
+    ws = null;
+    old.onopen = null;
+    old.onmessage = null;
+    old.onclose = null;
+    old.onerror = null;
     try {
-      l(e);
+      old.close();
     } catch {
-      /* listener errors never break the feed */
+      /* ignore close errors on dead sockets */
     }
+  }
+  retryMs = 1500;
+  if (state.connected || muxCapabilities.size > 0) {
+    muxCapabilities.clear();
+    state.connected = false;
+    emit();
+    notifyMux();
+  }
+  connectLive();
+}
+
+function ensureWatchdog() {
+  if (watchdogTimer !== undefined) return;
+  watchdogTimer = window.setInterval(() => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (Date.now() - lastMsgAt > 50_000) {
+      forceReconnect();
+      return;
+    }
+    try {
+      ws.send(JSON.stringify({ kind: "ping" }));
+    } catch {
+      forceReconnect();
+    }
+  }, 20_000);
+}
+
+export function wakeLive() {
+  if (!liveStarted) return;
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    const sentAt = Date.now();
+    try {
+      ws.send(JSON.stringify({ kind: "ping" }));
+    } catch {
+      forceReconnect();
+    }
+    if (ws && ws.readyState === WebSocket.OPEN && wakeProbeTimer === undefined) {
+      wakeProbeTimer = window.setTimeout(() => {
+        wakeProbeTimer = undefined;
+        if (ws && ws.readyState === WebSocket.OPEN && lastMsgAt < sentAt) forceReconnect();
+      }, 3000);
+    }
+  } else if (ws && ws.readyState === WebSocket.CONNECTING) {
+    if (Date.now() - connectStartedAt > 5000) forceReconnect();
+  } else {
+    forceReconnect();
+  }
+  const now = Date.now();
+  if (now - lastWakeAt >= 400) {
+    lastWakeAt = now;
+    dispatchEvent({ kind: "wake" });
+  }
+}
+
+function ensureWakeListeners() {
+  if (wakeListenersArmed || typeof window === "undefined") return;
+  wakeListenersArmed = true;
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) wakeLive();
+  });
+  window.addEventListener("online", () => wakeLive());
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted || (!document.hidden && Date.now() - bootAt > 2000)) wakeLive();
   });
 }
 
+if (typeof window !== "undefined") window.__amWake = wakeLive;
+
 export function connectLive() {
+  liveStarted = true;
+  ensureWatchdog();
+  ensureWakeListeners();
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  ws = new WebSocket(`${proto}//${location.host}/ws`);
-  ws.onopen = () => {
+  connectStartedAt = Date.now();
+  const sock = new WebSocket(`${proto}//${location.host}/ws`);
+  ws = sock;
+  sock.onopen = () => {
+    if (ws !== sock) return;
     // The daemon replays every open MCP prompt and talk on connect; drop what a missed remove left behind.
     pendingSessions.clear();
     state.perms = new Map();
     state.talks = new Map();
     state.connected = true;
+    lastMsgAt = Date.now();
     retryMs = 1500;
     emit();
   };
-  ws.onmessage = (m) => {
+  sock.onmessage = (m) => {
+    if (ws !== sock) return;
+    lastMsgAt = Date.now();
+    if (wakeProbeTimer !== undefined) {
+      window.clearTimeout(wakeProbeTimer);
+      wakeProbeTimer = undefined;
+    }
     try {
-      handle(JSON.parse(m.data) as WsEvent);
+      handle(JSON.parse(m.data) as ServerEvent);
     } catch {
       /* ignore malformed frame */
     }
   };
-  ws.onclose = () => {
+  sock.onclose = () => {
+    if (ws !== sock) return;
+    ws = null;
+    window.clearTimeout(wakeProbeTimer);
+    wakeProbeTimer = undefined;
+    muxCapabilities.clear();
     state.connected = false;
     emit();
+    notifyMux();
     window.clearTimeout(retryTimer);
     retryTimer = window.setTimeout(connectLive, retryMs);
     retryMs = Math.min(retryMs * 2, 10_000);
   };
-  ws.onerror = () => ws?.close();
+  sock.onerror = () => {
+    if (ws === sock) sock.close();
+  };
 }
 
 export function useLive(): LiveState {
@@ -240,6 +391,12 @@ export function useLive(): LiveState {
 }
 
 export const liveConnected = () => state.connected;
+export const hasLiveMux = (name: string) => state.connected && muxCapabilities.has(name);
+export const liveMuxPending = () => !seenSnapshot && ws !== null && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN);
+export function onLiveMuxChange(cb: Listener): () => void {
+  muxListeners.add(cb);
+  return () => muxListeners.delete(cb);
+}
 let threadPush = false;
 /** True while the socket is open to a daemon that pushes open-thread changes. */
 export const threadPushOn = () => threadPush && state.connected;

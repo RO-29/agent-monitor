@@ -15,6 +15,8 @@ import (
 
 type claudeDesktopPostTurn struct {
 	StatusCategory string `json:"status_category"`
+	StatusDetail   string `json:"status_detail"`
+	NeedsAction    bool   `json:"needs_action"`
 	Summary        string `json:"summary"`
 	Headline       string `json:"headline"`
 }
@@ -34,6 +36,8 @@ type claudeDesktopSession struct {
 	TurnOpenAt                   int64                 `json:"turnOpenAt"`
 	LastActivityAt               int64                 `json:"lastActivityAt"`
 	LastFocusedAt                int64                 `json:"lastFocusedAt"`
+	LastTurnEdgeAt               int64                 `json:"lastTurnEdgeAt"`
+	LatestUserFrameAt            int64                 `json:"latestUserFrameAt"`
 	PostTurnSummary              claudeDesktopPostTurn `json:"postTurnSummary"`
 	InterruptedAtPermissionsCard bool                  `json:"interruptedAtPermissionsCard"`
 	InterruptedAwaitingPerson    bool                  `json:"interruptedAwaitingPerson"`
@@ -247,6 +251,8 @@ func parseClaudeDesktopFile(path, entrypoint string) *claudeDesktopSession {
 		TurnOpenAt                   json.RawMessage       `json:"turnOpenAt"`
 		LastActivityAt               json.RawMessage       `json:"lastActivityAt"`
 		LastFocusedAt                json.RawMessage       `json:"lastFocusedAt"`
+		LastTurnEdgeAt               json.RawMessage       `json:"lastTurnEdgeAt"`
+		LatestUserFrameAt            json.RawMessage       `json:"latestUserFrameAt"`
 		PostTurnSummary              claudeDesktopPostTurn `json:"postTurnSummary"`
 		InterruptedAtPermissionsCard json.RawMessage       `json:"interruptedAtPermissionsCard"`
 		InterruptedAwaitingPerson    json.RawMessage       `json:"interruptedAwaitingPerson"`
@@ -279,6 +285,8 @@ func parseClaudeDesktopFile(path, entrypoint string) *claudeDesktopSession {
 		TurnOpenAt:                   parseFlexTimeMs(raw.TurnOpenAt),
 		LastActivityAt:               parseFlexTimeMs(raw.LastActivityAt),
 		LastFocusedAt:                parseFlexTimeMs(raw.LastFocusedAt),
+		LastTurnEdgeAt:               parseFlexTimeMs(raw.LastTurnEdgeAt),
+		LatestUserFrameAt:            parseFlexTimeMs(raw.LatestUserFrameAt),
 		PostTurnSummary:              raw.PostTurnSummary,
 		InterruptedAtPermissionsCard: permCard,
 		InterruptedAwaitingPerson:    awaitPerson,
@@ -457,6 +465,37 @@ func firstOfInt64(vals ...int64) int64 {
 	return 0
 }
 
+func claudeDesktopUpsertNoop(prev *Session, u UpsertInput) bool {
+	if prev == nil {
+		return false
+	}
+	if u.HasCwd && prev.Cwd != u.Cwd {
+		return false
+	}
+	if u.HasEntrypoint && prev.Entrypoint != u.Entrypoint {
+		return false
+	}
+	if u.HasModel && prev.Model != u.Model {
+		return false
+	}
+	if u.HasMode && prev.Mode != u.Mode {
+		return false
+	}
+	if u.HasTitle && prev.Title != u.Title {
+		return false
+	}
+	if u.LastActivityAtOverride != prev.LastActivityAt {
+		return false
+	}
+	if u.HasState && prev.State != u.State {
+		return false
+	}
+	if u.HasPerm && prev.PermissionMessage != u.PermissionMessage {
+		return false
+	}
+	return true
+}
+
 // syncClaudeDesktopSessions enriches Store sessions with Claude Desktop metadata and live waiting state.
 func syncClaudeDesktopSessions(st *Store) {
 	if st == nil {
@@ -473,9 +512,9 @@ func syncClaudeDesktopSessions(st *Store) {
 		}
 		fullID := sid(ToolClaude, rawID)
 		prev := st.Get(fullID)
-		act := firstOfInt64(m.LastActivityAt, m.TurnOpenAt, m.CreatedAt)
+		act := firstOfInt64(m.LastActivityAt, m.LastTurnEdgeAt, m.LatestUserFrameAt, m.TurnOpenAt, m.CreatedAt)
 		waitingPerm := m.WaitingInput || m.InterruptedAtPermissionsCard
-		blocked := strings.EqualFold(m.PostTurnSummary.StatusCategory, "blocked") || m.InterruptedAwaitingPerson
+		blocked := strings.EqualFold(m.PostTurnSummary.StatusCategory, "blocked") || m.PostTurnSummary.NeedsAction || m.InterruptedAwaitingPerson
 		if prev == nil {
 			// Only synthesize brand-new Store entries for recent or actively waiting Desktop sessions.
 			if m.CLISessionID == "" && !waitingPerm && !blocked {
@@ -507,18 +546,30 @@ func syncClaudeDesktopSessions(st *Store) {
 		if title != "" && (prev == nil || prev.Title == "" || prev.Entrypoint == "claude-desktop" || prev.Entrypoint == "local-agent") {
 			u.Title, u.HasTitle = title, true
 		}
+		permMsg := firstOf(m.WaitingMessage, m.PostTurnSummary.Headline, m.PostTurnSummary.StatusDetail, m.PostTurnSummary.Summary, "Claude Desktop is waiting for approval.")
 		if prev != nil {
 			if prev.LastActivityAt >= act {
 				u.LastActivityAtOverride = prev.LastActivityAt
 			} else if act > 0 {
 				u.LastActivityAtOverride = act
 			}
-			if waitingPerm && prev.State != StateAwaitingPermission {
-				u.State, u.HasState = StateAwaitingPermission, true
-				u.PermissionMessage = firstOf(m.WaitingMessage, m.PostTurnSummary.Headline, m.PostTurnSummary.Summary, "Claude Desktop is waiting for approval.")
-				u.HasPerm = true
+			if waitingPerm {
+				if prev.State != StateAwaitingPermission || prev.PermissionMessage != permMsg {
+					u.State, u.HasState = StateAwaitingPermission, true
+					u.PermissionMessage, u.HasPerm = permMsg, true
+				}
+			} else if prev.State == StateAwaitingPermission {
+				if blocked || (act > 0 && now.Sub(time.UnixMilli(act)) < idleAfter) {
+					u.State, u.HasState = StateAwaitingInput, true
+				} else {
+					u.State, u.HasState = StateIdle, true
+				}
+				u.PermissionMessage, u.HasPerm = "", true
 			} else if blocked && prev.State == StateRunning {
 				u.State, u.HasState = StateAwaitingInput, true
+			}
+			if claudeDesktopUpsertNoop(prev, u) {
+				continue
 			}
 		} else {
 			if act > 0 {
@@ -527,8 +578,7 @@ func syncClaudeDesktopSessions(st *Store) {
 			switch {
 			case waitingPerm:
 				u.State, u.HasState = StateAwaitingPermission, true
-				u.PermissionMessage = firstOf(m.WaitingMessage, m.PostTurnSummary.Headline, m.PostTurnSummary.Summary, "Claude Desktop is waiting for approval.")
-				u.HasPerm = true
+				u.PermissionMessage, u.HasPerm = permMsg, true
 			case blocked:
 				u.State, u.HasState = StateAwaitingInput, true
 			case m.TurnOpenAt > 0 && m.TurnOpenAt >= m.LastActivityAt && now.Sub(time.UnixMilli(m.TurnOpenAt)) < idleAfter:

@@ -127,6 +127,12 @@ func cleanCursorUserText(raw string) (text string, isSystemNotice bool) {
 			inner = inner[:end]
 		}
 		text = strings.TrimSpace(inner)
+		if isCursorSubagentFollowUp(text) {
+			if strings.Contains(raw, "<system_notification>") || strings.Contains(raw, "<system_notification ") {
+				return cleanCursorSystemNotification(raw), true
+			}
+			return "[Subagent follow-up] " + clipString(strings.TrimSpace(firstLine(text)), 240), true
+		}
 		if imgNote != "" {
 			if text == "" {
 				text = imgNote
@@ -137,30 +143,17 @@ func cleanCursorUserText(raw string) (text string, isSystemNotice bool) {
 		return text, false
 	}
 	if strings.Contains(raw, "<system_notification>") || strings.Contains(raw, "<system_notification ") {
-		blk := cursorTagInner(raw, "system_notification")
-		summary := strings.Join(strings.Fields(cursorTagInner(blk, "user_visible_high_level_summary")), " ")
-		title := strings.Join(strings.Fields(cursorTagInner(blk, "title")), " ")
-		status := strings.Join(strings.Fields(cursorTagInner(blk, "status")), " ")
-		label := "Subagent completed"
-		if status != "" && !strings.EqualFold(status, "completed") {
-			label = "Subagent " + strings.ToLower(status)
-		}
-		body := summary
-		if body == "" {
-			body = title
-		} else if title != "" && !strings.Contains(strings.ToLower(body), strings.ToLower(title)) {
-			body = title + ": " + body
-		}
-		if body != "" {
-			return "[" + label + "] " + clipString(body, 600), true
-		}
-		return "[" + label + "]", true
+		return cleanCursorSystemNotification(raw), true
 	}
 	s := raw
 	for _, tag := range cursorStripTags {
 		s = stripXMLBlock(s, tag)
 	}
 	text = strings.TrimSpace(s)
+	if isCursorSubagentFollowUp(text) {
+		first := strings.TrimSpace(firstLine(text))
+		return "[Subagent follow-up] " + clipString(first, 240), true
+	}
 	if imgNote != "" {
 		if text == "" {
 			text = imgNote
@@ -169,6 +162,33 @@ func cleanCursorUserText(raw string) (text string, isSystemNotice bool) {
 		}
 	}
 	return text, false
+}
+
+func cleanCursorSystemNotification(raw string) string {
+	blk := cursorTagInner(raw, "system_notification")
+	summary := strings.Join(strings.Fields(cursorTagInner(blk, "user_visible_high_level_summary")), " ")
+	title := strings.Join(strings.Fields(cursorTagInner(blk, "title")), " ")
+	status := strings.Join(strings.Fields(cursorTagInner(blk, "status")), " ")
+	label := "Subagent completed"
+	if status != "" && !strings.EqualFold(status, "completed") {
+		label = "Subagent " + strings.ToLower(status)
+	}
+	body := summary
+	if body == "" {
+		body = title
+	} else if title != "" && !strings.Contains(strings.ToLower(body), strings.ToLower(title)) {
+		body = title + ": " + body
+	}
+	if body != "" {
+		return "[" + label + "] " + clipString(body, 600)
+	}
+	return "[" + label + "]"
+}
+
+func isCursorSubagentFollowUp(text string) bool {
+	low := strings.ToLower(strings.TrimSpace(text))
+	return strings.Contains(low, "perform any necessary follow-up actions in response to the subagent completion above") ||
+		strings.Contains(low, "briefly inform the user about the task result and perform any follow-up actions")
 }
 
 // splitCursorThinking extracts standalone <think> envelopes outside code fences without corrupting literal code/prose.
@@ -425,8 +445,12 @@ func cursorBuild(threadID string, order []string, blobs map[string][]byte, creat
 					ts = at
 				}
 			}
-			text, _ := cleanCursorUserText(rawText)
+			text, isSystemNotice := cleanCursorUserText(rawText)
 			if text == "" {
+				continue
+			}
+			if isSystemNotice {
+				add(short+".n", &OItem{Kind: "other", Command: "notice", Status: "completed", Text: text, EndedAt: ts})
 				continue
 			}
 			closeStarted(ts)

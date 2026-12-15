@@ -17,6 +17,30 @@ set -euo pipefail
 # Buffer stdin once: we forward it to the legacy /events/claude endpoint AND
 # parse a few fields out for the new /api/pane/register call below.
 PAYLOAD="$(cat)"
+# Ignore Cursor invoking Claude hooks by checking top-level JSON keys only when pre-check matches.
+case "$PAYLOAD" in
+  *'"cursor_version"'*|*'/.cursor/'*|*'\/.cursor\/'*)
+    if command -v jq >/dev/null 2>&1; then
+      if printf '%s' "$PAYLOAD" | jq -e 'type=="object" and (((.cursor_version // "") | tostring | gsub("^[ \t\r\n]+|[ \t\r\n]+$";"") | length > 0) or (if (.transcript_path | type) == "string" then (.transcript_path | contains("/.cursor/")) else false end))' >/dev/null 2>&1; then
+        exit 0
+      fi
+    elif command -v python3 >/dev/null 2>&1; then
+      if printf '%s' "$PAYLOAD" | python3 -c 'import json,sys
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    sys.exit(1)
+if isinstance(d, dict):
+    cv = d.get("cursor_version")
+    tp = d.get("transcript_path")
+    if (cv is not None and cv is not False and bool(str(cv).strip())) or (isinstance(tp, str) and "/.cursor/" in tp):
+        sys.exit(0)
+sys.exit(1)' >/dev/null 2>&1; then
+        exit 0
+      fi
+    fi
+    ;;
+esac
 # A driven agent gets the URL of the daemon that drives it.
 MONITOR_URL=${AGENT_MONITOR_URL:-http://127.0.0.1:${AGENT_MONITOR_PORT:-7777}}
 # Local token header file (mode 0600, written by the daemon); sent only to a loopback daemon.

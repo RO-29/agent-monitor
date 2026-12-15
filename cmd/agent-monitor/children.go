@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -665,15 +667,24 @@ func (s *childScan) codexSubNote(text string, ts int64) {
 }
 func serveSessionChildren(w http.ResponseWriter, id string) {
 	ref := resolveWatched(id)
-	if !ref.Resolved || (ref.Path == "" && ref.Tool != ToolCursor) {
+	if !ref.Resolved {
 		writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "no transcript for session"})
 		return
 	}
-	if ref.Tool != ToolClaude && ref.Tool != ToolCodex && ref.Tool != ToolCursor {
-		writeJSON(w, &SessionChildren{ID: ref.ID, Agent: ref.Tool, Children: []*SessionChild{}})
+	emptyChildren := func() *SessionChildren {
+		out := &SessionChildren{ID: ref.ID, Agent: ref.Tool, Children: []*SessionChild{}}
+		out.Pane, out.HostID = paneOf(ref.ID)
+		return out
+	}
+	if (ref.Path == "" && ref.Tool != ToolCursor) || (ref.Tool != ToolClaude && ref.Tool != ToolCodex && ref.Tool != ToolCursor) {
+		writeJSON(w, emptyChildren())
 		return
 	}
 	res, err := sessionChildren(ref)
+	if errors.Is(err, fs.ErrNotExist) {
+		writeJSON(w, emptyChildren())
+		return
+	}
 	if err != nil {
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

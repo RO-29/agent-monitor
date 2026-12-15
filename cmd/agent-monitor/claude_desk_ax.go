@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,7 +20,6 @@ import (
 
 const claudeDeskMsgMax = 32 << 10
 const claudeDeskAXLive = 60 * time.Second
-const claudeDeskDismissTTL = 15 * time.Minute
 
 type claudeDeskPendingCard struct {
 	WindowTitle string   `json:"windowTitle,omitempty"`
@@ -68,10 +69,14 @@ var claudeDeskQueue = struct {
 	draining   map[string]bool
 }{q: map[string][]string{}, draining: map[string]bool{}}
 
+const claudeDeskFallbackCardPrefix = "claude-wait:desktop:card:"
+
 var claudeDeskDismissed = struct {
 	sync.Mutex
-	items map[string]time.Time // promptKey -> dismissedAt
-}{items: map[string]time.Time{}}
+	loadedPath string
+	items      map[string]time.Time // promptKey -> dismissedAt (persisted for session-backed prompts)
+	ephemeral  map[string]time.Time // in-memory only for unmatched fallback cards
+}{items: map[string]time.Time{}, ephemeral: map[string]time.Time{}}
 
 var openClaudeDesktopApp = func() error {
 	return exec.Command("open", "-b", claudeDesktopBundle).Run()
@@ -372,26 +377,116 @@ func publishClaudeDeskChat(rawID string) {
 	})
 }
 
+func claudeDeskDismissedPath() string {
+	return filepath.Join(stateDir(), "claude-desk-dismissed.json")
+}
+
+func ensureClaudeDeskDismissedLoadedLocked() {
+	p := claudeDeskDismissedPath()
+	if claudeDeskDismissed.loadedPath == p {
+		return
+	}
+	claudeDeskDismissed.loadedPath = p
+	claudeDeskDismissed.items = map[string]time.Time{}
+	b, err := os.ReadFile(p)
+	if err != nil || len(b) == 0 {
+		return
+	}
+	var saved map[string]int64
+	if json.Unmarshal(b, &saved) == nil && saved != nil {
+		for k, ms := range saved {
+			if k != "" && ms > 0 && !strings.HasPrefix(k, claudeDeskFallbackCardPrefix) {
+				claudeDeskDismissed.items[k] = time.UnixMilli(ms)
+			}
+		}
+	}
+}
+
+func saveClaudeDeskDismissedLocked() {
+	p := claudeDeskDismissedPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	out := make(map[string]int64, len(claudeDeskDismissed.items))
+	for k, at := range claudeDeskDismissed.items {
+		if !strings.HasPrefix(k, claudeDeskFallbackCardPrefix) {
+			out[k] = at.UnixMilli()
+		}
+	}
+	_ = writeFileAtomic(p, out)
+}
+
+func claudeDeskFallbackCardKey(card *claudeDeskPendingCard) string {
+	if card == nil {
+		return ""
+	}
+	norm := func(s string) string {
+		return strings.ToLower(strings.Join(strings.Fields(s), " "))
+	}
+	btns := make([]string, 0, len(card.Buttons))
+	for _, b := range card.Buttons {
+		if nb := norm(b); nb != "" {
+			btns = append(btns, nb)
+		}
+	}
+	raw := norm(card.WindowTitle) + "\x00" + norm(card.Summary) + "\x00" + strings.Join(btns, ",")
+	sum := sha256.Sum256([]byte(raw))
+	return claudeDeskFallbackCardPrefix + hex.EncodeToString(sum[:8])
+}
+
+// claudeDeskPruneFallbackDismissed drops ephemeral suppressions once a fallback card leaves the AX scan.
+func claudeDeskPruneFallbackDismissed(liveKey string) {
+	claudeDeskDismissed.Lock()
+	for k := range claudeDeskDismissed.ephemeral {
+		if k != liveKey {
+			delete(claudeDeskDismissed.ephemeral, k)
+		}
+	}
+	claudeDeskDismissed.Unlock()
+}
+
 func claudeDeskDismissWait(key string) {
 	if key == "" {
 		return
 	}
 	claudeDeskDismissed.Lock()
-	claudeDeskDismissed.items[key] = time.Now()
+	if strings.HasPrefix(key, claudeDeskFallbackCardPrefix) {
+		if claudeDeskDismissed.ephemeral == nil {
+			claudeDeskDismissed.ephemeral = map[string]time.Time{}
+		}
+		claudeDeskDismissed.ephemeral[key] = time.Now()
+	} else {
+		ensureClaudeDeskDismissedLoadedLocked()
+		claudeDeskDismissed.items[key] = time.Now()
+		saveClaudeDeskDismissedLocked()
+	}
 	claudeDeskDismissed.Unlock()
 	publishV3("needs-you", "", nil)
 }
 
-func claudeDeskIsDismissed(key string, now time.Time) bool {
+func claudeDeskIsDismissed(key string, _ time.Time) bool {
 	claudeDeskDismissed.Lock()
 	defer claudeDeskDismissed.Unlock()
-	for k, at := range claudeDeskDismissed.items {
-		if now.Sub(at) > claudeDeskDismissTTL {
-			delete(claudeDeskDismissed.items, k)
-		}
+	if strings.HasPrefix(key, claudeDeskFallbackCardPrefix) {
+		_, hit := claudeDeskDismissed.ephemeral[key]
+		return hit
 	}
+	ensureClaudeDeskDismissedLoadedLocked()
 	_, hit := claudeDeskDismissed.items[key]
 	return hit
+}
+
+func claudeDeskNotReadyWhy(conn, axTrusted, appRunning bool) string {
+	switch {
+	case !conn:
+		return "Open AgentMonitor.app on the Mac to answer Claude Desktop prompts."
+	case !axTrusted:
+		return "Allow Accessibility for AgentMonitor.app in System Settings to answer Claude Desktop prompts."
+	case !appRunning:
+		return "Open Claude Desktop on the Mac to answer this prompt."
+	default:
+		return ""
+	}
 }
 
 func cardMatchesTitle(winTitle, sessTitle string) bool {
@@ -406,9 +501,13 @@ func cardMatchesTitle(winTitle, sessTitle string) bool {
 // needsYouClaudeDesktop surfaces blocked or waiting Claude Desktop sessions not already held by HTTP hooks.
 func needsYouClaudeDesktop(held map[string]bool) []NeedsYouItem {
 	now := time.Now()
-	_, _, _, ready := claudeDeskAXStatus(now)
+	conn, axTrusted, appRunning, ready := claudeDeskAXStatus(now)
 	card := claudeDeskLatestPendingCard(now)
 	cardMatched := false
+	why := ""
+	if !ready {
+		why = claudeDeskNotReadyWhy(conn, axTrusted, appRunning)
+	}
 	var out []NeedsYouItem
 
 	for _, m := range claudeDesktopAll() {
@@ -426,14 +525,24 @@ func needsYouClaudeDesktop(held map[string]bool) []NeedsYouItem {
 			}
 			continue
 		}
+		if store != nil {
+			if s := store.Get(fullID); s != nil && s.State == StateAbandoned {
+				continue
+			}
+		}
 
 		waitingPerm := m.InterruptedAtPermissionsCard || m.WaitingInput
-		blocked := strings.EqualFold(m.PostTurnSummary.StatusCategory, "blocked") || m.InterruptedAwaitingPerson
+		blocked := strings.EqualFold(m.PostTurnSummary.StatusCategory, "blocked") || m.PostTurnSummary.NeedsAction || m.InterruptedAwaitingPerson
 		hitCard := card != nil && cardMatchesTitle(card.WindowTitle, m.Title)
 		if hitCard {
 			cardMatched = true
 		}
 		if !waitingPerm && !blocked && !hitCard {
+			continue
+		}
+
+		stamp := firstOfInt64(m.LastActivityAt, m.LastTurnEdgeAt, m.LatestUserFrameAt, m.TurnOpenAt, m.CreatedAt)
+		if !appRunning && !hitCard && stamp > 0 && now.Sub(time.UnixMilli(stamp)) > 24*time.Hour {
 			continue
 		}
 
@@ -446,13 +555,12 @@ func needsYouClaudeDesktop(held map[string]bool) []NeedsYouItem {
 		case hitCard:
 			reason = "card"
 		}
-		stamp := firstOfInt64(m.LastActivityAt, m.TurnOpenAt, m.CreatedAt)
 		key := "claude-wait:" + rawID + ":" + reason + ":" + strconv.FormatInt(stamp, 10)
 		if claudeDeskIsDismissed(key, now) {
 			continue
 		}
 
-		msg := firstOf(m.WaitingMessage, m.PostTurnSummary.Headline, m.PostTurnSummary.Summary)
+		msg := firstOf(m.WaitingMessage, m.PostTurnSummary.Headline, m.PostTurnSummary.StatusDetail, m.PostTurnSummary.Summary)
 		if hitCard && card.Summary != "" {
 			msg = firstOf(msg, card.Summary)
 		}
@@ -462,10 +570,6 @@ func needsYouClaudeDesktop(held map[string]bool) []NeedsYouItem {
 			} else {
 				msg = "Claude Desktop is waiting for your input."
 			}
-		}
-		why := ""
-		if !ready {
-			why = "Open AgentMonitor.app and allow Accessibility to answer Claude Desktop prompts."
 		}
 		at := stamp
 		if at == 0 {
@@ -487,26 +591,24 @@ func needsYouClaudeDesktop(held map[string]bool) []NeedsYouItem {
 	}
 
 	// Mirror a live native Claude Desktop approval card even before local_*.json marks the session blocked.
+	liveFallbackKey := ""
 	if card != nil && !cardMatched && !anyClaudeDesktopHeld(held) {
-		key := "claude-wait:desktop:card:" + strings.ToLower(strings.Join(card.Buttons, ","))
-		if !claudeDeskIsDismissed(key, now) {
-			why := ""
-			if !ready {
-				why = "Open AgentMonitor.app and allow Accessibility to answer Claude Desktop prompts."
-			}
-			out = append(out, NeedsYouItem{
-				Kind:       "prompt",
-				Key:        key,
-				PromptKey:  key,
-				SessionID:  sid(ToolClaude, "desktop"),
-				Agent:      string(ToolClaude),
-				Title:      firstOf(cleanTitle(card.WindowTitle), "Claude Desktop"),
-				At:         now.UnixMilli(),
-				Answerable: ready,
-				Why:        why,
-				Message:    firstOf(card.Summary, "Claude Desktop is waiting for approval."),
-			})
-		}
+		liveFallbackKey = claudeDeskFallbackCardKey(card)
+	}
+	claudeDeskPruneFallbackDismissed(liveFallbackKey)
+	if liveFallbackKey != "" && !claudeDeskIsDismissed(liveFallbackKey, now) {
+		out = append(out, NeedsYouItem{
+			Kind:       "prompt",
+			Key:        liveFallbackKey,
+			PromptKey:  liveFallbackKey,
+			SessionID:  sid(ToolClaude, "desktop"),
+			Agent:      string(ToolClaude),
+			Title:      firstOf(cleanTitle(card.WindowTitle), "Claude Desktop"),
+			At:         now.UnixMilli(),
+			Answerable: ready,
+			Why:        why,
+			Message:    firstOf(card.Summary, "Claude Desktop is waiting for approval."),
+		})
 	}
 	return out
 }
@@ -586,7 +688,7 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "appId required"})
 			return
 		}
-		take := func(updateCard bool) (*claudeDeskAXClient, []claudeDeskAXOp, bool) {
+		take := func(updateCard bool) (*claudeDeskAXClient, []claudeDeskAXOp, bool, bool) {
 			now := time.Now()
 			claudeDeskAX.Lock()
 			prevReady := false
@@ -608,7 +710,7 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 				if in.PendingCard != nil && len(in.PendingCard.Buttons) > 0 {
 					cp := *in.PendingCard
 					cp.Buttons = append([]string(nil), in.PendingCard.Buttons...)
-					cardChanged = prevCard == nil || prevCard.Summary != cp.Summary || prevCard.WindowTitle != cp.WindowTitle
+					cardChanged = claudeDeskFallbackCardKey(prevCard) != claudeDeskFallbackCardKey(&cp)
 					c.pendingCard = &cp
 					c.cardSeen = now
 				} else {
@@ -627,11 +729,54 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 			ops := c.ops
 			c.ops = nil
 			claudeDeskAX.Unlock()
-			return c, ops, prevReady != nextReady || cardChanged
+			if updateCard {
+				claudeDeskPruneFallbackDismissed(claudeDeskFallbackCardKey(claudeDeskLatestPendingCard(now)))
+			}
+			return c, ops, prevReady != nextReady || cardChanged, !prevReady && nextReady
 		}
-		c, ops, changed := take(true)
+		onBridgeReady := func() {
+			seen := map[string]bool{}
+			add := func(rawID string, queued bool) {
+				if rawID == "" || seen[rawID] {
+					return
+				}
+				seen[rawID] = true
+				publishClaudeDeskChat(rawID)
+				if queued && !claudeDeskSessionRunning(rawID) {
+					drainClaudeDeskQueue(rawID)
+				}
+			}
+			claudeDeskQueue.Lock()
+			ensureClaudeDeskQueueLoadedLocked()
+			queuedIDs := make([]string, 0, len(claudeDeskQueue.q))
+			for id, items := range claudeDeskQueue.q {
+				if len(items) > 0 {
+					queuedIDs = append(queuedIDs, id)
+				}
+			}
+			claudeDeskQueue.Unlock()
+			for _, id := range queuedIDs {
+				add(id, true)
+			}
+			for _, m := range claudeDesktopAll() {
+				if !m.IsArchived {
+					add(firstOf(m.CLISessionID, m.LocalID), false)
+				}
+			}
+			if store != nil {
+				for _, s := range store.All() {
+					if s.Tool == ToolClaude && (s.Entrypoint == "claude-desktop" || s.Entrypoint == "local-agent") {
+						add(s.SessionID, false)
+					}
+				}
+			}
+		}
+		c, ops, changed, becameReady := take(true)
 		if changed {
 			publishV3("needs-you", "", nil)
+		}
+		if becameReady {
+			onBridgeReady()
 		}
 		if len(ops) == 0 {
 			wait := time.Duration(min(max(in.Wait, 0), 25)) * time.Second
@@ -641,9 +786,12 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 			case <-r.Context().Done():
 				return
 			}
-			_, ops, changed = take(false)
+			_, ops, changed, becameReady = take(false)
 			if changed {
 				publishV3("needs-you", "", nil)
+			}
+			if becameReady {
+				onBridgeReady()
 			}
 		}
 		if ops == nil {

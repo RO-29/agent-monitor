@@ -9,8 +9,8 @@ import { useLive } from "../../lib/ws";
 import { claudeDeskApi } from "../api/claudeDesk";
 import { fetchThreadCapabilities } from "../api/capabilities";
 import { useApi, v3 } from "../api/client";
-import { cursorApi } from "../api/cursor";
-import { drivenNeedIds, dropNeedsYou, sessionKey, useNeedsYou, type NeedsYouItem } from "../api/needsYou";
+import { cursorApi, isCursorAlreadyResolved } from "../api/cursor";
+import { drivenNeedIds, dropNeedsYou, refreshNeedsYou, sessionKey, useNeedsYou, type NeedsYouItem } from "../api/needsYou";
 import { interruptThread, useOrch } from "../api/orch";
 import { fmtResetIn, usageLevel, useUsageGroups } from "../api/usage";
 import { AgentIcon } from "../components/AgentIcon";
@@ -134,14 +134,27 @@ export default function Now() {
     if (busyId) return;
     const sid = r.watched?.thread?.sessions[r.watched.thread.sessions.length - 1] || r.watched?.session?.id || "";
     if (sid.startsWith("cursor:")) {
+      const needItem = ny.items.find(
+        (i) =>
+          i.kind === "error" &&
+          !!i.promptKey?.startsWith("cursor-resume:") &&
+          (sessionKey(i) === sid || sessionKey(i) === r.id || i.threadId === r.id || i.threadId === r.openId),
+      );
       setBusyId(`res:${r.id}`);
       try {
-        await cursorApi.resume(sid);
-        showToast("Resumed Cursor turn");
+        const res = await cursorApi.resume(sid, needItem?.promptKey);
+        if (needItem) dropNeedsYou(needItem.key, needItem.promptKey);
+        showToast(res?.alreadyRunning ? "Cursor chat is already running" : "Resumed Cursor turn");
       } catch (e) {
-        showToast("Could not resume", (e as Error).message, { kind: "alert" });
+        if (isCursorAlreadyResolved(e)) {
+          if (needItem) dropNeedsYou(needItem.key, needItem.promptKey);
+          showToast("Stop already resolved elsewhere");
+        } else {
+          showToast("Could not resume", (e as Error).message, { kind: "alert" });
+        }
       } finally {
         setBusyId("");
+        void refreshNeedsYou();
       }
       return;
     }

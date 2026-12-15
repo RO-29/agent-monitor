@@ -285,25 +285,27 @@ extension APIClient {
         struct R: Decodable { var status: String? }
         var body: [String: Any] = ["text": text]
         if let deliveryMode, !deliveryMode.isEmpty { body["deliveryMode"] = deliveryMode }
-        let data = try await post("/api/cursor/chat/\(enc(sessionID))/send", body: body)
+        let data = try await post("/api/cursor/chat/\(enc(sessionID))/send", body: body, timeout: 30)
         return (try? JSONDecoder().decode(R.self, from: data))?.status == "queued"
     }
 
     func cursorStop(_ sessionID: String) async throws {
-        try await post("/api/cursor/chat/\(enc(sessionID))/stop", body: [:])
+        try await post("/api/cursor/chat/\(enc(sessionID))/stop", body: [:], timeout: 30)
     }
 
     func cursorStopSubagents(_ sessionID: String) async throws {
-        try await post("/api/cursor/chat/\(enc(sessionID))/stop-subagents", body: [:])
+        try await post("/api/cursor/chat/\(enc(sessionID))/stop-subagents", body: [:], timeout: 30)
     }
 
     func stopCursorChat(id: String) async throws {
         try await cursorStop(id)
     }
 
-    func cursorResume(_ sessionID: String) async throws -> Bool {
+    func cursorResume(_ sessionID: String, key: String? = nil) async throws -> Bool {
         struct R: Decodable { var alreadyRunning: Bool? }
-        let data = try await post("/api/cursor/chat/\(enc(sessionID))/resume", body: [:])
+        var body: [String: Any] = [:]
+        if let key, !key.isEmpty { body["key"] = key }
+        let data = try await post("/api/cursor/chat/\(enc(sessionID))/resume", body: body, timeout: 30)
         return (try? JSONDecoder().decode(R.self, from: data))?.alreadyRunning ?? false
     }
 
@@ -314,7 +316,7 @@ extension APIClient {
     func cursorNativeQueue(_ sessionID: String, action: String, index: Int, text: String? = nil) async throws {
         var body: [String: Any] = ["action": action, "index": index]
         if let text { body["text"] = text }
-        try await post("/api/cursor/chat/\(enc(sessionID))/native-queue", body: body)
+        try await post("/api/cursor/chat/\(enc(sessionID))/native-queue", body: body, timeout: 30)
     }
 
     func cursorContinueACP(_ sessionID: String, text: String) async throws -> String {
@@ -327,7 +329,7 @@ extension APIClient {
     @discardableResult
     func cursorOpen(_ sessionID: String, text: String = "") async throws -> Bool {
         struct R: Decodable { var plain: Bool? }
-        let data = try await post("/api/cursor/chat/\(enc(sessionID))/open", body: ["text": text])
+        let data = try await post("/api/cursor/chat/\(enc(sessionID))/open", body: ["text": text], timeout: 30)
         return (try? JSONDecoder().decode(R.self, from: data))?.plain ?? false
     }
 
@@ -363,18 +365,18 @@ extension APIClient {
     /// Returns true when Claude Desktop queued the message while running.
     func claudeDeskSend(_ sessionID: String, text: String) async throws -> Bool {
         struct R: Decodable { var status: String? }
-        let data = try await post("/api/claude-desk/chat/\(enc(sessionID))/send", body: ["text": text])
+        let data = try await post("/api/claude-desk/chat/\(enc(sessionID))/send", body: ["text": text], timeout: 30)
         return (try? JSONDecoder().decode(R.self, from: data))?.status == "queued"
     }
 
     func claudeDeskStop(_ sessionID: String) async throws {
-        try await post("/api/claude-desk/chat/\(enc(sessionID))/stop", body: [:])
+        try await post("/api/claude-desk/chat/\(enc(sessionID))/stop", body: [:], timeout: 30)
     }
 
     func claudeDeskOpen(_ sessionID: String, text: String = "") async throws {
         var body: [String: Any] = [:]
         if !text.isEmpty { body["text"] = text }
-        try await post("/api/claude-desk/chat/\(enc(sessionID))/open", body: body)
+        try await post("/api/claude-desk/chat/\(enc(sessionID))/open", body: body, timeout: 30)
     }
 
     func claudeDeskClear(_ sessionID: String) async throws {

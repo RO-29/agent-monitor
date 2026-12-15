@@ -14,7 +14,7 @@ import type { Session } from "../../../api/types";
 import { showToast } from "../../../app/toast";
 import { cursorCliChat, fmtAgo, modelShort } from "../../../lib/format";
 import { PromptCard } from "../../components/ApprovalCard";
-import { sessionKey, useNeedsYou } from "../../api/needsYou";
+import { dropNeedsYou, refreshNeedsYou, sessionKey, useNeedsYou, type NeedsYouItem } from "../../api/needsYou";
 import { hostTitle } from "./rows";
 import { useLive } from "../../../lib/ws";
 import { continueSession, sendMessage, useOrch } from "../../api/orch";
@@ -39,7 +39,7 @@ import { isMissing, v3 } from "../../api/client";
 import { Composer, useAttachments } from "./Composer";
 import { EditTitle, PaneCtx, startRename } from "../../components/EditTitle";
 import { cliApi, queueApi, useQueue } from "../../api/queue";
-import { cursorApi, useCursorChat, type CursorChat, type CursorNativeQueueAction } from "../../api/cursor";
+import { cursorApi, isCursorAlreadyResolved, useCursorChat, type CursorChat, type CursorNativeQueueAction } from "../../api/cursor";
 import { claudeDeskApi, useClaudeDeskChat } from "../../api/claudeDesk";
 import { fireDoneAlert, takeDoneWatch, useDoneWatch } from "../../api/notify";
 import { QueueList, type QueueListHandle } from "./QueueList";
@@ -247,7 +247,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const shell = useShell();
   const paneOf = useContext(PaneCtx);
   const dnav = useDiffNav();
-  const caps = useThreadCapabilities(row.id, true);
+  const caps = useThreadCapabilities(row.id, true, latestSession(row));
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
   const editedFiles = useMemo(() => filesOf(feed.feed?.items || []), [feed.feed?.items]);
@@ -296,6 +296,16 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       ),
     [ny.items, sid, row.id],
   );
+  const cursorResumeItem = useMemo(
+    () =>
+      ny.items.find(
+        (i) =>
+          i.kind === "error" &&
+          !!i.promptKey?.startsWith("cursor-resume:") &&
+          (sessionKey(i) === sid || sessionKey(i) === row.id || i.threadId === row.id),
+      ),
+    [ny.items, sid, row.id],
+  );
   const asks = useMemo(() => (approvalsByThread(v).get(row.id) || []).filter((a) => a.state === "pending").map(askFromApproval), [v, row.id]);
   const runningKids = useMemo(() => (kids?.children || []).some((c) => c.status === "running"), [kids]);
   const now = useTick(running || runningKids);
@@ -336,7 +346,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
 
   const isCursorCli = !!session && cursorCliChat(session);
   const drivable = row.agent === "claude" || row.agent === "codex" || isCursorCli;
-  useViewing([row.id, sid]);
+  useViewing([row.id, curTab]);
   useEffect(() => {
     shell.setFind({ thread: row.id });
     return () => shell.setFind(undefined);
@@ -418,6 +428,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const cd = useClaudeDeskChat(sid, mode === "claude-desktop");
   const [optQueued, setOptQueued] = useState<string[] | null>(null);
   const [optListening, setOptListening] = useState<boolean | null>(null);
+  const [optStopCleared, setOptStopCleared] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
   const [endBusy, setEndBusy] = useState(false);
   const [contBusy, setContBusy] = useState(false);
@@ -432,11 +443,13 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   useEffect(() => {
     setOptQueued(null);
     setOptListening(null);
+    setOptStopCleared(false);
     setNqErr("");
   }, [sid]);
   useEffect(() => {
     setOptQueued(null);
     setOptListening(null);
+    setOptStopCleared(false);
   }, [cur.chat]);
   const effectiveQueued = optQueued ?? cur.chat?.queued ?? [];
   const cursorNativeQueued = cur.chat?.cursorQueued ?? [];
@@ -474,17 +487,26 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     if (!p) return;
     nav(`/w/${encodeURIComponent(v.threadOf[p] || p)}`);
   };
-  const resumeCursor = async () => {
+  const resumeCursor = async (item?: NeedsYouItem) => {
     if (resumeCurBusy) return;
     setResumeCurBusy(true);
     try {
-      const res = await cursorApi.resume(sid);
+      const res = await cursorApi.resume(sid, item?.promptKey);
+      setOptStopCleared(true);
+      if (item) dropNeedsYou(item.key, item.promptKey);
       showToast(res?.alreadyRunning ? "Cursor chat is already running" : "Resumed in Cursor");
     } catch (e) {
-      showToast("Could not resume Cursor", (e as Error).message, { kind: "alert" });
+      if (isCursorAlreadyResolved(e)) {
+        setOptStopCleared(true);
+        if (item) dropNeedsYou(item.key, item.promptKey);
+        showToast("Stop already resolved elsewhere");
+      } else {
+        showToast("Could not resume Cursor", (e as Error).message, { kind: "alert" });
+      }
     } finally {
       setResumeCurBusy(false);
       cur.reload();
+      void refreshNeedsYou();
     }
   };
   const dismissCursorStop = async () => {
@@ -764,7 +786,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     }
   };
 
-  const tq = useTermQuestion(sid, owned && (row.agent === "claude" || row.agent === "codex" || (row.agent === "cursor" && pane.ok)) && !asks.length && awaiting);
+  const tq = useTermQuestion(sid, owned && (row.agent === "claude" || row.agent === "codex" || (row.agent === "cursor" && pane.ok)) && !asks.length && (awaiting || running));
   const tqShown = termQuestionShown(tq.q) && !oldTab;
   const cursorNoPane = mode === "cursor" || mode === "claude-desktop" || (row.agent === "cursor" && !owned && !pane.ok);
   const waitingInTerm = !cursorNoPane && !asks.length && !prompts.length && session?.state === "awaiting-permission" && !tqShown;
@@ -905,7 +927,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     else if (action === "cursor-open") void openInCursor(text.trim());
     else if (action === "cd-retry") cd.reload();
     else if (action === "cd-open") void runClaudeDeskAct("open");
-    else if (action === "resume") void resumeCursor();
+    else if (action === "resume") void resumeCursor(cursorResumeItem);
     else if (action === "continue") setHandoffOpen(true);
     else caps.reload();
   };
@@ -1140,7 +1162,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         {/* After the turns: a prompt waits now, so it goes where the reader is. */}
         {!oldTab &&
           prompts
-            .filter((p) => !asks.length || p.promptKey?.startsWith("cursor-wait:"))
+            .filter((p) => !asks.length || p.promptKey?.startsWith("cursor-wait:") || p.promptKey?.startsWith("claude-wait:"))
             .map((p) => (
               <div
                 key={p.key}
@@ -1154,6 +1176,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                     item={p}
                     onOpenPane={session && mode === "tmux" ? () => shell.openPane(session) : undefined}
                     onOpenCursor={mode === "cursor" || p.promptKey?.startsWith("cursor-wait:") || p.agent === "cursor" ? () => void openInCursor("") : undefined}
+                    onOpenClaudeDesk={mode === "claude-desktop" || p.promptKey?.startsWith("claude-wait:") ? () => void runClaudeDeskAct("open") : undefined}
                   />
                 </Boundary>
               </div>
@@ -1262,7 +1285,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       <DegradedBanner degraded={degraded} onAction={handleDegradedAction} busy={openBusy || contBusy || !!cdBusy} />
       {mode === "cursor" && cur.chat && (() => {
         const c = cur.chat;
-        const isStopped = !!c.stopped && !effectiveListening;
+        const isStopped = !!c.stopped && !effectiveListening && !optStopCleared;
         const hasQueue = effectiveQueued.length > 0 || cursorNativeQueued.length > 0;
         if (!effectiveListening && !isStopped && !hasQueue) return null;
         return (
@@ -1284,7 +1307,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                   </span>
                   <span className="sp" />
                   {c.canResume ? (
-                    <button type="button" className="btn sm pri" disabled={resumeCurBusy} onClick={() => void resumeCursor()}>
+                    <button type="button" className="btn sm pri" disabled={resumeCurBusy} onClick={() => void resumeCursor(cursorResumeItem)}>
                       {resumeCurBusy ? "Resuming..." : "Resume"}
                     </button>
                   ) : (

@@ -14,7 +14,14 @@ func needsYouSig(items []NeedsYouItem) string {
 		if i.Question != nil {
 			step, sent = i.Question.Step, i.Question.SentAt
 		}
-		fmt.Fprintf(&b, "%s:%t:%d:%d:%s:%s:%s|", i.Key, i.Answerable, step, sent, i.PromptKey, i.Why, i.Message)
+		menuCnt, menuSig := 0, ""
+		if i.Menu != nil {
+			menuCnt = len(i.Menu.Options)
+			menuSig = jsonSig(i.Menu)
+		}
+		fmt.Fprintf(&b, "%s:%t:%d:%d:%s:%s:%s:%s:%s:%d:%d:%s:%d:%s|",
+			i.Key, i.Answerable, step, sent, i.PromptKey, i.Why, i.Message,
+			i.Subagent, i.SubagentSessionID, i.QueueIndex, i.QueueTotal, i.Title, menuCnt, menuSig)
 	}
 	return b.String()
 }

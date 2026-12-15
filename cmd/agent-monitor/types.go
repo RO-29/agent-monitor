@@ -133,9 +133,12 @@ type DetailBgTask struct {
 //	{ kind: "upsert", session: {...} }
 //	{ kind: "remove", id: "..." }
 type ServerEvent struct {
-	Kind     string     `json:"kind"`
-	Sessions []*Session `json:"sessions,omitempty"`
-	Session  *Session   `json:"session,omitempty"`
-	ID       string     `json:"id,omitempty"`
-	Seq      uint64     `json:"-"` // store order; listeners drop an event older than one already sent
+	Kind     string         `json:"kind"`
+	Mux      []string       `json:"mux,omitempty"`
+	Sessions []*Session     `json:"sessions,omitempty"`
+	Session  *Session       `json:"session,omitempty"`
+	Orch     *OEvent        `json:"orch,omitempty"`
+	Notify   *ONotification `json:"notify,omitempty"`
+	ID       string         `json:"id,omitempty"`
+	Seq      uint64         `json:"-"` // store order; listeners drop an event older than one already sent
 }

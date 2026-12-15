@@ -14,6 +14,7 @@ type deskAXOp struct {
 	ID           string            `json:"id"`
 	Op           string            `json:"op"` // send | accept | reject | open | stop | stop-subagent | stop-all-subagents | resume | rejectWithReason | answerQuestion | queueAction
 	ComposerID   string            `json:"composerId,omitempty"`
+	TargetTabID  string            `json:"targetTabId,omitempty"`
 	Title        string            `json:"title,omitempty"`
 	Text         string            `json:"text,omitempty"`
 	Match        []string          `json:"match,omitempty"`

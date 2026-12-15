@@ -124,6 +124,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self?.menuBar.refreshIfOpen()
         }
         notifier.start()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(systemDidWake(_:)),
+            name: NSWorkspace.didWakeNotification, object: nil
+        )
+    }
+
+    @objc private func systemDidWake(_ n: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            for w in self.windows where w.window?.isVisible == true {
+                w.notifyWake()
+            }
+            if self.approvals.isShown {
+                self.approvals.web.evaluateJavaScript("window.__amWake && window.__amWake()", completionHandler: nil)
+            }
+        }
     }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows v: Bool) -> Bool {
         // The Approvals panel counts as a visible window, so the check is on the main windows.
@@ -158,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ n: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.didWakeNotification, object: nil)
         saveSession()
         quitting = true
         quickSwitcher.stop()
@@ -251,7 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @objc func newMain() { newWindow(path: "/w", tabOf: nil) }
     @objc func newTab() { newWindow(path: "/w", tabOf: front?.window ?? NSApp.keyWindow) }
-    @objc func reload() { front?.web.reload() }
+    @objc func reload() { front?.web.reloadFromOrigin() }
     @objc func hardReload() { front?.web.reloadFromOrigin() }
     @objc func back() { front?.web.goBack() }
     @objc func forward() { front?.web.goForward() }

@@ -542,8 +542,12 @@ final class AppStore {
     }
     @ObservationIgnored private var suppressedNeeds: [String: SuppressedNeed] = [:]
 
-    private static func needDropId(key: String, promptKey: String?) -> String {
-        if let pk = promptKey, pk.hasPrefix("cursor-wait:") { return "pk:\(pk)" }
+    private static func usesPromptKeyID(_ pk: String) -> Bool {
+        pk.hasPrefix("cursor-wait:") || pk.hasPrefix("claude-wait:") || pk.hasPrefix("cursor-resume:")
+    }
+
+    static func needDropId(key: String, promptKey: String?) -> String {
+        if let pk = promptKey, !pk.isEmpty, usesPromptKeyID(pk) { return "pk:\(pk)" }
         return "k:\(key)"
     }
 
@@ -606,17 +610,71 @@ final class AppStore {
         }
     }
 
-    /// One alert per terminal question or prompt; the alert clears when the item leaves the list.
+    private static func isNotifiableNeed(_ it: NeedsYouItem) -> Bool {
+        switch it.kind {
+        case "prompt", "question", "approval": return true
+        case "error": return it.promptKey?.hasPrefix("cursor-resume:") == true
+        default: return false
+        }
+    }
+
+    /// One alert per prompt, question, approval, or resumable Cursor stop; clears when the item leaves.
     private func notifyNeeds(_ items: [NeedsYouItem]) {
-        let kinds: Set<String> = ["prompt", "question"]
-        let now = Set(items.filter { kinds.contains($0.kind) }.compactMap(\.sessionId))
-        let before = Set((needsYouList ?? []).filter { kinds.contains($0.kind) }.compactMap(\.sessionId))
-        for sid in before.subtracting(now) { clearApprovalNotification(sid) }
-        for it in items where kinds.contains(it.kind) {
-            guard let sid = it.sessionId else { continue }
+        let eligibleNow = items.filter(Self.isNotifiableNeed)
+        let now = Set(eligibleNow.map { Self.needDropId(key: $0.key, promptKey: $0.promptKey) })
+        let before = Set((needsYouList ?? []).filter(Self.isNotifiableNeed).map { Self.needDropId(key: $0.key, promptKey: $0.promptKey) })
+        for id in before.subtracting(now) { clearApprovalNotification(id) }
+        for it in eligibleNow {
+            let dropID = Self.needDropId(key: it.key, promptKey: it.promptKey)
             let who = agentName(it.agent ?? "")
-            maybeNotifyApproval(id: sid, title: it.kind == "question" ? "\(who) is asking" : "\(who) needs permission",
-                                body: it.title ?? it.project, session: true, question: it.kind == "question")
+            let chatTarget = threadID(of: it) ?? it.sessionId
+            switch it.kind {
+            case "prompt", "question":
+                guard let sid = it.sessionId, !sid.isEmpty else { continue }
+                guard notifsReady, !notifiedApprovals.contains(dropID) else { continue }
+                notifiedApprovals.insert(dropID)
+                let dedupKey = (it.promptKey?.isEmpty == false ? it.promptKey! : it.key)
+                if showsChat(chatTarget) || bannerShown(dedupKey) { continue }
+                Notifier.shared.sessionAsk(
+                    id: dropID,
+                    sessionID: sid,
+                    question: it.kind == "question",
+                    title: it.kind == "question" ? "\(who) is asking" : "\(who) needs permission",
+                    body: it.displayTitle,
+                    promptKey: it.promptKey,
+                    itemKind: it.kind
+                )
+            case "approval":
+                guard let a = approvalsByID[it.key] ?? it.approval else { continue }
+                guard notifsReady, !notifiedApprovals.contains(dropID) else { continue }
+                notifiedApprovals.insert(dropID)
+                if showsChat(chatTarget) || bannerShown(a.id) { continue }
+                let title = a.kind == "question" ? "\(who) is asking"
+                    : a.kind == "plan" ? "\(who) has a plan ready"
+                    : "\(who) needs approval"
+                let body = a.summary.isEmpty ? it.displayTitle : a.summary
+                if !a.highRisk, a.kind == "permission", (a.options ?? []).isEmpty {
+                    Notifier.shared.permissionAsk(id: dropID, title: title, body: body, approvalID: a.id, itemKind: "approval")
+                } else {
+                    Notifier.shared.approvalAsk(id: dropID, title: title, body: body, approvalID: a.id, itemKind: "approval")
+                }
+            case "error":
+                guard let sid = it.sessionId ?? it.threadId, !sid.isEmpty else { continue }
+                guard notifsReady, !notifiedApprovals.contains(dropID) else { continue }
+                notifiedApprovals.insert(dropID)
+                let dedupKey = (it.promptKey?.isEmpty == false ? it.promptKey! : it.key)
+                if showsChat(chatTarget) || bannerShown(dedupKey) { continue }
+                Notifier.shared.resumeAsk(
+                    id: dropID,
+                    sessionID: sid,
+                    title: "\(who) stopped",
+                    body: it.displayTitle,
+                    promptKey: it.promptKey,
+                    canResume: it.answerable
+                )
+            default:
+                break
+            }
         }
     }
 
@@ -689,6 +747,7 @@ final class AppStore {
         notifiedApprovals.formUnion(permissionsByID.keys)
         notifiedApprovals.formUnion(awaitingSessions.map { $0.id })
         notifiedApprovals.formUnion(needsYouItems.compactMap(\.sessionId))
+        notifiedApprovals.formUnion(needsYouItems.map { Self.needDropId(key: $0.key, promptKey: $0.promptKey) })
         notifsReady = true
     }
 
@@ -778,6 +837,7 @@ final class AppStore {
     func dropApproval(_ id: String) {
         approvalsByID.removeValue(forKey: id)
         pruneNeedsYou { $0.kind == "approval" && $0.key == id }
+        clearApprovalNotification(Self.needDropId(key: id, promptKey: nil))
     }
 
     /// Sends a decision and applies the daemon's answer; the POST may finish after the app leaves the screen.
@@ -836,6 +896,7 @@ final class AppStore {
             } catch {
                 decisionErrors[id] = error.localizedDescription
                 finishDecision(id, ok: false, behavior: p.body.behavior)
+                await restoreNeedsYou(key: id)
             }
         }
     }
@@ -930,13 +991,40 @@ final class AppStore {
         let canShow = !(a.quiet ?? false) && !(a.atMac ?? false) && !(a.resolved ?? false) && fresh && !looking
         // The bell is spent only when its banner shows or the user already looks at the chat.
         let watched = (canShow || (fresh && looking)) && a.kind == "finished" && takeDoneWatch(a.threadId)
-        if canShow, !(a.kind == "needs-you" && bannerShown(a.threadId)) {
+        let dedupKey = (a.promptKey?.isEmpty == false ? a.promptKey : nil)
+            ?? (a.approvalId?.isEmpty == false ? a.approvalId : nil)
+            ?? (a.sessionId?.isEmpty == false ? a.sessionId : nil)
+            ?? a.threadId
+        if canShow, !((a.kind == "needs-you" || a.subkind == "cursor-stopped") && bannerShown(dedupKey)) {
             var kind = NotifyKind.from(alertKind: a.kind)
             if kind == .needsYou, let t = a.threadId, approvals.contains(where: { threadID(of: $0) == resolveThreadID(t) && $0.kind == "question" }) {
                 kind = .question
             }
-            Notifier.shared.alert(id: a.id, kind: kind, title: a.title, body: a.body ?? "", threadId: a.threadId, url: a.url,
-                                  prompt: a.prompt ?? false, force: watched)
+            var allowQuickAction = false
+            if a.subkind == "approval", let aid = a.approvalId, !aid.isEmpty {
+                if a.highRisk == true || a.hasOptions == true {
+                    allowQuickAction = false
+                } else if let ap = approvals.first(where: { $0.id == aid }) {
+                    allowQuickAction = !ap.highRisk && ap.kind == "permission" && (ap.options ?? []).isEmpty
+                } else if a.highRisk == false && a.hasOptions == false {
+                    allowQuickAction = true
+                }
+            }
+            Notifier.shared.alert(
+                id: a.id,
+                kind: kind,
+                title: a.title,
+                body: a.body ?? "",
+                threadId: a.threadId,
+                url: a.url,
+                prompt: a.prompt ?? false,
+                force: watched,
+                sessionId: a.sessionId,
+                approvalId: a.approvalId,
+                promptKey: a.promptKey,
+                subkind: a.subkind,
+                allowQuickAction: allowQuickAction
+            )
         }
     }
 
@@ -1002,9 +1090,10 @@ final class AppStore {
         notifiedApprovals.insert(id)
         if session && (showsChat(id) || bannerShown(id)) { return }
         if session {
-            Notifier.shared.sessionAsk(sessionID: id, question: question, title: title, body: body)
+            Notifier.shared.sessionAsk(sessionID: id, question: question, title: title, body: body,
+                                       itemKind: question ? "question" : "prompt")
         } else {
-            Notifier.shared.permissionAsk(id: id, title: title, body: body)
+            Notifier.shared.permissionAsk(id: id, title: title, body: body, itemKind: "mcp")
         }
     }
 
@@ -1112,6 +1201,7 @@ final class AppStore {
             needsYouPush = true
             if threads { threadPush = true }
             soonNeedsYou()
+            NotificationCenter.default.post(name: .needsYouUpdated, object: nil)
         case .thread(let id, let machine, let parts):
             threadWake.fire(machine.map { "@\($0):\(id)" } ?? id, parts)
         }
@@ -1127,19 +1217,36 @@ final class AppStore {
     /// Drops an answered item at once and suppresses resurrection until cleared or ttl elapses.
     func dropNeedsYou(key: String, promptKey: String? = nil, ttl: TimeInterval = 8) {
         let now = Date()
-        let isCW = promptKey?.hasPrefix("cursor-wait:") == true
-        let cur = isCW
+        let isPK = promptKey.map { Self.usesPromptKeyID($0) } ?? false
+        let cur = isPK
             ? needsYouList?.first(where: { $0.promptKey == promptKey })
             : needsYouList?.first(where: { $0.key == key })
         if let promptKey, !promptKey.isEmpty, let curPK = cur?.promptKey, !curPK.isEmpty, curPK != promptKey { return }
         let pk = promptKey ?? cur?.promptKey
         let sid = Self.needDropId(key: key, promptKey: pk)
         suppressedNeeds[sid] = SuppressedNeed(at: now, until: now + ttl, promptKey: pk)
-        if let pk, pk.hasPrefix("cursor-wait:") {
+        if let pk, Self.usesPromptKeyID(pk) {
             pruneNeedsYou { $0.promptKey == pk }
         } else {
             pruneNeedsYou { $0.key == key }
         }
+    }
+
+    /// Clears optimistic suppression for a failed action so the next load shows the item.
+    func unsuppressNeedsYou(key: String, promptKey: String? = nil) {
+        let sid = Self.needDropId(key: key, promptKey: promptKey)
+        suppressedNeeds.removeValue(forKey: sid)
+        suppressedNeeds.removeValue(forKey: "k:\(key)")
+        if let pk = promptKey, !pk.isEmpty {
+            suppressedNeeds.removeValue(forKey: "pk:\(pk)")
+        }
+        needsYouRemovals += 1
+    }
+
+    /// Clears optimistic suppression for a failed action and immediately reloads needs-you.
+    func restoreNeedsYou(key: String, promptKey: String? = nil) async {
+        unsuppressNeedsYou(key: key, promptKey: promptKey)
+        await loadNeedsYou()
     }
 }
 
@@ -1147,6 +1254,7 @@ extension Notification.Name {
     static let cursorChatUpdated = Notification.Name("am.cursorChatUpdated")
     static let claudeDeskUpdated = Notification.Name("am.claudeDeskUpdated")
     static let drivenQueueUpdated = Notification.Name("am.drivenQueueUpdated")
+    static let needsYouUpdated = Notification.Name("am.needsYouUpdated")
 }
 
 struct TaskDraft: Identifiable, Equatable {

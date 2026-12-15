@@ -290,6 +290,10 @@ func cursorActiveStoppedErrors() []cursorStoppedEntry {
 	return out
 }
 
+func cursorResumeKey(raw string, info cursorStopInfo) string {
+	return "cursor-resume:" + raw + ":" + strconv.FormatInt(info.At, 10)
+}
+
 func needsYouCursorStopped() []NeedsYouItem {
 	entries := cursorActiveStoppedErrors()
 	if len(entries) == 0 {
@@ -321,7 +325,7 @@ func needsYouCursorStopped() []NeedsYouItem {
 			At:         e.Info.At,
 			Answerable: live,
 			Message:    strings.Join(parts, "\n"),
-			PromptKey:  "cursor-resume:" + e.Raw + ":" + strconv.FormatInt(e.Info.At, 10),
+			PromptKey:  cursorResumeKey(e.Raw, e.Info),
 		}
 		if !live {
 			it.Why = "Open AgentMonitor.app with Accessibility enabled to resume Cursor from here, or open Cursor on your Mac."
@@ -364,42 +368,55 @@ func parseCursorLogTime(line string) (time.Time, bool) {
 	if len(line) < 19 {
 		return time.Time{}, false
 	}
-	t, err := time.ParseInLocation("2006-01-02 15:04:05", line[:19], time.Local)
-	if err != nil {
-		return time.Time{}, false
+	raw := line[:19]
+	if len(line) > 20 && line[19] == '.' {
+		end := 20
+		for end < len(line) && end < 29 && line[end] >= '0' && line[end] <= '9' {
+			end++
+		}
+		if end > 20 {
+			raw = line[:end]
+		}
 	}
-	return t, true
+	for _, layout := range []string{"2006-01-02 15:04:05.000000", "2006-01-02 15:04:05.000", "2006-01-02 15:04:05"} {
+		if t, err := time.ParseInLocation(layout, raw, time.Local); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
 }
 
-var reWakelockLine = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.\d+)?\s.*\[ComposerWakelockManager\]\s+(Acquired|Released) wakelock\b.*composerId=([0-9A-Za-z_-]+)`)
+var (
+	reWakelockLine   = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)\s.*\[ComposerWakelockManager\]\s+(Acquired|Released) wakelock\b.*composerId=([0-9A-Za-z_-]+)`)
+	reWakelockID     = regexp.MustCompile(`\bid=([0-9A-Za-z_-]+)`)
+	reWakelockReason = regexp.MustCompile(`\breason="([^"]*)"`)
+)
 
 var wakelockCache = struct {
 	sync.Mutex
-	root  string
-	stamp string
-	at    time.Time
-	held  map[string]int64
+	root               string
+	stamp              string
+	at                 time.Time
+	held               map[string]int64
+	resumedAt          map[string]int64
+	approvalReleasedAt map[string]int64
 }{}
 
-// cursorActiveWakelocks returns composer IDs currently holding a Cursor renderer agent-loop wakelock.
-func cursorActiveWakelocks() map[string]int64 {
-	now := time.Now()
+func cursorRendererLogFiles(now time.Time) (root string, activeFiles []string, stamp string) {
 	if cursorDesktopConfirmedStopped(now) {
-		return nil
+		return "", nil, ""
 	}
-	root := cursorLogsRoot()
+	root = cursorLogsRoot()
 	if root == "" {
-		return nil
+		return "", nil, ""
 	}
 	files, _ := filepath.Glob(filepath.Join(root, "*", "window*", "renderer.log"))
 	if len(files) == 0 {
-		return nil
+		return root, nil, ""
 	}
 	sortFilesByMtimeDesc(files)
 	const maxFiles = 6
 	const maxFileAge = 2 * time.Hour
-	const maxHoldAge = 45 * time.Minute
-	var activeFiles []string
 	var sb strings.Builder
 	for _, f := range files {
 		if len(activeFiles) >= maxFiles {
@@ -412,23 +429,39 @@ func cursorActiveWakelocks() map[string]int64 {
 		activeFiles = append(activeFiles, f)
 		fmt.Fprintf(&sb, "%s:%d:%d;", f, fi.Size(), fi.ModTime().UnixNano())
 	}
+	return root, activeFiles, sb.String()
+}
+
+func cursorRendererLogStamp() string {
+	_, _, stamp := cursorRendererLogFiles(time.Now())
+	return stamp
+}
+
+func scanCursorWakelocks() (held, resumedAt, approvalReleasedAt map[string]int64) {
+	now := time.Now()
+	const maxHoldAge = 45 * time.Minute
+	root, activeFiles, stamp := cursorRendererLogFiles(now)
 	if len(activeFiles) == 0 {
-		return nil
+		return nil, nil, nil
 	}
-	stamp := sb.String()
 	wakelockCache.Lock()
 	if wakelockCache.root == root && wakelockCache.stamp == stamp && now.Sub(wakelockCache.at) < 2*time.Second {
-		out := wakelockCache.held
+		h, res, rel := wakelockCache.held, wakelockCache.resumedAt, wakelockCache.approvalReleasedAt
 		wakelockCache.Unlock()
-		return out
+		return h, res, rel
 	}
 	wakelockCache.Unlock()
 
 	type wlEvent struct {
 		ts       time.Time
+		ord      int
+		cid      string
+		wlID     string
+		reason   string
 		acquired bool
 	}
-	latest := map[string]wlEvent{}
+	var evs []wlEvent
+	ord := 0
 	for _, fp := range activeFiles {
 		txt := readFileTail(fp, 512<<10)
 		for _, line := range strings.Split(txt, "\n") {
@@ -439,31 +472,102 @@ func cursorActiveWakelocks() map[string]int64 {
 			if m == nil {
 				continue
 			}
-			ts, err := time.ParseInLocation("2006-01-02 15:04:05", m[1], time.Local)
-			if err != nil {
+			ts, ok := parseCursorLogTime(m[1])
+			if !ok {
 				continue
 			}
-			acq := m[2] == "Acquired"
-			cid := m[3]
-			prev, ok := latest[cid]
-			if !ok || ts.After(prev.ts) || (ts.Equal(prev.ts) && !acq) {
-				latest[cid] = wlEvent{ts: ts, acquired: acq}
+			wlID, reason := "", ""
+			if idm := reWakelockID.FindStringSubmatch(line); idm != nil {
+				wlID = idm[1]
+			}
+			if rm := reWakelockReason.FindStringSubmatch(line); rm != nil {
+				reason = rm[1]
+			}
+			ord++
+			evs = append(evs, wlEvent{ts: ts, ord: ord, cid: m[3], wlID: wlID, reason: reason, acquired: m[2] == "Acquired"})
+		}
+	}
+	sort.Slice(evs, func(i, j int) bool {
+		if !evs[i].ts.Equal(evs[j].ts) {
+			return evs[i].ts.Before(evs[j].ts)
+		}
+		return evs[i].ord < evs[j].ord
+	})
+
+	activeIDs := map[string]map[string]time.Time{}
+	legacyLatest := map[string]wlEvent{}
+	resumedAt = map[string]int64{}
+	approvalReleasedAt = map[string]int64{}
+	for _, ev := range evs {
+		if ev.wlID != "" {
+			if ev.acquired {
+				if activeIDs[ev.cid] == nil {
+					activeIDs[ev.cid] = map[string]time.Time{}
+				}
+				activeIDs[ev.cid][ev.wlID] = ev.ts
+			} else if m := activeIDs[ev.cid]; m != nil {
+				delete(m, ev.wlID)
+			}
+		} else {
+			prev, ok := legacyLatest[ev.cid]
+			if !ok || ev.ts.After(prev.ts) || (ev.ts.Equal(prev.ts) && !ev.acquired) {
+				legacyLatest[ev.cid] = ev
+			}
+		}
+		ms := ev.ts.UnixMilli()
+		if ev.acquired && ev.reason == "agent-loop-resumed" && ms > resumedAt[ev.cid] {
+			resumedAt[ev.cid] = ms
+		}
+		if !ev.acquired && ev.reason == "user-approval-requested" && ms > approvalReleasedAt[ev.cid] {
+			approvalReleasedAt[ev.cid] = ms
+		}
+	}
+
+	held = map[string]int64{}
+	for cid, ids := range activeIDs {
+		var newest time.Time
+		for _, ts := range ids {
+			if now.Sub(ts) <= maxHoldAge && ts.Sub(now) <= 5*time.Minute && ts.After(newest) {
+				newest = ts
+			}
+		}
+		if !newest.IsZero() {
+			held[cid] = newest.UnixMilli()
+		}
+	}
+	for cid, ev := range legacyLatest {
+		if ev.acquired && now.Sub(ev.ts) <= maxHoldAge && ev.ts.Sub(now) <= 5*time.Minute {
+			if ms := ev.ts.UnixMilli(); ms > held[cid] {
+				held[cid] = ms
 			}
 		}
 	}
-	held := map[string]int64{}
-	for cid, ev := range latest {
-		if ev.acquired && now.Sub(ev.ts) <= maxHoldAge && ev.ts.Sub(now) <= 5*time.Minute {
-			held[cid] = ev.ts.UnixMilli()
-		}
-	}
+
 	wakelockCache.Lock()
 	wakelockCache.root = root
 	wakelockCache.stamp = stamp
 	wakelockCache.at = now
 	wakelockCache.held = held
+	wakelockCache.resumedAt = resumedAt
+	wakelockCache.approvalReleasedAt = approvalReleasedAt
 	wakelockCache.Unlock()
+	return held, resumedAt, approvalReleasedAt
+}
+
+// cursorActiveWakelocks returns composer IDs currently holding a Cursor renderer agent-loop wakelock.
+func cursorActiveWakelocks() map[string]int64 {
+	held, _, _ := scanCursorWakelocks()
 	return held
+}
+
+// cursorApprovalResumedAfter reports whether Cursor resumed the agent loop after createdAtMs without a later approval wait.
+func cursorApprovalResumedAfter(composerID string, createdAtMs int64) bool {
+	if composerID == "" || createdAtMs <= 0 {
+		return false
+	}
+	_, resumedAt, releasedAt := scanCursorWakelocks()
+	res := resumedAt[composerID]
+	return res > createdAtMs && releasedAt[composerID] < res
 }
 
 func cursorActiveWakelock(raw string) bool {

@@ -1,7 +1,8 @@
-// Phase 6 notifications: SSE /api/notify/stream, the notification list with read state, in-app toasts, Web Push.
+// Phase 6 notifications: /ws mux with SSE fallback, read state, in-app toasts, Web Push.
 import { useEffect, useSyncExternalStore } from "react";
 import { closePushNotify, playBeep, setPushOn } from "../../app/notify";
 import { showToast } from "../../app/toast";
+import { hasLiveMux, liveMuxPending, onLiveEvent, onLiveMuxChange } from "../../lib/ws";
 import { ApiError, isMissing } from "./client";
 import { mockWanted, toMs } from "./orch";
 import type { NKind } from "./settings";
@@ -203,17 +204,45 @@ export async function markRead(ids: string[] | "all") {
 
 let es: EventSource | null = null;
 let opened = false;
+let initialLoadStarted = false;
+let loadedOnce = false;
+let loadInflight = false;
+let loadAgain = false;
+let wsConnectedOnce = false;
+let usingMux = false;
+let everSawMux = false;
+let lastLoadAt = 0;
 let retry = 0;
 let timer: number | undefined;
+let fallbackTimer: number | undefined;
+
+function closeStream() {
+  window.clearTimeout(timer);
+  timer = undefined;
+  if (es) {
+    es.close();
+    es = null;
+  }
+}
+
+function reloadNotify(force = false) {
+  if (mock) return;
+  const now = Date.now();
+  if (!force && now - lastLoadAt < 500) return;
+  lastLoadAt = now;
+  void load();
+}
+
 function openStream() {
-  if (typeof EventSource === "undefined") return;
-  es?.close();
+  if (typeof EventSource === "undefined" || hasLiveMux("notify")) return;
+  closeStream();
   // Numeric ids: resume after the newest one we hold so a reconnect replays only what we missed.
   const after = Math.max(0, ...s.list.map((n) => Number(n.id) || 0));
   const src = new EventSource(`/api/notify/stream${after ? `?after=${after}` : ""}`);
   es = src;
   src.onopen = () => {
-    if (opened) void load();
+    if (es !== src) return;
+    if (opened) reloadNotify(true);
     opened = true;
     retry = 0;
     s.connected = true;
@@ -221,6 +250,7 @@ function openStream() {
     emit();
   };
   src.onmessage = (m) => {
+    if (es !== src) return;
     try {
       const n = JSON.parse(m.data) as ONotification;
       if (n && n.id != null && n.title) add(n, true);
@@ -229,8 +259,9 @@ function openStream() {
     }
   };
   src.onerror = () => {
+    if (es !== src) return;
     src.close();
-    if (es === src) es = null;
+    es = null;
     s.connected = false;
     emit();
     window.clearTimeout(timer);
@@ -239,7 +270,49 @@ function openStream() {
   };
 }
 
+function syncTransport() {
+  if (mock || !started) return;
+  if (hasLiveMux("notify")) {
+    window.clearTimeout(fallbackTimer);
+    fallbackTimer = undefined;
+    closeStream();
+    usingMux = true;
+    everSawMux = true;
+    if (!s.connected || s.status !== "ok") {
+      s.connected = true;
+      if (s.status !== "ok") s.status = "ok";
+      emit();
+    }
+    return;
+  }
+  if (usingMux) {
+    usingMux = false;
+    if (s.connected) {
+      s.connected = false;
+      emit();
+    }
+  }
+  if (es || !loadedOnce || s.status === "missing") return;
+  if (liveMuxPending() || everSawMux) {
+    if (fallbackTimer === undefined) {
+      fallbackTimer = window.setTimeout(() => {
+        fallbackTimer = undefined;
+        if (!hasLiveMux("notify") && !es && loadedOnce && s.status !== "missing") openStream();
+      }, everSawMux ? 5000 : 1500);
+    }
+    return;
+  }
+  openStream();
+}
+
 async function load() {
+  if (mock) return;
+  initialLoadStarted = true;
+  if (loadInflight) {
+    loadAgain = true;
+    return;
+  }
+  loadInflight = true;
   try {
     const items = await notifyApi.list();
     const lr = localRead();
@@ -257,8 +330,15 @@ async function load() {
     s.status = "ok";
   } catch (e) {
     s.status = isMissing(e) ? "missing" : "error";
+  } finally {
+    loadedOnce = true;
+    loadInflight = false;
   }
   emit();
+  if (loadAgain) {
+    loadAgain = false;
+    void load();
+  }
 }
 
 let started = false;
@@ -271,7 +351,34 @@ export function startNotify() {
     void (import.meta.env.DEV ? import("./notifyMock") : Promise.reject()).then((m) => m.installNotifyMock(add, (st) => ((s.status = st), (s.connected = true), emit())));
     return;
   }
-  void load().then(openStream);
+  wsConnectedOnce = hasLiveMux("notify");
+  onLiveMuxChange(syncTransport);
+  onLiveEvent((e) => {
+    if (e.kind === "notify") {
+      const n = e.notify as ONotification | undefined;
+      if (n && n.id != null && n.title) add(n, true);
+    } else if (e.kind === "snapshot") {
+      const muxOn = hasLiveMux("notify");
+      if (!muxOn) {
+        everSawMux = false;
+        window.clearTimeout(fallbackTimer);
+        fallbackTimer = undefined;
+      }
+      syncTransport();
+      // Reload on reconnect or first live mux snapshot after an initial REST load started.
+      const shouldReload = wsConnectedOnce || (muxOn && (initialLoadStarted || loadedOnce));
+      wsConnectedOnce = true;
+      if (shouldReload) reloadNotify(true);
+    } else if (e.kind === "wake") {
+      reloadNotify();
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) reloadNotify();
+  });
+  window.addEventListener("online", () => reloadNotify());
+  syncTransport();
+  void load().then(syncTransport);
 }
 
 export function useNotify(): NotifyState {

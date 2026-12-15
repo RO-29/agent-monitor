@@ -1036,6 +1036,22 @@ func reachableURLs(port int) []string {
 	return out
 }
 
+var (
+	wsPingInterval = 20 * time.Second
+	wsPongWait     = 45 * time.Second
+)
+
+func isWSPingPayload(msg []byte) bool {
+	s := strings.TrimSpace(string(msg))
+	if s == "ping" || s == `"ping"` {
+		return true
+	}
+	var env struct {
+		Kind string `json:"kind"`
+	}
+	return json.Unmarshal([]byte(s), &env) == nil && env.Kind == "ping"
+}
+
 func handleWS(w http.ResponseWriter, r *http.Request) {
 	c, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -1043,7 +1059,9 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	// out is never closed: a bus can still call a listener after unsubscribe; done ends the writer.
 	out, done, full := make(chan any, 1024), make(chan struct{}), make(chan struct{})
-	var fullOnce sync.Once
+	snapSent := make(chan struct{})
+	var fullOnce, snapOnce sync.Once
+	markSnapSent := func() { snapOnce.Do(func() { close(snapSent) }) }
 	send := func(e any) {
 		select {
 		case <-done:
@@ -1053,31 +1071,116 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 			fullOnce.Do(func() { close(full) })
 		}
 	}
-	unsubSess := store.Subscribe(func(e ServerEvent) { send(eventWithPhase(e)) })
+	// Subscribe to mux hubs before snapshot so events emitted right after snapshot are never lost.
+	var muxList []string
+	var orchCh <-chan OEvent
+	unsubOrch := func() {}
+	if orchMgr != nil && orchMgr.store != nil && orchMgr.store.hub != nil {
+		orchCh, unsubOrch = orchMgr.store.hub.subscribe()
+		muxList = append(muxList, "orch")
+	}
+	var notifyCh <-chan ONotification
+	unsubNotify := func() {}
+	if notifier != nil {
+		notifyCh, unsubNotify = notifier.subscribe()
+		muxList = append(muxList, "notify")
+	}
+	unsubSess := store.Subscribe(func(e ServerEvent) {
+		if e.Kind == "snapshot" {
+			e.Mux = muxList
+		}
+		send(e)
+	})
 	unsubPerm := permStore.Subscribe(func(e PermEvent) { send(e) })
 	unsubPane := paneRegistry.Subscribe(func(e PaneEvent) { send(e) })
 	unsubTalk := talkStore.Subscribe(func(e TalkEvent) { send(e) })
 	unsubTrace := traceBus.subscribe(func(e TraceEvent) { send(e) })
 	unsubV3 := v3Bus.subscribe(func(e V3Event) { send(e) })
+	if orchCh != nil {
+		go func() {
+			select {
+			case <-done:
+				return
+			case <-snapSent:
+			}
+			for {
+				select {
+				case <-done:
+					return
+				case ev, ok := <-orchCh:
+					if !ok {
+						select {
+						case <-done:
+						default:
+							fullOnce.Do(func() { close(full) })
+						}
+						return
+					}
+					cp := ev
+					send(ServerEvent{Kind: "orch", Orch: &cp})
+				}
+			}
+		}()
+	}
+	if notifyCh != nil {
+		go func() {
+			select {
+			case <-done:
+				return
+			case <-snapSent:
+			}
+			for {
+				select {
+				case <-done:
+					return
+				case ev, ok := <-notifyCh:
+					if !ok {
+						select {
+						case <-done:
+						default:
+							fullOnce.Do(func() { close(full) })
+						}
+						return
+					}
+					cp := ev
+					send(ServerEvent{Kind: "notify", Notify: &cp})
+				}
+			}
+		}()
+	}
 	// Tells a new client that this daemon pushes needs-you and open-thread changes, and makes it read the list once.
 	send(V3Event{"kind": "needs-you", "push": true, "threads": true})
+	_ = c.SetReadDeadline(time.Now().Add(wsPongWait))
+	c.SetPongHandler(func(string) error {
+		_ = c.SetReadDeadline(time.Now().Add(wsPongWait))
+		return nil
+	})
 	go func() {
 		defer func() {
+			close(done)
+			unsubOrch()
+			unsubNotify()
 			unsubV3()
 			unsubSess()
 			unsubPerm()
 			unsubPane()
 			unsubTalk()
 			unsubTrace()
-			close(done)
 			c.Close()
 		}()
 		for {
-			if _, _, err := c.NextReader(); err != nil {
+			mt, msg, err := c.ReadMessage()
+			if err != nil {
 				return
+			}
+			_ = c.SetReadDeadline(time.Now().Add(wsPongWait))
+			if mt == websocket.TextMessage && isWSPingPayload(msg) {
+				send(ServerEvent{Kind: "pong"})
 			}
 		}
 	}()
+	pingTick := time.NewTicker(wsPingInterval)
+	defer pingTick.Stop()
 	writeWait := 60 * time.Second
 	for {
 		select {
@@ -1086,6 +1189,12 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 		case <-full:
 			c.Close()
 			return
+		case <-pingTick.C:
+			_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := c.WriteMessage(websocket.PingMessage, nil); err != nil {
+				c.Close()
+				return
+			}
 		case e := <-out:
 			// A stalled peer must not hold the buffer; the first write is the snapshot, which needs longer on a slow link.
 			_ = c.SetWriteDeadline(time.Now().Add(writeWait))
@@ -1094,17 +1203,22 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 				c.Close() // the reader then returns and unsubscribes
 				return
 			}
+			if se, ok := e.(ServerEvent); ok && se.Kind == "snapshot" {
+				markSnapSent()
+			}
 		}
 	}
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(v)
 }
 
 func writeJSONStatus(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -1144,6 +1258,10 @@ func hookHandler(tool Tool) http.HandlerFunc {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
+		if tool == ToolClaude && isCursorClaudeHookPayload(p) {
+			writeJSON(w, map[string]any{"ok": true, "ignored": "cursor hook"})
+			return
+		}
 		tool, p := cursorHookAsCursor(tool, p) // a new tool per request: assigning the captured one relabeled every later Claude hook
 		if tool == ToolCursor && claudeOwnsID(p.SessionID) {
 			// A Cursor CLI started inside a Claude Code session inherits that session's id: not a chat of its own.
@@ -1173,6 +1291,10 @@ func hookHandler(tool Tool) http.HandlerFunc {
 
 var cursorHookEvents = map[string]string{"sessionStart": "SessionStart", "sessionEnd": "SessionEnd", "stop": "Stop",
 	"beforeSubmitPrompt": "UserPromptSubmit", "preToolUse": "PreToolUse", "postToolUse": "PostToolUse", "subagentStop": "SubagentStop"}
+
+func isCursorClaudeHookPayload(p ClaudeHookPayload) bool {
+	return strings.TrimSpace(p.CursorVersion) != "" || strings.Contains(p.TranscriptPath, "/.cursor/")
+}
 
 func cursorHookAsCursor(tool Tool, p ClaudeHookPayload) (Tool, ClaudeHookPayload) {
 	if tool != ToolClaude || p.HookEventName == "" || !unicode.IsLower(rune(p.HookEventName[0])) {

@@ -53,7 +53,7 @@ func (s *Store) Subscribe(l Listener) func() {
 	}
 	o.floor = s.seq
 	s.mu.Unlock()
-	o.l(ServerEvent{Kind: "snapshot", Sessions: slimSessions(snap)})
+	o.l(eventWithPhase(ServerEvent{Kind: "snapshot", Sessions: slimSessions(snap)}))
 	held := o.held
 	o.held, o.ready = nil, true
 	for _, e := range held {
@@ -184,12 +184,16 @@ func (s *Store) LoadHistorical(sessions []*Session) int {
 func (s *Store) broadcastLocked(e ServerEvent) {
 	s.seq++
 	e.Seq = s.seq
+	if len(s.listeners) == 0 {
+		return
+	}
 	ls := make([]Listener, 0, len(s.listeners))
 	for _, l := range s.listeners {
 		ls = append(ls, l)
 	}
-	// Release lock during dispatch so a slow listener can't block the store.
+	// Release lock during dispatch and compute phase once for all subscribers.
 	s.mu.Unlock()
+	e = eventWithPhase(e)
 	for _, l := range ls {
 		func() {
 			defer func() { _ = recover() }()
@@ -529,14 +533,14 @@ func activePermissionBlockers() map[string]bool {
 			out[id] = true
 		}
 	}
-		for _, c := range cursorWaiting(false) {
-			if !cursorIsDismissed(c.ID, cursorWaitFP(c)) {
-				out[sid(ToolCursor, c.ID)] = true
-				if c.SubagentID != "" {
-					out[sid(ToolCursor, c.SubagentID)] = true
-				}
+	for _, c := range cursorWaitingCached() {
+		if !cursorIsDismissed(c.ID, cursorWaitFP(c)) {
+			out[sid(ToolCursor, c.ID)] = true
+			if c.SubagentID != "" {
+				out[sid(ToolCursor, c.SubagentID)] = true
 			}
 		}
+	}
 	return out
 }
 

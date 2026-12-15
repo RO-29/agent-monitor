@@ -34,7 +34,7 @@ export function BgOutput({ sid, task, base = "", ended = false }: { sid: string;
   useEffect(() => {
     if (!task) return;
     let stop = false;
-    let t = 0;
+    let stopPoll: (() => void) | null = null;
     const load = async () => {
       try {
         const r = await fetch(`${base}/api/bg/output?session=${encodeURIComponent(sid)}&task=${encodeURIComponent(task)}`, { credentials: "same-origin", cache: "no-store" });
@@ -46,7 +46,8 @@ export function BgOutput({ sid, task, base = "", ended = false }: { sid: string;
           setTxt(d.text || "");
           if (d.done) {
             setEnd({ status: d.status || "completed", summary: d.summary });
-            window.clearInterval(t);
+            stopPoll?.();
+            stopPoll = null;
           }
         }
       } catch (e) {
@@ -54,10 +55,10 @@ export function BgOutput({ sid, task, base = "", ended = false }: { sid: string;
       }
     };
     void load();
-    t = window.setInterval(() => !document.hidden && void load(), 2_000);
+    stopPoll = everyVisible(() => void load(), 2_000);
     return () => {
       stop = true;
-      clearInterval(t);
+      stopPoll?.();
     };
   }, [sid, task, base]);
   useEffect(() => {
@@ -196,12 +197,12 @@ function usePeerBg(): PeerBg[] {
     let live = true;
     const load = async () => {
       try {
-        const r = await fetch("/api/peers", { credentials: "same-origin" });
+        const r = await fetch("/api/peers", { cache: "no-store", credentials: "same-origin" });
         if (!r.ok) return;
         const names = (((await r.json()).peers || []) as { name: string; status?: string }[]).filter((p) => p.status === "online").map((p) => p.name);
         const got = await Promise.all(
           names.map(async (name) => {
-            const x = await fetch(`/api/m/${encodeURIComponent(name)}/api/bg/running`, { credentials: "same-origin" }).catch(() => null);
+            const x = await fetch(`/api/m/${encodeURIComponent(name)}/api/bg/running`, { cache: "no-store", credentials: "same-origin" }).catch(() => null);
             const d = x && x.ok ? await x.json().catch(() => null) : null;
             return { name, items: (d?.running || []) as PeerBg["items"] };
           }),

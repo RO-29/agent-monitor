@@ -1,5 +1,6 @@
 // Claude Code Desktop chats: /api/claude-desk/chat/{sessionId}.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { everyVisible } from "../../lib/poll";
 import { req } from "./orch";
 import { onLiveEvent } from "../../lib/ws";
 
@@ -58,10 +59,18 @@ export function useClaudeDeskChat(sid: string, on: boolean) {
     if (!on || !sid) return;
     load();
     const rawId = sid.startsWith("claude:") ? sid.slice("claude:".length) : sid;
-    const t = window.setInterval(() => !document.hidden && load(), 15_000);
+    let lastWake = 0;
+    const wakeLoad = () => {
+      const now = Date.now();
+      if (now - lastWake < 300) return;
+      lastWake = now;
+      load();
+    };
+    const stopPoll = everyVisible(wakeLoad, 15_000);
     const off = onLiveEvent((raw) => {
       const e = raw as unknown as { kind: string; key?: string; payload?: ClaudeDeskChat };
       if (e.kind === "snapshot") return load();
+      if (e.kind === "wake") return wakeLoad();
       if (e.kind !== "claude-desk" || (e.key !== sid && e.key !== rawId)) return;
       if (e.payload && typeof e.payload.bridgeReady === "boolean") {
         genRef.current += 1;
@@ -71,7 +80,7 @@ export function useClaudeDeskChat(sid: string, on: boolean) {
     });
     return () => {
       genRef.current += 1;
-      window.clearInterval(t);
+      stopPoll();
       off();
     };
   }, [sid, on, load]);
