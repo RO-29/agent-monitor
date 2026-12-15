@@ -45,18 +45,37 @@ func threadOnScreen(id string, now time.Time) bool {
 	if id == "" {
 		return false
 	}
-	root := cachedThreadOf()[id]
 	viewing.Lock()
-	defer viewing.Unlock()
+	if len(viewing.by) == 0 {
+		viewing.Unlock()
+		return false
+	}
+	var buf [8]string
+	active := buf[:0]
 	for k, v := range viewing.by {
 		if now.After(v.until) {
 			delete(viewing.by, k)
 			continue
 		}
 		for _, x := range v.ids {
-			if x == id || (root != "" && x == root) {
+			if x == id {
+				viewing.Unlock()
 				return true
 			}
+			active = append(active, x)
+		}
+	}
+	viewing.Unlock()
+	if len(active) == 0 {
+		return false
+	}
+	root := cachedThreadOf()[id]
+	if root == "" || root == id {
+		return false
+	}
+	for _, x := range active {
+		if x == root {
+			return true
 		}
 	}
 	return false

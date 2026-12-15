@@ -48,29 +48,31 @@ func withIndex(h func(http.ResponseWriter, *http.Request, *searchIndex)) http.Ha
 // ── thread + repo caches ──────────────────────────────────────────────────
 
 var searchCache = struct {
-	mu       sync.Mutex
-	storePtr *Store
-	threadOf map[string]string
-	members  map[string][]string
-	seq      uint64
-	repos    map[string]bool
-	reposAt  time.Time
+	mu         sync.Mutex
+	storePtr   *Store
+	threadOf   map[string]string
+	members    map[string][]string
+	linkageSeq uint64
+	builds     uint64
+	repos      map[string]bool
+	reposAt    time.Time
 }{}
 
 func refreshThreads() {
 	st := store
-	var curSeq uint64
-	if st != nil {
-		curSeq = st.Seq()
-	}
 	searchCache.mu.Lock()
 	defer searchCache.mu.Unlock()
-	if searchCache.threadOf != nil && searchCache.storePtr == st && searchCache.seq == curSeq {
+	var curSeq uint64
+	if st != nil {
+		curSeq = st.LinkageSeq()
+	}
+	if searchCache.threadOf != nil && searchCache.storePtr == st && searchCache.linkageSeq == curSeq {
 		return
 	}
 	searchCache.storePtr = st
 	searchCache.threadOf, searchCache.members = map[string]string{}, map[string][]string{}
-	searchCache.seq = curSeq
+	searchCache.linkageSeq = curSeq
+	searchCache.builds++
 	if st == nil {
 		return
 	}

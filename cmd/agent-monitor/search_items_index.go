@@ -1,9 +1,13 @@
 package main
 
 import (
+	"crypto/sha1"
 	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -85,7 +89,81 @@ func (ix *searchIndex) setMark(path, agent, session, cwd string, mtime int64) {
 		path, mtime, session, agent, cwd)
 }
 
-// indexCursor re-indexes each Cursor session of the store whose last activity moved since the stored mark.
+type cursorMarkRow struct {
+	mtime  int64
+	offset int64
+	turn   int
+	head   string
+}
+
+func (ix *searchIndex) loadCursorMarks() map[string]cursorMarkRow {
+	out := map[string]cursorMarkRow{}
+	rows, err := ix.w.Query(`SELECT path, mtime, offset, turn, COALESCE(head,'') FROM files WHERE path LIKE ?`, cursorIndexMark+"%")
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p, head string
+		var mtime, off int64
+		var turn int
+		if rows.Scan(&p, &mtime, &off, &turn, &head) == nil {
+			out[p] = cursorMarkRow{mtime: mtime, offset: off, turn: turn, head: head}
+		}
+	}
+	return out
+}
+
+var cursorReadItemsFn = cursorReadItems
+
+// cursorItemsPrefixHash fingerprints items[0:n] so append-only indexing detects in-place edits and mid-list shifts.
+func cursorItemsPrefixHash(path string, items []*OItem, n int) string {
+	if n <= 0 || len(items) == 0 {
+		return ""
+	}
+	if n > len(items) {
+		n = len(items)
+	}
+	h := sha1.New()
+	var buf [8]byte
+	writeStr := func(s string) {
+		binary.LittleEndian.PutUint64(buf[:], uint64(len(s)))
+		_, _ = h.Write(buf[:])
+		_, _ = io.WriteString(h, s)
+	}
+	writeStr(path)
+	binary.LittleEndian.PutUint64(buf[:], uint64(n))
+	_, _ = h.Write(buf[:])
+	for i := 0; i < n; i++ {
+		it := items[i]
+		if it == nil {
+			_, _ = h.Write([]byte{0})
+			continue
+		}
+		_, _ = h.Write([]byte{1})
+		writeStr(it.ID)
+		writeStr(it.Kind)
+		writeStr(it.Status)
+		writeStr(it.Text)
+		writeStr(it.Output)
+		writeStr(it.Command)
+		if it.ExitCode != nil {
+			_, _ = h.Write([]byte{1})
+			binary.LittleEndian.PutUint64(buf[:], uint64(*it.ExitCode))
+			_, _ = h.Write(buf[:])
+		} else {
+			_, _ = h.Write([]byte{0})
+		}
+		binary.LittleEndian.PutUint64(buf[:], uint64(len(it.Files)))
+		_, _ = h.Write(buf[:])
+		for _, f := range it.Files {
+			writeStr(f.Path)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)[:12])
+}
+
+// indexCursor appends new Cursor items into FTS5 and falls back to purge+reindex on reset, edit, or shift.
 func (ix *searchIndex) indexCursor() {
 	if store == nil {
 		return
@@ -96,31 +174,51 @@ func (ix *searchIndex) indexCursor() {
 			all = append(all, s)
 		}
 	}
-	known := ix.loadFileRows()
+	known := ix.loadCursorMarks()
 	ix.mu.Lock()
 	ix.totalFiles += len(all)
 	ix.mu.Unlock()
 	for _, s := range all {
-		if k, ok := known[cursorIndexMark+s.ID]; ok && k[1] == s.LastActivityAt {
+		mark := cursorIndexMark + s.ID
+		prev, hasPrev := known[mark]
+		if hasPrev && prev.mtime == s.LastActivityAt {
 			continue
 		}
-		items, _, err := cursorReadItems(s.ID, s.TranscriptPath)
+		items, _, err := cursorReadItemsFn(s.ID, s.TranscriptPath)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, sql.ErrNoRows) {
-				ix.setMark(cursorIndexMark+s.ID, "cursor", s.ID, s.Cwd, s.LastActivityAt)
+				ix.setMark(mark, "cursor", s.ID, s.Cwd, s.LastActivityAt)
 				continue
 			}
 			log.Printf("search: index cursor %s: %v", s.ID, err)
 			continue
 		}
-		st := &searchFileState{path: cursorIndexMark + s.ID, agent: "cursor", session: s.ID, cwd: s.Cwd, mtime: s.LastActivityAt,
-			skipRef: map[string]bool{}, closedRef: map[string]bool{}}
+		count := int64(len(items))
+		if hasPrev && prev.offset > 0 && count >= prev.offset && prev.head != "" &&
+			cursorItemsPrefixHash(s.TranscriptPath, items, int(prev.offset)) == prev.head {
+			if count == prev.offset {
+				_, _ = ix.w.Exec(`UPDATE files SET mtime=?, cwd=? WHERE path=?`, s.LastActivityAt, s.Cwd, mark)
+				continue
+			}
+			nextHead := cursorItemsPrefixHash(s.TranscriptPath, items, len(items))
+			st := &searchFileState{path: mark, agent: "cursor", session: s.ID, cwd: s.Cwd, size: count, mtime: s.LastActivityAt,
+				offset: prev.offset, turn: prev.turn, head: nextHead, skipRef: map[string]bool{}, closedRef: map[string]bool{}}
+			st.repo = ix.repoFor(s.Cwd)
+			if err := ix.apply(st, ix.itemOps(st, items[prev.offset:], s.LastActivityAt), count); err != nil {
+				log.Printf("search: index cursor %s: %v", s.ID, err)
+			}
+			time.Sleep(2 * time.Millisecond)
+			continue
+		}
+		nextHead := cursorItemsPrefixHash(s.TranscriptPath, items, len(items))
+		st := &searchFileState{path: mark, agent: "cursor", session: s.ID, cwd: s.Cwd, size: count, mtime: s.LastActivityAt,
+			head: nextHead, skipRef: map[string]bool{}, closedRef: map[string]bool{}}
 		st.repo = ix.repoFor(s.Cwd)
 		if err := ix.purgeSession(st.session); err != nil {
 			log.Printf("search: index cursor %s: %v", s.ID, err)
 			continue
 		}
-		if err := ix.apply(st, ix.itemOps(st, items, s.LastActivityAt), 0); err != nil {
+		if err := ix.apply(st, ix.itemOps(st, items, s.LastActivityAt), count); err != nil {
 			log.Printf("search: index cursor %s: %v", s.ID, err)
 		}
 		time.Sleep(2 * time.Millisecond)

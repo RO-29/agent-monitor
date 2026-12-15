@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -95,7 +96,16 @@ func removeDeskAXOpLocked(c *deskAXClient, id string) {
 	c.ops = out
 }
 
+func logDeskAXFailure(req deskAXOp, started time.Time, err error) {
+	if err == nil {
+		return
+	}
+	log.Printf("desk-ax fail: op=%s chat=%s subagent=%s targetTab=%s requireMatch=%t elapsedMs=%d err=%q",
+		req.Op, req.ComposerID, req.SubagentID, req.TargetTabID, req.RequireMatch, time.Since(started).Milliseconds(), err.Error())
+}
+
 func deskAXCallOp(req deskAXOp, wait time.Duration) (json.RawMessage, error) {
+	started := time.Now()
 	id := "dax_" + newApprovalID()[3:]
 	req.ID = id
 	ch := make(chan deskAXResult, 4)
@@ -117,10 +127,14 @@ func deskAXCallOp(req deskAXOp, wait time.Duration) (json.RawMessage, error) {
 	}
 	if target == nil {
 		deskAX.Unlock()
+		var err error
 		if req.RequireMatch && anyReady {
-			return nil, errors.New("multiple Cursor prompts are open in this chat; update AgentMonitor.app or answer in Cursor")
+			err = errors.New("multiple Cursor prompts are open in this chat; update AgentMonitor.app or answer in Cursor")
+		} else {
+			err = errors.New("AgentMonitor.app Accessibility bridge is not ready; open AgentMonitor.app and allow Accessibility in System Settings")
 		}
-		return nil, errors.New("AgentMonitor.app Accessibility bridge is not ready; open AgentMonitor.app and allow Accessibility in System Settings")
+		logDeskAXFailure(req, started, err)
+		return nil, err
 	}
 	target.ops = append(target.ops, req)
 	select {
@@ -144,9 +158,13 @@ func deskAXCallOp(req deskAXOp, wait time.Duration) (json.RawMessage, error) {
 		if r.ok {
 			return r.data, nil
 		}
-		return nil, errors.New(firstOf(r.err, "AgentMonitor.app could not drive Cursor"))
+		err := errors.New(firstOf(r.err, "AgentMonitor.app could not drive Cursor"))
+		logDeskAXFailure(req, started, err)
+		return nil, err
 	case <-timer.C:
-		return nil, errors.New("AgentMonitor.app did not answer in time")
+		err := errors.New("AgentMonitor.app did not answer in time")
+		logDeskAXFailure(req, started, err)
+		return nil, err
 	}
 }
 

@@ -104,6 +104,7 @@ var summaryCache = struct {
 
 type summaryEntry struct {
 	size, mtime int64
+	parserRev   uint64
 	sum         *TraceSummary
 }
 
@@ -144,26 +145,64 @@ func initTraceTables(db *SessionDB) {
 	log.Printf("trace: restored %d cached summaries", n)
 }
 
+func hasTraceParser(sess *Session) bool {
+	return sess != nil && sess.TranscriptPath != "" && (sess.Tool == ToolClaude || sess.Tool == ToolCodex)
+}
+
+func summaryFresh(sess *Session, st os.FileInfo) (*TraceSummary, bool) {
+	size, mtime := st.Size(), st.ModTime().UnixMilli()
+	var curRev uint64
+	if sess.Tool == ToolClaude {
+		curRev = claudeParserRev(sess.ID)
+	}
+	summaryCache.mu.Lock()
+	e := summaryCache.m[sess.ID]
+	db := summaryCache.db
+	summaryCache.mu.Unlock()
+	if e != nil && e.size == size && e.mtime == mtime {
+		if curRev != 0 && curRev != e.parserRev {
+			return e.sum, false
+		}
+		return e.sum, true
+	}
+	if e == nil && db != nil {
+		var dbSize, dbMtime int64
+		var data string
+		if db.db.QueryRow(`SELECT size, mtime, data FROM trace_summaries WHERE id=?`, sess.ID).Scan(&dbSize, &dbMtime, &data) == nil &&
+			dbSize == size && dbMtime == mtime {
+			var sum TraceSummary
+			if json.Unmarshal([]byte(data), &sum) == nil {
+				summaryCache.mu.Lock()
+				summaryCache.m[sess.ID] = &summaryEntry{size: dbSize, mtime: dbMtime, sum: &sum}
+				summaryCache.mu.Unlock()
+				if curRev != 0 {
+					return &sum, false
+				}
+				return &sum, true
+			}
+		}
+	}
+	if e != nil {
+		return e.sum, false
+	}
+	return nil, false
+}
+
 // cachedSummary returns the stored summary at once and recomputes a stale or missing one in the background.
 func cachedSummary(sess *Session) *TraceSummary {
-	if sess == nil || sess.TranscriptPath == "" {
+	if !hasTraceParser(sess) {
 		return nil
 	}
 	st, err := os.Stat(sess.TranscriptPath)
 	if err != nil {
 		return nil
 	}
-	summaryCache.mu.Lock()
-	e := summaryCache.m[sess.ID]
-	summaryCache.mu.Unlock()
-	if e != nil && e.size == st.Size() && e.mtime == st.ModTime().UnixMilli() && !claudeChildrenChanged(sess) {
-		return e.sum
+	sum, fresh := summaryFresh(sess, st)
+	if fresh && !claudeChildrenChanged(sess) {
+		return sum
 	}
 	scheduleSummary(sess)
-	if e != nil {
-		return e.sum
-	}
-	return nil
+	return sum
 }
 
 // summaryMinInterval caps how often one growing transcript is re-summarised.
@@ -220,11 +259,12 @@ func scheduleSummary(sess *Session) {
 	}
 }
 
-// startSummaryWorkers computes trace summaries off the request path (two
-// workers so a 50 MB transcript never starves the rest).
+var summaryWorkersOnce sync.Once
+
+// startSummaryWorkers computes trace summaries off the request path using one worker to cap heap pressure.
 func startSummaryWorkers(s *Store) {
 	summaryStore = s
-	for i := 0; i < 2; i++ {
+	summaryWorkersOnce.Do(func() {
 		go func() {
 			for sess := range summaryQueue.ch {
 				refreshSummary(sess)
@@ -233,19 +273,35 @@ func startSummaryWorkers(s *Store) {
 				summaryQueue.mu.Unlock()
 			}
 		}()
-	}
-	// Warm the cache for every known session shortly after startup.
+	})
+	// Warm only sessions whose file size/mtime differs from trace_summaries.
 	go func() {
 		time.Sleep(3 * time.Second)
 		for _, sess := range s.All() {
-			cachedSummary(sess)
+			if !hasTraceParser(sess) {
+				continue
+			}
+			st, err := os.Stat(sess.TranscriptPath)
+			if err != nil {
+				continue
+			}
+			if _, fresh := summaryFresh(sess, st); fresh {
+				continue
+			}
+			scheduleSummary(sess)
 		}
 	}()
 }
 
 func refreshSummary(sess *Session) {
+	if !hasTraceParser(sess) {
+		return
+	}
 	st, err := os.Stat(sess.TranscriptPath)
 	if err != nil {
+		return
+	}
+	if _, fresh := summaryFresh(sess, st); fresh && !claudeChildrenChanged(sess) {
 		return
 	}
 	tr := traceFor(sess, false)
@@ -255,15 +311,21 @@ func refreshSummary(sess *Session) {
 	sum := summarizeTrace(tr)
 	deriveTrace(sess.ID, tr)
 	if !traceViewed(sess.ID) {
-		if time.Since(time.UnixMilli(sess.LastActivityAt)) > 10*time.Minute {
+		now := time.Now()
+		quiet := sess.LastActivityAt == 0 || now.Sub(time.UnixMilli(sess.LastActivityAt)) > traceIdleTTL
+		if quiet && !parserSessionLive(sess.ID, now) {
 			defer dropTrace(sess.ID) // quiet: drop the copy and the parser
 		} else {
 			defer dropSnapshot(sess.ID) // live: keep the parser, so new lines stay cheap
 		}
 	}
+	parserRev := tr.parserRev
+	if parserRev == 0 && sess.Tool == ToolClaude {
+		parserRev = claudeParserRev(sess.ID)
+	}
 	summaryCache.mu.Lock()
 	prev := summaryCache.m[sess.ID]
-	summaryCache.m[sess.ID] = &summaryEntry{size: st.Size(), mtime: st.ModTime().UnixMilli(), sum: sum}
+	summaryCache.m[sess.ID] = &summaryEntry{size: st.Size(), mtime: st.ModTime().UnixMilli(), parserRev: parserRev, sum: sum}
 	db := summaryCache.db
 	summaryCache.mu.Unlock()
 	if db != nil {

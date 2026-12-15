@@ -32,8 +32,9 @@ func v3Listeners() int {
 	return len(v3Bus.listeners)
 }
 
-// startNeedsYouPush sends {kind:"needs-you"} when the list changes, so pages read it on change instead of every 3 s.
+// startNeedsYouPush sends {kind:"needs-you"} when the list changes, reading lock-free snapshots.
 func startNeedsYouPush() {
+	startCursorWaitRefresher()
 	go func() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()

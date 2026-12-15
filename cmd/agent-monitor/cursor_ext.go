@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -270,24 +271,61 @@ func cursorWaitFP(c cursorWait) string {
 	return base
 }
 
-var cursorWaitCache struct {
-	sync.Mutex
+type cursorRawWait struct {
+	wait               cursorWait
+	originID           string
+	bubbleCreatedAt    int64
+	parentTaskTerminal bool
+	inGlassTab         bool
+}
+
+type cursorWaitSnapshot struct {
 	at    time.Time
 	stamp string
 	list  []cursorWait
 }
 
+var cursorWaitCache struct {
+	sync.Mutex
+	gen       uint64
+	at        time.Time
+	stamp     string
+	dbStamp   string
+	rawDBList []cursorRawWait
+	list      []cursorWait
+}
+
 var (
-	cursorWaitRefreshMu   sync.Mutex
-	cursorWaitRefreshOnce sync.Once
+	cursorWaitRefreshMu        sync.Mutex
+	cursorWaitRefreshOnce      sync.Once
+	cursorWaitRefresherRunning atomic.Bool
+	cursorWaitRefresherPaused  atomic.Bool
+	cursorWaitWakeCh           = make(chan struct{}, 1)
+	cursorWaitSnap             atomic.Pointer[cursorWaitSnapshot]
 )
 
+type cursorHeaderMeta struct {
+	pageCount   int
+	totalBytes  int64
+	lastPageKey string
+}
+
+type cursorPendingMeta struct {
+	updatedAt    int64
+	checkpointAt int64
+	blocking     bool
+	header       cursorHeaderMeta
+}
+
 type cursorPendingCacheEntry struct {
-	updatedAt int64
-	headCount int
-	lastBid   string
-	logStamp  string
-	infos     []cursorPendingInfo
+	meta        cursorPendingMeta
+	dbStamp     string
+	headCount   int
+	lastBid     string
+	tailBaseSeq int
+	tailHeads   []cursorBubbleHead
+	infos       []cursorPendingInfo
+	lastUsed    int64
 }
 
 var cursorPendingCache = struct {
@@ -295,16 +333,32 @@ var cursorPendingCache = struct {
 	m map[string]cursorPendingCacheEntry
 }{m: map[string]cursorPendingCacheEntry{}}
 
+var cursorParentTaskCache = struct {
+	sync.Mutex
+	stamp string
+	m     map[string]bool
+}{m: map[string]bool{}}
+
+func clearCursorParentTaskCache() {
+	cursorParentTaskCache.Lock()
+	cursorParentTaskCache.stamp = ""
+	cursorParentTaskCache.m = map[string]bool{}
+	cursorParentTaskCache.Unlock()
+}
+
 func cursorWaitFileStampParts() (string, string) {
 	dbStamp := cursorDesktopFileStamp()
 	if dbStamp == "" {
 		return "", ""
 	}
-	logStamp := cursorRendererLogStamp()
-	if logStamp != "" {
-		return dbStamp + "|rlog:" + logStamp, logStamp
+	full := dbStamp
+	if logStamp := cursorRendererLogStamp(); logStamp != "" {
+		full += "|rlog:" + logStamp
 	}
-	return dbStamp, ""
+	if ahStamp := cursorAgentHostLogStamp(); ahStamp != "" {
+		full += "|ah:" + ahStamp
+	}
+	return full, dbStamp
 }
 
 func cursorWaitFileStamp() string {
@@ -314,23 +368,47 @@ func cursorWaitFileStamp() string {
 
 // cursorWaitingCached returns the last scanned waits without opening SQLite on hot paths.
 func cursorWaitingCached() []cursorWait {
+	if snap := cursorWaitSnap.Load(); snap != nil {
+		return snap.list
+	}
 	cursorWaitCache.Lock()
 	list := cursorWaitCache.list
 	cursorWaitCache.Unlock()
 	return list
 }
 
+func nudgeCursorWaitRefresher() {
+	select {
+	case cursorWaitWakeCh <- struct{}{}:
+	default:
+	}
+}
+
 func startCursorWaitRefresher() {
 	cursorWaitRefreshOnce.Do(func() {
+		cursorWaitRefresherRunning.Store(true)
 		go func() {
-			var lastStamp string
-			for ; ; time.Sleep(time.Second) {
-				st := cursorWaitFileStamp()
-				if st == "" || st == lastStamp {
-					continue
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			refresh := func() {
+				if cursorWaitRefresherPaused.Load() {
+					return
 				}
-				lastStamp = st
-				cursorWaiting(false)
+				st := cursorWaitFileStamp()
+				snap := cursorWaitSnap.Load()
+				if st == "" || (snap != nil && snap.stamp == st) {
+					return
+				}
+				cursorWaitingRefresh(false)
+			}
+			refresh()
+			for {
+				select {
+				case <-ticker.C:
+					refresh()
+				case <-cursorWaitWakeCh:
+					refresh()
+				}
 			}
 		}()
 	})
@@ -400,7 +478,48 @@ func formatSubagentWaitMessage(subName, msg string) string {
 
 // cursorWaiting lists desktop chats (including non-archived subagents) blocked on a Cursor native approval.
 func cursorWaiting(fresh bool) []cursorWait {
-	stamp, logStamp := cursorWaitFileStampParts()
+	if !fresh && cursorWaitRefresherRunning.Load() && !cursorWaitRefresherPaused.Load() {
+		if snap := cursorWaitSnap.Load(); snap != nil && snap.stamp != "" {
+			if time.Since(snap.at) >= 250*time.Millisecond {
+				if st := cursorWaitFileStamp(); st != "" && st != snap.stamp {
+					nudgeCursorWaitRefresher()
+				}
+			}
+			return snap.list
+		}
+	}
+	return cursorWaitingRefresh(fresh)
+}
+
+var cursorOpenDesktopHook = struct {
+	sync.RWMutex
+	fn func() (*sql.DB, error)
+}{}
+
+func cursorOpenDesktopForWaits() (*sql.DB, error) {
+	cursorOpenDesktopHook.RLock()
+	fn := cursorOpenDesktopHook.fn
+	cursorOpenDesktopHook.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return openCursorDesktop()
+}
+
+func cursorSetOpenDesktopForTest(fn func() (*sql.DB, error)) (restore func()) {
+	cursorOpenDesktopHook.Lock()
+	prev := cursorOpenDesktopHook.fn
+	cursorOpenDesktopHook.fn = fn
+	cursorOpenDesktopHook.Unlock()
+	return func() {
+		cursorOpenDesktopHook.Lock()
+		cursorOpenDesktopHook.fn = prev
+		cursorOpenDesktopHook.Unlock()
+	}
+}
+
+func cursorWaitingRefresh(fresh bool) []cursorWait {
+	stamp, dbStamp := cursorWaitFileStampParts()
 	if !fresh {
 		cursorWaitCache.Lock()
 		if (stamp != "" && cursorWaitCache.stamp == stamp) || (stamp == "" && !cursorWaitCache.at.IsZero() && time.Since(cursorWaitCache.at) < 500*time.Millisecond) {
@@ -413,25 +532,91 @@ func cursorWaiting(fresh bool) []cursorWait {
 
 	cursorWaitRefreshMu.Lock()
 	defer cursorWaitRefreshMu.Unlock()
-	stamp, logStamp = cursorWaitFileStampParts()
+	stamp, dbStamp = cursorWaitFileStampParts()
+	cursorWaitCache.Lock()
+	startGen := cursorWaitCache.gen
 	if !fresh {
-		cursorWaitCache.Lock()
 		if (stamp != "" && cursorWaitCache.stamp == stamp) || (stamp == "" && !cursorWaitCache.at.IsZero() && time.Since(cursorWaitCache.at) < 500*time.Millisecond) {
 			list := cursorWaitCache.list
 			cursorWaitCache.Unlock()
 			return list
 		}
-		cursorWaitCache.Unlock()
+	}
+	var rawList []cursorRawWait
+	reusedDB := false
+	if !fresh && dbStamp != "" && cursorWaitCache.stamp != "" && cursorWaitCache.dbStamp == dbStamp {
+		rawList = cursorWaitCache.rawDBList
+		reusedDB = true
+	}
+	cursorWaitCache.Unlock()
+
+	if !reusedDB {
+		var ok bool
+		rawList, ok = cursorScanRawWaitsDB(dbStamp, !fresh)
+		if !ok {
+			// Keep previous waits and leave stamps blank so the next tick retries openCursorDesktop.
+			now := time.Now()
+			cursorWaitCache.Lock()
+			if cursorWaitCache.gen != startGen {
+				cursorWaitCache.Unlock()
+				return nil
+			}
+			cursorWaitCache.at = now
+			cursorWaitCache.stamp = ""
+			cursorWaitCache.dbStamp = ""
+			prevList := cursorWaitCache.list
+			if prev := cursorWaitSnap.Load(); prev != nil {
+				if prevList == nil {
+					prevList = prev.list
+				}
+				cursorWaitSnap.Store(&cursorWaitSnapshot{at: now, stamp: "", list: prev.list})
+			}
+			cursorWaitCache.Unlock()
+			return prevList
+		}
 	}
 
-	db, err := openCursorDesktop()
-	if err != nil {
+	list := cursorFilterRawWaits(rawList)
+	// Keep pending prompts in deterministic oldest-first FIFO order across polls.
+	sort.SliceStable(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		if a.Updated != b.Updated {
+			return a.Updated < b.Updated
+		}
+		if cursorWaitOrigin(a) == cursorWaitOrigin(b) && a.Seq != b.Seq {
+			return a.Seq < b.Seq
+		}
+		if a.ID != b.ID {
+			return a.ID < b.ID
+		}
+		if a.SubagentID != b.SubagentID {
+			return a.SubagentID < b.SubagentID
+		}
+		if a.Seq != b.Seq {
+			return a.Seq < b.Seq
+		}
+		return a.BubbleKey < b.BubbleKey
+	})
+	if cur := cursorWaitFileStamp(); cur == "" || cur == stamp {
+		now := time.Now()
 		cursorWaitCache.Lock()
-		cursorWaitCache.at = time.Now()
-		cursorWaitCache.stamp = stamp
-		cursorWaitCache.list = nil
+		if cursorWaitCache.gen == startGen {
+			cursorWaitCache.at = now
+			cursorWaitCache.stamp = stamp
+			cursorWaitCache.dbStamp = dbStamp
+			cursorWaitCache.rawDBList = rawList
+			cursorWaitCache.list = list
+			cursorWaitSnap.Store(&cursorWaitSnapshot{at: now, stamp: stamp, list: list})
+		}
 		cursorWaitCache.Unlock()
-		return nil
+	}
+	return list
+}
+
+func cursorScanRawWaitsDB(dbStamp string, useCache bool) ([]cursorRawWait, bool) {
+	db, err := cursorOpenDesktopForWaits()
+	if err != nil {
+		return nil, false
 	}
 	defer db.Close()
 	since := time.Now().Add(-12 * time.Hour).UnixMilli()
@@ -439,7 +624,9 @@ func cursorWaiting(fresh bool) []cursorWait {
 	type cand struct {
 		id, ws, name       string
 		parent, rootParent string
+		parentToolCallID   string
 		updated            int64
+		checkpointAt       int64
 		blocking, isSub    bool
 	}
 	var cands []cand
@@ -452,8 +639,8 @@ func cursorWaiting(fresh bool) []cursorWait {
 		defer rows.Close()
 		for rows.Next() {
 			var id, ws, val string
-			var ts, isSub int64
-			if rows.Scan(&id, &ws, &ts, &val, &isSub) != nil || id == "" || seenCand[id] {
+			var ts, cp, isSub int64
+			if rows.Scan(&id, &ws, &ts, &cp, &val, &isSub) != nil || id == "" || seenCand[id] {
 				continue
 			}
 			seenCand[id] = true
@@ -463,27 +650,29 @@ func cursorWaiting(fresh bool) []cursorWait {
 				SubagentInfo struct {
 					ParentComposerID         string `json:"parentComposerId"`
 					RootParentConversationID string `json:"rootParentConversationId"`
+					ToolCallID               string `json:"toolCallId"`
 				} `json:"subagentInfo"`
 			}
 			_ = json.Unmarshal([]byte(val), &h)
 			cands = append(cands, cand{
-				id: id, ws: ws, name: h.Name, updated: ts, blocking: h.Blocking, isSub: isSub != 0,
+				id: id, ws: ws, name: h.Name, updated: ts, checkpointAt: cp, blocking: h.Blocking, isSub: isSub != 0,
 				parent: h.SubagentInfo.ParentComposerID, rootParent: h.SubagentInfo.RootParentConversationID,
+				parentToolCallID: strings.TrimSpace(h.SubagentInfo.ToolCallID),
 			})
 		}
 	}
 	// Separate slices keep finished subagent churn from crowding out active parents or blocking rows.
 	const tsExpr = `MAX(COALESCE(lastUpdatedAt,0), COALESCE(checkpointAt,0), COALESCE(recency,0), COALESCE(createdAt,0))`
-	collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(value,''), COALESCE(isSubagent,0)
+	collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(checkpointAt,0), COALESCE(value,''), COALESCE(isSubagent,0)
 		FROM composerHeaders
 		WHERE COALESCE(isArchived,0)=0 AND `+tsExpr+` > ?
 		  AND json_valid(value) AND COALESCE(json_extract(value,'$.hasBlockingPendingActions'),0)=1
 		ORDER BY ts DESC LIMIT 200`, since)
-	collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(value,''), COALESCE(isSubagent,0)
+	collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(checkpointAt,0), COALESCE(value,''), COALESCE(isSubagent,0)
 		FROM composerHeaders
 		WHERE COALESCE(isArchived,0)=0 AND COALESCE(isSubagent,0)=0 AND `+tsExpr+` > ?
 		ORDER BY ts DESC LIMIT 120`, since)
-	collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(value,''), COALESCE(isSubagent,0)
+	collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(checkpointAt,0), COALESCE(value,''), COALESCE(isSubagent,0)
 		FROM composerHeaders
 		WHERE COALESCE(isArchived,0)=0 AND COALESCE(isSubagent,0)=1 AND `+tsExpr+` > ?
 		ORDER BY ts DESC LIMIT 300`, since)
@@ -506,7 +695,7 @@ func cursorWaiting(fresh bool) []cursorWait {
 		for _, pid := range activeParents {
 			args = append(args, pid)
 		}
-		collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(value,''), COALESCE(isSubagent,0)
+		collect(`SELECT composerId, COALESCE(workspaceId,''), `+tsExpr+` AS ts, COALESCE(checkpointAt,0), COALESCE(value,''), COALESCE(isSubagent,0)
 			FROM composerHeaders
 			WHERE COALESCE(isArchived,0)=0 AND COALESCE(isSubagent,0)=1 AND `+tsExpr+` > ?
 			  AND json_valid(value)
@@ -534,12 +723,20 @@ func cursorWaiting(fresh bool) []cursorWait {
 		return parentID, parentName, firstOf(parentWs, c.ws), c.id, sn, true
 	}
 
-	var list []cursorWait
+	headerMeta := cursorLoadHeaderMeta(db)
+	glassTabCache := map[string]map[string]bool{}
+	var rawList []cursorRawWait
 	hasBubbleByComposer := map[string]bool{}
 	hasChildBubbleForParent := map[string]bool{}
 	var legacyCands []cand
 	for _, c := range cands {
-		if infos := cursorPendingBubbleInfoFor(db, c.id, c.updated, !fresh, logStamp); len(infos) > 0 {
+		meta := cursorPendingMeta{
+			updatedAt:    c.updated,
+			checkpointAt: c.checkpointAt,
+			blocking:     c.blocking,
+			header:       headerMeta[c.id],
+		}
+		if infos := cursorPendingBubbleInfoRaw(db, c.id, meta, dbStamp, useCache); len(infos) > 0 {
 			tid, tname, tws, subID, subName, valid := resolveTarget(c)
 			if !valid {
 				continue
@@ -547,6 +744,14 @@ func cursorWaiting(fresh bool) []cursorWait {
 			hasBubbleByComposer[c.id] = true
 			if subID != "" {
 				hasChildBubbleForParent[tid] = true
+			}
+			parentTerm := false
+			inGlassTab := false
+			if subID != "" {
+				parentTerm = cursorParentTaskBubbleTerminal(db, firstOf(c.parent, tid), subID, c.parentToolCallID, dbStamp)
+				if parentTerm {
+					inGlassTab = cursorGlassTabHasAgent(db, tid, subID, glassTabCache)
+				}
 			}
 			for _, info := range infos {
 				msg := info.msg
@@ -561,12 +766,19 @@ func cursorWaiting(fresh bool) []cursorWait {
 				if info.createdAt > 0 {
 					updated = info.createdAt
 				}
-				list = append(list, cursorWait{
-					ID: tid, Name: tname, Ws: tws, Updated: updated, Seq: info.seq, BubbleKey: info.bkey,
-					ToolCallID: info.toolCallID, PromptKind: info.promptKind, Message: msg,
-					ToolName: info.toolName, ToolHint: info.toolHint, PlanURI: info.planURI,
-					AllowlistCandidates: info.allowlistCandidates, Hints: hints,
-					SubagentID: subID, SubagentName: subName,
+				tcID := cursorExtractToolCallID(info.toolCallID, info.bubbleID)
+				rawList = append(rawList, cursorRawWait{
+					wait: cursorWait{
+						ID: tid, Name: tname, Ws: tws, Updated: updated, Seq: info.seq, BubbleKey: info.bkey,
+						ToolCallID: tcID, PromptKind: info.promptKind, Message: msg,
+						ToolName: info.toolName, ToolHint: info.toolHint, PlanURI: info.planURI,
+						AllowlistCandidates: info.allowlistCandidates, Hints: hints,
+						SubagentID: subID, SubagentName: subName,
+					},
+					originID:           c.id,
+					bubbleCreatedAt:    info.createdAt,
+					parentTaskTerminal: parentTerm,
+					inGlassTab:         inGlassTab,
 				})
 			}
 			continue
@@ -580,6 +792,14 @@ func cursorWaiting(fresh bool) []cursorWait {
 		if !valid || hasBubbleByComposer[c.id] || (!c.isSub && hasChildBubbleForParent[tid]) || !cursorLegacyChatActive(db, c.id) {
 			continue
 		}
+		parentTerm := false
+		inGlassTab := false
+		if subID != "" {
+			parentTerm = cursorParentTaskBubbleTerminal(db, firstOf(c.parent, tid), subID, c.parentToolCallID, dbStamp)
+			if parentTerm {
+				inGlassTab = cursorGlassTabHasAgent(db, tid, subID, glassTabCache)
+			}
+		}
 		msg := ""
 		var hints []string
 		if subID != "" {
@@ -588,39 +808,350 @@ func cursorWaiting(fresh bool) []cursorWait {
 				hints = append(hints, subName)
 			}
 		}
-		list = append(list, cursorWait{
-			ID: tid, Name: tname, Ws: tws, Updated: c.updated, Message: msg, Hints: hints,
-			SubagentID: subID, SubagentName: subName,
+		rawList = append(rawList, cursorRawWait{
+			wait: cursorWait{
+				ID: tid, Name: tname, Ws: tws, Updated: c.updated, Message: msg, Hints: hints,
+				SubagentID: subID, SubagentName: subName,
+			},
+			originID:           c.id,
+			parentTaskTerminal: parentTerm,
+			inGlassTab:         inGlassTab,
 		})
 	}
-	// Keep pending prompts in deterministic oldest-first FIFO order across polls.
-	sort.SliceStable(list, func(i, j int) bool {
-		a, b := list[i], list[j]
-		if a.Updated != b.Updated {
-			return a.Updated < b.Updated
-		}
-		if cursorWaitOrigin(a) == cursorWaitOrigin(b) && a.Seq != b.Seq {
-			return a.Seq < b.Seq
-		}
-		if a.ID != b.ID {
-			return a.ID < b.ID
-		}
-		if a.SubagentID != b.SubagentID {
-			return a.SubagentID < b.SubagentID
-		}
-		if a.Seq != b.Seq {
-			return a.Seq < b.Seq
-		}
-		return a.BubbleKey < b.BubbleKey
-	})
-	if cur := cursorWaitFileStamp(); cur == "" || cur == stamp {
-		cursorWaitCache.Lock()
-		cursorWaitCache.at = time.Now()
-		cursorWaitCache.stamp = stamp
-		cursorWaitCache.list = list
-		cursorWaitCache.Unlock()
+	return rawList, true
+}
+
+func cursorFilterRawWaits(raw []cursorRawWait) []cursorWait {
+	if len(raw) == 0 {
+		return nil
 	}
-	return list
+	now := time.Now()
+	_, resumedAt, releasedAt := scanCursorWakelocks()
+	ah := cursorAgentHostSnapshot()
+	out := make([]cursorWait, 0, len(raw))
+	for _, rw := range raw {
+		w := rw.wait
+		if rw.bubbleCreatedAt > 0 {
+			if res := resumedAt[rw.originID]; res > rw.bubbleCreatedAt && releasedAt[rw.originID] < res {
+				continue
+			}
+		}
+		if ah.isToolCallResolved(w.ToolCallID, rw.bubbleCreatedAt) {
+			continue
+		}
+		if w.SubagentID != "" && ah.isSubagentCleared(w.SubagentID, w.ToolCallID, rw.bubbleCreatedAt, w.Updated) {
+			continue
+		}
+		if rw.parentTaskTerminal && !rw.inGlassTab && !ah.hasOpenApproval(w.ToolCallID, now) {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+func cursorLoadHeaderMeta(db *sql.DB) map[string]cursorHeaderMeta {
+	rows, err := db.Query(`SELECT key, COALESCE(octet_length(value),0) FROM cursorDiskKV WHERE key >= 'composerConvHeaders:' AND key < 'composerConvHeaders;'`)
+	if err != nil {
+		rows, err = db.Query(`SELECT key, COALESCE(length(value),0) FROM cursorDiskKV WHERE key >= 'composerConvHeaders:' AND key < 'composerConvHeaders;'`)
+		if err != nil {
+			return nil
+		}
+	}
+	defer rows.Close()
+	out := map[string]cursorHeaderMeta{}
+	const prefix = "composerConvHeaders:"
+	for rows.Next() {
+		var k string
+		var n int64
+		if rows.Scan(&k, &n) != nil {
+			continue
+		}
+		rest := strings.TrimPrefix(k, prefix)
+		cid, _, ok := strings.Cut(rest, ":")
+		if !ok || cid == "" {
+			continue
+		}
+		m := out[cid]
+		m.pageCount++
+		m.totalBytes += n
+		if k > m.lastPageKey {
+			m.lastPageKey = k
+		}
+		out[cid] = m
+	}
+	return out
+}
+
+func cursorFetchBubblesBatched(db *sql.DB, composerID string, bids []string) (map[string][]byte, error) {
+	if len(bids) == 0 {
+		return nil, nil
+	}
+	prefix := "bubbleId:" + composerID + ":"
+	out := make(map[string][]byte, len(bids))
+	const chunkSize = 200
+	for start := 0; start < len(bids); start += chunkSize {
+		end := min(start+chunkSize, len(bids))
+		chunk := bids[start:end]
+		ph := strings.Repeat("?,", len(chunk))
+		ph = ph[:len(ph)-1]
+		args := make([]any, len(chunk))
+		for i, bid := range chunk {
+			args[i] = prefix + bid
+		}
+		rows, err := db.Query(`SELECT key, value FROM cursorDiskKV WHERE key IN (`+ph+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var k string
+			var v []byte
+			if err := rows.Scan(&k, &v); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if len(v) > 0 {
+				out[strings.TrimPrefix(k, prefix)] = append([]byte(nil), v...)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
+func cursorIsTaskToolName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "task", "task_v2", "subagent":
+		return true
+	}
+	return false
+}
+
+func cursorTaskBubbleIsTerminal(braw []byte) bool {
+	var b struct {
+		Tool *struct {
+			Name           string `json:"name"`
+			Status         string `json:"status"`
+			AdditionalData *struct {
+				Status                     string `json:"status"`
+				TerminationReason          string `json:"terminationReason"`
+				BackgroundCompletionStatus string `json:"backgroundCompletionStatus"`
+			} `json:"additionalData"`
+		} `json:"toolFormerData"`
+	}
+	if json.Unmarshal(braw, &b) != nil || b.Tool == nil {
+		return false
+	}
+	name := strings.TrimSpace(b.Tool.Name)
+	if name != "" && !cursorIsTaskToolName(name) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(b.Tool.Status)) {
+	case "completed", "error", "cancelled", "canceled", "aborted", "failed":
+		return true
+	}
+	if b.Tool.AdditionalData != nil {
+		if strings.TrimSpace(b.Tool.AdditionalData.TerminationReason) != "" {
+			return true
+		}
+		switch strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.BackgroundCompletionStatus)) {
+		case "success", "error", "cancelled", "canceled", "completed", "failed", "aborted":
+			return true
+		}
+		switch strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.Status)) {
+		case "success", "error", "cancelled", "canceled", "completed", "failed", "aborted":
+			return true
+		}
+	}
+	return false
+}
+
+func cursorParentTaskBubbleFromRecentHeaders(db *sql.DB, parentID, childID, toolCallID string) (found, terminal bool, err error) {
+	var heads []cursorBubbleHead
+	if pages := cursorConvHeaderPages(db, parentID); len(pages) > 0 {
+		from := max(0, len(pages)-2)
+		for _, pg := range pages[from:] {
+			heads = append(heads, parseCursorHeaderPage(pg.val)...)
+		}
+	}
+	if len(heads) == 0 {
+		var raw []byte
+		qerr := db.QueryRow(`SELECT json_extract(value,'$.fullConversationHeadersOnly') FROM cursorDiskKV WHERE key=?`, "composerData:"+parentID).Scan(&raw)
+		if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+			return false, false, qerr
+		}
+		if qerr == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &heads)
+		}
+	}
+	if len(heads) == 0 {
+		return false, false, nil
+	}
+	start := max(0, len(heads)-60)
+	seen := make(map[string]bool, len(heads)-start)
+	bids := make([]string, 0, len(heads)-start)
+	for i := len(heads) - 1; i >= start; i-- {
+		bid := heads[i].BubbleID
+		if bid == "" || heads[i].Type == 1 || seen[bid] {
+			continue
+		}
+		seen[bid] = true
+		bids = append(bids, bid)
+	}
+	rawByID, err := cursorFetchBubblesBatched(db, parentID, bids)
+	if err != nil {
+		return false, false, err
+	}
+	for i := len(heads) - 1; i >= start; i-- {
+		braw := rawByID[heads[i].BubbleID]
+		if len(braw) == 0 {
+			continue
+		}
+		var b struct {
+			Tool *struct {
+				Name           string          `json:"name"`
+				ToolCallID     string          `json:"toolCallId"`
+				Result         json.RawMessage `json:"result"`
+				AdditionalData *struct {
+					SubagentComposerID string `json:"subagentComposerId"`
+				} `json:"additionalData"`
+			} `json:"toolFormerData"`
+		}
+		if json.Unmarshal(braw, &b) != nil || b.Tool == nil || !cursorIsTaskToolName(b.Tool.Name) {
+			continue
+		}
+		matched := false
+		if childID != "" && b.Tool.AdditionalData != nil && strings.TrimSpace(b.Tool.AdditionalData.SubagentComposerID) == childID {
+			matched = true
+		}
+		if !matched && childID != "" && len(b.Tool.Result) > 0 {
+			var res struct {
+				AgentID string `json:"agentId"`
+			}
+			if json.Unmarshal(cursorUnwrapJSON(b.Tool.Result), &res) == nil && strings.TrimSpace(res.AgentID) == childID {
+				matched = true
+			}
+		}
+		if !matched && toolCallID != "" && strings.TrimSpace(b.Tool.ToolCallID) == toolCallID {
+			matched = true
+		}
+		if matched {
+			return true, cursorTaskBubbleIsTerminal(braw), nil
+		}
+	}
+	return false, false, nil
+}
+
+// cursorParentTaskBubbleByToolCallID verifies exact JSON toolCallId equality so instr key matches never collide.
+func cursorParentTaskBubbleByToolCallID(db *sql.DB, parentID, toolCallID string) (found, terminal bool, err error) {
+	if parentID == "" || toolCallID == "" {
+		return false, false, nil
+	}
+	prefix := "bubbleId:" + parentID + ":"
+	upper := "bubbleId:" + parentID + ";"
+	rows, err := db.Query(`SELECT value FROM cursorDiskKV WHERE key >= ? AND key < ? AND instr(key, ?) > 0`, prefix, upper, toolCallID)
+	if err != nil {
+		return false, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var braw []byte
+		if err := rows.Scan(&braw); err != nil {
+			return false, false, err
+		}
+		if len(braw) == 0 {
+			continue
+		}
+		var b struct {
+			Tool *struct {
+				Name       string `json:"name"`
+				ToolCallID string `json:"toolCallId"`
+			} `json:"toolFormerData"`
+		}
+		if json.Unmarshal(braw, &b) != nil || b.Tool == nil {
+			continue
+		}
+		if !cursorIsTaskToolName(b.Tool.Name) || strings.TrimSpace(b.Tool.ToolCallID) != toolCallID {
+			continue
+		}
+		return true, cursorTaskBubbleIsTerminal(braw), nil
+	}
+	if err := rows.Err(); err != nil {
+		return false, false, err
+	}
+	return false, false, nil
+}
+
+func cursorParentTaskBubbleTerminal(db *sql.DB, parentID, childID, toolCallID, dbStamp string) bool {
+	if parentID == "" || (toolCallID == "" && childID == "") {
+		return false
+	}
+	cacheKey := cursorDesktopDir() + "\x00" + parentID + "\x00" + childID + "\x00" + toolCallID
+	if dbStamp != "" {
+		cursorParentTaskCache.Lock()
+		if cursorParentTaskCache.stamp != dbStamp {
+			cursorParentTaskCache.stamp = dbStamp
+			cursorParentTaskCache.m = map[string]bool{}
+		}
+		if v, ok := cursorParentTaskCache.m[cacheKey]; ok {
+			cursorParentTaskCache.Unlock()
+			return v
+		}
+		cursorParentTaskCache.Unlock()
+	}
+
+	// Scan recent parent headers newest-first so a resumed subagent's live task_v2 wins over an older completed one.
+	found, term, err := cursorParentTaskBubbleFromRecentHeaders(db, parentID, childID, toolCallID)
+	if err != nil {
+		return false
+	}
+	if !found && toolCallID != "" {
+		_, term, err = cursorParentTaskBubbleByToolCallID(db, parentID, toolCallID)
+		if err != nil {
+			return false
+		}
+	}
+	if dbStamp != "" {
+		cursorParentTaskCache.Lock()
+		if cursorParentTaskCache.stamp == dbStamp {
+			cursorParentTaskCache.m[cacheKey] = term
+		}
+		cursorParentTaskCache.Unlock()
+	}
+	return term
+}
+
+func cursorGlassTabHasAgent(db *sql.DB, rootID, childID string, cache map[string]map[string]bool) bool {
+	if rootID == "" || childID == "" {
+		return false
+	}
+	tabs, loaded := cache[rootID]
+	if !loaded {
+		tabs = map[string]bool{}
+		for _, k := range []string{"glass.agentConversationPanes." + rootID, "glass.projectConversationPanes." + rootID} {
+			var raw string
+			if db.QueryRow(`SELECT value FROM ItemTable WHERE key=? LIMIT 1`, k).Scan(&raw) != nil || raw == "" {
+				continue
+			}
+			var panes struct {
+				TabAgentIDs []string `json:"tabAgentIds"`
+			}
+			if json.Unmarshal([]byte(raw), &panes) == nil && len(panes.TabAgentIDs) > 0 {
+				for _, id := range panes.TabAgentIDs {
+					if id = strings.TrimSpace(id); id != "" {
+						tabs[id] = true
+					}
+				}
+				break
+			}
+		}
+		cache[rootID] = tabs
+	}
+	return tabs[childID]
 }
 
 func cursorLegacyChatActive(db *sql.DB, composerID string) bool {
@@ -636,6 +1167,8 @@ func cursorLegacyChatActive(db *sql.DB, composerID string) bool {
 }
 
 type cursorPendingInfo struct {
+	bubbleID            string
+	headCreatedAt       string
 	bkey                string
 	toolCallID          string
 	promptKind          string
@@ -765,6 +1298,254 @@ func cursorPromptKindForTool(toolName string) string {
 	}
 }
 
+var cursorConvHeaderPagesHook = struct {
+	sync.RWMutex
+	fn func(*sql.DB, string) []cursorHeaderPage
+}{fn: cursorConvHeaderPages}
+
+func cursorGetConvHeaderPagesFn() func(*sql.DB, string) []cursorHeaderPage {
+	cursorConvHeaderPagesHook.RLock()
+	fn := cursorConvHeaderPagesHook.fn
+	cursorConvHeaderPagesHook.RUnlock()
+	if fn != nil {
+		return fn
+	}
+	return cursorConvHeaderPages
+}
+
+func cursorSetConvHeaderPagesFnForTest(fn func(*sql.DB, string) []cursorHeaderPage) (restore func()) {
+	cursorConvHeaderPagesHook.Lock()
+	prev := cursorConvHeaderPagesHook.fn
+	cursorConvHeaderPagesHook.fn = fn
+	cursorConvHeaderPagesHook.Unlock()
+	return func() {
+		cursorConvHeaderPagesHook.Lock()
+		cursorConvHeaderPagesHook.fn = prev
+		cursorConvHeaderPagesHook.Unlock()
+	}
+}
+
+type cursorPendingBubbleRawDoc struct {
+	Type      int    `json:"type"`
+	Text      string `json:"text"`
+	CreatedAt string `json:"createdAt"`
+	Tool      *struct {
+		Name           string          `json:"name"`
+		Title          string          `json:"title"`
+		Description    string          `json:"description"`
+		Status         string          `json:"status"`
+		ToolCallID     string          `json:"toolCallId"`
+		RawArgs        string          `json:"rawArgs"`
+		Params         json.RawMessage `json:"params"`
+		Result         json.RawMessage `json:"result"`
+		AdditionalData *struct {
+			Status                  string            `json:"status"`
+			StartedAtMs             int64             `json:"startedAtMs"`
+			BlockReason             string            `json:"blockReason"`
+			SmartModeApprovalReason string            `json:"smartModeApprovalReason"`
+			ReasonForAcceptReject   json.RawMessage   `json:"reasonForAcceptReject"`
+			ComputerUseApp          json.RawMessage   `json:"computerUseApp"`
+			PlanURI                 string            `json:"planUri"`
+			CandidatesForAllowlist  []json.RawMessage `json:"candidatesForAllowlist"`
+			ReviewData              *struct {
+				Status         string `json:"status"`
+				SelectedOption string `json:"selectedOption"`
+			} `json:"reviewData"`
+		} `json:"additionalData"`
+	} `json:"toolFormerData"`
+}
+
+func cursorEvalPendingBubble(bid, headCreatedAt string, seq int, b *cursorPendingBubbleRawDoc) (cursorPendingInfo, bool) {
+	if b == nil || b.Tool == nil || b.Tool.Name == "" {
+		return cursorPendingInfo{}, false
+	}
+	low := strings.ToLower(strings.TrimSpace(b.Tool.Name))
+	st := strings.ToLower(strings.TrimSpace(b.Tool.Status))
+	adSt := ""
+	rdSt := ""
+	rdSel := ""
+	blockReason := ""
+	smartReason := ""
+	hasReason := false
+	computerApp := ""
+	planURI := ""
+	var startedAtMs int64
+	var candidates []string
+	if b.Tool.AdditionalData != nil {
+		adSt = strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.Status))
+		startedAtMs = b.Tool.AdditionalData.StartedAtMs
+		blockReason = b.Tool.AdditionalData.BlockReason
+		smartReason = strings.TrimSpace(b.Tool.AdditionalData.SmartModeApprovalReason)
+		hasReason = cursorHasJSONObject(b.Tool.AdditionalData.ReasonForAcceptReject)
+		computerApp = cursorParseStringOrName(b.Tool.AdditionalData.ComputerUseApp)
+		planURI = strings.TrimSpace(b.Tool.AdditionalData.PlanURI)
+		candidates = cursorParseAllowlistCandidates(b.Tool.AdditionalData.CandidatesForAllowlist)
+		if b.Tool.AdditionalData.ReviewData != nil {
+			rdSt = strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.ReviewData.Status))
+			rdSel = strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.ReviewData.SelectedOption))
+		}
+	}
+	reviewPending := rdSt == "requested" || rdSt == "pending" || rdSt == "waiting"
+
+	pending := false
+	switch low {
+	case "create_plan", "createplan":
+		if !cursorToolFailedStatus(adSt) {
+			if reviewPending {
+				pending = true
+			} else if (st == "loading" || st == "pending" || st == "waiting") && adSt == "pending" {
+				pending = true
+			}
+		}
+	case "ask_question", "askquestion":
+		if !cursorToolFailedStatus(st) && st != "completed" &&
+			!cursorToolFailedStatus(adSt) && adSt != "submitted" && adSt != "answered" &&
+			adSt != "completed" && adSt != "done" && adSt != "success" &&
+			cursorResultIsWaiting(b.Tool.Result) {
+			pending = true
+		} else if reviewPending && !cursorToolFailedStatus(adSt) {
+			pending = true
+		}
+	case "switch_mode", "switchmode", "mcp_auth", "mcpauth", "connect_scm", "connectscm":
+		if (st == "loading" || st == "pending" || st == "waiting") &&
+			!cursorToolFailedStatus(adSt) && adSt != "success" && adSt != "done" && adSt != "completed" {
+			if reviewPending || adSt == "pending" || ((rdSt == "" || rdSt == "none") && cursorResultIsWaiting(b.Tool.Result)) {
+				pending = true
+			}
+		}
+	default:
+		if (st == "loading" || st == "pending" || st == "waiting") && b.Tool.AdditionalData != nil && startedAtMs == 0 {
+			switch adSt {
+			case "running", "cancelled", "canceled", "rejected", "aborted", "success", "error", "failed", "done", "completed":
+			default:
+				if reviewPending {
+					pending = true
+				} else if !cursorReviewDone(rdSt) && !cursorToolNoNativeApproval(b.Tool.Name) {
+					if adSt == "pending" {
+						pending = true
+					} else if adSt == "" && (blockReason != "" || smartReason != "" || hasReason) && !cursorReviewSelectedDone(rdSel) {
+						pending = true
+					}
+				}
+			}
+		}
+	}
+	if !pending {
+		return cursorPendingInfo{}, false
+	}
+	createdMs := firstOfInt64(cursorBubbleTimeMillis(b.CreatedAt), cursorBubbleTimeMillis(headCreatedAt))
+	sum := sha256.Sum256([]byte(firstOf(b.Tool.ToolCallID, bid)))
+	bkey := hex.EncodeToString(sum[:6])
+
+	var args map[string]any
+	if merged := cursorMergeToolArgs(b.Tool.RawArgs, b.Tool.Params); len(merged) > 0 {
+		_ = json.Unmarshal(merged, &args)
+	}
+	if planURI == "" && len(args) > 0 {
+		planURI = strings.TrimSpace(firstOf(str(args["planUri"]), str(args["plan_uri"]), str(args["uri"])))
+	}
+	if smartReason == "" && len(args) > 0 {
+		smartReason = strings.TrimSpace(firstOf(str(args["smartModeApprovalReason"]), str(args["smart_mode_approval_reason"])))
+	}
+	msg := cursorPendingSummaryWithMeta(b.Tool.Name, args, planURI, computerApp)
+	fallbackDesc := strings.TrimSpace(firstOf(b.Tool.Title, b.Tool.Description, str(args["description"]), str(args["title"])))
+	if strings.TrimSpace(b.Tool.RawArgs) == "" && fallbackDesc != "" && !strings.Contains(msg, fallbackDesc) {
+		msg += "\n" + clipString(fallbackDesc, 180)
+	}
+	if smartReason != "" {
+		msg += "\nAuto-review: " + clipString(smartReason, 180)
+	}
+	if why := formatCursorBlockReason(blockReason); why != "" {
+		msg += "\n" + why
+	}
+	hint := cursorPendingToolHintWithMeta(b.Tool.Name, args, planURI, computerApp)
+	if hint == "" && strings.TrimSpace(b.Tool.RawArgs) == "" {
+		hint = cursorFirstLineHint(fallbackDesc)
+	}
+	var hints []string
+	addHint := func(h string) {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			return
+		}
+		for _, ex := range hints {
+			if strings.EqualFold(ex, h) {
+				return
+			}
+		}
+		hints = append(hints, h)
+	}
+	isShell := cursorToolFamily(b.Tool.Name) == "shell"
+	if isShell {
+		for _, h := range cursorCommandHints(str(args["command"])) {
+			addHint(h)
+		}
+	}
+	if hint != "" && (!isShell || len(hints) == 0) {
+		addHint(hint)
+	} else if hint == "" && (strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__")) {
+		addHint(formatCursorMCPName(b.Tool.Name))
+	}
+	if strings.TrimSpace(b.Tool.RawArgs) == "" {
+		addHint(b.Tool.Title)
+		addHint(b.Tool.Description)
+		if len(hints) == 0 {
+			addHint(b.Tool.Name)
+		}
+	}
+	if computerApp != "" {
+		addHint(computerApp)
+	}
+	return cursorPendingInfo{
+		bubbleID: bid, headCreatedAt: headCreatedAt,
+		bkey: bkey, toolCallID: b.Tool.ToolCallID, promptKind: cursorPromptKindForTool(b.Tool.Name),
+		msg: msg, toolName: b.Tool.Name, toolHint: hint, planURI: planURI,
+		allowlistCandidates: candidates, hints: hints,
+		createdAt: createdMs, seq: seq,
+	}, true
+}
+
+func evictOldestCursorPendingLocked(trim int) {
+	if len(cursorPendingCache.m) <= 512 {
+		return
+	}
+	type kv struct {
+		k string
+		t int64
+	}
+	items := make([]kv, 0, len(cursorPendingCache.m))
+	for k, e := range cursorPendingCache.m {
+		items = append(items, kv{k: k, t: e.lastUsed})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].t < items[j].t })
+	n := min(trim, len(items))
+	for i := 0; i < n; i++ {
+		delete(cursorPendingCache.m, items[i].k)
+	}
+}
+
+func cursorFilterPendingInfosByLogs(composerID string, raw []cursorPendingInfo) []cursorPendingInfo {
+	if len(raw) == 0 {
+		return nil
+	}
+	_, resumedAt, releasedAt := scanCursorWakelocks()
+	ah := cursorAgentHostSnapshot()
+	out := make([]cursorPendingInfo, 0, len(raw))
+	for _, info := range raw {
+		if info.createdAt > 0 {
+			if res := resumedAt[composerID]; res > info.createdAt && releasedAt[composerID] < res {
+				continue
+			}
+		}
+		tcID := cursorExtractToolCallID(info.toolCallID, info.bubbleID)
+		if ah.isToolCallResolved(tcID, info.createdAt) {
+			continue
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
 // cursorPendingBubble inspects the newest bubbles of a Cursor chat for a live native approval.
 func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 	infos := cursorPendingBubbleInfo(db, composerID)
@@ -776,41 +1557,41 @@ func cursorPendingBubble(db *sql.DB, composerID string) (string, string, bool) {
 
 // cursorPendingBubbleInfo returns all pending native prompt bubbles in the current turn in oldest-first order.
 func cursorPendingBubbleInfo(db *sql.DB, composerID string) []cursorPendingInfo {
-	return cursorPendingBubbleInfoFor(db, composerID, 0, false, "")
+	raw := cursorPendingBubbleInfoRaw(db, composerID, cursorPendingMeta{}, "", false)
+	return cursorFilterPendingInfosByLogs(composerID, raw)
 }
 
-func cursorPendingBubbleInfoFor(db *sql.DB, composerID string, updatedAt int64, useCache bool, logStamp string) []cursorPendingInfo {
-	var heads []cursorBubbleHead
-	if pages := cursorConvHeaderPages(db, composerID); len(pages) > 0 {
-		from := max(0, len(pages)-3)
-		for _, pg := range pages[from:] {
-			heads = append(heads, parseCursorHeaderPage(pg.val)...)
-		}
-	}
+const cursorPendingActiveWindow = 30 * time.Minute
+
+func cursorEvalTailHeads(db *sql.DB, composerID string, heads []cursorBubbleHead, baseSeq int) ([]cursorPendingInfo, error) {
 	if len(heads) == 0 {
-		var raw []byte
-		if db.QueryRow(`SELECT json_extract(value,'$.fullConversationHeadersOnly') FROM cursorDiskKV WHERE key=?`, "composerData:"+composerID).Scan(&raw) == nil && len(raw) > 0 {
-			_ = json.Unmarshal(raw, &heads)
+		return nil, nil
+	}
+	candBids := make([]string, 0, min(64, len(heads)))
+	seenBid := make(map[string]bool, min(64, len(heads)))
+	for i := len(heads) - 1; i >= 0; i-- {
+		if heads[i].Type == 1 {
+			break
 		}
-	}
-	if len(heads) == 0 {
-		return nil
-	}
-	lastBid := heads[len(heads)-1].BubbleID
-	cacheKey := cursorDesktopDir() + "\x00" + composerID
-	if useCache && updatedAt > 0 {
-		cursorPendingCache.Lock()
-		if e, ok := cursorPendingCache.m[cacheKey]; ok && len(e.infos) == 0 && e.updatedAt == updatedAt && e.headCount == len(heads) && e.lastBid == lastBid && e.logStamp == logStamp {
-			cursorPendingCache.Unlock()
-			return e.infos
+		if heads[i].groupingTerminal() {
+			continue
 		}
-		cursorPendingCache.Unlock()
+		bid := heads[i].BubbleID
+		if bid == "" || seenBid[bid] {
+			continue
+		}
+		seenBid[bid] = true
+		candBids = append(candBids, bid)
 	}
+	rawByID, err := cursorFetchBubblesBatched(db, composerID, candBids)
+	if err != nil {
+		return nil, err
+	}
+
 	var out []cursorPendingInfo
 	seenKey := map[string]bool{}
 	seenToolAfter := false
-	start := max(0, len(heads)-256)
-	for i := len(heads) - 1; i >= start; i-- {
+	for i := len(heads) - 1; i >= 0; i-- {
 		if heads[i].Type == 1 {
 			break
 		}
@@ -822,39 +1603,11 @@ func cursorPendingBubbleInfoFor(db *sql.DB, composerID string, updatedAt int64, 
 		if bid == "" {
 			continue
 		}
-		var braw []byte
-		if db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key=?`, "bubbleId:"+composerID+":"+bid).Scan(&braw) != nil || len(braw) == 0 {
+		braw := rawByID[bid]
+		if len(braw) == 0 {
 			continue
 		}
-		var b struct {
-			Type      int    `json:"type"`
-			Text      string `json:"text"`
-			CreatedAt string `json:"createdAt"`
-			Tool      *struct {
-				Name           string          `json:"name"`
-				Title          string          `json:"title"`
-				Description    string          `json:"description"`
-				Status         string          `json:"status"`
-				ToolCallID     string          `json:"toolCallId"`
-				RawArgs        string          `json:"rawArgs"`
-				Params         json.RawMessage `json:"params"`
-				Result         json.RawMessage `json:"result"`
-				AdditionalData *struct {
-					Status                  string            `json:"status"`
-					StartedAtMs             int64             `json:"startedAtMs"`
-					BlockReason             string            `json:"blockReason"`
-					SmartModeApprovalReason string            `json:"smartModeApprovalReason"`
-					ReasonForAcceptReject   json.RawMessage   `json:"reasonForAcceptReject"`
-					ComputerUseApp          json.RawMessage   `json:"computerUseApp"`
-					PlanURI                 string            `json:"planUri"`
-					CandidatesForAllowlist  []json.RawMessage `json:"candidatesForAllowlist"`
-					ReviewData              *struct {
-						Status         string `json:"status"`
-						SelectedOption string `json:"selectedOption"`
-					} `json:"reviewData"`
-				} `json:"additionalData"`
-			} `json:"toolFormerData"`
-		}
+		var b cursorPendingBubbleRawDoc
 		if json.Unmarshal(braw, &b) != nil {
 			continue
 		}
@@ -872,186 +1625,241 @@ func cursorPendingBubbleInfoFor(db *sql.DB, composerID string, updatedAt int64, 
 			continue
 		}
 		seenToolAfter = true
-		low := strings.ToLower(strings.TrimSpace(b.Tool.Name))
-		st := strings.ToLower(strings.TrimSpace(b.Tool.Status))
-		adSt := ""
-		rdSt := ""
-		rdSel := ""
-		blockReason := ""
-		smartReason := ""
-		hasReason := false
-		computerApp := ""
-		planURI := ""
-		var startedAtMs int64
-		var candidates []string
-		if b.Tool.AdditionalData != nil {
-			adSt = strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.Status))
-			startedAtMs = b.Tool.AdditionalData.StartedAtMs
-			blockReason = b.Tool.AdditionalData.BlockReason
-			smartReason = strings.TrimSpace(b.Tool.AdditionalData.SmartModeApprovalReason)
-			hasReason = cursorHasJSONObject(b.Tool.AdditionalData.ReasonForAcceptReject)
-			computerApp = cursorParseStringOrName(b.Tool.AdditionalData.ComputerUseApp)
-			planURI = strings.TrimSpace(b.Tool.AdditionalData.PlanURI)
-			candidates = cursorParseAllowlistCandidates(b.Tool.AdditionalData.CandidatesForAllowlist)
-			if b.Tool.AdditionalData.ReviewData != nil {
-				rdSt = strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.ReviewData.Status))
-				rdSel = strings.ToLower(strings.TrimSpace(b.Tool.AdditionalData.ReviewData.SelectedOption))
-			}
-		}
-		reviewPending := rdSt == "requested" || rdSt == "pending" || rdSt == "waiting"
-
-		pending := false
-		switch low {
-		case "create_plan", "createplan":
-			if !cursorToolFailedStatus(adSt) {
-				if reviewPending {
-					pending = true
-				} else if (st == "loading" || st == "pending" || st == "waiting") && adSt == "pending" {
-					pending = true
-				}
-			}
-		case "ask_question", "askquestion":
-			if !cursorToolFailedStatus(st) && st != "completed" &&
-				!cursorToolFailedStatus(adSt) && adSt != "submitted" && adSt != "answered" &&
-				adSt != "completed" && adSt != "done" && adSt != "success" &&
-				cursorResultIsWaiting(b.Tool.Result) {
-				pending = true
-			} else if reviewPending && !cursorToolFailedStatus(adSt) {
-				pending = true
-			}
-		case "switch_mode", "switchmode", "mcp_auth", "mcpauth", "connect_scm", "connectscm":
-			if (st == "loading" || st == "pending" || st == "waiting") &&
-				!cursorToolFailedStatus(adSt) && adSt != "success" && adSt != "done" && adSt != "completed" {
-				if reviewPending || adSt == "pending" || ((rdSt == "" || rdSt == "none") && cursorResultIsWaiting(b.Tool.Result)) {
-					pending = true
-				}
-			}
-		default:
-			if (st == "loading" || st == "pending" || st == "waiting") && b.Tool.AdditionalData != nil && startedAtMs == 0 {
-				switch adSt {
-				case "running", "cancelled", "canceled", "rejected", "aborted", "success", "error", "failed", "done", "completed":
-				default:
-					if reviewPending {
-						pending = true
-					} else if !cursorReviewDone(rdSt) && !cursorToolNoNativeApproval(b.Tool.Name) {
-						if adSt == "pending" {
-							pending = true
-						} else if adSt == "" && (blockReason != "" || smartReason != "" || hasReason) && !cursorReviewSelectedDone(rdSel) {
-							pending = true
-						}
-					}
-				}
-			}
-		}
-		if !pending {
+		info, ok := cursorEvalPendingBubble(bid, heads[i].CreatedAt, baseSeq+i, &b)
+		if !ok || seenKey[info.bkey] {
 			continue
 		}
-		createdMs := firstOfInt64(cursorBubbleTimeMillis(b.CreatedAt), cursorBubbleTimeMillis(heads[i].CreatedAt))
-		if cursorApprovalResumedAfter(composerID, createdMs) {
-			continue
-		}
-		sum := sha256.Sum256([]byte(firstOf(b.Tool.ToolCallID, bid)))
-		bkey := hex.EncodeToString(sum[:6])
-		if seenKey[bkey] {
-			continue
-		}
-		seenKey[bkey] = true
-
-		var args map[string]any
-		if merged := cursorMergeToolArgs(b.Tool.RawArgs, b.Tool.Params); len(merged) > 0 {
-			_ = json.Unmarshal(merged, &args)
-		}
-		if planURI == "" && len(args) > 0 {
-			planURI = strings.TrimSpace(firstOf(str(args["planUri"]), str(args["plan_uri"]), str(args["uri"])))
-		}
-		if smartReason == "" && len(args) > 0 {
-			smartReason = strings.TrimSpace(firstOf(str(args["smartModeApprovalReason"]), str(args["smart_mode_approval_reason"])))
-		}
-		msg := cursorPendingSummaryWithMeta(b.Tool.Name, args, planURI, computerApp)
-		fallbackDesc := strings.TrimSpace(firstOf(b.Tool.Title, b.Tool.Description, str(args["description"]), str(args["title"])))
-		if strings.TrimSpace(b.Tool.RawArgs) == "" && fallbackDesc != "" && !strings.Contains(msg, fallbackDesc) {
-			msg += "\n" + clipString(fallbackDesc, 180)
-		}
-		if smartReason != "" {
-			msg += "\nAuto-review: " + clipString(smartReason, 180)
-		}
-		if why := formatCursorBlockReason(blockReason); why != "" {
-			msg += "\n" + why
-		}
-		hint := cursorPendingToolHintWithMeta(b.Tool.Name, args, planURI, computerApp)
-		if hint == "" && strings.TrimSpace(b.Tool.RawArgs) == "" {
-			hint = cursorFirstLineHint(fallbackDesc)
-		}
-		var hints []string
-		addHint := func(h string) {
-			h = strings.TrimSpace(h)
-			if h == "" {
-				return
-			}
-			for _, ex := range hints {
-				if strings.EqualFold(ex, h) {
-					return
-				}
-			}
-			hints = append(hints, h)
-		}
-		if cursorToolFamily(b.Tool.Name) == "shell" {
-			for _, h := range cursorCommandHints(str(args["command"])) {
-				addHint(h)
-			}
-		}
-		if hint != "" {
-			addHint(hint)
-		} else if strings.HasPrefix(low, "mcp-") || strings.HasPrefix(low, "mcp__") {
-			addHint(formatCursorMCPName(b.Tool.Name))
-		}
-		if strings.TrimSpace(b.Tool.RawArgs) == "" {
-			addHint(b.Tool.Title)
-			addHint(b.Tool.Description)
-			if len(hints) == 0 {
-				addHint(b.Tool.Name)
-			}
-		}
-		if computerApp != "" {
-			addHint(computerApp)
-		}
-		out = append(out, cursorPendingInfo{
-			bkey: bkey, toolCallID: b.Tool.ToolCallID, promptKind: cursorPromptKindForTool(b.Tool.Name),
-			msg: msg, toolName: b.Tool.Name, toolHint: hint, planURI: planURI,
-			allowlistCandidates: candidates, hints: hints,
-			createdAt: createdMs, seq: i,
-		})
+		seenKey[info.bkey] = true
+		out = append(out, info)
 	}
 	for l, r := 0, len(out)-1; l < r; l, r = l+1, r-1 {
 		out[l], out[r] = out[r], out[l]
 	}
-	if updatedAt > 0 {
+	return out, nil
+}
+
+func cursorPendingBubbleInfoRaw(db *sql.DB, composerID string, meta cursorPendingMeta, dbStamp string, useCache bool) []cursorPendingInfo {
+	cacheKey := cursorDesktopDir() + "\x00" + composerID
+	isLayoutB := meta.header.pageCount > 0 && meta.header.lastPageKey != ""
+	var prevInfos []cursorPendingInfo
+	if useCache && meta.updatedAt > 0 {
+		nowMs := time.Now().UnixMilli()
+		nowNano := time.Now().UnixNano()
 		cursorPendingCache.Lock()
-		if len(out) > 0 {
-			// Never retain pending prompts in cache so in-place bubble status updates clear immediately.
-			delete(cursorPendingCache.m, cacheKey)
-		} else {
-			if len(cursorPendingCache.m) > 512 {
-				clear(cursorPendingCache.m)
+		e, ok := cursorPendingCache.m[cacheKey]
+		if ok {
+			prevInfos = append([]cursorPendingInfo(nil), e.infos...)
+		}
+		if ok && e.meta == meta {
+			if dbStamp != "" && e.dbStamp == dbStamp {
+				e.lastUsed = nowNano
+				cursorPendingCache.m[cacheKey] = e
+				cursorPendingCache.Unlock()
+				return prevInfos
 			}
+			isRecent := meta.blocking || nowMs-meta.updatedAt <= int64(cursorPendingActiveWindow/time.Millisecond)
+			if isLayoutB && len(e.infos) == 0 && !isRecent {
+				e.dbStamp = dbStamp
+				e.lastUsed = nowNano
+				cursorPendingCache.m[cacheKey] = e
+				cursorPendingCache.Unlock()
+				return nil
+			}
+			if isLayoutB && (len(e.tailHeads) > 0 || len(e.infos) == 0) {
+				// Re-check cached Layout B tail bubbles without re-reading header pages.
+				tailHeads := append([]cursorBubbleHead(nil), e.tailHeads...)
+				tailBaseSeq := e.tailBaseSeq
+				e.lastUsed = nowNano
+				cursorPendingCache.m[cacheKey] = e
+				cursorPendingCache.Unlock()
+
+				still, err := cursorEvalTailHeads(db, composerID, tailHeads, tailBaseSeq)
+				if err != nil {
+					return prevInfos
+				}
+				cursorPendingCache.Lock()
+				if cur, exists := cursorPendingCache.m[cacheKey]; exists && cur.meta == meta {
+					cur.infos = still
+					cur.dbStamp = dbStamp
+					cur.lastUsed = time.Now().UnixNano()
+					cursorPendingCache.m[cacheKey] = cur
+				}
+				cursorPendingCache.Unlock()
+				return still
+			}
+		}
+		cursorPendingCache.Unlock()
+	}
+
+	var heads []cursorBubbleHead
+	pages := cursorGetConvHeaderPagesFn()(db, composerID)
+	if len(pages) > 0 {
+		from := max(0, len(pages)-3)
+		for _, pg := range pages[from:] {
+			heads = append(heads, parseCursorHeaderPage(pg.val)...)
+		}
+	} else if isLayoutB {
+		// Header metadata observed pages, so empty pages means a transient query error.
+		return prevInfos
+	}
+	if len(heads) == 0 && !isLayoutB {
+		var raw []byte
+		err := db.QueryRow(`SELECT json_extract(value,'$.fullConversationHeadersOnly') FROM cursorDiskKV WHERE key=?`, "composerData:"+composerID).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return prevInfos
+		}
+		if err == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &heads)
+		}
+	}
+	if len(heads) == 0 {
+		if meta.updatedAt > 0 {
+			cursorPendingCache.Lock()
+			evictOldestCursorPendingLocked(128)
 			cursorPendingCache.m[cacheKey] = cursorPendingCacheEntry{
-				updatedAt: updatedAt, headCount: len(heads), lastBid: lastBid, logStamp: logStamp, infos: nil,
+				meta: meta, dbStamp: dbStamp, lastUsed: time.Now().UnixNano(),
 			}
+			cursorPendingCache.Unlock()
+		}
+		return nil
+	}
+	lastBid := heads[len(heads)-1].BubbleID
+	start := max(0, len(heads)-256)
+	tailStart := start
+	for i := len(heads) - 1; i >= start; i-- {
+		if heads[i].Type == 1 {
+			tailStart = i + 1
+			break
+		}
+	}
+	tailHeads := append([]cursorBubbleHead(nil), heads[tailStart:]...)
+	out, err := cursorEvalTailHeads(db, composerID, tailHeads, tailStart)
+	if err != nil {
+		return prevInfos
+	}
+	if meta.updatedAt > 0 {
+		var cachedTail []cursorBubbleHead
+		if isLayoutB {
+			cachedTail = tailHeads
+		}
+		cursorPendingCache.Lock()
+		evictOldestCursorPendingLocked(128)
+		cursorPendingCache.m[cacheKey] = cursorPendingCacheEntry{
+			meta: meta, dbStamp: dbStamp, headCount: len(heads), lastBid: lastBid,
+			tailBaseSeq: tailStart, tailHeads: cachedTail, infos: out, lastUsed: time.Now().UnixNano(),
 		}
 		cursorPendingCache.Unlock()
 	}
 	return out
 }
 
+func splitCommandSegments(cmd string) []string {
+	var segs []string
+	var cur strings.Builder
+	flush := func() {
+		if s := trimSegmentQuotes(cur.String()); s != "" {
+			segs = append(segs, s)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if c == '\n' || c == ';' {
+			flush()
+			continue
+		}
+		if c == '&' && i+1 < len(cmd) && cmd[i+1] == '&' {
+			flush()
+			i++
+			continue
+		}
+		if c == '|' {
+			flush()
+			if i+1 < len(cmd) && cmd[i+1] == '|' {
+				i++
+			}
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	flush()
+	return segs
+}
+
+func trimSegmentQuotes(s string) string {
+	s = strings.TrimSpace(s)
+	for len(s) >= 2 {
+		if (s[0] == '\'' && s[len(s)-1] == '\'') || (s[0] == '"' && s[len(s)-1] == '"') {
+			s = strings.TrimSpace(s[1 : len(s)-1])
+			continue
+		}
+		break
+	}
+	if len(s) > 0 && (s[0] == '\'' || s[0] == '"') && strings.Count(s, string(s[0]))%2 == 1 {
+		s = strings.TrimSpace(s[1:])
+	}
+	if len(s) > 0 && (s[len(s)-1] == '\'' || s[len(s)-1] == '"') && strings.Count(s, string(s[len(s)-1]))%2 == 1 {
+		s = strings.TrimSpace(s[:len(s)-1])
+	}
+	return s
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isGenericPipeFilter(s string) bool {
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return true
+	}
+	switch strings.ToLower(fields[0]) {
+	case "head", "tail", "cat", "wc", "sort", "uniq", "less", "more":
+		for _, f := range fields[1:] {
+			if !strings.HasPrefix(f, "-") && !isAllDigits(f) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func isTrivialCommandSegment(seg string) bool {
+	s := strings.TrimSpace(seg)
+	if len(s) < 10 || strings.HasPrefix(s, "#") || isShellBoilerplateLine(s) || isGenericPipeFilter(s) {
+		return true
+	}
+	// Skip wrapper prefixes cut mid-quote (e.g. "ssh host 'cd /dir").
+	if strings.Count(s, "'")%2 == 1 || strings.Count(s, `"`)%2 == 1 {
+		return true
+	}
+	low := strings.ToLower(s)
+	return low == "true" || low == "false" || low == "pwd" || low == "exit 0" || strings.HasPrefix(low, "cd ")
+}
+
 func cursorCommandHints(cmd string) []string {
+	const maxHints = 6
+	const maxHintLen = 512
 	var out []string
 	seen := map[string]bool{}
 	add := func(s string) {
+		if len(out) >= maxHints {
+			return
+		}
 		s = strings.TrimSpace(s)
 		if len(s) < 3 {
 			return
 		}
-		clipped := clipString(s, 120)
+		clipped := clipString(s, maxHintLen)
 		low := strings.ToLower(clipped)
 		if seen[low] {
 			return
@@ -1059,36 +1867,33 @@ func cursorCommandHints(cmd string) []string {
 		seen[low] = true
 		out = append(out, clipped)
 	}
-	var lines []string
-	for _, raw := range strings.Split(cmd, "\n") {
-		if ln := strings.TrimSpace(raw); ln != "" {
-			lines = append(lines, ln)
-		}
-	}
-	if len(lines) == 0 {
+	full := strings.TrimSpace(cmd)
+	if full == "" {
 		return nil
 	}
-	add(lines[0])
-	// Include later distinctive lines so parallel commands sharing a preamble disambiguate.
-	for _, ln := range lines[1:] {
-		if len(out) >= 4 {
-			break
-		}
-		if strings.HasPrefix(ln, "#") || isShellBoilerplateLine(ln) {
+	add(full)
+	// Emit only full distinctive pipeline/chain segments (len >= 10), never bare hosts or loose tokens.
+	segs := splitCommandSegments(full)
+	addedSegs := 0
+	for i := len(segs) - 1; i >= 0 && addedSegs < 2; i-- {
+		if isTrivialCommandSegment(segs[i]) {
 			continue
 		}
-		add(ln)
+		add(segs[i])
+		addedSegs++
 	}
-	if len(lines[0]) > 120 && len(out) < 4 {
-		off := 110
-		for off < len(lines[0]) && (lines[0][off]&0xc0) == 0x80 {
+	if len(full) > maxHintLen && len(out) < maxHints {
+		off := len(full) - 240
+		for off < len(full) && (full[off]&0xc0) == 0x80 {
 			off++
 		}
-		rest := lines[0][off:]
+		rest := strings.TrimSpace(full[off:])
 		if sp := strings.IndexAny(rest, " \t"); sp >= 0 && sp < 24 && sp+1 < len(rest) {
-			rest = rest[sp+1:]
+			rest = strings.TrimSpace(rest[sp+1:])
 		}
-		add(rest)
+		if len(rest) >= 10 {
+			add(rest)
+		}
 	}
 	return out
 }
@@ -1377,16 +2182,111 @@ func cursorPendingSummaryWithMeta(toolName string, args map[string]any, planURI,
 	return "Cursor waits for your approval in this chat."
 }
 
-const cursorDismissTTL = 2 * time.Hour
+const cursorDismissTTL = 7 * 24 * time.Hour
 
 var cursorDismissed = struct {
 	sync.Mutex
-	m   map[string]string
-	at  map[string]time.Time
-	fps map[string]map[string]time.Time
+	m         map[string]string
+	at        map[string]time.Time
+	fps       map[string]map[string]time.Time
+	loadedDir string
 }{m: map[string]string{}, at: map[string]time.Time{}, fps: map[string]map[string]time.Time{}}
 
-// cursorDismissWait hides one Cursor native prompt bubble until a newer bubble appears or TTL expires.
+func cursorDismissedPath() string { return filepath.Join(stateDir(), "cursor-dismissed.json") }
+
+func parseCursorWaitPromptKey(key string) (raw, fp string, ok bool) {
+	if !strings.HasPrefix(key, "cursor-wait:") {
+		return "", "", false
+	}
+	raw, fp, ok = strings.Cut(strings.TrimPrefix(key, "cursor-wait:"), ":")
+	if !ok || raw == "" || fp == "" {
+		return "", "", false
+	}
+	return raw, fp, true
+}
+
+func loadCursorDismissedLocked() {
+	dir := stateDir()
+	if cursorDismissed.loadedDir == dir {
+		return
+	}
+	cursorDismissed.loadedDir = dir
+	cursorDismissed.m = map[string]string{}
+	cursorDismissed.at = map[string]time.Time{}
+	cursorDismissed.fps = map[string]map[string]time.Time{}
+	b, err := os.ReadFile(filepath.Join(dir, "cursor-dismissed.json"))
+	if err != nil {
+		return
+	}
+	var saved map[string]int64
+	if json.Unmarshal(b, &saved) != nil {
+		return
+	}
+	now := time.Now()
+	pruned := false
+	for promptKey, ms := range saved {
+		t := time.UnixMilli(ms)
+		if ms <= 0 || now.Sub(t) > cursorDismissTTL {
+			pruned = true
+			continue
+		}
+		raw, fp, ok := parseCursorWaitPromptKey(promptKey)
+		if !ok {
+			pruned = true
+			continue
+		}
+		if cursorDismissed.fps[raw] == nil {
+			cursorDismissed.fps[raw] = map[string]time.Time{}
+		}
+		if prev, exists := cursorDismissed.fps[raw][fp]; !exists || t.After(prev) {
+			cursorDismissed.fps[raw][fp] = t
+		}
+		if curAt, exists := cursorDismissed.at[raw]; !exists || t.After(curAt) {
+			cursorDismissed.at[raw] = t
+			cursorDismissed.m[raw] = fp
+		}
+	}
+	if pruned {
+		saveCursorDismissedLocked()
+	}
+}
+
+func saveCursorDismissedLocked() {
+	now := time.Now()
+	out := make(map[string]int64)
+	for raw, byFP := range cursorDismissed.fps {
+		for fp, t := range byFP {
+			if now.Sub(t) > cursorDismissTTL {
+				delete(byFP, fp)
+				continue
+			}
+			k := "cursor-wait:" + raw + ":" + fp
+			if ms := t.UnixMilli(); ms > out[k] {
+				out[k] = ms
+			}
+		}
+		if len(byFP) == 0 {
+			delete(cursorDismissed.fps, raw)
+		}
+	}
+	for raw, fp := range cursorDismissed.m {
+		at, ok := cursorDismissed.at[raw]
+		if !ok || now.Sub(at) > cursorDismissTTL {
+			delete(cursorDismissed.m, raw)
+			delete(cursorDismissed.at, raw)
+			continue
+		}
+		k := "cursor-wait:" + raw + ":" + fp
+		if ms := at.UnixMilli(); ms > out[k] {
+			out[k] = ms
+		}
+	}
+	dir := stateDir()
+	_ = os.MkdirAll(dir, 0o700)
+	_ = writeFileAtomic(filepath.Join(dir, "cursor-dismissed.json"), out)
+}
+
+// cursorDismissWait hides one Cursor native prompt bubble and persists it across restarts.
 func cursorDismissWait(raw, key string) {
 	raw = strings.TrimPrefix(raw, "cursor:")
 	fp := strings.TrimPrefix(key, "cursor-wait:"+raw+":")
@@ -1395,6 +2295,7 @@ func cursorDismissWait(raw, key string) {
 	}
 	now := time.Now()
 	cursorDismissed.Lock()
+	loadCursorDismissedLocked()
 	if len(cursorDismissed.m) > 256 {
 		for k, t := range cursorDismissed.at {
 			if now.Sub(t) > cursorDismissTTL || len(cursorDismissed.m) > 128 {
@@ -1429,17 +2330,29 @@ func cursorDismissWait(raw, key string) {
 		delete(byFP, oldestKey)
 	}
 	byFP[fp] = now
+	saveCursorDismissedLocked()
 	cursorDismissed.Unlock()
 }
 
 func clearCursorWaitCache() {
 	cursorWaitCache.Lock()
+	cursorWaitCache.gen++
 	cursorWaitCache.stamp = ""
+	cursorWaitCache.dbStamp = ""
 	cursorWaitCache.at = time.Time{}
+	cursorWaitCache.rawDBList = nil
+	cursorWaitCache.list = nil
+	cursorWaitSnap.Store(nil)
 	cursorWaitCache.Unlock()
 	cursorPendingCache.Lock()
 	clear(cursorPendingCache.m)
 	cursorPendingCache.Unlock()
+	clearCursorParentTaskCache()
+	clearCursorRendererGlobCache()
+	clearCursorAgentHostLogCache()
+	if cursorWaitRefresherRunning.Load() && !cursorWaitRefresherPaused.Load() {
+		nudgeCursorWaitRefresher()
+	}
 }
 
 type cursorGateEntry struct {
@@ -1480,6 +2393,7 @@ func cursorIsDismissed(raw, fp string) bool {
 	}
 	cursorDismissed.Lock()
 	defer cursorDismissed.Unlock()
+	loadCursorDismissedLocked()
 	at, hasAt := cursorDismissed.at[raw]
 	if !hasAt {
 		delete(cursorDismissed.fps, raw)
@@ -1489,6 +2403,7 @@ func cursorIsDismissed(raw, fp string) bool {
 		if t, ok := byFP[fp]; ok {
 			if time.Since(t) > cursorDismissTTL {
 				delete(byFP, fp)
+				saveCursorDismissedLocked()
 				return false
 			}
 			return true
@@ -1502,6 +2417,7 @@ func cursorIsDismissed(raw, fp string) bool {
 		delete(cursorDismissed.m, raw)
 		delete(cursorDismissed.at, raw)
 		delete(cursorDismissed.fps, raw)
+		saveCursorDismissedLocked()
 		return false
 	}
 	return k == fp
@@ -1570,6 +2486,10 @@ func cursorHeldMatch(c cursorWait, held map[string]bool, pendingBySession map[st
 
 // needsYouCursor lists Cursor prompts that agent-monitor holds no matching request for; classic ext or desk AX answers them.
 func needsYouCursor(held map[string]bool) []NeedsYouItem {
+	return needsYouCursorWithWaits(held, cursorWaiting(false))
+}
+
+func needsYouCursorWithWaits(held map[string]bool, waits []cursorWait) []NeedsYouItem {
 	var out []NeedsYouItem
 	now := time.Now()
 	live := cursorExtWindows(now) > 0 || deskAXReady(now)
@@ -1583,7 +2503,6 @@ func needsYouCursor(held map[string]bool) []NeedsYouItem {
 			}
 		}
 	}
-	waits := cursorWaiting(false)
 	var kept []cursorWait
 	baseCount := map[string]int{}
 	for _, c := range waits {

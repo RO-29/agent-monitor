@@ -17,11 +17,12 @@ const (
 type Listener func(ServerEvent)
 
 type Store struct {
-	mu        sync.Mutex
-	sessions  map[string]*Session
-	listeners map[int]Listener
-	nextID    int
-	seq       uint64
+	mu         sync.Mutex
+	sessions   map[string]*Session
+	listeners  map[int]Listener
+	nextID     int
+	seq        uint64
+	linkageSeq uint64
 
 	titlePath   string
 	titles      map[string]string // titles the user set; see session_titles.go
@@ -129,6 +130,23 @@ func (s *Store) Seq() uint64 {
 	return s.seq
 }
 
+// LinkageSeq counts membership and thread-linkage field changes.
+func (s *Store) LinkageSeq() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.linkageSeq
+}
+
+func linkageChanged(prev, next *Session) bool {
+	return prev == nil ||
+		prev.Tool != next.Tool ||
+		prev.Cwd != next.Cwd ||
+		prev.FirstMessage != next.FirstMessage ||
+		prev.Title != next.Title ||
+		prev.TranscriptPath != next.TranscriptPath ||
+		prev.StartedAt != next.StartedAt
+}
+
 func (s *Store) Get(id string) *Session {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -178,10 +196,19 @@ func (s *Store) LoadHistorical(sessions []*Session) int {
 		s.sessions[sess.ID] = &cp
 		added++
 	}
+	if added > 0 {
+		s.linkageSeq++
+	}
 	return added
 }
 
 func (s *Store) broadcastLocked(e ServerEvent) {
+	// External callers (SetTitle) update session fields outside Upsert.
+	s.linkageSeq++
+	s.emitLocked(e)
+}
+
+func (s *Store) emitLocked(e ServerEvent) {
 	s.seq++
 	e.Seq = s.seq
 	if len(s.listeners) == 0 {
@@ -451,8 +478,11 @@ func (s *Store) Upsert(in UpsertInput) *Session {
 		next.CLIQueued = in.CLIQueued
 	}
 
+	if linkageChanged(prev, next) {
+		s.linkageSeq++
+	}
 	s.sessions[id] = next
-	s.broadcastLocked(ServerEvent{Kind: "upsert", Session: next})
+	s.emitLocked(ServerEvent{Kind: "upsert", Session: next})
 	return next
 }
 
@@ -468,12 +498,12 @@ func (s *Store) Touch(id string) {
 			}
 		}
 		if best != nil {
-			s.broadcastLocked(ServerEvent{Kind: "upsert", Session: best})
+			s.emitLocked(ServerEvent{Kind: "upsert", Session: best})
 		}
 		return
 	}
 	if v, ok := s.sessions[id]; ok {
-		s.broadcastLocked(ServerEvent{Kind: "upsert", Session: v})
+		s.emitLocked(ServerEvent{Kind: "upsert", Session: v})
 	}
 }
 
@@ -485,7 +515,8 @@ func (s *Store) Remove(tool Tool, sessionID string) {
 		return
 	}
 	delete(s.sessions, id)
-	s.broadcastLocked(ServerEvent{Kind: "remove", ID: id})
+	s.linkageSeq++
+	s.emitLocked(ServerEvent{Kind: "remove", ID: id})
 }
 
 func (s *Store) SetState(tool Tool, sessionID string, state State, msg string) {

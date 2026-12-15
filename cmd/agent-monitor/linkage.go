@@ -127,17 +127,97 @@ func matchSpawns(sessions []*Session) (map[string]string, map[string][]SpawnChil
 // "handoff_session_plan/RESUME_PROMPT.md" or a bare "E2E_QA_PROMPT.md".
 var reHandoff = regexp.MustCompile(`(?i)(?:handoff_session_plan/|source of truth[:\s]+)?([A-Za-z0-9_-]*(?:PROMPT|HANDOFF|RESUME|PLAN|BRIEF)[A-Za-z0-9_-]*\.md)`)
 
-// chainRef returns the normalized plan-file reference a session continues from,
-// or "" if none — the primary precise linkage key.
-func chainRef(s *Session) string {
-	hay := s.FirstMessage
-	if hay == "" {
-		hay = s.Title
+const (
+	chainRefHeadLen  = 64
+	chainRefCacheMax = 8192
+)
+
+type chainRefEntry struct {
+	msgLen  int
+	msgHead string
+	msgHash uint64
+	title   string
+	ref     string
+}
+
+var chainRefCache = struct {
+	mu sync.RWMutex
+	m  map[string]chainRefEntry
+}{m: map[string]chainRefEntry{}}
+
+func hasDotMD(s string) bool {
+	for {
+		i := strings.IndexByte(s, '.')
+		if i < 0 || i+2 >= len(s) {
+			return false
+		}
+		if (s[i+1]|0x20) == 'm' && (s[i+2]|0x20) == 'd' {
+			return true
+		}
+		s = s[i+1:]
+	}
+}
+
+func chainRefHash(s string) uint64 {
+	var h uint64 = 14695981039346656037
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= 1099511628211
+	}
+	return h
+}
+
+func matchChainRef(hay string) string {
+	if !hasDotMD(hay) {
+		return ""
 	}
 	if m := reHandoff.FindStringSubmatch(hay); m != nil {
 		return strings.ToLower(m[1])
 	}
 	return ""
+}
+
+// chainRef returns the normalized plan-file reference a session continues from, or "".
+func chainRef(s *Session) string {
+	if s == nil {
+		return ""
+	}
+	hay := s.FirstMessage
+	if hay == "" {
+		hay = s.Title
+	}
+	if hay == "" {
+		return ""
+	}
+	if s.ID == "" {
+		return matchChainRef(hay)
+	}
+	msgLen := len(s.FirstMessage)
+	msgHead := s.FirstMessage[:min(msgLen, chainRefHeadLen)]
+	var msgHash uint64
+	if msgLen > chainRefHeadLen {
+		msgHash = chainRefHash(s.FirstMessage)
+	}
+	chainRefCache.mu.RLock()
+	e, ok := chainRefCache.m[s.ID]
+	chainRefCache.mu.RUnlock()
+	if ok && e.msgLen == msgLen && e.msgHead == msgHead && e.msgHash == msgHash && e.title == s.Title {
+		return e.ref
+	}
+	ref := matchChainRef(hay)
+	chainRefCache.mu.Lock()
+	if len(chainRefCache.m) >= chainRefCacheMax {
+		clear(chainRefCache.m)
+	}
+	chainRefCache.m[s.ID] = chainRefEntry{
+		msgLen:  msgLen,
+		msgHead: strings.Clone(msgHead),
+		msgHash: msgHash,
+		title:   strings.Clone(s.Title),
+		ref:     ref,
+	}
+	chainRefCache.mu.Unlock()
+	return ref
 }
 
 type Chain struct {

@@ -56,8 +56,9 @@ func needsYou() []NeedsYouItem {
 				Title: sessionTitle(p.SessionID), At: p.CreatedAt, Answerable: true, MCP: p})
 		}
 	}
+	cursorWaits := cursorWaiting(false)
 	cursorCovered := map[string]bool{}
-	for _, c := range cursorWaiting(false) {
+	for _, c := range cursorWaits {
 		if c.ID != "" {
 			cursorCovered[c.ID] = true
 			cursorCovered[sid(ToolCursor, c.ID)] = true
@@ -77,7 +78,7 @@ func needsYou() []NeedsYouItem {
 			}
 		}
 	}
-	out = append(out, needsYouCursor(held)...)
+	out = append(out, needsYouCursorWithWaits(held, cursorWaits)...)
 	out = append(out, needsYouCursorStopped()...)
 	out = append(out, needsYouClaudeDesktop(held)...)
 	out = append(out, needsYouHosts()...)

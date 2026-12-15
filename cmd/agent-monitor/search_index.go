@@ -37,11 +37,14 @@ type searchIndex struct {
 	bytesIndexed int64
 	spansN       int64 // last spans count, valid while spansFor is bytesIndexed+1
 	spansFor     int64
-	totalFiles   int
-	states       map[string]*searchFileState
-	repoOfCwd    map[string]string
-	subMetas     map[string]string // session dir → scanned marker
-	metaTool     map[string]string // agent-*.jsonl → toolUseId
+	totalFiles    int
+	fullScanAt    time.Time
+	fullScanHome  string
+	fullScanFiles int
+	states        map[string]*searchFileState
+	repoOfCwd     map[string]string
+	subMetas      map[string]string // session dir → scanned marker
+	metaTool      map[string]string // agent-*.jsonl → toolUseId
 }
 
 var searchIx *searchIndex
@@ -251,6 +254,63 @@ func listTranscripts() []searchFile {
 	return out
 }
 
+const (
+	transcriptFullScanTTL  = 3 * time.Minute
+	transcriptActiveWindow = 10 * time.Minute
+)
+
+var listTranscriptsFn = listTranscripts
+
+func (ix *searchIndex) activeStoreTranscripts(known map[string][2]int64, now time.Time) []searchFile {
+	if store == nil {
+		return nil
+	}
+	var out []searchFile
+	seen := map[string]bool{}
+	add := func(p, agent string) {
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		st, err := os.Stat(p)
+		if err != nil || st.IsDir() {
+			return
+		}
+		out = append(out, searchFile{path: p, agent: agent, size: st.Size(), mtime: st.ModTime().UnixMilli()})
+	}
+	for _, s := range store.All() {
+		if s.TranscriptPath == "" || s.TranscriptMissing {
+			continue
+		}
+		var agent string
+		switch s.Tool {
+		case ToolClaude:
+			agent = "claude"
+		case ToolCodex:
+			agent = "codex"
+		case ToolPi:
+			agent = "pi"
+		default:
+			continue
+		}
+		live := s.State == StateRunning || s.State == StateAwaitingPermission || s.State == StateAwaitingInput || s.State == StateIdle
+		recent := s.LastActivityAt > 0 && now.Sub(time.UnixMilli(s.LastActivityAt)) <= transcriptActiveWindow
+		_, indexed := known[s.TranscriptPath]
+		if !live && !recent && indexed {
+			continue
+		}
+		add(s.TranscriptPath, agent)
+		if s.Tool == ToolClaude && s.SessionID != "" && (live || recent) {
+			ms, _ := filepath.Glob(filepath.Join(filepath.Dir(s.TranscriptPath), s.SessionID, "subagents", "*.jsonl"))
+			for _, m := range ms {
+				add(m, "claude")
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].mtime > out[j].mtime })
+	return out
+}
+
 func (ix *searchIndex) pass() {
 	ix.mu.Lock()
 	ix.indexing = true
@@ -261,10 +321,27 @@ func (ix *searchIndex) pass() {
 		ix.lastRunAt = time.Now().UnixMilli()
 		ix.mu.Unlock()
 	}()
-	files := listTranscripts()
+	now := time.Now()
 	known := ix.loadFileRows()
+	home := homeDir()
 	ix.mu.Lock()
-	ix.totalFiles = len(files)
+	fullScan := ix.fullScanAt.IsZero() || now.Sub(ix.fullScanAt) >= transcriptFullScanTTL || ix.fullScanHome != home
+	totalFiles := ix.fullScanFiles
+	ix.mu.Unlock()
+	var files []searchFile
+	if fullScan {
+		files = listTranscriptsFn()
+		totalFiles = len(files)
+		ix.mu.Lock()
+		ix.fullScanAt = time.Now()
+		ix.fullScanHome = home
+		ix.fullScanFiles = totalFiles
+		ix.mu.Unlock()
+	} else {
+		files = ix.activeStoreTranscripts(known, now)
+	}
+	ix.mu.Lock()
+	ix.totalFiles = totalFiles
 	ix.mu.Unlock()
 	for _, f := range files {
 		if k, ok := known[f.path]; ok && k[0] == f.size && k[1] == f.mtime {

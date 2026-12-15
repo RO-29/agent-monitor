@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -392,9 +393,41 @@ func dismissPrompt(id string) (int, error) {
 	return http.StatusOK, nil
 }
 
+func promptAnswerSubagentFromKey(key string) string {
+	rest, ok := strings.CutPrefix(key, "cursor-wait:")
+	if !ok {
+		return ""
+	}
+	_, fp, ok := strings.Cut(rest, ":")
+	if !ok {
+		return ""
+	}
+	subRest, ok := strings.CutPrefix(fp, "sub:")
+	if !ok {
+		return ""
+	}
+	subID, _, ok := strings.Cut(subRest, ":")
+	if !ok {
+		return ""
+	}
+	return subID
+}
+
+func logPromptAnswer502(op, id, key string, started time.Time, err error) {
+	if err == nil {
+		return
+	}
+	chatID := strings.TrimPrefix(strings.TrimPrefix(id, "cursor:"), "claude:")
+	subID := promptAnswerSubagentFromKey(key)
+	targetTab := firstOf(subID, chatID)
+	log.Printf("prompt-answer 502: op=%s chat=%s subagent=%s targetTab=%s elapsedMs=%d err=%q",
+		op, chatID, subID, targetTab, time.Since(started).Milliseconds(), err.Error())
+}
+
 // POST /api/session/prompt/{id}: {answer: "yes"|"no"|"option"|"dismiss", key: promptKey from the needs-you item, option: a menu option id}.
 func registerPromptAnswerRoute(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/session/prompt/{id}", func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
 		var in struct {
 			Answer string `json:"answer"`
 			Key    string `json:"key"`
@@ -406,6 +439,9 @@ func registerPromptAnswerRoute(mux *http.ServeMux) {
 		}
 		if id := r.PathValue("id"); strings.HasPrefix(in.Key, "claude-wait:") {
 			if code, err := claudeDesktopAnswerWait(id, in.Answer, in.Key); err != nil {
+				if code == http.StatusBadGateway {
+					logPromptAnswer502(in.Answer, id, in.Key, started, err)
+				}
 				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 				return
 			}
@@ -427,6 +463,9 @@ func registerPromptAnswerRoute(mux *http.ServeMux) {
 			}
 			code, already, err := cursorAnswerWaitStatus(id, in.Answer, in.Key)
 			if err != nil {
+				if code == http.StatusBadGateway {
+					logPromptAnswer502(in.Answer, id, in.Key, started, err)
+				}
 				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 				return
 			}
@@ -438,7 +477,11 @@ func registerPromptAnswerRoute(mux *http.ServeMux) {
 			writeJSON(w, map[string]any{"ok": true})
 			return
 		}
-		if code, err := answerPromptBy(requestDeviceName(r), r.PathValue("id"), in.Answer, in.Key, in.Option); err != nil {
+		id := r.PathValue("id")
+		if code, err := answerPromptBy(requestDeviceName(r), id, in.Answer, in.Key, in.Option); err != nil {
+			if code == http.StatusBadGateway {
+				logPromptAnswer502(in.Answer, id, in.Key, started, err)
+			}
 			writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 			return
 		}

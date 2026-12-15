@@ -44,6 +44,20 @@ private struct ComposerHeaderName: Decodable {
     let name: String?
 }
 
+private struct GlassPaneSnapshot: Equatable {
+    let activeTabID: String
+    let tabAgentIds: [String]
+    func hasTab(_ tabID: String) -> Bool {
+        !tabID.isEmpty && tabAgentIds.contains(tabID)
+    }
+}
+
+private enum GlassPaneState: Equatable {
+    case active(GlassPaneSnapshot)
+    case noRow
+    case error
+}
+
 private enum GlassTabState: Equatable {
     case active(String)
     case noRow
@@ -70,7 +84,6 @@ private struct PreservedCursorFocus {
 private enum ActiveWindowMatch {
     case matched(AXUIElement)
     case wrongGlassTab(AXUIElement, activeTabID: String)
-    case noGlassTabRow(AXUIElement)
     case glassTabError
     case none
 }
@@ -91,12 +104,14 @@ private struct InspectWindow: Encodable {
     let stopButton: String?
     let resumeButton: String?
     let subagentTrayPill: String?
+    let subagentHeaders: [String]
     let webChildren: Int
 }
 
 private struct InspectData: Encodable {
     let selectedGlassAgent: String?
     let activeGlassTab: String?
+    let glassTabAgentIds: [String]?
     let cursorPid: Int32
     let windows: [InspectWindow]
     let matchedChat: Bool
@@ -122,6 +137,7 @@ final class CursorAXBridge {
     private var activeTask: URLSessionDataTask?
     private var warmedPID: pid_t = 0
     private var cursorFocusTouched = false
+    private var lastAttemptTrayEl: AXUIElement?
     private let statusLock = NSLock()
     private var focusRestoreGen: UInt64 = 0
     private var loopActive = false
@@ -461,27 +477,49 @@ final class CursorAXBridge {
     }
 
     private func execute(_ op: BridgeOp, done: @escaping (Bool, String?, InspectData?) -> Void) {
+        let startTime = Date()
+        let composerID = (op.composerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (op.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let subagentID = (op.subagentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let subagentName = (op.subagentName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTargetTab = (op.targetTabId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedTabID = !rawTargetTab.isEmpty ? rawTargetTab : composerID
+        let reqMatch: Int32 = (op.requireMatch ?? false) ? 1 : 0
+        let finish: (Bool, String?, InspectData?) -> Void = { ok, err, data in
+            if !ok || (err != nil && !(err ?? "").isEmpty) {
+                let rawMs = Int(Date().timeIntervalSince(startTime) * 1000)
+                let ms = Int32(max(0, min(rawMs, Int(Int32.max))))
+                let errText = (err?.isEmpty == false) ? err! : "unknown"
+                NSLog(
+                    "CursorAX op=%@ chat=%@ sub=%@ tab=%@ reqMatch=%d err=%@ ms=%d",
+                    op.op,
+                    composerID.isEmpty ? "-" : composerID,
+                    subagentID.isEmpty ? "-" : subagentID,
+                    expectedTabID.isEmpty ? "-" : expectedTabID,
+                    reqMatch,
+                    errText,
+                    ms
+                )
+            }
+            done(ok, err, data)
+        }
         queue.async {
+            self.lastAttemptTrayEl = nil
+            defer { self.lastAttemptTrayEl = nil }
             guard AXIsProcessTrusted() else {
-                done(false, "Accessibility permission is disabled for agent-monitor.app", nil)
+                finish(false, "Accessibility permission is disabled for agent-monitor.app", nil)
                 return
             }
             guard let app = self.cursorApp() else {
-                done(false, "Cursor desktop is not running", nil)
+                finish(false, "Cursor desktop is not running", nil)
                 return
             }
             let appEl = self.warmChromiumAX(app: app)
-            let composerID = (op.composerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = (op.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let subagentID = (op.subagentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let subagentName = (op.subagentName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawTargetTab = (op.targetTabId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let expectedTabID = !rawTargetTab.isEmpty ? rawTargetTab : composerID
 
             switch op.op {
             case "inspect":
                 let info = self.performInspect(appEl: appEl, pid: app.processIdentifier, composerID: composerID, title: title)
-                done(true, nil, info)
+                finish(true, nil, info)
             case "open":
                 let err = self.withPreservedFocus(cursorApp: app, restoreFocus: false) {
                     self.performOpen(
@@ -490,14 +528,14 @@ final class CursorAXBridge {
                     )
                 }
                 if let err {
-                    done(false, err, nil)
+                    finish(false, err, nil)
                 } else {
-                    done(true, nil, nil)
+                    finish(true, nil, nil)
                 }
             case "send":
                 let text = op.text ?? ""
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    done(false, "text required", nil)
+                    finish(false, "text required", nil)
                     return
                 }
                 let deliveryMode = (op.deliveryMode ?? "send").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -509,9 +547,9 @@ final class CursorAXBridge {
                     )
                 }
                 if let err {
-                    done(false, err, nil)
+                    finish(false, err, nil)
                 } else {
-                    done(true, nil, nil)
+                    finish(true, nil, nil)
                 }
             case "accept":
                 let rawMode = (op.mode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -532,9 +570,9 @@ final class CursorAXBridge {
                     )
                 }
                 if let err {
-                    done(false, err, nil)
+                    finish(false, err, nil)
                 } else {
-                    done(true, nil, nil)
+                    finish(true, nil, nil)
                 }
             case "reject":
                 let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
@@ -545,9 +583,9 @@ final class CursorAXBridge {
                     )
                 }
                 if let err {
-                    done(false, err, nil)
+                    finish(false, err, nil)
                 } else {
-                    done(true, nil, nil)
+                    finish(true, nil, nil)
                 }
             case "stop":
                 let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
@@ -557,27 +595,27 @@ final class CursorAXBridge {
                     )
                 }
                 if let err {
-                    done(false, err, nil)
+                    finish(false, err, nil)
                 } else {
-                    done(true, nil, nil)
+                    finish(true, nil, nil)
                 }
             case "stop-subagent":
                 let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
                     self.performStopSubagent(app: app, appEl: appEl, composerID: composerID, title: title, subagentName: subagentName)
                 }
                 if let err {
-                    done(false, err, nil)
+                    finish(false, err, nil)
                 } else {
-                    done(true, nil, nil)
+                    finish(true, nil, nil)
                 }
             case "stop-all-subagents":
                 let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
                     self.performStopAllSubagents(app: app, appEl: appEl, composerID: composerID, title: title)
                 }
                 if let err {
-                    done(false, err, nil)
+                    finish(false, err, nil)
                 } else {
-                    done(true, nil, nil)
+                    finish(true, nil, nil)
                 }
             case "resume":
                 let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
@@ -587,9 +625,9 @@ final class CursorAXBridge {
                     )
                 }
                 if let err {
-                    done(false, err, nil)
+                    finish(false, err, nil)
                 } else {
-                    done(true, nil, nil)
+                    finish(true, nil, nil)
                 }
             case "rejectWithReason":
                 let reason = (op.reason ?? op.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -601,9 +639,9 @@ final class CursorAXBridge {
                     )
                 }
                 if let err {
-                    done(false, err, nil)
+                    finish(false, err, nil)
                 } else {
-                    done(true, nil, nil)
+                    finish(true, nil, nil)
                 }
             case "answerQuestion":
                 let err = self.withPreservedFocus(cursorApp: app, restoreFocus: true) {
@@ -614,9 +652,9 @@ final class CursorAXBridge {
                     )
                 }
                 if let err {
-                    done(false, err, nil)
+                    finish(false, err, nil)
                 } else {
-                    done(true, nil, nil)
+                    finish(true, nil, nil)
                 }
             case "queueAction":
                 let action = (op.action ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -628,12 +666,12 @@ final class CursorAXBridge {
                     )
                 }
                 if let err {
-                    done(false, err, nil)
+                    finish(false, err, nil)
                 } else {
-                    done(true, nil, nil)
+                    finish(true, nil, nil)
                 }
             default:
-                done(false, "unknown Cursor bridge op: \(op.op)", nil)
+                finish(false, "unknown Cursor bridge op: \(op.op)", nil)
             }
         }
     }
@@ -642,10 +680,12 @@ final class CursorAXBridge {
 
     private func performInspect(appEl: AXUIElement, pid: pid_t, composerID: String, title: String) -> InspectData {
         let selected = selectedGlassAgentID()
-        let activeTab: String? = selected.flatMap { parent -> String? in
-            if case .active(let id) = activeGlassTabID(forParent: parent) { return id }
+        let paneSnap: GlassPaneSnapshot? = selected.flatMap { parent -> GlassPaneSnapshot? in
+            if case .active(let snap) = glassPaneState(forParent: parent) { return snap }
             return nil
         }
+        let activeTab = paneSnap?.activeTabID
+        let tabAgentIds = paneSnap?.tabAgentIds
         let wins = ensureWebTreesLoaded(appEl: appEl)
         let needle = normalize(title)
         var rows: [InspectWindow] = []
@@ -656,7 +696,8 @@ final class CursorAXBridge {
             let send = findSendButton(in: w, requireEnabled: false)
             let stopBtn = findChatStopButton(in: w, composer: comp).map { buttonDisplayText($0) }
             let resumeBtn = findResumeButton(in: w, composer: comp).map { buttonDisplayText($0) }
-            let trayPill = findSubagentTrayPill(in: w, composer: comp).map { buttonDisplayText($0) }
+            let trayPill = findSubagentTrayPill(in: w, composer: comp).map { trayPillLabelText(for: $0) }
+            let subHeaders = findSubagentHeaderLabels(in: w, composer: comp)
             if !needle.isEmpty && windowShowsChat(w, needle: needle) { matched = true }
             let compLabel: String? = comp.map {
                 normalize("\(axString($0, kAXTitleAttribute)) \(axString($0, kAXDescriptionAttribute)) \(axString($0, kAXPlaceholderValueAttribute))")
@@ -676,10 +717,18 @@ final class CursorAXBridge {
                 stopButton: stopBtn,
                 resumeButton: resumeBtn,
                 subagentTrayPill: trayPill,
+                subagentHeaders: subHeaders,
                 webChildren: webAreaChildCount(w)
             ))
         }
-        return InspectData(selectedGlassAgent: selected, activeGlassTab: activeTab, cursorPid: pid, windows: rows, matchedChat: matched)
+        return InspectData(
+            selectedGlassAgent: selected,
+            activeGlassTab: activeTab,
+            glassTabAgentIds: tabAgentIds,
+            cursorPid: pid,
+            windows: rows,
+            matchedChat: matched
+        )
     }
 
     private func performSend(
@@ -789,129 +838,128 @@ final class CursorAXBridge {
         let subName = subagentName.trimmingCharacters(in: .whitespacesAndNewlines)
         let subTabID = (!rawTargetTab.isEmpty && rawTargetTab != composerID) ? rawTargetTab : subID
         let isSubagentPrompt = !subTabID.isEmpty || !subName.isEmpty
-        let targetTabID = !rawTargetTab.isEmpty ? rawTargetTab : composerID
-        let hasMatchHint = match.contains { normalize($0).count >= 2 }
-        let canUseParentTray = !subName.isEmpty || hasMatchHint
+        let targetTabID = !subTabID.isEmpty ? subTabID : (!rawTargetTab.isEmpty ? rawTargetTab : composerID)
+        let hasMatchHints = match.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let allowInline = !subName.isEmpty || hasMatchHints
+        var didToggleTray = false
+        var didClickSubagentRow = false
+        lastAttemptTrayEl = nil
+        defer { lastAttemptTrayEl = nil }
 
         let (win, err) = resolveChatWindow(
             app: app, appEl: appEl, composerID: composerID, title: title,
             expectedTabID: targetTabID, subagentName: subName,
-            requireExactTab: !isSubagentPrompt || (!subTabID.isEmpty && !canUseParentTray)
+            requireExactTab: true, allowInlineParent: allowInline,
+            didToggleTray: &didToggleTray
         )
         guard let win else {
             return err ?? "could not verify active Cursor chat"
         }
 
         let glassWin = isGlassWindow(win)
-        var tabState: GlassTabState? = (glassWin && !composerID.isEmpty) ? activeGlassTabID(forParent: composerID) : nil
-        if case .error? = tabState {
+        let paneState: GlassPaneState? = (glassWin && !composerID.isEmpty) ? glassPaneState(forParent: composerID) : nil
+        if case .error? = paneState {
             return "could not verify active Cursor Glass tab state; try again or respond in Cursor"
         }
-        if !isSubagentPrompt && glassWin && !composerID.isEmpty,
-           case .active(let curTab)? = tabState,
-           curTab != composerID {
-            return "Cursor is showing another tab (\(curTab)) instead of the parent chat; switch tabs in Cursor and try again"
-        }
-
-        // Subagent approval cards live either in the subagent's own tab or the parent's Subagent Tray.
-        if isSubagentPrompt && glassWin && !composerID.isEmpty, case .active(let curTab)? = tabState {
-            let validCurrent = (canUseParentTray && curTab == composerID) || (!subTabID.isEmpty && curTab == subTabID)
-            if !validCurrent {
-                var switched = false
-                if !subTabID.isEmpty && subTabID != composerID {
-                    switched = switchGlassTab(
-                        in: win, app: app, appEl: appEl,
-                        parentID: composerID, targetTabID: subTabID,
-                        parentTitle: title, subagentName: subName
-                    )
-                }
-                if !switched && canUseParentTray {
-                    switched = switchGlassTab(
-                        in: win, app: app, appEl: appEl,
-                        parentID: composerID, targetTabID: composerID,
-                        parentTitle: title, subagentName: subName
-                    )
-                }
-                if switched {
-                    settleSwitchedChat(in: win)
-                }
-                let refreshed = activeGlassTabID(forParent: composerID)
-                tabState = refreshed
-                switch refreshed {
-                case .error:
-                    return "could not verify active Cursor Glass tab state; try again or respond in Cursor"
-                case .active(let afterTab):
-                    let validAfter = (canUseParentTray && afterTab == composerID) || (!subTabID.isEmpty && afterTab == subTabID)
-                    if !validAfter {
-                        let targetDesc = subName.isEmpty ? subTabID : "\"\(subName)\""
-                        return "Cursor is showing another tab (\(afterTab)) instead of \(targetDesc); switch tabs in Cursor and try again"
-                    }
-                case .noRow:
-                    if !canUseParentTray {
-                        let targetDesc = subName.isEmpty ? subTabID : "\"\(subName)\""
-                        return "Cursor has no open conversation tab for \(targetDesc); open it in Cursor and try again"
-                    }
-                }
+        if let ps = paneState, !glassPaneSatisfiesTarget(ps, parentID: composerID, targetTabID: targetTabID, allowInlineParent: allowInline) {
+            if case .active(let snap) = ps {
+                let targetDesc = isSubagentPrompt ? (subName.isEmpty ? subTabID : "\"\(subName)\"") : "the parent chat"
+                return "Cursor is showing another tab (\(snap.activeTabID)) instead of \(targetDesc); switch tabs in Cursor and try again"
             }
+            return "could not verify active Cursor Glass tab state; try again or respond in Cursor"
         }
 
+        let hasDedicatedTab: Bool = {
+            guard glassWin && !composerID.isEmpty && !subTabID.isEmpty && subTabID != composerID,
+                  case .active(let snap)? = paneState else { return false }
+            return snap.hasTab(subTabID)
+        }()
         var inDedicatedSubagentTab: Bool = {
             guard glassWin && !composerID.isEmpty && !subTabID.isEmpty && subTabID != composerID,
-                  case .active(let cur)? = tabState else { return false }
-            return cur == subTabID
+                  case .active(let snap)? = paneState else { return false }
+            return snap.activeTabID == subTabID
         }()
+
         var (btn, findErr) = findApprovalButtonWithSettle(
             in: win, accept: accept, mode: mode, match: match,
             requireMatch: requireMatch, subagentName: subName,
-            inDedicatedSubagentTab: inDedicatedSubagentTab
+            inDedicatedSubagentTab: inDedicatedSubagentTab,
+            didToggleTray: &didToggleTray, settleTimeout: 4.0
         )
 
-        // If a subagent prompt was not found in the current valid view, try the alternate valid view (subagent tab vs parent tray).
-        if btn == nil && isSubagentPrompt && glassWin && !composerID.isEmpty && !subTabID.isEmpty && subTabID != composerID,
-           let curState = tabState {
-            let altTabID: String?
-            if curState == .active(composerID) || curState == .noRow {
-                altTabID = subTabID
-            } else if curState == .active(subTabID) && findErr == nil && canUseParentTray {
-                altTabID = composerID
-            } else {
-                altTabID = nil
+        // Scope inline/multitask subagent prompts by clicking the subagent row when not yet matched uniquely.
+        func tryInlineSubagentRow(_ retryTimeout: TimeInterval) -> String? {
+            guard btn == nil && isSubagentPrompt && !hasDedicatedTab && !subName.isEmpty && !didClickSubagentRow else {
+                return nil
             }
-            if let alt = altTabID, switchGlassTab(
-                in: win, app: app, appEl: appEl,
-                parentID: composerID, targetTabID: alt,
-                parentTitle: title, subagentName: subName
-            ) {
-                settleSwitchedChat(in: win)
-                let afterAlt = activeGlassTabID(forParent: composerID)
-                tabState = afterAlt
-                if afterAlt == .error {
+            let comp = findComposer(in: win)
+            var row = findSubagentTrayRow(in: win, composer: comp, subagentName: subName)
+            if row == nil {
+                expandSubagentTray(in: win, composer: comp, subagentName: subName, didToggleTray: &didToggleTray)
+                row = findSubagentTrayRow(in: win, composer: findComposer(in: win) ?? comp, subagentName: subName)
+            }
+            guard let row else {
+                return nil
+            }
+            if let prev = lastAttemptTrayEl, isSameOrRelatedElement(row, prev), axOptionalBool(row, "AXExpanded") != false {
+                return nil
+            }
+            guard pressSelfOrAncestor(row) else { return nil }
+            didClickSubagentRow = true
+            Thread.sleep(forTimeInterval: 0.25)
+            if glassWin && !composerID.isEmpty {
+                let after = glassPaneState(forParent: composerID)
+                if case .error = after {
                     return "could not verify active Cursor Glass tab state; try again or respond in Cursor"
                 }
-                if afterAlt == .active(alt) {
-                    inDedicatedSubagentTab = (afterAlt == .active(subTabID))
-                    (btn, findErr) = findApprovalButtonWithSettle(
-                        in: win, accept: accept, mode: mode, match: match,
-                        requireMatch: requireMatch, subagentName: subName,
-                        inDedicatedSubagentTab: inDedicatedSubagentTab
-                    )
+                if !glassPaneSatisfiesTarget(after, parentID: composerID, targetTabID: targetTabID, allowInlineParent: allowInline) {
+                    if case .active(let snap) = after {
+                        let targetDesc = subName.isEmpty ? subTabID : "\"\(subName)\""
+                        return "Cursor is showing another tab (\(snap.activeTabID)) instead of \(targetDesc); switch tabs in Cursor and try again"
+                    }
+                    return "could not verify active Cursor Glass tab state; try again or respond in Cursor"
+                }
+                if case .active(let snap) = after, !subTabID.isEmpty && subTabID != composerID {
+                    inDedicatedSubagentTab = (snap.activeTabID == subTabID)
                 }
             }
+            (btn, findErr) = findApprovalButtonWithSettle(
+                in: win, accept: accept, mode: mode, match: match,
+                requireMatch: requireMatch, subagentName: subName,
+                inDedicatedSubagentTab: inDedicatedSubagentTab,
+                didToggleTray: &didToggleTray, settleTimeout: retryTimeout
+            )
+            return nil
         }
 
-        // Only wake a cold unfocused window when no button was found and no explicit ambiguity error was returned.
-        if btn == nil && findErr == nil && (!app.isActive || !isFocusedWindow(appEl: appEl, win: win)) {
+        if let tabErr = tryInlineSubagentRow(2.0) {
+            return tabErr
+        }
+
+        // Wake a cold unfocused window even after ambiguity so virtualized card text and subagent panels materialize.
+        if btn == nil && (!app.isActive || !isFocusedWindow(appEl: appEl, win: win)) {
             _ = unminimizeIfNeeded(win)
             app.unhide()
             activateApp(app)
             raiseWindow(win)
             _ = ensureWebTreesLoaded(appEl: appEl)
             Thread.sleep(forTimeInterval: 0.25)
+            // Reset tray/row attempt state so the post-wake pass acts on the freshly materialized DOM.
+            let trayExpandedUnknown = lastAttemptTrayEl.map { axOptionalBool($0, "AXExpanded") == nil } ?? true
+            if trayExpandedUnknown {
+                didToggleTray = false
+            }
+            didClickSubagentRow = false
+            lastAttemptTrayEl = nil
             (btn, findErr) = findApprovalButtonWithSettle(
                 in: win, accept: accept, mode: mode, match: match,
                 requireMatch: requireMatch, subagentName: subName,
-                inDedicatedSubagentTab: inDedicatedSubagentTab
+                inDedicatedSubagentTab: inDedicatedSubagentTab,
+                didToggleTray: &didToggleTray, settleTimeout: 2.0
             )
+            if let tabErr = tryInlineSubagentRow(1.6) {
+                return tabErr
+            }
         }
         guard let btn else {
             return findErr ?? (accept
@@ -1011,41 +1059,51 @@ final class CursorAXBridge {
         }
         // Best-effort: switch to the requested conversation tab or open the subagent row in the tray.
         let targetTabID = expectedTabID.isEmpty ? composerID : expectedTabID
+        let subName = subagentName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowInline = !subName.isEmpty
+        var didToggleTray = false
         if hasGlass && !composerID.isEmpty {
             let freshWins = ensureWebTreesLoaded(appEl: appEl)
             if let win = freshWins.first(where: { isGlassWindow($0) }) {
-                let tabState = activeGlassTabID(forParent: composerID)
-                let needsSwitch: Bool = {
-                    guard !targetTabID.isEmpty else { return false }
-                    switch tabState {
-                    case .active(let cur):
-                        return cur != targetTabID
-                    case .noRow:
-                        return targetTabID != composerID
-                    case .error:
-                        return false
-                    }
-                }()
+                let paneState = glassPaneState(forParent: composerID)
+                let needsSwitch = !targetTabID.isEmpty && paneState != .error
+                    && !glassPaneSatisfiesTarget(paneState, parentID: composerID, targetTabID: targetTabID, allowInlineParent: allowInline)
                 if needsSwitch {
                     _ = switchGlassTab(
                         in: win, app: app, appEl: appEl,
                         parentID: composerID, targetTabID: targetTabID,
-                        parentTitle: title, subagentName: subagentName
+                        parentTitle: title, subagentName: subName,
+                        allowInlineParent: allowInline,
+                        didToggleTray: &didToggleTray
                     )
-                } else if !subagentName.isEmpty && targetTabID == composerID {
+                }
+                // After returning to parentID for an inline subagent, still expand the tray and open its row.
+                let postSwitchState = needsSwitch ? glassPaneState(forParent: composerID) : paneState
+                let onParentForInline = (targetTabID == composerID
+                    && glassPaneSatisfiesTarget(postSwitchState, parentID: composerID, targetTabID: composerID, allowInlineParent: false))
+                    || isInlineSubagentPaneState(postSwitchState, parentID: composerID, targetTabID: targetTabID)
+                if !subName.isEmpty && onParentForInline {
                     let comp = findComposer(in: win)
-                    expandSubagentTray(in: win, composer: comp)
-                    if let row = findSubagentTrayRow(in: win, composer: comp, subagentName: subagentName) {
+                    var row = findSubagentTrayRow(in: win, composer: comp, subagentName: subName)
+                    if row == nil {
+                        expandSubagentTray(in: win, composer: comp, subagentName: subName, didToggleTray: &didToggleTray)
+                        row = findSubagentTrayRow(in: win, composer: findComposer(in: win) ?? comp, subagentName: subName)
+                    }
+                    if let row {
                         _ = pressSelfOrAncestor(row)
                     }
                 }
             }
-        } else if !subagentName.isEmpty {
+        } else if !subName.isEmpty {
             let (win, _) = resolveChatWindow(app: app, appEl: appEl, composerID: composerID, title: title, requireExactTab: false)
             if let win {
                 let comp = findComposer(in: win)
-                expandSubagentTray(in: win, composer: comp)
-                if let row = findSubagentTrayRow(in: win, composer: comp, subagentName: subagentName) {
+                var row = findSubagentTrayRow(in: win, composer: comp, subagentName: subName)
+                if row == nil {
+                    expandSubagentTray(in: win, composer: comp, subagentName: subName, didToggleTray: &didToggleTray)
+                    row = findSubagentTrayRow(in: win, composer: findComposer(in: win) ?? comp, subagentName: subName)
+                }
+                if let row {
                     _ = pressSelfOrAncestor(row)
                 }
             }
@@ -1081,13 +1139,14 @@ final class CursorAXBridge {
             return err ?? "could not verify active parent Cursor chat"
         }
         let comp = findComposer(in: win)
-        expandSubagentTray(in: win, composer: comp)
+        var didToggleTray = false
+        expandSubagentTray(in: win, composer: comp, subagentName: subTrim, didToggleTray: &didToggleTray)
         var (btn, findErr) = findSubagentStopButton(in: win, composer: comp, subagentName: subTrim)
         if btn == nil && findErr == nil {
             activateApp(app)
             raiseWindow(win)
             Thread.sleep(forTimeInterval: 0.14)
-            expandSubagentTray(in: win, composer: comp)
+            expandSubagentTray(in: win, composer: comp, subagentName: subTrim, didToggleTray: &didToggleTray)
             (btn, findErr) = findSubagentStopButton(in: win, composer: comp, subagentName: subTrim)
         }
         guard let stopBtn = btn else {
@@ -1111,13 +1170,14 @@ final class CursorAXBridge {
             return err ?? "could not verify active parent Cursor chat"
         }
         let comp = findComposer(in: win)
-        expandSubagentTray(in: win, composer: comp)
+        var didToggleTray = false
+        expandSubagentTray(in: win, composer: comp, didToggleTray: &didToggleTray)
         var stopAllBtn = findStopAllSubagentsButton(in: win, composer: comp)
         if stopAllBtn == nil {
             activateApp(app)
             raiseWindow(win)
             Thread.sleep(forTimeInterval: 0.14)
-            expandSubagentTray(in: win, composer: comp)
+            expandSubagentTray(in: win, composer: comp, didToggleTray: &didToggleTray)
             stopAllBtn = findStopAllSubagentsButton(in: win, composer: comp)
         }
         guard let headerBtn = stopAllBtn else {
@@ -1268,16 +1328,23 @@ final class CursorAXBridge {
         }
         guard !reason.isEmpty else { return nil }
         Thread.sleep(forTimeInterval: 0.18)
+        let rawTarget = expectedTabID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subID = subagentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subName = subagentName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sendTargetTabID = (!rawTarget.isEmpty && rawTarget != composerID) ? rawTarget : (!subID.isEmpty ? subID : rawTarget)
         let (win, _) = resolveChatWindow(
             app: app, appEl: appEl, composerID: composerID, title: title,
-            expectedTabID: expectedTabID, subagentName: subagentName, requireExactTab: false
+            expectedTabID: sendTargetTabID, subagentName: subName, requireExactTab: false
         )
         if let win {
+            let sameFocusedWin = asAXElement(axAttr(appEl, kAXFocusedWindowAttribute)).map { CFEqual($0, win) } ?? true
             let mainComp = findComposer(in: win)
-            if let focused = asAXElement(axAttr(appEl, kAXFocusedUIElementAttribute)) {
+            if sameFocusedWin, let focused = asAXElement(axAttr(appEl, kAXFocusedUIElementAttribute)) {
                 let role = axString(focused, kAXRoleAttribute)
                 let isMain = mainComp.map { CFEqual($0, focused) } ?? false
-                if !isMain && (role == "AXTextField" || role == "AXTextArea") {
+                let ph = normalize(axString(focused, kAXPlaceholderValueAttribute))
+                let isSearch = ph.contains("search") || ph.contains("find") || ph.contains("filter")
+                if !isMain && !isSearch && (role == "AXTextField" || role == "AXTextArea") {
                     let pid = app.processIdentifier
                     if axSettable(focused, kAXValueAttribute),
                        AXUIElementSetAttributeValue(focused, kAXValueAttribute as CFString, reason as CFTypeRef) == .success {
@@ -1295,9 +1362,13 @@ final class CursorAXBridge {
                 }
             }
         }
+        // Never send a subagent rejection reason into the parent composer when no dedicated tab exists.
+        if !subName.isEmpty && (sendTargetTabID.isEmpty || sendTargetTabID == composerID) {
+            return "Cursor subagent \"\(subName)\" has no dedicated tab for rejection reason; reply in Cursor"
+        }
         return performSend(
             app: app, appEl: appEl, composerID: composerID, title: title,
-            expectedTabID: expectedTabID, subagentName: subagentName,
+            expectedTabID: sendTargetTabID, subagentName: subName,
             text: reason, deliveryMode: "send"
         )
     }
@@ -1595,7 +1666,9 @@ final class CursorAXBridge {
         match: [String],
         requireMatch: Bool,
         subagentName: String = "",
-        inDedicatedSubagentTab: Bool = false
+        inDedicatedSubagentTab: Bool = false,
+        didToggleTray: inout Bool,
+        settleTimeout: TimeInterval = 4.0
     ) -> (AXUIElement?, String?) {
         let comp = findComposer(in: win)
         let first = findApprovalButton(
@@ -1607,10 +1680,13 @@ final class CursorAXBridge {
             return first
         }
         var lastErr = first.1
-        let deadline = Date().addingTimeInterval(6.5)
+        let deadline = Date().addingTimeInterval(settleTimeout)
 
-        // Expand Cursor Glass's collapsed Subagent Tray pill when waiting subagent cards are virtualized off-screen.
-        if let pill = findSubagentTrayPill(in: win, composer: comp), axPress(pill) {
+        // When approval cards are already visible, only press the pill if AXExpanded explicitly equals false.
+        if pressSubagentTrayPillIfNeeded(
+            in: win, composer: comp, subagentName: subagentName,
+            didToggleTray: &didToggleTray, requireExplicitCollapsed: first.1 != nil
+        ) {
             Thread.sleep(forTimeInterval: 0.25)
             let afterTray = findApprovalButton(
                 in: win, composer: comp, accept: accept, mode: mode, match: match,
@@ -1650,10 +1726,8 @@ final class CursorAXBridge {
             }
             if let e = afterScroll.1 { lastErr = e }
         }
-        if lastErr != nil {
-            return (nil, lastErr)
-        }
-        for _ in 0..<10 {
+        let maxRetries = lastErr != nil ? 3 : 8
+        for _ in 0..<maxRetries {
             if Date() >= deadline { break }
             Thread.sleep(forTimeInterval: 0.20)
             let freshComp = findComposer(in: win) ?? comp
@@ -1662,9 +1736,10 @@ final class CursorAXBridge {
                 requireMatch: requireMatch, subagentName: subagentName,
                 inDedicatedSubagentTab: inDedicatedSubagentTab
             )
-            if retry.0 != nil || retry.1 != nil {
+            if retry.0 != nil {
                 return retry
             }
+            if let e = retry.1 { lastErr = e }
         }
         return (nil, lastErr)
     }
@@ -1781,7 +1856,28 @@ final class CursorAXBridge {
         title: String,
         expectedTabID: String = "",
         subagentName: String = "",
-        requireExactTab: Bool = true
+        requireExactTab: Bool = true,
+        allowInlineParent: Bool = false
+    ) -> (AXUIElement?, String?) {
+        var didToggleTray = false
+        return resolveChatWindow(
+            app: app, appEl: appEl, composerID: composerID, title: title,
+            expectedTabID: expectedTabID, subagentName: subagentName,
+            requireExactTab: requireExactTab, allowInlineParent: allowInlineParent,
+            didToggleTray: &didToggleTray
+        )
+    }
+
+    private func resolveChatWindow(
+        app: NSRunningApplication,
+        appEl: AXUIElement,
+        composerID: String,
+        title: String,
+        expectedTabID: String = "",
+        subagentName: String = "",
+        requireExactTab: Bool = true,
+        allowInlineParent: Bool = false,
+        didToggleTray: inout Bool
     ) -> (AXUIElement?, String?) {
         let targetTabID = expectedTabID.isEmpty ? composerID : expectedTabID
         let needle = normalize(title)
@@ -1789,15 +1885,20 @@ final class CursorAXBridge {
         // Check existing windows purely in background before touching focus, recovery, or deeplinks.
         var wins = ensureWebTreesLoaded(appEl: appEl)
         if !wins.isEmpty {
-            switch matchActiveWindow(wins: wins, composerID: composerID, needle: needle, expectedTabID: targetTabID) {
+            switch matchActiveWindow(
+                wins: wins, composerID: composerID, needle: needle,
+                expectedTabID: targetTabID, allowInlineParent: allowInlineParent
+            ) {
             case .matched(let win):
                 return (win, nil)
-            case .wrongGlassTab(let win, _), .noGlassTabRow(let win):
+            case .wrongGlassTab(let win, _):
                 if !requireExactTab { return (win, nil) }
                 return ensureGlassTabMatch(
                     in: win, app: app, appEl: appEl,
                     parentID: composerID, targetTabID: targetTabID,
-                    parentTitle: title, subagentName: subagentName
+                    parentTitle: title, subagentName: subagentName,
+                    allowInlineParent: allowInlineParent,
+                    didToggleTray: &didToggleTray
                 )
             case .glassTabError:
                 return (nil, "could not verify active Cursor Glass tab state; try again or respond in Cursor")
@@ -1814,15 +1915,20 @@ final class CursorAXBridge {
             guard !wins.isEmpty else {
                 return (nil, "could not find an open Cursor window")
             }
-            switch matchActiveWindow(wins: wins, composerID: composerID, needle: needle, expectedTabID: targetTabID) {
+            switch matchActiveWindow(
+                wins: wins, composerID: composerID, needle: needle,
+                expectedTabID: targetTabID, allowInlineParent: allowInlineParent
+            ) {
             case .matched(let win):
                 return (win, nil)
-            case .wrongGlassTab(let win, _), .noGlassTabRow(let win):
+            case .wrongGlassTab(let win, _):
                 if !requireExactTab { return (win, nil) }
                 return ensureGlassTabMatch(
                     in: win, app: app, appEl: appEl,
                     parentID: composerID, targetTabID: targetTabID,
-                    parentTitle: title, subagentName: subagentName
+                    parentTitle: title, subagentName: subagentName,
+                    allowInlineParent: allowInlineParent,
+                    didToggleTray: &didToggleTray
                 )
             case .glassTabError:
                 return (nil, "could not verify active Cursor Glass tab state; try again or respond in Cursor")
@@ -1836,17 +1942,22 @@ final class CursorAXBridge {
             for _ in 0..<8 {
                 Thread.sleep(forTimeInterval: 0.15)
                 let fresh = cursorWindows(appEl)
-                switch matchActiveWindow(wins: fresh, composerID: composerID, needle: needle, expectedTabID: targetTabID) {
+                switch matchActiveWindow(
+                    wins: fresh, composerID: composerID, needle: needle,
+                    expectedTabID: targetTabID, allowInlineParent: allowInlineParent
+                ) {
                 case .matched(let win):
                     settleSwitchedChat(in: win)
                     return (win, nil)
-                case .wrongGlassTab(let win, _), .noGlassTabRow(let win):
+                case .wrongGlassTab(let win, _):
                     settleSwitchedChat(in: win)
                     if !requireExactTab { return (win, nil) }
                     return ensureGlassTabMatch(
                         in: win, app: app, appEl: appEl,
                         parentID: composerID, targetTabID: targetTabID,
-                        parentTitle: title, subagentName: subagentName
+                        parentTitle: title, subagentName: subagentName,
+                        allowInlineParent: allowInlineParent,
+                        didToggleTray: &didToggleTray
                     )
                 case .glassTabError:
                     return (nil, "could not verify active Cursor Glass tab state; try again or respond in Cursor")
@@ -1868,17 +1979,22 @@ final class CursorAXBridge {
                 for _ in 0..<12 {
                     Thread.sleep(forTimeInterval: 0.15)
                     let fresh = ensureWebTreesLoaded(appEl: appEl)
-                    switch matchActiveWindow(wins: fresh, composerID: composerID, needle: needle, expectedTabID: targetTabID) {
+                    switch matchActiveWindow(
+                        wins: fresh, composerID: composerID, needle: needle,
+                        expectedTabID: targetTabID, allowInlineParent: allowInlineParent
+                    ) {
                     case .matched(let win):
                         settleSwitchedChat(in: win)
                         return (win, nil)
-                    case .wrongGlassTab(let win, _), .noGlassTabRow(let win):
+                    case .wrongGlassTab(let win, _):
                         settleSwitchedChat(in: win)
                         if !requireExactTab { return (win, nil) }
                         return ensureGlassTabMatch(
                             in: win, app: app, appEl: appEl,
                             parentID: composerID, targetTabID: targetTabID,
-                            parentTitle: title, subagentName: subagentName
+                            parentTitle: title, subagentName: subagentName,
+                            allowInlineParent: allowInlineParent,
+                            didToggleTray: &didToggleTray
                         )
                     case .glassTabError:
                         return (nil, "could not verify active Cursor Glass tab state; try again or respond in Cursor")
@@ -1904,20 +2020,38 @@ final class CursorAXBridge {
         return wt == "cursor agents" || wt.contains("cursor agents")
     }
 
-    private func verifyGlassWindowTab(_ win: AXUIElement, composerID: String, expectedTabID: String) -> ActiveWindowMatch {
+    private func verifyGlassWindowTab(
+        _ win: AXUIElement,
+        composerID: String,
+        expectedTabID: String,
+        allowInlineParent: Bool = false
+    ) -> ActiveWindowMatch {
         guard !composerID.isEmpty else { return .matched(win) }
         let targetTab = expectedTabID.isEmpty ? composerID : expectedTabID
-        switch activeGlassTabID(forParent: composerID) {
-        case .active(let activeTab):
-            return activeTab == targetTab ? .matched(win) : .wrongGlassTab(win, activeTabID: activeTab)
+        let state = glassPaneState(forParent: composerID)
+        switch state {
+        case .active(let snap):
+            if glassPaneSatisfiesTarget(state, parentID: composerID, targetTabID: targetTab, allowInlineParent: allowInlineParent) {
+                return .matched(win)
+            }
+            return .wrongGlassTab(win, activeTabID: snap.activeTabID)
         case .noRow:
-            return targetTab == composerID ? .matched(win) : .noGlassTabRow(win)
+            if glassPaneSatisfiesTarget(state, parentID: composerID, targetTabID: targetTab, allowInlineParent: allowInlineParent) {
+                return .matched(win)
+            }
+            return .wrongGlassTab(win, activeTabID: composerID)
         case .error:
             return .glassTabError
         }
     }
 
-    private func matchActiveWindow(wins: [AXUIElement], composerID: String, needle: String, expectedTabID: String = "") -> ActiveWindowMatch {
+    private func matchActiveWindow(
+        wins: [AXUIElement],
+        composerID: String,
+        needle: String,
+        expectedTabID: String = "",
+        allowInlineParent: Bool = false
+    ) -> ActiveWindowMatch {
         let loaded = wins.filter { webAreaChildCount($0) > 0 }
         let pool = loaded.isEmpty ? wins : loaded
         let glassWins = pool.filter { isGlassWindow($0) }
@@ -1941,7 +2075,10 @@ final class CursorAXBridge {
                         return glassWins.first
                     }()
                     if let win = picked {
-                        return verifyGlassWindowTab(win, composerID: composerID, expectedTabID: expectedTabID)
+                        return verifyGlassWindowTab(
+                            win, composerID: composerID, expectedTabID: expectedTabID,
+                            allowInlineParent: allowInlineParent
+                        )
                     }
                 }
                 // Glass is on another chat; still allow an open Classic IDE window matching this chat title.
@@ -1958,7 +2095,10 @@ final class CursorAXBridge {
                 return .matched(w)
             }
             for w in glassWins where windowShowsChat(w, needle: needle) {
-                return verifyGlassWindowTab(w, composerID: composerID, expectedTabID: expectedTabID)
+                return verifyGlassWindowTab(
+                    w, composerID: composerID, expectedTabID: expectedTabID,
+                    allowInlineParent: allowInlineParent
+                )
             }
             return .none
         }
@@ -1967,7 +2107,10 @@ final class CursorAXBridge {
         }
         if pool.count == 1 {
             return isGlassWindow(pool[0])
-                ? verifyGlassWindowTab(pool[0], composerID: composerID, expectedTabID: expectedTabID)
+                ? verifyGlassWindowTab(
+                    pool[0], composerID: composerID, expectedTabID: expectedTabID,
+                    allowInlineParent: allowInlineParent
+                )
                 : .matched(pool[0])
         }
         return .none
@@ -2140,15 +2283,60 @@ final class CursorAXBridge {
         return .noRow
     }
 
-    // Active conversation tab state for a Cursor Glass parent chat in globalStorage/state.vscdb.
-    private func activeGlassTabID(forParent parentID: String) -> GlassTabState {
+    // Read both activeTabId and tabAgentIds from globalStorage/state.vscdb to distinguish multi-tab vs multitask inline mode.
+    private func glassPaneState(forParent parentID: String) -> GlassPaneState {
         switch readGlassConversationPanes(forParent: parentID) {
         case .found(let panes):
             guard let active = panes.activeTabId?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !active.isEmpty else {
                 return .error
             }
-            return .active(active)
+            let ids = (panes.tabAgentIds ?? [])
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return .active(GlassPaneSnapshot(activeTabID: active, tabAgentIds: ids))
+        case .noRow:
+            return .noRow
+        case .error:
+            return .error
+        }
+    }
+
+    private func isInlineSubagentPaneState(_ state: GlassPaneState, parentID: String, targetTabID: String) -> Bool {
+        guard !parentID.isEmpty, !targetTabID.isEmpty, targetTabID != parentID else { return false }
+        switch state {
+        case .active(let snap):
+            return !snap.hasTab(targetTabID) && snap.activeTabID == parentID
+        case .noRow:
+            return true
+        case .error:
+            return false
+        }
+    }
+
+    private func glassPaneSatisfiesTarget(
+        _ state: GlassPaneState,
+        parentID: String,
+        targetTabID: String,
+        allowInlineParent: Bool = false
+    ) -> Bool {
+        let target = targetTabID.isEmpty ? parentID : targetTabID
+        switch state {
+        case .active(let snap):
+            if snap.activeTabID == target { return true }
+            return allowInlineParent && target != parentID && !snap.hasTab(target) && snap.activeTabID == parentID
+        case .noRow:
+            return target == parentID || allowInlineParent
+        case .error:
+            return false
+        }
+    }
+
+    // Active conversation tab state for a Cursor Glass parent chat in globalStorage/state.vscdb.
+    private func activeGlassTabID(forParent parentID: String) -> GlassTabState {
+        switch glassPaneState(forParent: parentID) {
+        case .active(let snap):
+            return .active(snap.activeTabID)
         case .noRow:
             return .noRow
         case .error:
@@ -2211,7 +2399,9 @@ final class CursorAXBridge {
     private func waitForGlassTab(parentID: String, targetTabID: String, timeout: TimeInterval = 1.2) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while true {
-            if activeGlassTabID(forParent: parentID) == .active(targetTabID) { return true }
+            let state = glassPaneState(forParent: parentID)
+            if case .active(let snap) = state, snap.activeTabID == targetTabID { return true }
+            if case .error = state { return false }
             if Date() >= deadline { return false }
             Thread.sleep(forTimeInterval: 0.10)
         }
@@ -2329,16 +2519,38 @@ final class CursorAXBridge {
         parentID: String,
         targetTabID: String,
         parentTitle: String,
-        subagentName: String
+        subagentName: String,
+        allowInlineParent: Bool = false,
+        didToggleTray: inout Bool
     ) -> Bool {
-        let initial = activeGlassTabID(forParent: parentID)
+        let initial = glassPaneState(forParent: parentID)
         switch initial {
-        case .active(let cur) where cur == targetTabID:
-            return true
         case .error:
             return false
-        case .active, .noRow:
-            break
+        case .noRow:
+            if glassPaneSatisfiesTarget(initial, parentID: parentID, targetTabID: targetTabID, allowInlineParent: allowInlineParent) {
+                return true
+            }
+        case .active(let snap):
+            if snap.activeTabID == targetTabID {
+                return true
+            }
+            // Only accept or return to parentID for an inline subagent when explicitly allowed.
+            if targetTabID != parentID && !snap.hasTab(targetTabID) {
+                if !allowInlineParent {
+                    break
+                }
+                if snap.activeTabID == parentID {
+                    return true
+                }
+                return switchGlassTab(
+                    in: win, app: app, appEl: appEl,
+                    parentID: parentID, targetTabID: parentID,
+                    parentTitle: parentTitle, subagentName: "",
+                    allowInlineParent: false,
+                    didToggleTray: &didToggleTray
+                )
+            }
         }
         let isParentTab = (targetTabID == parentID)
         let wantLabel = normalize(isParentTab ? parentTitle : subagentName)
@@ -2351,10 +2563,10 @@ final class CursorAXBridge {
             return true
         }
 
-        // For a subagent tab not yet open in the tab bar, expand the parent's Subagent Tray and click its row.
+        // For a dedicated subagent tab not matched in the tab bar, expand the tray once and click its row.
         if !isParentTab && !subagentName.isEmpty {
-            switch activeGlassTabID(forParent: parentID) {
-            case .active(let cur) where cur != parentID:
+            switch glassPaneState(forParent: parentID) {
+            case .active(let snap) where snap.activeTabID != parentID:
                 _ = clickGlassTabBar(
                     in: win, app: app, appEl: appEl,
                     parentID: parentID, targetTabID: parentID,
@@ -2366,11 +2578,15 @@ final class CursorAXBridge {
             case .active, .noRow:
                 break
             }
-            let preTrayState = activeGlassTabID(forParent: parentID)
-            if preTrayState == .active(parentID) || preTrayState == .noRow {
+            let preTrayState = glassPaneState(forParent: parentID)
+            if glassPaneSatisfiesTarget(preTrayState, parentID: parentID, targetTabID: parentID, allowInlineParent: false) {
                 let comp = findComposer(in: win)
-                expandSubagentTray(in: win, composer: comp)
-                if let row = findSubagentTrayRow(in: win, composer: comp, subagentName: subagentName) {
+                var row = findSubagentTrayRow(in: win, composer: comp, subagentName: subagentName)
+                if row == nil {
+                    expandSubagentTray(in: win, composer: comp, subagentName: subagentName, didToggleTray: &didToggleTray)
+                    row = findSubagentTrayRow(in: win, composer: findComposer(in: win) ?? comp, subagentName: subagentName)
+                }
+                if let row {
                     if pressSelfOrAncestor(row) && waitForGlassTab(parentID: parentID, targetTabID: targetTabID, timeout: 1.2) {
                         return true
                     }
@@ -2391,6 +2607,11 @@ final class CursorAXBridge {
             raiseWindow(win)
             _ = ensureWebTreesLoaded(appEl: appEl)
             Thread.sleep(forTimeInterval: 0.20)
+            let trayExpandedUnknown = lastAttemptTrayEl.map { axOptionalBool($0, "AXExpanded") == nil } ?? true
+            if trayExpandedUnknown {
+                didToggleTray = false
+            }
+            lastAttemptTrayEl = nil
             if clickGlassTabBar(
                 in: win, app: app, appEl: appEl,
                 parentID: parentID, targetTabID: targetTabID,
@@ -2399,11 +2620,15 @@ final class CursorAXBridge {
                 return true
             }
             if !isParentTab && !subagentName.isEmpty {
-                let wakeTrayState = activeGlassTabID(forParent: parentID)
-                if wakeTrayState == .active(parentID) || wakeTrayState == .noRow {
+                let wakeTrayState = glassPaneState(forParent: parentID)
+                if glassPaneSatisfiesTarget(wakeTrayState, parentID: parentID, targetTabID: parentID, allowInlineParent: false) {
                     let comp = findComposer(in: win)
-                    expandSubagentTray(in: win, composer: comp)
-                    if let row = findSubagentTrayRow(in: win, composer: comp, subagentName: subagentName),
+                    var row = findSubagentTrayRow(in: win, composer: comp, subagentName: subagentName)
+                    if row == nil {
+                        expandSubagentTray(in: win, composer: comp, subagentName: subagentName, didToggleTray: &didToggleTray)
+                        row = findSubagentTrayRow(in: win, composer: findComposer(in: win) ?? comp, subagentName: subagentName)
+                    }
+                    if let row,
                        pressSelfOrAncestor(row),
                        waitForGlassTab(parentID: parentID, targetTabID: targetTabID, timeout: 1.2) {
                         return true
@@ -2412,7 +2637,11 @@ final class CursorAXBridge {
             }
         }
 
-        return activeGlassTabID(forParent: parentID) == .active(targetTabID)
+        return glassPaneSatisfiesTarget(
+            glassPaneState(forParent: parentID),
+            parentID: parentID, targetTabID: targetTabID,
+            allowInlineParent: allowInlineParent
+        )
     }
 
     private func ensureGlassTabMatch(
@@ -2422,15 +2651,22 @@ final class CursorAXBridge {
         parentID: String,
         targetTabID: String,
         parentTitle: String,
-        subagentName: String
+        subagentName: String,
+        allowInlineParent: Bool = false,
+        didToggleTray: inout Bool
     ) -> (AXUIElement?, String?) {
         if switchGlassTab(
             in: win, app: app, appEl: appEl,
             parentID: parentID, targetTabID: targetTabID,
-            parentTitle: parentTitle, subagentName: subagentName
+            parentTitle: parentTitle, subagentName: subagentName,
+            allowInlineParent: allowInlineParent,
+            didToggleTray: &didToggleTray
         ) {
-            settleSwitchedChat(in: win)
-            return (win, nil)
+            let after = glassPaneState(forParent: parentID)
+            if glassPaneSatisfiesTarget(after, parentID: parentID, targetTabID: targetTabID, allowInlineParent: allowInlineParent) {
+                settleSwitchedChat(in: win)
+                return (win, nil)
+            }
         }
         let targetDesc: String
         if targetTabID == parentID {
@@ -2438,11 +2674,19 @@ final class CursorAXBridge {
         } else {
             targetDesc = subagentName.isEmpty ? "subagent tab \(targetTabID)" : "subagent tab \"\(subagentName)\""
         }
-        switch activeGlassTabID(forParent: parentID) {
-        case .active(let cur):
-            return (nil, "Cursor is showing a different tab (\(cur)) instead of \(targetDesc); switch tabs in Cursor and try again")
+        let finalState = glassPaneState(forParent: parentID)
+        switch finalState {
+        case .active(let snap):
+            if glassPaneSatisfiesTarget(finalState, parentID: parentID, targetTabID: targetTabID, allowInlineParent: allowInlineParent) {
+                settleSwitchedChat(in: win)
+                return (win, nil)
+            }
+            return (nil, "Cursor is showing a different tab (\(snap.activeTabID)) instead of \(targetDesc); switch tabs in Cursor and try again")
         case .noRow:
-            return (nil, "Cursor has no open conversation tab for \(targetDesc); open \(targetDesc) in Cursor and try again")
+            if glassPaneSatisfiesTarget(finalState, parentID: parentID, targetTabID: targetTabID, allowInlineParent: allowInlineParent) {
+                return (win, nil)
+            }
+            return (nil, "Cursor has no dedicated tab open for \(targetDesc); open it in Cursor and try again")
         case .error:
             return (nil, "could not verify active Cursor Glass tab for \(targetDesc); switch tabs in Cursor and try again")
         }
@@ -2913,13 +3157,17 @@ final class CursorAXBridge {
             return (pool[0].el, nil)
         }
 
-        let matchHints = match.map { normalize($0) }.filter { $0.count >= 2 }
+        let rawMatchHints = match.map { normalize($0) }.filter { !$0.isEmpty }
+        let matchHints = rawMatchHints.filter { $0.count >= 2 }
         let subHintRaw = normalize(subagentName)
         let subHint = subHintRaw.count >= 2 ? subHintRaw : ""
         let effectiveHints = !matchHints.isEmpty ? matchHints : (subHint.isEmpty ? [] : [subHint])
 
         if requireMatch || !effectiveHints.isEmpty {
             let ambigMsg = "multiple Cursor prompts are open in this chat and could not be matched uniquely; respond in Cursor"
+            if requireMatch && !rawMatchHints.isEmpty && matchHints.isEmpty {
+                return (nil, ambigMsg)
+            }
             if requireMatch && effectiveHints.isEmpty {
                 if inDedicatedSubagentTab && !hasDistinctCards(pool) {
                     return (pool[0].el, nil)
@@ -2938,42 +3186,59 @@ final class CursorAXBridge {
                 }
                 return (cand.el, cand.frame, approvalCardText(around: cand.el, otherButtons: others))
             }
-            var scored = cards.map { (el: $0.el, frame: $0.frame, txt: $0.txt, score: scoreHints(effectiveHints, against: $0.txt)) }
-            var bestScore = scored.map(\.score).max() ?? 0
-            // Fall back to subagentName scope hint when tray rows omit rawArgs text.
-            if bestScore == 0 && !matchHints.isEmpty && !subHint.isEmpty {
-                scored = cards.map { (el: $0.el, frame: $0.frame, txt: $0.txt, score: scoreHints([subHint], against: $0.txt)) }
-                bestScore = scored.map(\.score).max() ?? 0
-            }
             if requireMatch {
-                if bestScore == 0 {
-                    if inDedicatedSubagentTab && !hasDistinctCards(pool) {
-                        return (pool[0].el, nil)
-                    }
+                // Separate strict verbatim identity verification from heuristic ranking when requireMatch is true.
+                let strictHints = !matchHints.isEmpty ? matchHints : [subHint]
+                let verified = cards.filter { matchesHintStrictly($0.txt, hints: strictHints) }
+                guard !verified.isEmpty else {
                     return (nil, ambigMsg)
                 }
-                var top = scored.filter { $0.score == bestScore }
+                let ranked = verified.map { card -> (el: AXUIElement, frame: CGRect?, score: Int, sScore: Int) in
+                    let ms = !matchHints.isEmpty ? scoreHints(matchHints, against: card.txt) : 0
+                    let ss = !subHint.isEmpty ? scoreHints([subHint], against: card.txt) : 0
+                    let combined = !matchHints.isEmpty ? (ms + ss / 2) : ss
+                    return (card.el, card.frame, combined, ss)
+                }
+                let bestScore = ranked.map(\.score).max() ?? 0
+                var top = ranked.filter { $0.score == bestScore }
                 if hasDistinctCards(top.map { ($0.el, $0.frame) }) && !subHint.isEmpty {
-                    let subScored = top.map { (el: $0.el, frame: $0.frame, txt: $0.txt, score: scoreHints([subHint], against: $0.txt)) }
-                    let bestSub = subScored.map(\.score).max() ?? 0
+                    let bestSub = top.map(\.sScore).max() ?? 0
                     if bestSub > 0 {
-                        top = subScored.filter { $0.score == bestSub }
+                        top = top.filter { $0.sScore == bestSub }
                     }
                 }
                 if hasDistinctCards(top.map { ($0.el, $0.frame) }) {
                     return (nil, ambigMsg)
                 }
                 pool = top.map { ($0.el, $0.frame) }
-            } else if bestScore > 0 {
-                var top = scored.filter { $0.score == bestScore }
-                if hasDistinctCards(top.map { ($0.el, $0.frame) }) && !subHint.isEmpty {
-                    let subScored = top.map { (el: $0.el, frame: $0.frame, txt: $0.txt, score: scoreHints([subHint], against: $0.txt)) }
-                    let bestSub = subScored.map(\.score).max() ?? 0
-                    if bestSub > 0 {
-                        top = subScored.filter { $0.score == bestSub }
-                    }
+            } else {
+                let matchScored = cards.map { card -> (el: AXUIElement, frame: CGRect?, txt: String, mScore: Int, sScore: Int) in
+                    let ms = !matchHints.isEmpty ? scoreHints(matchHints, against: card.txt) : 0
+                    let ss = !subHint.isEmpty ? scoreHints([subHint], against: card.txt) : 0
+                    return (card.el, card.frame, card.txt, ms, ss)
                 }
-                pool = top.map { ($0.el, $0.frame) }
+                let bestMatchScore = matchScored.map(\.mScore).max() ?? 0
+                let scored: [(el: AXUIElement, frame: CGRect?, txt: String, score: Int, sScore: Int)]
+                if !matchHints.isEmpty && bestMatchScore > 0 {
+                    // Combine all matching command/tool hints with subagentName boost for candidates that matched hints.
+                    scored = matchScored.map { ($0.el, $0.frame, $0.txt, $0.mScore > 0 ? ($0.mScore + $0.sScore / 2) : 0, $0.sScore) }
+                } else if !subHint.isEmpty {
+                    // Fall back to subagentName scope hint when tray rows omit rawArgs text.
+                    scored = matchScored.map { ($0.el, $0.frame, $0.txt, $0.sScore, $0.sScore) }
+                } else {
+                    scored = matchScored.map { ($0.el, $0.frame, $0.txt, $0.mScore, $0.sScore) }
+                }
+                let bestScore = scored.map(\.score).max() ?? 0
+                if bestScore > 0 {
+                    var top = scored.filter { $0.score == bestScore }
+                    if hasDistinctCards(top.map { ($0.el, $0.frame) }) && !subHint.isEmpty {
+                        let bestSub = top.map(\.sScore).max() ?? 0
+                        if bestSub > 0 {
+                            top = top.filter { $0.sScore == bestSub }
+                        }
+                    }
+                    pool = top.map { ($0.el, $0.frame) }
+                }
             }
         }
         if pool.count == 1 { return (pool[0].el, nil) }
@@ -2985,36 +3250,130 @@ final class CursorAXBridge {
         String(s.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
     }
 
+    private func containsBounded(_ haystack: String, needle: String) -> Bool {
+        guard !needle.isEmpty else { return false }
+        let needStart = needle.first.map { $0.isLetter || $0.isNumber } ?? false
+        let needEnd = needle.last.map { $0.isLetter || $0.isNumber } ?? false
+        var searchStart = haystack.startIndex
+        while searchStart < haystack.endIndex,
+              let range = haystack.range(of: needle, range: searchStart..<haystack.endIndex) {
+            let startOK: Bool = {
+                guard needStart, range.lowerBound > haystack.startIndex else { return true }
+                let prev = haystack[haystack.index(before: range.lowerBound)]
+                return !(prev.isLetter || prev.isNumber)
+            }()
+            let endOK: Bool = {
+                guard needEnd, range.upperBound < haystack.endIndex else { return true }
+                let next = haystack[range.upperBound]
+                return !(next.isLetter || next.isNumber)
+            }()
+            if startOK && endOK { return true }
+            searchStart = haystack.index(after: range.lowerBound)
+        }
+        return false
+    }
+
+    // Strict identity gate: require an entire normalized hint verbatim, never partial prefixes or single tokens.
+    private func matchesHintStrictly(_ cardText: String, hints: [String]) -> Bool {
+        let normCard = normalize(cardText)
+        guard !normCard.isEmpty else { return false }
+        let normHints = hints.map { normalize($0) }.filter { !$0.isEmpty }
+        guard !normHints.isEmpty else { return false }
+        let phraseHints = normHints.filter { $0.count >= 8 && $0.contains(" ") }
+        let longHints = normHints.filter { $0.count >= 8 }
+        let verifyHints = !phraseHints.isEmpty ? phraseHints : (!longHints.isEmpty ? longHints : normHints)
+        let compactCard = compactText(normCard)
+        for h in verifyHints {
+            if h.count < 8 {
+                if containsBounded(normCard, needle: h) { return true }
+            } else {
+                if normCard.contains(h) { return true }
+                let ch = compactText(h)
+                if ch.count >= 8 && compactCard.contains(ch) { return true }
+            }
+        }
+        return false
+    }
+
+    private static let hintStopTokens: Set<String> = [
+        "set", "export", "bash", "zsh", "sh", "cd", "echo", "env", "sudo", "true", "false",
+        "if", "then", "else", "fi", "for", "while", "do", "done", "case", "esac", "in",
+        "and", "the", "with", "from", "into", "that", "this", "command", "run", "allow", "tool"
+    ]
+
     private func scoreHints(_ hints: [String], against txt: String) -> Int {
         guard !txt.isEmpty else { return 0 }
         let compactTxt = compactText(txt)
-        var score = 0
+        var total = 0
+        var matchedHints = 0
         for h in hints {
+            if h.isEmpty { continue }
             if txt.contains(h) {
-                score += h.count * 4
+                matchedHints += 1
+                total += 120 + h.count * 6
                 continue
             }
             // Chromium splits syntax-highlighted tokens across AXStaticText nodes; compare without spaces too.
             let ch = compactText(h)
             if ch.count >= 6 && compactTxt.contains(ch) {
-                score += ch.count * 3
+                matchedHints += 1
+                total += 100 + ch.count * 5
                 continue
             }
+            var partial = 0
             if h.count >= 20 {
-                // Match visually ellipsized commands or titles in compact subagent tray rows.
-                let prefix = String(h.prefix(20)).trimmingCharacters(in: .whitespaces)
-                if prefix.count >= 12 && txt.contains(prefix) {
-                    score += prefix.count * 2
-                    continue
+                // Match visually ellipsized prefixes and distinctive tail substrings in compact cards.
+                let longPrefix = String(h.prefix(min(h.count, 40))).trimmingCharacters(in: .whitespaces)
+                let shortPrefix = String(h.prefix(20)).trimmingCharacters(in: .whitespaces)
+                if longPrefix.count >= 24 && txt.contains(longPrefix) {
+                    partial += longPrefix.count * 2
+                } else if shortPrefix.count >= 12 && txt.contains(shortPrefix) {
+                    partial += shortPrefix.count * 2
+                } else {
+                    let cp = compactText(shortPrefix)
+                    if cp.count >= 12 && compactTxt.contains(cp) {
+                        partial += cp.count * 2
+                    }
                 }
-                let cp = compactText(prefix)
-                if cp.count >= 12 && compactTxt.contains(cp) {
-                    score += cp.count * 2
-                    continue
+                let tail = String(h.suffix(min(h.count, 28))).trimmingCharacters(in: .whitespaces)
+                if tail.count >= 10 && tail != shortPrefix {
+                    if txt.contains(tail) {
+                        partial += 40 + tail.count * 3
+                    } else {
+                        let ct = compactText(tail)
+                        if ct.count >= 10 && compactTxt.contains(ct) {
+                            partial += 30 + ct.count * 3
+                        }
+                    }
                 }
             }
+            // Score distinctive tokens (paths, flags, targets) to break shared-prefix ties.
+            var tokenScore = 0
+            let rawTokens = h.split(whereSeparator: \.isWhitespace).map(String.init)
+            if rawTokens.count >= 2 {
+                var seenToks: Set<String> = []
+                for rawTok in rawTokens {
+                    let tok = rawTok.trimmingCharacters(in: CharacterSet(charactersIn: "\"'`,;()[]{}"))
+                    guard tok.count >= 6, !Self.hintStopTokens.contains(tok), seenToks.insert(tok).inserted else { continue }
+                    if tok.hasPrefix("--") && !tok.contains("=") && tok.count < 12 { continue }
+                    let distinctive = tok.contains("/") || tok.contains(".") || tok.contains("-") || tok.contains("_")
+                        || tok.contains("=") || tok.contains(":") || tok.contains(where: \.isNumber)
+                    guard distinctive || tok.count >= 10 else { continue }
+                    if txt.contains(tok) {
+                        tokenScore += distinctive ? min(tok.count * 3, 60) : min(tok.count * 2, 32)
+                    }
+                }
+            }
+            let hintScore = partial + min(tokenScore, 140)
+            if hintScore > 0 {
+                matchedHints += 1
+                total += hintScore
+            }
         }
-        return score
+        if matchedHints > 1 {
+            total += (matchedHints - 1) * 80
+        }
+        return total
     }
 
     private func hasDistinctCards(_ cands: [(el: AXUIElement, frame: CGRect?)]) -> Bool {
@@ -3056,7 +3415,7 @@ final class CursorAXBridge {
     private func approvalCardText(around el: AXUIElement, otherButtons: [(el: AXUIElement, frame: CGRect?)] = []) -> String {
         var bestContainer: AXUIElement?
         var anc = axParent(el)
-        for _ in 0..<10 {
+        for _ in 0..<14 {
             guard let cur = anc else { break }
             let role = axString(cur, kAXRoleAttribute)
             if Self.containerBoundaryRoles.contains(role) || containerHasTextInput(in: cur) { break }
@@ -3070,7 +3429,7 @@ final class CursorAXBridge {
         var queue = axChildren(root)
         var idx = 0
         var seen = 0
-        while idx < queue.count && seen < 400 {
+        while idx < queue.count && seen < 500 {
             let node = queue[idx]
             idx += 1
             seen += 1
@@ -3202,27 +3561,97 @@ final class CursorAXBridge {
         let full = normalize(raw)
         if full.isEmpty || full.count > 80 { return false }
         let words = Set(full.split { !$0.isLetter && !$0.isNumber }.map(String.init))
-        guard words.isDisjoint(with: Self.trayPillDenyWords), !words.contains("confirm") else { return false }
+        guard words.isDisjoint(with: Self.trayPillDenyWords),
+              !words.contains("confirm"),
+              !words.contains("queued"),
+              !words.contains("queue") else { return false }
+        let hasNumber = full.contains(where: \.isNumber)
         let hasSub = words.contains("subagent") || words.contains("subagents")
         let hasAgent = words.contains("agent") || words.contains("agents")
-        let hasStatus = words.contains("working") || words.contains("waiting") || words.contains("approval") || words.contains("running") || full.contains(where: \.isNumber)
+        let hasCoord = words.contains("coordinate") || words.contains("coordinating")
+        let hasBackground = words.contains("background")
+        let hasStatus = words.contains("working") || words.contains("waiting")
+            || words.contains("approval") || words.contains("approvals")
+            || words.contains("running") || words.contains("pending")
+            || words.contains("review") || words.contains("needs")
+            || words.contains("active") || hasNumber
         if hasSub {
             return hasStatus || full == "subagent" || full == "subagents"
         }
-        return hasAgent && hasStatus
+        if hasAgent && (hasStatus || hasBackground || hasCoord) {
+            return true
+        }
+        if hasCoord && (hasStatus || words.contains("task") || words.contains("tasks") || full == "coordinating") {
+            return true
+        }
+        if hasBackground && (hasStatus || words.contains("task") || words.contains("tasks")) {
+            return true
+        }
+        return false
     }
 
-    private func findSubagentTrayPill(in win: AXUIElement, composer: AXUIElement?) -> AXUIElement? {
+    private func trayPillLabelText(for el: AXUIElement) -> String {
+        let t = axString(el, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+        let d = axString(el, kAXDescriptionAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+        let h = axString(el, kAXHelpAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+        for cand in [t, d, h] where !cand.isEmpty {
+            if isSubagentTrayPillLabel(cand) { return cand }
+        }
+        let nested = nestedButtonText(in: el).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !nested.isEmpty && isSubagentTrayPillLabel(nested) { return nested }
+        if !t.isEmpty && !nested.isEmpty && t != nested {
+            let combined = "\(t) \(nested)"
+            if isSubagentTrayPillLabel(combined) { return combined }
+        }
+        if !t.isEmpty { return t }
+        if !d.isEmpty { return d }
+        if !nested.isEmpty { return nested }
+        return h
+    }
+
+    private func hasExpandedDescendant(_ el: AXUIElement) -> Bool {
+        var queue = axChildren(el)
+        var idx = 0
+        var seen = 0
+        while idx < queue.count && seen < 12 {
+            let node = queue[idx]
+            idx += 1
+            seen += 1
+            if axOptionalBool(node, "AXExpanded") == true { return true }
+            let role = axString(node, kAXRoleAttribute)
+            if Self.walkLeafRoles.contains(role) || Self.containerBoundaryRoles.contains(role) { continue }
+            for c in axChildren(node) { queue.append(c) }
+        }
+        return false
+    }
+
+    private func findSubagentTrayPill(in win: AXUIElement, composer: AXUIElement?, subagentName: String = "") -> AXUIElement? {
         let comp = composer ?? findComposer(in: win)
         let compFrame = comp.flatMap { axFrame($0) }
         let winFrame = axFrame(win)
         let winX = winFrame?.origin.x ?? 0
+        let winMinY = winFrame?.origin.y ?? 0
+        // Collapsed tray pills sit in the tray bar region above the composer, not deep in the transcript body.
+        let maxAboveComposer: CGFloat = 280
         let checkSidebar = (winFrame?.width ?? 0) >= 600
         var best: AXUIElement?
         var bestScore = -1
         var bestMaxY: CGFloat = -.greatestFiniteMagnitude
         axWalkChatFirst(in: win, composer: comp, maxNodes: kApprovalWalkLimit) { el, role in
-            guard role == "AXButton", axEnabled(el), !axBool(el, "AXExpanded") else { return true }
+            let isButtonRole = role == "AXButton" || role == "AXDisclosureTriangle"
+            guard isButtonRole || role == "AXGroup", axEnabled(el), axOptionalBool(el, "AXExpanded") != true else { return true }
+            guard let frame = axFrame(el), frame.height > 0, frame.height <= 88 else { return true }
+            if frame.minY < winMinY + 56 { return true }
+            if checkSidebar && (frame.origin.x - winX) < 160 { return true }
+            if let cf = compFrame, (frame.maxY > cf.minY + 24 || (cf.minY - frame.maxY) > maxAboveComposer) { return true }
+            if let c = comp, CFEqual(el, c) || isDescendant(c, of: el, maxDepth: 8).found { return true }
+            if isConversationTabRole(el, role: role) { return true }
+            if role == "AXGroup" {
+                let roleDesc = normalize(axString(el, "AXRoleDescription"))
+                let clickable = axSupportsPress(el) || axOptionalBool(el, "AXExpanded") != nil
+                    || roleDesc.contains("button") || roleDesc.contains("disclosure")
+                guard clickable, !containerHasTextInput(in: el), !hasExpandedDescendant(el) else { return true }
+            }
             let title = axString(el, kAXTitleAttribute)
             let desc = axString(el, kAXDescriptionAttribute)
             var matched = ""
@@ -3230,18 +3659,33 @@ final class CursorAXBridge {
                 matched = title
             } else if isSubagentTrayPillLabel(desc) {
                 matched = desc
-            } else if !title.contains(where: \.isLetter) {
+            } else {
+                let help = axString(el, kAXHelpAttribute)
                 let nested = nestedButtonText(in: el)
-                if isSubagentTrayPillLabel(nested) { matched = nested }
+                var extra = [nested, help]
+                if !title.isEmpty && !nested.isEmpty && title != nested {
+                    extra.append("\(title) \(nested)")
+                }
+                for cand in extra where !cand.isEmpty {
+                    if isSubagentTrayPillLabel(cand) {
+                        matched = cand
+                        break
+                    }
+                }
             }
-            guard !matched.isEmpty, let frame = axFrame(el), frame.height > 0, frame.height <= 64 else { return true }
-            if checkSidebar && (frame.origin.x - winX) < 160 { return true }
-            if let cf = compFrame, (frame.maxY > cf.minY + 32 || (cf.minY - frame.maxY) > 180) { return true }
+            guard !matched.isEmpty else { return true }
             let norm = normalize(matched)
             var score = 10
+            if isButtonRole { score += 25 }
             if norm.first?.isNumber == true { score += 40 }
-            if norm.contains("waiting") || norm.contains("approval") || norm.contains("needs") || norm.contains("running") { score += 20 }
-            if let cf = compFrame, (cf.minY - frame.maxY) <= 100 { score += 25 }
+            if norm.contains("waiting") || norm.contains("approval") || norm.contains("needs") || norm.contains("running") || norm.contains("pending") || norm.contains("review") {
+                score += 20
+            }
+            if let cf = compFrame {
+                let dist = cf.minY - frame.maxY
+                if dist <= 120 { score += 25 }
+                else if dist <= 260 { score += 12 }
+            }
             if score > bestScore || (score == bestScore && frame.maxY > bestMaxY) {
                 bestScore = score
                 bestMaxY = frame.maxY
@@ -3250,6 +3694,45 @@ final class CursorAXBridge {
             return true
         }
         return best
+    }
+
+    private func findSubagentHeaderLabels(in win: AXUIElement, composer: AXUIElement?) -> [String] {
+        let comp = composer ?? findComposer(in: win)
+        let compFrame = comp.flatMap { axFrame($0) }
+        let winFrame = axFrame(win)
+        let winX = winFrame?.origin.x ?? 0
+        let winMinY = winFrame?.origin.y ?? 0
+        let maxAboveComposer = min(max((winFrame?.height ?? 900) * 0.65, 420), 680)
+        let checkSidebar = (winFrame?.width ?? 0) >= 600
+        var out: [String] = []
+        var seen: Set<String> = []
+        axWalkChatFirst(in: win, composer: comp, maxNodes: kApprovalWalkLimit) { el, role in
+            let isButtonRole = role == "AXButton" || role == "AXDisclosureTriangle"
+            guard isButtonRole || role == "AXGroup", axEnabled(el) else { return true }
+            guard let frame = axFrame(el), frame.height > 0, frame.height <= 88 else { return true }
+            if frame.minY < winMinY + 56 { return true }
+            if checkSidebar && (frame.origin.x - winX) < 160 { return true }
+            if let cf = compFrame, (frame.maxY > cf.minY + 24 || (cf.minY - frame.maxY) > maxAboveComposer) { return true }
+            if let c = comp, CFEqual(el, c) || isDescendant(c, of: el, maxDepth: 8).found { return true }
+            if isConversationTabRole(el, role: role) { return true }
+            let expanded = axOptionalBool(el, "AXExpanded")
+            if role == "AXGroup" && expanded == nil && !axSupportsPress(el) { return true }
+            let rawLabel = trayPillLabelText(for: el)
+            let clipped = String(rawLabel.prefix(80)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clipped.isEmpty else { return true }
+            let isPill = isSubagentTrayPillLabel(clipped)
+            guard isPill || expanded != nil else { return true }
+            let cleaned = normalizeApprovalLabel(clipped)
+            if Self.allowApprovalExact.contains(cleaned) || Self.rejectApprovalExact.contains(cleaned) { return true }
+            let expTag = expanded.map { $0 ? " [expanded]" : " [collapsed]" } ?? ""
+            let entry = "\(role): \(clipped)\(expTag)"
+            if seen.insert(entry).inserted {
+                out.append(entry)
+                if out.count >= 16 { return false }
+            }
+            return true
+        }
+        return out
     }
 
     private func isTrayShowMoreLabel(_ raw: String) -> Bool {
@@ -3290,9 +3773,45 @@ final class CursorAXBridge {
         return found
     }
 
-    private func expandSubagentTray(in win: AXUIElement, composer: AXUIElement?) {
+    private func isSameOrRelatedElement(_ a: AXUIElement, _ b: AXUIElement) -> Bool {
+        CFEqual(a, b) || isDescendant(a, of: b, maxDepth: 6).found || isDescendant(b, of: a, maxDepth: 6).found
+    }
+
+    @discardableResult
+    private func pressSubagentTrayPillIfNeeded(
+        in win: AXUIElement,
+        composer: AXUIElement?,
+        subagentName: String = "",
+        didToggleTray: inout Bool,
+        requireExplicitCollapsed: Bool = false
+    ) -> Bool {
+        guard let pill = findSubagentTrayPill(in: win, composer: composer, subagentName: subagentName) else {
+            return false
+        }
+        let expanded = axOptionalBool(pill, "AXExpanded")
+        if expanded == true { return false }
+        if requireExplicitCollapsed && expanded != false { return false }
+        if didToggleTray && expanded != false { return false }
+        guard pressSelfOrAncestor(pill) else { return false }
+        didToggleTray = true
+        lastAttemptTrayEl = pill
+        return true
+    }
+
+    private func expandSubagentTray(
+        in win: AXUIElement,
+        composer: AXUIElement?,
+        subagentName: String = "",
+        didToggleTray: inout Bool,
+        requireExplicitCollapsed: Bool = false
+    ) {
         let comp = composer ?? findComposer(in: win)
-        if let pill = findSubagentTrayPill(in: win, composer: comp), axPress(pill) {
+        let hasMore = findTrayShowMoreButton(in: win, composer: comp) != nil
+        if pressSubagentTrayPillIfNeeded(
+            in: win, composer: comp, subagentName: subagentName,
+            didToggleTray: &didToggleTray,
+            requireExplicitCollapsed: requireExplicitCollapsed || hasMore
+        ) {
             Thread.sleep(forTimeInterval: 0.22)
         }
         for _ in 0..<3 {
@@ -3513,26 +4032,39 @@ final class CursorAXBridge {
         let compMinY = comp.flatMap { axFrame($0)?.minY }
         let winFrame = axFrame(win)
         let winX = winFrame?.origin.x ?? 0
+        let winMinY = winFrame?.origin.y ?? 0
+        let maxAboveComposer = min(max((winFrame?.height ?? 900) * 0.65, 520), 680)
         let checkSidebar = (winFrame?.width ?? 0) >= 600
         var best: AXUIElement?
         var bestScore = 0
         axWalkChatFirst(in: win, composer: comp, maxNodes: kApprovalWalkLimit) { el, role in
-            guard role == "AXStaticText" || role == "AXRow" || role == "AXGroup" || role == "AXButton" else { return true }
-            guard let f = axFrame(el), f.height > 0, f.height <= 96 else { return true }
+            guard role == "AXStaticText" || role == "AXRow" || role == "AXGroup" || role == "AXButton"
+                || role == "AXDisclosureTriangle" || role == "AXHeading" || role == "AXCell" else { return true }
+            guard let f = axFrame(el), f.height > 0, f.height <= 120 else { return true }
+            if f.minY < winMinY + 56 { return true }
             if checkSidebar && (f.origin.x - winX) < 160 { return true }
-            if let cy = compMinY, (f.maxY > cy + 4 || (cy - f.maxY) > 520) { return true }
+            if let cy = compMinY, (f.maxY > cy + 4 || (cy - f.maxY) > maxAboveComposer) { return true }
+            if isConversationTabRole(el, role: role) { return true }
             if Self.approvalButtonRoles.contains(role) {
                 let lbl = normalizeApprovalLabel(buttonDisplayText(el))
                 if lbl == "stop" || lbl.hasPrefix("stop ") || Self.allowApprovalExact.contains(lbl) || Self.rejectApprovalExact.contains(lbl) {
                     return true
                 }
             }
-            let txt = normalize([
+            var parts = [
                 axString(el, kAXTitleAttribute),
                 axString(el, kAXDescriptionAttribute),
                 axString(el, kAXValueAttribute)
-            ].joined(separator: " "))
-            let score = scoreHints([needle], against: txt)
+            ]
+            if role != "AXStaticText" && parts.allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                parts.append(nestedButtonText(in: el))
+            }
+            let txt = normalize(parts.joined(separator: " "))
+            var score = scoreHints([needle], against: txt)
+            if score > 0 {
+                if role == "AXButton" || role == "AXDisclosureTriangle" { score += 20 }
+                else if role == "AXRow" || role == "AXCell" { score += 10 }
+            }
             if score > bestScore {
                 bestScore = score
                 best = el
@@ -4093,6 +4625,16 @@ final class CursorAXBridge {
 
     private func axBool(_ el: AXUIElement, _ attr: String) -> Bool {
         (axAttr(el, attr) as? NSNumber)?.boolValue ?? false
+    }
+
+    private func axOptionalBool(_ el: AXUIElement, _ attr: String) -> Bool? {
+        (axAttr(el, attr) as? NSNumber)?.boolValue
+    }
+
+    private func axSupportsPress(_ el: AXUIElement) -> Bool {
+        var names: CFArray?
+        guard AXUIElementCopyActionNames(el, &names) == .success, let list = names as? [String] else { return false }
+        return list.contains(kAXPressAction)
     }
 
     // Missing AXEnabled on custom ARIA buttons means enabled; only an explicit false marks disabled.

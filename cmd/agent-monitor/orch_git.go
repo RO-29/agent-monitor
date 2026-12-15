@@ -248,7 +248,9 @@ func tempIndex(ctx context.Context, root string, seed bool) (string, func(), err
 	idx := filepath.Join(dir, "index")
 	if seed {
 		if real, err := git(ctx, root, "rev-parse", "--path-format=absolute", "--git-path", "index"); err == nil && pathExists(real) {
-			_ = copyFile(real, idx)
+			if fi, serr := os.Stat(real); serr == nil && copyFile(real, idx) == nil {
+				_ = os.Chtimes(idx, fi.ModTime(), fi.ModTime())
+			}
 		}
 	}
 	return idx, func() { os.RemoveAll(dir) }, nil

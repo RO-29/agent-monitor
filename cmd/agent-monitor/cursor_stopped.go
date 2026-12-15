@@ -402,19 +402,65 @@ var wakelockCache = struct {
 	approvalReleasedAt map[string]int64
 }{}
 
+const cursorLogGlobTTL = 30 * time.Second
+
+var cursorRendererGlobCache = struct {
+	sync.Mutex
+	root      string
+	rootMtime int64
+	at        time.Time
+	files     []string
+}{}
+
+func clearCursorRendererGlobCache() {
+	cursorRendererGlobCache.Lock()
+	cursorRendererGlobCache.root = ""
+	cursorRendererGlobCache.rootMtime = 0
+	cursorRendererGlobCache.at = time.Time{}
+	cursorRendererGlobCache.files = nil
+	cursorRendererGlobCache.Unlock()
+}
+
 func cursorRendererLogFiles(now time.Time) (root string, activeFiles []string, stamp string) {
 	if cursorDesktopConfirmedStopped(now) {
 		return "", nil, ""
 	}
-	root = cursorLogsRoot()
+	root = cursorEffectiveLogsRoot()
 	if root == "" {
 		return "", nil, ""
 	}
-	files, _ := filepath.Glob(filepath.Join(root, "*", "window*", "renderer.log"))
+	rfi, err := os.Stat(root)
+	if err != nil {
+		return root, nil, ""
+	}
+	rootMtime := rfi.ModTime().UnixNano()
+
+	cursorRendererGlobCache.Lock()
+	var files []string
+	if cursorRendererGlobCache.root == root &&
+		cursorRendererGlobCache.rootMtime == rootMtime &&
+		len(cursorRendererGlobCache.files) > 0 &&
+		now.Sub(cursorRendererGlobCache.at) < cursorLogGlobTTL {
+		files = cursorRendererGlobCache.files
+	}
+	cursorRendererGlobCache.Unlock()
+
+	if files == nil {
+		globbed, _ := filepath.Glob(filepath.Join(root, "*", "window*", "renderer.log"))
+		if len(globbed) > 1 {
+			sortFilesByMtimeDesc(globbed)
+		}
+		cursorRendererGlobCache.Lock()
+		cursorRendererGlobCache.root = root
+		cursorRendererGlobCache.rootMtime = rootMtime
+		cursorRendererGlobCache.at = now
+		cursorRendererGlobCache.files = globbed
+		cursorRendererGlobCache.Unlock()
+		files = globbed
+	}
 	if len(files) == 0 {
 		return root, nil, ""
 	}
-	sortFilesByMtimeDesc(files)
 	const maxFiles = 6
 	const maxFileAge = 2 * time.Hour
 	var sb strings.Builder
