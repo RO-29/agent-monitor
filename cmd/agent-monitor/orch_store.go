@@ -390,6 +390,7 @@ func (s *OrchStore) write(fn func(t *orchTx) error) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	invalidateThreads()
 	for _, ev := range t.events {
 		s.hub.publish(ev)
 	}

@@ -404,12 +404,24 @@ func cursorSessionRepromptSignal(sess *Session, doneMs int64) bool {
 	return false
 }
 
+func cursorSubagentHasOpenApproval(subID string, ah *cursorAgentHostState, now time.Time) bool {
+	if subID == "" || ah == nil || len(ah.approvalRequested) == 0 {
+		return false
+	}
+	for _, w := range cursorWaiting(false) {
+		if (w.SubagentID == subID || w.ID == subID) && w.ToolCallID != "" && ah.hasOpenApprovalFor(subID, w.ToolCallID, now) {
+			return true
+		}
+	}
+	return false
+}
+
 // cursorSubagentHasNewerRun preserves a re-prompted multitask subagent that became active after its parent task_v2 completed.
 func cursorSubagentHasNewerRun(subID string, st cursorSubTaskState, sess *Session, wakelocks map[string]int64) bool {
 	if cursorSessionExplicitlyEnded(subID) {
 		return false
 	}
-	if wakelocks[subID] > 0 {
+	if wakelocks[subID] > 0 || (wakelocks == nil && cursorActiveWakelock(subID)) {
 		return true
 	}
 	if sess == nil || (sess.State != StateRunning && sess.State != StateAwaitingPermission) {
@@ -421,7 +433,15 @@ func cursorSubagentHasNewerRun(subID string, st cursorSubTaskState, sess *Sessio
 		return true
 	case "aborted":
 		if meta.unfinishedRunAt > 0 {
-			return true
+			ah := cursorAgentHostSnapshot()
+			if ah.isConvDisposedAfter(subID, meta.unfinishedRunAt) {
+				return false
+			}
+			now := cursorWaitNow()
+			if now.UnixMilli()-meta.unfinishedRunAt < int64(agentHostOpenApprovalNoWakelockTTL/time.Millisecond) {
+				return true
+			}
+			return cursorSubagentHasOpenApproval(subID, ah, now)
 		}
 	}
 	var doneMs int64

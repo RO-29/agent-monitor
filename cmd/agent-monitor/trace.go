@@ -126,6 +126,8 @@ type SessionTrace struct {
 	io        spanIOMap // span id → args/result (not serialised)
 	ioAll     bool      // io holds every span, not only what keepIO selects
 	parserRev uint64
+	srcSize   int64
+	srcMtime  int64
 }
 
 // TraceSummary is the cheap per-session roll-up used by list views.
@@ -169,6 +171,7 @@ type claudeParserEntry struct {
 	p       *claudeTraceParser
 	rev     atomic.Uint64
 	lastUse time.Time // guarded by claudeParsers.mu
+	running bool      // guarded by claudeParsers.mu
 }
 
 const maxClaudeParsers = 24
@@ -201,7 +204,7 @@ func claudeParserProgress(p *claudeTraceParser) (files int, total int64) {
 	return len(p.files), total
 }
 
-// capClaudeParsersLocked evicts LRU parsers over maxClaudeParsers even if their session is live.
+// capClaudeParsersLocked evicts non-running then LRU parsers over maxClaudeParsers.
 func capClaudeParsersLocked(keep string) int {
 	if len(claudeParsers.m) <= maxClaudeParsers {
 		return 0
@@ -213,9 +216,12 @@ func capClaudeParsersLocked(keep string) int {
 		}
 	}
 	sort.Slice(ids, func(i, j int) bool {
-		ti, tj := claudeParsers.m[ids[i]].lastUse, claudeParsers.m[ids[j]].lastUse
-		if !ti.Equal(tj) {
-			return ti.Before(tj)
+		ei, ej := claudeParsers.m[ids[i]], claudeParsers.m[ids[j]]
+		if ei.running != ej.running {
+			return !ei.running
+		}
+		if !ei.lastUse.Equal(ej.lastUse) {
+			return ei.lastUse.Before(ej.lastUse)
 		}
 		return ids[i] < ids[j]
 	})
@@ -259,6 +265,7 @@ func buildClaudeTraceIncremental(sess *Session, st os.FileInfo) *SessionTrace {
 		claudeParsers.m[sess.ID] = e
 	}
 	e.lastUse = time.Now()
+	e.running = sess.State == StateRunning
 	capClaudeParsersLocked(sess.ID)
 	claudeParsers.mu.Unlock()
 	e.mu.Lock()
@@ -281,6 +288,47 @@ func buildClaudeTraceIncremental(sess *Session, st os.FileInfo) *SessionTrace {
 	e.fi = st
 	tr := e.p.snapshot(sess)
 	tr.parserRev = e.rev.Load()
+	if fs := e.p.files[e.p.main]; fs != nil {
+		tr.srcSize, tr.srcMtime = fs.seen, fs.mod.UnixMilli()
+	}
+	return tr
+}
+
+// traceOneShot builds a trace without inserting into claudeParsers or traceCache, protecting live LRU entries.
+func traceOneShot(sess *Session, st os.FileInfo) *SessionTrace {
+	if sess == nil || sess.TranscriptPath == "" {
+		return nil
+	}
+	if st == nil {
+		var err error
+		st, err = os.Stat(sess.TranscriptPath)
+		if err != nil {
+			return nil
+		}
+	}
+	traceCache.mu.Lock()
+	e := traceCache.m[sess.ID]
+	traceCache.mu.Unlock()
+	if e != nil && e.size == st.Size() && e.mtime == st.ModTime().UnixMilli() && !claudeChildrenChanged(sess) {
+		return e.trace
+	}
+	var tr *SessionTrace
+	switch sess.Tool {
+	case ToolClaude:
+		p := newClaudeTraceParser(sess)
+		p.advance()
+		tr = p.snapshot(sess)
+		if fs := p.files[p.main]; fs != nil {
+			tr.srcSize, tr.srcMtime = fs.seen, fs.mod.UnixMilli()
+		}
+	case ToolCodex:
+		tr = buildCodexTrace(sess)
+	default:
+		return nil
+	}
+	if tr != nil {
+		tr.GeneratedAt = time.Now().UnixMilli()
+	}
 	return tr
 }
 
@@ -316,6 +364,7 @@ func traceFor(sess *Session, view bool) *SessionTrace {
 			claudeParsers.mu.Lock()
 			if pe := claudeParsers.m[sess.ID]; pe != nil {
 				pe.lastUse = time.Now()
+				pe.running = sess.State == StateRunning
 			}
 			claudeParsers.mu.Unlock()
 		}
@@ -335,15 +384,53 @@ func traceFor(sess *Session, view bool) *SessionTrace {
 		return nil
 	}
 	tr.GeneratedAt = time.Now().UnixMilli()
-	traceCache.mu.Lock()
-	traceCache.m[sess.ID] = &traceCacheEntry{size: st.Size(), mtime: st.ModTime().UnixMilli(), trace: tr, lastUse: time.Now(), viewed: viewed}
-	traceCache.mu.Unlock()
-	capTraces()
+	size, mtime := st.Size(), st.ModTime().UnixMilli()
+	if tr.srcSize > 0 {
+		size, mtime = tr.srcSize, tr.srcMtime
+	}
+	if view || (!viewed.IsZero() && time.Since(viewed) <= traceIdleTTL) {
+		traceCache.mu.Lock()
+		if cur := traceCache.m[sess.ID]; cur != nil && cur.viewed.After(viewed) {
+			viewed = cur.viewed
+		}
+		traceCache.m[sess.ID] = &traceCacheEntry{size: size, mtime: mtime, trace: tr, lastUse: time.Now(), viewed: viewed}
+		traceCache.mu.Unlock()
+		capTraces()
+	}
 	return tr
 }
 
 // traceIdleTTL drops a cached trace and its parser after this long without a read; list views keep sessDerived.
 const traceIdleTTL = 15 * time.Minute
+
+// claudeParserChildrenLive reports whether id has a loaded parser watching live subagents.
+func claudeParserChildrenLive(id string, now time.Time) bool {
+	claudeParsers.mu.Lock()
+	e := claudeParsers.m[id]
+	claudeParsers.mu.Unlock()
+	if e == nil || !e.mu.TryLock() {
+		return false
+	}
+	defer e.mu.Unlock()
+	return e.p != nil && e.p.childrenLive(now)
+}
+
+// keepClaudeParser reports whether sess should retain an incremental parser in claudeParsers.
+func keepClaudeParser(sess *Session, now time.Time) bool {
+	if sess == nil {
+		return false
+	}
+	if sess.State == StateRunning || traceViewed(sess.ID) {
+		return true
+	}
+	if sess.LastActivityAt > 0 && now.Sub(time.UnixMilli(sess.LastActivityAt)) <= traceIdleTTL {
+		return true
+	}
+	if parserSessionLive(sess.ID, now) {
+		return true
+	}
+	return sess.Tool == ToolClaude && claudeParserChildrenLive(sess.ID, now)
+}
 
 // parserSessionLive keeps a parser alive while the session is active, hosted, or bound to a live pane.
 func parserSessionLive(id string, now time.Time) bool {
@@ -411,9 +498,45 @@ func dropSnapshot(id string) {
 	traceCache.mu.Unlock()
 }
 
-// dropTrace evicts one trace and its parser, and keeps its derived values.
-func dropTrace(id string) {
-	evictTraces(func(map[string]*traceCacheEntry) []string { return []string{id} }, time.Time{})
+// dropTrace evicts one unviewed trace and its parser if idle, keeping derived values; returns true when no parser remains.
+func dropTrace(id string) bool {
+	now := time.Now()
+	var goneTr *SessionTrace
+	parserAbsent := false
+
+	traceCache.mu.Lock()
+	claudeParsers.mu.Lock()
+	if te := traceCache.m[id]; te != nil && !te.viewed.IsZero() && now.Sub(te.viewed) <= traceIdleTTL {
+		parserAbsent = claudeParsers.m[id] == nil
+		claudeParsers.mu.Unlock()
+		traceCache.mu.Unlock()
+		return parserAbsent
+	}
+	if te := traceCache.m[id]; te != nil {
+		goneTr = te.trace
+		delete(traceCache.m, id)
+	}
+	if pe := claudeParsers.m[id]; pe == nil {
+		parserAbsent = true
+	} else if pe.mu.TryLock() {
+		if pe.p == nil || !pe.p.childrenLive(now) {
+			delete(claudeParsers.m, id)
+			parserAbsent = true
+		}
+		pe.mu.Unlock()
+	}
+	claudeParsers.mu.Unlock()
+	traceCache.mu.Unlock()
+
+	if goneTr != nil {
+		derivedCache.Lock()
+		d := derivedCache.m[id]
+		derivedCache.Unlock()
+		if d == nil || d.src != weak.Make(goneTr) {
+			deriveTrace(id, goneTr)
+		}
+	}
+	return parserAbsent
 }
 
 // evictTraces drops the traces pick names and keeps their derived values; a zero now is the cap pass.
@@ -439,22 +562,31 @@ func evictTraces(pick func(map[string]*traceCacheEntry) []string, now time.Time)
 			deriveTrace(g.id, g.tr)
 		}
 	}
-	var live map[string]bool
-	if !now.IsZero() {
-		claudeParsers.mu.Lock()
-		var cand []string
-		for id, e := range claudeParsers.m {
-			if now.Sub(e.lastUse) > traceIdleTTL {
-				cand = append(cand, id)
-			}
+	claudeParsers.mu.Lock()
+	allIDs := make([]string, 0, len(claudeParsers.m))
+	var cand []string
+	for id, e := range claudeParsers.m {
+		allIDs = append(allIDs, id)
+		if !now.IsZero() && now.Sub(e.lastUse) > traceIdleTTL {
+			cand = append(cand, id)
 		}
-		claudeParsers.mu.Unlock()
-		if len(cand) > 0 {
-			live = make(map[string]bool, len(cand))
-			for _, id := range cand {
-				if parserSessionLive(id, now) {
-					live[id] = true
-				}
+	}
+	claudeParsers.mu.Unlock()
+
+	var running map[string]bool
+	if st := store; st != nil && len(allIDs) > 0 {
+		running = make(map[string]bool, len(allIDs))
+		for _, id := range allIDs {
+			s := st.Get(id)
+			running[id] = s != nil && s.State == StateRunning
+		}
+	}
+	var live map[string]bool
+	if len(cand) > 0 {
+		live = make(map[string]bool, len(cand))
+		for _, id := range cand {
+			if parserSessionLive(id, now) {
+				live[id] = true
 			}
 		}
 	}
@@ -465,6 +597,9 @@ func evictTraces(pick func(map[string]*traceCacheEntry) []string, now time.Time)
 		evicted[g.id] = true
 	}
 	for id, e := range claudeParsers.m {
+		if r, ok := running[id]; ok {
+			e.running = r
+		}
 		cached := traceCache.m[id] != nil
 		// The cap drops only evicted traces' parsers; the idle pass keeps active or live-hosted ones.
 		if now.IsZero() && (cached || !evicted[id]) || !now.IsZero() && (now.Sub(e.lastUse) <= traceIdleTTL || live[id]) || !e.mu.TryLock() {

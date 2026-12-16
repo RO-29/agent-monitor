@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,18 +60,29 @@ const (
 	activityLen = 12
 )
 
+const thCacheTTL = 30 * time.Second
+
 type thCall struct {
 	done chan struct{}
-	res  map[string]any
+	st   *Store
+	seq  uint64
+	ver  uint64
+	full map[string]any
+	top  map[string]any
 }
 
 var thCache = struct {
 	sync.Mutex
 	m      map[[2]bool]thCached
-	flight map[[2]bool]*thCall
-}{m: map[[2]bool]thCached{}, flight: map[[2]bool]*thCall{}}
+	flight map[bool]*thCall
+}{m: map[[2]bool]thCached{}, flight: map[bool]*thCall{}}
 
-var thCacheVer atomic.Uint64
+var (
+	thCacheVer        atomic.Uint64
+	thCacheBuilds     atomic.Int64      // test hook: counts full threadsResponse builds
+	threadsResponseFn = threadsResponse // test hook; guarded by thCache.Mutex
+	thFlightWaitHook  func()            // test hook; guarded by thCache.Mutex
+)
 
 type thCached struct {
 	at  time.Time
@@ -80,34 +92,79 @@ type thCached struct {
 	res map[string]any
 }
 
+// filterTopThreadsResponse derives the all=false payload from an all=true build.
+func filterTopThreadsResponse(full map[string]any) map[string]any {
+	allOut, _ := full["threads"].([]ThreadV3)
+	top := make([]ThreadV3, 0, len(allOut))
+	for _, t := range allOut {
+		if t.ParentThread == "" {
+			top = append(top, t)
+		}
+	}
+	return map[string]any{
+		"threads":  top,
+		"threadOf": full["threadOf"],
+		"stacks":   full["stacks"],
+	}
+}
+
 // cachedThreadsResponse shares one build among clients: each web tab and the iPhone poll every few seconds.
 func cachedThreadsResponse(all, driven bool) map[string]any {
 	k := [2]bool{all, driven}
-	st := store
-	seq := st.Seq()
-	ver := thCacheVer.Load()
-	thCache.Lock()
-	if c, ok := thCache.m[k]; ok && c.st == st && c.seq == seq && c.ver == ver && time.Since(c.at) < 5*time.Second {
+	for {
+		st := store
+		seq := st.ThreadsSeq()
+		ver := thCacheVer.Load()
+		thCache.Lock()
+		if c, ok := thCache.m[k]; ok && c.st == st && c.seq == seq && c.ver == ver && time.Since(c.at) < thCacheTTL {
+			thCache.Unlock()
+			return c.res
+		}
+		if in := thCache.flight[driven]; in != nil {
+			waitHook := thFlightWaitHook
+			thCache.Unlock()
+			if waitHook != nil {
+				waitHook()
+			}
+			<-in.done
+			if in.st == st && in.seq == seq && in.ver == ver && in.full != nil {
+				if all {
+					return in.full
+				}
+				return in.top
+			}
+			continue
+		}
+		buildFn := threadsResponseFn
+		call := &thCall{done: make(chan struct{}), st: st, seq: seq, ver: ver}
+		thCache.flight[driven] = call
 		thCache.Unlock()
-		return c.res
-	}
-	if in := thCache.flight[k]; in != nil {
-		thCache.Unlock()
-		<-in.done
-		return in.res
-	}
-	call := &thCall{done: make(chan struct{})}
-	thCache.flight[k] = call
-	thCache.Unlock()
 
-	res := threadsResponse(all, driven)
-	call.res = res
-	thCache.Lock()
-	thCache.m[k] = thCached{at: time.Now(), st: st, seq: seq, ver: ver, res: res}
-	delete(thCache.flight, k)
-	thCache.Unlock()
-	close(call.done)
-	return res
+		func() {
+			defer func() {
+				thCache.Lock()
+				if thCache.flight[driven] == call {
+					delete(thCache.flight, driven)
+				}
+				thCache.Unlock()
+				close(call.done)
+			}()
+			thCacheBuilds.Add(1)
+			full := buildFn(true, driven)
+			top := filterTopThreadsResponse(full)
+			now := time.Now()
+			call.full = full
+			call.top = top
+			thCache.Lock()
+			thCache.m[[2]bool{true, driven}] = thCached{at: now, st: st, seq: seq, ver: ver, res: full}
+			thCache.m[[2]bool{false, driven}] = thCached{at: now, st: st, seq: seq, ver: ver, res: top}
+			thCache.Unlock()
+		}()
+		if all {
+			return call.full
+		}
+		return call.top
+	}
 }
 
 // invalidateThreads makes the next list read build fresh, after a change the user waits to see.
@@ -178,7 +235,7 @@ func enrichV4(out []ThreadV3, v *threadView, now int64) []Stack {
 			t.Activity, t.ActivityErr = make([]int, activityLen), make([]int, activityLen)
 		}
 		for _, sid := range t.Sessions {
-			d := derivedFor(sid)
+			d := derivedForOpt(sid, false)
 			if d == nil {
 				continue
 			}
@@ -340,8 +397,25 @@ func peekTrace(id string) *SessionTrace {
 	return nil
 }
 
+func derivedThreadsEqual(a, b *sessDerived) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.errors == b.errors &&
+		a.errorsOpen == b.errorsOpen &&
+		slices.Equal(a.shipped, b.shipped) &&
+		slices.Equal(a.calls, b.calls)
+}
+
 // derivedFor returns values derived from the newest trace built for id, also after that trace left the cache.
 func derivedFor(id string) *sessDerived {
+	return derivedForOpt(id, true)
+}
+
+func derivedForOpt(id string, invalidate bool) *sessDerived {
 	tr := peekTrace(id)
 	derivedCache.Lock()
 	d := derivedCache.m[id]
@@ -349,18 +423,26 @@ func derivedFor(id string) *sessDerived {
 	if tr == nil || d != nil && d.src == weak.Make(tr) {
 		return d
 	}
-	return deriveTrace(id, tr)
+	return deriveTraceOpt(id, tr, invalidate)
 }
 
 func deriveTrace(id string, tr *SessionTrace) *sessDerived {
+	return deriveTraceOpt(id, tr, true)
+}
+
+func deriveTraceOpt(id string, tr *SessionTrace, invalidate bool) *sessDerived {
 	d := &sessDerived{src: weak.Make(tr), shipped: traceShipped(tr), calls: callMarks(tr.Spans), work: workSpansOf(tr, time.Now().UnixMilli()-nowWindowMs-3600_000)}
 	d.errors, d.errorsOpen = countErrors(tr.Spans)
 	for _, seg := range tr.Segments {
 		d.segs = append(d.segs, segCost{from: seg.FromTs, to: seg.ToTs, usd: seg.UsdEst})
 	}
 	derivedCache.Lock()
+	prev := derivedCache.m[id]
 	derivedCache.m[id] = d
 	derivedCache.Unlock()
+	if invalidate && !derivedThreadsEqual(prev, d) {
+		invalidateThreads()
+	}
 	return d
 }
 
@@ -380,14 +462,17 @@ func nowWorkSpans(s *Session) []workSpan {
 	if d := derivedFor(s.ID); d != nil {
 		return d.work
 	}
-	tr := traceFor(s, false)
+	viewed := traceViewed(s.ID)
+	var tr *SessionTrace
+	if viewed || keepClaudeParser(s, time.Now()) {
+		tr = traceFor(s, false)
+	} else {
+		tr = traceOneShot(s, nil)
+	}
 	if tr == nil {
 		return nil
 	}
 	d := deriveTrace(s.ID, tr)
-	if !traceViewed(s.ID) {
-		dropSnapshot(s.ID)
-	}
 	return d.work
 }
 
@@ -506,6 +591,7 @@ func mergeShipped(in []Shipped) []Shipped {
 	}
 	return out
 }
+
 // ── stacks ──
 
 type stackItem struct {

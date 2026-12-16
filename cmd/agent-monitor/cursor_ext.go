@@ -280,9 +280,10 @@ type cursorRawWait struct {
 }
 
 type cursorWaitSnapshot struct {
-	at    time.Time
-	stamp string
-	list  []cursorWait
+	at        time.Time
+	stamp     string
+	expiresAt int64
+	list      []cursorWait
 }
 
 var cursorWaitCache struct {
@@ -291,8 +292,36 @@ var cursorWaitCache struct {
 	at        time.Time
 	stamp     string
 	dbStamp   string
+	expiresAt int64
 	rawDBList []cursorRawWait
 	list      []cursorWait
+}
+
+var cursorWaitNowHook = struct {
+	sync.RWMutex
+	fn func() time.Time
+}{}
+
+func cursorWaitNow() time.Time {
+	cursorWaitNowHook.RLock()
+	fn := cursorWaitNowHook.fn
+	cursorWaitNowHook.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return time.Now()
+}
+
+func cursorSetWaitNowForTest(fn func() time.Time) (restore func()) {
+	cursorWaitNowHook.Lock()
+	prev := cursorWaitNowHook.fn
+	cursorWaitNowHook.fn = fn
+	cursorWaitNowHook.Unlock()
+	return func() {
+		cursorWaitNowHook.Lock()
+		cursorWaitNowHook.fn = prev
+		cursorWaitNowHook.Unlock()
+	}
 }
 
 var (
@@ -369,6 +398,9 @@ func cursorWaitFileStamp() string {
 // cursorWaitingCached returns the last scanned waits without opening SQLite on hot paths.
 func cursorWaitingCached() []cursorWait {
 	if snap := cursorWaitSnap.Load(); snap != nil {
+		if snap.expiresAt > 0 && cursorWaitNow().UnixMilli() >= snap.expiresAt {
+			nudgeCursorWaitRefresher()
+		}
 		return snap.list
 	}
 	cursorWaitCache.Lock()
@@ -396,7 +428,8 @@ func startCursorWaitRefresher() {
 				}
 				st := cursorWaitFileStamp()
 				snap := cursorWaitSnap.Load()
-				if st == "" || (snap != nil && snap.stamp == st) {
+				expired := snap != nil && snap.expiresAt > 0 && cursorWaitNow().UnixMilli() >= snap.expiresAt
+				if st == "" || (snap != nil && snap.stamp == st && !expired) {
 					return
 				}
 				cursorWaitingRefresh(false)
@@ -480,7 +513,11 @@ func formatSubagentWaitMessage(subName, msg string) string {
 func cursorWaiting(fresh bool) []cursorWait {
 	if !fresh && cursorWaitRefresherRunning.Load() && !cursorWaitRefresherPaused.Load() {
 		if snap := cursorWaitSnap.Load(); snap != nil && snap.stamp != "" {
-			if time.Since(snap.at) >= 250*time.Millisecond {
+			now := cursorWaitNow()
+			if snap.expiresAt > 0 && now.UnixMilli() >= snap.expiresAt {
+				return cursorWaitingRefresh(false)
+			}
+			if now.Sub(snap.at) >= 250*time.Millisecond {
 				if st := cursorWaitFileStamp(); st != "" && st != snap.stamp {
 					nudgeCursorWaitRefresher()
 				}
@@ -521,8 +558,11 @@ func cursorSetOpenDesktopForTest(fn func() (*sql.DB, error)) (restore func()) {
 func cursorWaitingRefresh(fresh bool) []cursorWait {
 	stamp, dbStamp := cursorWaitFileStampParts()
 	if !fresh {
+		now := cursorWaitNow()
+		nowMs := now.UnixMilli()
 		cursorWaitCache.Lock()
-		if (stamp != "" && cursorWaitCache.stamp == stamp) || (stamp == "" && !cursorWaitCache.at.IsZero() && time.Since(cursorWaitCache.at) < 500*time.Millisecond) {
+		expired := cursorWaitCache.expiresAt > 0 && nowMs >= cursorWaitCache.expiresAt
+		if !expired && ((stamp != "" && cursorWaitCache.stamp == stamp) || (stamp == "" && !cursorWaitCache.at.IsZero() && now.Sub(cursorWaitCache.at) < 500*time.Millisecond)) {
 			list := cursorWaitCache.list
 			cursorWaitCache.Unlock()
 			return list
@@ -533,10 +573,13 @@ func cursorWaitingRefresh(fresh bool) []cursorWait {
 	cursorWaitRefreshMu.Lock()
 	defer cursorWaitRefreshMu.Unlock()
 	stamp, dbStamp = cursorWaitFileStampParts()
+	now := cursorWaitNow()
+	nowMs := now.UnixMilli()
 	cursorWaitCache.Lock()
 	startGen := cursorWaitCache.gen
 	if !fresh {
-		if (stamp != "" && cursorWaitCache.stamp == stamp) || (stamp == "" && !cursorWaitCache.at.IsZero() && time.Since(cursorWaitCache.at) < 500*time.Millisecond) {
+		expired := cursorWaitCache.expiresAt > 0 && nowMs >= cursorWaitCache.expiresAt
+		if !expired && ((stamp != "" && cursorWaitCache.stamp == stamp) || (stamp == "" && !cursorWaitCache.at.IsZero() && now.Sub(cursorWaitCache.at) < 500*time.Millisecond)) {
 			list := cursorWaitCache.list
 			cursorWaitCache.Unlock()
 			return list
@@ -555,13 +598,13 @@ func cursorWaitingRefresh(fresh bool) []cursorWait {
 		rawList, ok = cursorScanRawWaitsDB(dbStamp, !fresh)
 		if !ok {
 			// Keep previous waits and leave stamps blank so the next tick retries openCursorDesktop.
-			now := time.Now()
+			failNow := cursorWaitNow()
 			cursorWaitCache.Lock()
 			if cursorWaitCache.gen != startGen {
 				cursorWaitCache.Unlock()
 				return nil
 			}
-			cursorWaitCache.at = now
+			cursorWaitCache.at = failNow
 			cursorWaitCache.stamp = ""
 			cursorWaitCache.dbStamp = ""
 			prevList := cursorWaitCache.list
@@ -569,14 +612,14 @@ func cursorWaitingRefresh(fresh bool) []cursorWait {
 				if prevList == nil {
 					prevList = prev.list
 				}
-				cursorWaitSnap.Store(&cursorWaitSnapshot{at: now, stamp: "", list: prev.list})
+				cursorWaitSnap.Store(&cursorWaitSnapshot{at: failNow, stamp: "", expiresAt: prev.expiresAt, list: prev.list})
 			}
 			cursorWaitCache.Unlock()
 			return prevList
 		}
 	}
 
-	list := cursorFilterRawWaits(rawList)
+	list, expiresAt := cursorFilterRawWaits(rawList)
 	// Keep pending prompts in deterministic oldest-first FIFO order across polls.
 	sort.SliceStable(list, func(i, j int) bool {
 		a, b := list[i], list[j]
@@ -598,15 +641,16 @@ func cursorWaitingRefresh(fresh bool) []cursorWait {
 		return a.BubbleKey < b.BubbleKey
 	})
 	if cur := cursorWaitFileStamp(); cur == "" || cur == stamp {
-		now := time.Now()
+		doneNow := cursorWaitNow()
 		cursorWaitCache.Lock()
 		if cursorWaitCache.gen == startGen {
-			cursorWaitCache.at = now
+			cursorWaitCache.at = doneNow
 			cursorWaitCache.stamp = stamp
 			cursorWaitCache.dbStamp = dbStamp
+			cursorWaitCache.expiresAt = expiresAt
 			cursorWaitCache.rawDBList = rawList
 			cursorWaitCache.list = list
-			cursorWaitSnap.Store(&cursorWaitSnapshot{at: now, stamp: stamp, list: list})
+			cursorWaitSnap.Store(&cursorWaitSnapshot{at: doneNow, stamp: stamp, expiresAt: expiresAt, list: list})
 		}
 		cursorWaitCache.Unlock()
 	}
@@ -648,16 +692,26 @@ func cursorScanRawWaitsDB(dbStamp string, useCache bool) ([]cursorRawWait, bool)
 				Name         string `json:"name"`
 				Blocking     bool   `json:"hasBlockingPendingActions"`
 				SubagentInfo struct {
-					ParentComposerID         string `json:"parentComposerId"`
-					RootParentConversationID string `json:"rootParentConversationId"`
-					ToolCallID               string `json:"toolCallId"`
+					ParentComposerID         string   `json:"parentComposerId"`
+					RootParentConversationID string   `json:"rootParentConversationId"`
+					ToolCallID               string   `json:"toolCallId"`
+					ToolCallIDHistory        []string `json:"toolCallIdHistory"`
 				} `json:"subagentInfo"`
 			}
 			_ = json.Unmarshal([]byte(val), &h)
+			parentTC := strings.TrimSpace(h.SubagentInfo.ToolCallID)
+			if parentTC == "" {
+				for i := len(h.SubagentInfo.ToolCallIDHistory) - 1; i >= 0; i-- {
+					if s := strings.TrimSpace(h.SubagentInfo.ToolCallIDHistory[i]); s != "" {
+						parentTC = s
+						break
+					}
+				}
+			}
 			cands = append(cands, cand{
 				id: id, ws: ws, name: h.Name, updated: ts, checkpointAt: cp, blocking: h.Blocking, isSub: isSub != 0,
 				parent: h.SubagentInfo.ParentComposerID, rootParent: h.SubagentInfo.RootParentConversationID,
-				parentToolCallID: strings.TrimSpace(h.SubagentInfo.ToolCallID),
+				parentToolCallID: parentTC,
 			})
 		}
 	}
@@ -821,14 +875,15 @@ func cursorScanRawWaitsDB(dbStamp string, useCache bool) ([]cursorRawWait, bool)
 	return rawList, true
 }
 
-func cursorFilterRawWaits(raw []cursorRawWait) []cursorWait {
+func cursorFilterRawWaits(raw []cursorRawWait) ([]cursorWait, int64) {
 	if len(raw) == 0 {
-		return nil
+		return nil, 0
 	}
-	now := time.Now()
-	_, resumedAt, releasedAt := scanCursorWakelocks()
+	now := cursorWaitNow()
+	held, resumedAt, releasedAt := scanCursorWakelocks()
 	ah := cursorAgentHostSnapshot()
 	out := make([]cursorWait, 0, len(raw))
+	var earliestExpiry int64
 	for _, rw := range raw {
 		w := rw.wait
 		if rw.bubbleCreatedAt > 0 {
@@ -839,15 +894,29 @@ func cursorFilterRawWaits(raw []cursorRawWait) []cursorWait {
 		if ah.isToolCallResolved(w.ToolCallID, rw.bubbleCreatedAt) {
 			continue
 		}
-		if w.SubagentID != "" && ah.isSubagentCleared(w.SubagentID, w.ToolCallID, rw.bubbleCreatedAt, w.Updated) {
-			continue
+		var itemExp int64
+		if w.SubagentID != "" {
+			cleared, overrideExp := ah.isSubagentClearedWithExpiry(w.SubagentID, w.ToolCallID, rw.bubbleCreatedAt, w.Updated, held[w.SubagentID], now)
+			if cleared {
+				continue
+			}
+			itemExp = overrideExp
 		}
-		if rw.parentTaskTerminal && !rw.inGlassTab && !ah.hasOpenApproval(w.ToolCallID, now) {
-			continue
+		if rw.parentTaskTerminal && !rw.inGlassTab {
+			exp, open := ah.openApprovalExpiryFor(rw.originID, w.ToolCallID, held[rw.originID], now)
+			if !open {
+				continue
+			}
+			if itemExp == 0 || (exp > 0 && exp < itemExp) {
+				itemExp = exp
+			}
+		}
+		if itemExp > 0 && (earliestExpiry == 0 || itemExp < earliestExpiry) {
+			earliestExpiry = itemExp
 		}
 		out = append(out, w)
 	}
-	return out
+	return out, earliestExpiry
 }
 
 func cursorLoadHeaderMeta(db *sql.DB) map[string]cursorHeaderMeta {
@@ -2339,6 +2408,7 @@ func clearCursorWaitCache() {
 	cursorWaitCache.gen++
 	cursorWaitCache.stamp = ""
 	cursorWaitCache.dbStamp = ""
+	cursorWaitCache.expiresAt = 0
 	cursorWaitCache.at = time.Time{}
 	cursorWaitCache.rawDBList = nil
 	cursorWaitCache.list = nil
@@ -2536,7 +2606,7 @@ func needsYouCursorWithWaits(held map[string]bool, waits []cursorWait) []NeedsYo
 		}
 		it := NeedsYouItem{Kind: "prompt", Key: itemKey, SessionID: id, Agent: string(ToolCursor), Cwd: cursorWorkspaceFolder(c.Ws),
 			Title: firstOf(c.Name, sessionTitle(id)), Subagent: c.SubagentName, SubagentSessionID: subSID, At: c.Updated,
-			Message: firstOf(c.Message, "Cursor waits for your approval in this chat."),
+			Message:   firstOf(c.Message, "Cursor waits for your approval in this chat."),
 			PromptKey: "cursor-wait:" + c.ID + ":" + fp, Answerable: live}
 		if !live {
 			it.Why = "Enable Auto-Run (Run Everything) in Cursor for hook approvals, or open AgentMonitor.app with Accessibility enabled."

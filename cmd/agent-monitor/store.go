@@ -17,12 +17,14 @@ const (
 type Listener func(ServerEvent)
 
 type Store struct {
-	mu         sync.Mutex
-	sessions   map[string]*Session
-	listeners  map[int]Listener
-	nextID     int
-	seq        uint64
-	linkageSeq uint64
+	mu             sync.Mutex
+	sessions       map[string]*Session
+	lastThreadsAct map[string]int64
+	listeners      map[int]Listener
+	nextID         int
+	seq            uint64
+	linkageSeq     uint64
+	threadsSeq     uint64
 
 	titlePath   string
 	titles      map[string]string // titles the user set; see session_titles.go
@@ -31,9 +33,10 @@ type Store struct {
 
 func NewStore() *Store {
 	return &Store{
-		sessions:    map[string]*Session{},
-		listeners:   map[int]Listener{},
-		agentTitles: map[string]string{},
+		sessions:       map[string]*Session{},
+		lastThreadsAct: map[string]int64{},
+		listeners:      map[int]Listener{},
+		agentTitles:    map[string]string{},
 	}
 }
 
@@ -137,6 +140,13 @@ func (s *Store) LinkageSeq() uint64 {
 	return s.linkageSeq
 }
 
+// ThreadsSeq counts changes visible to /api/v3/threads, ignoring no-op heartbeat upserts.
+func (s *Store) ThreadsSeq() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.threadsSeq
+}
+
 func linkageChanged(prev, next *Session) bool {
 	return prev == nil ||
 		prev.Tool != next.Tool ||
@@ -145,6 +155,47 @@ func linkageChanged(prev, next *Session) bool {
 		prev.Title != next.Title ||
 		prev.TranscriptPath != next.TranscriptPath ||
 		prev.StartedAt != next.StartedAt
+}
+
+func runningEventText(s *Session) string {
+	if n := len(s.RecentEvents); n > 0 {
+		return s.RecentEvents[n-1].Text
+	}
+	return s.LastMessage
+}
+
+func threadsChanged(prev, next *Session, lastAct int64) bool {
+	if prev == nil || linkageChanged(prev, next) {
+		return true
+	}
+	if prev.State != next.State ||
+		prev.Pid != next.Pid ||
+		prev.LastMessage != next.LastMessage ||
+		prev.PermissionMessage != next.PermissionMessage ||
+		prev.Model != next.Model ||
+		prev.MessageCount != next.MessageCount ||
+		prev.Tokens != next.Tokens ||
+		prev.Profile != next.Profile ||
+		prev.Account != next.Account {
+		return true
+	}
+	if prev.State == StateRunning && runningEventText(prev) != runningEventText(next) && liveActivity(prev) != liveActivity(next) {
+		return true
+	}
+	if next.LastActivityAt == lastAct {
+		return false
+	}
+	// Bump on cumulative 60s drift, local midnight crossing, or waking past Done SettledAt.
+	if lastAct == 0 || abs64(next.LastActivityAt-lastAct) >= 60_000 {
+		return true
+	}
+	if startOfDay(time.UnixMilli(lastAct)) != startOfDay(time.UnixMilli(next.LastActivityAt)) {
+		return true
+	}
+	if m := markOf(next.ID); m.SettledAt > 0 && (lastAct <= m.SettledAt) != (next.LastActivityAt <= m.SettledAt) {
+		return true
+	}
+	return false
 }
 
 func (s *Store) Get(id string) *Session {
@@ -194,10 +245,15 @@ func (s *Store) LoadHistorical(sessions []*Session) int {
 			cp.Title = t
 		}
 		s.sessions[sess.ID] = &cp
+		if s.lastThreadsAct == nil {
+			s.lastThreadsAct = map[string]int64{}
+		}
+		s.lastThreadsAct[sess.ID] = cp.LastActivityAt
 		added++
 	}
 	if added > 0 {
 		s.linkageSeq++
+		s.threadsSeq++
 	}
 	return added
 }
@@ -205,6 +261,13 @@ func (s *Store) LoadHistorical(sessions []*Session) int {
 func (s *Store) broadcastLocked(e ServerEvent) {
 	// External callers (SetTitle) update session fields outside Upsert.
 	s.linkageSeq++
+	s.threadsSeq++
+	if e.Session != nil {
+		if s.lastThreadsAct == nil {
+			s.lastThreadsAct = map[string]int64{}
+		}
+		s.lastThreadsAct[e.Session.ID] = e.Session.LastActivityAt
+	}
 	s.emitLocked(e)
 }
 
@@ -481,6 +544,18 @@ func (s *Store) Upsert(in UpsertInput) *Session {
 	if linkageChanged(prev, next) {
 		s.linkageSeq++
 	}
+	if s.lastThreadsAct == nil {
+		s.lastThreadsAct = map[string]int64{}
+	}
+	lastAct := s.lastThreadsAct[id]
+	if prev != nil && lastAct == 0 && prev.LastActivityAt != 0 {
+		lastAct = prev.LastActivityAt
+		s.lastThreadsAct[id] = lastAct
+	}
+	if threadsChanged(prev, next, lastAct) {
+		s.threadsSeq++
+		s.lastThreadsAct[id] = next.LastActivityAt
+	}
 	s.sessions[id] = next
 	s.emitLocked(ServerEvent{Kind: "upsert", Session: next})
 	return next
@@ -498,11 +573,21 @@ func (s *Store) Touch(id string) {
 			}
 		}
 		if best != nil {
+			s.threadsSeq++
+			if s.lastThreadsAct == nil {
+				s.lastThreadsAct = map[string]int64{}
+			}
+			s.lastThreadsAct[best.ID] = best.LastActivityAt
 			s.emitLocked(ServerEvent{Kind: "upsert", Session: best})
 		}
 		return
 	}
 	if v, ok := s.sessions[id]; ok {
+		s.threadsSeq++
+		if s.lastThreadsAct == nil {
+			s.lastThreadsAct = map[string]int64{}
+		}
+		s.lastThreadsAct[id] = v.LastActivityAt
 		s.emitLocked(ServerEvent{Kind: "upsert", Session: v})
 	}
 }
@@ -515,7 +600,9 @@ func (s *Store) Remove(tool Tool, sessionID string) {
 		return
 	}
 	delete(s.sessions, id)
+	delete(s.lastThreadsAct, id)
 	s.linkageSeq++
+	s.threadsSeq++
 	s.emitLocked(ServerEvent{Kind: "remove", ID: id})
 }
 
@@ -634,7 +721,12 @@ func (s *Store) tick() {
 			cp.PermissionMessage = ""
 		}
 		s.sessions[k] = &cp
+		if s.lastThreadsAct == nil {
+			s.lastThreadsAct = map[string]int64{}
+		}
+		s.lastThreadsAct[k] = cp.LastActivityAt
 		s.seq++
+		s.threadsSeq++
 		events = append(events, ServerEvent{Kind: "upsert", Session: &cp, Seq: s.seq})
 	}
 	if len(events) == 0 {

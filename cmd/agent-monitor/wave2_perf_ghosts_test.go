@@ -1034,11 +1034,11 @@ func TestWave2ResumedSubagentNewerTaskBubbleWinsAndExactToolCallID(t *testing.T)
 	putWave2KV(t, db, "composerConvHeaders:"+subFallback+":0", []cursorBubbleHead{{BubbleID: "t1/t:0_tool_fb_shell", Type: 2}})
 	putWave2KV(t, db, "bubbleId:"+subFallback+":t1/t:0_tool_fb_shell", makeWave2PendingShellBubble("0_tool_fb_shell", "echo fallback", created))
 	putWave2KV(t, db, "bubbleId:"+rootFallback+":0000/t:tc_1", map[string]any{
-		"type": 2,
+		"type":           2,
 		"toolFormerData": map[string]any{"name": "run_terminal_command_v2", "status": "completed", "toolCallId": "tc_1"},
 	})
 	putWave2KV(t, db, "bubbleId:"+rootFallback+":0001/t:tc_10", map[string]any{
-		"type": 2,
+		"type":           2,
 		"toolFormerData": map[string]any{"name": "task_v2", "status": "completed", "toolCallId": "tc_10"},
 	})
 	putWave2KV(t, db, "bubbleId:"+rootFallback+":0002/t:tc_1", map[string]any{
@@ -1237,5 +1237,1141 @@ func TestWave2PendingCacheLayoutAAndSecondBubbleAndSQLError(t *testing.T) {
 	cursorPendingCache.Unlock()
 	if len(afterErr.infos) != 2 {
 		t.Fatalf("SQL error overwrote cursorPendingCache entry: got %d infos, want 2", len(afterErr.infos))
+	}
+}
+
+func TestWave3GhostSubagentStaleOrDisposedApprovalDropped(t *testing.T) {
+	_, db := makeTempCursorDesktopDB(t)
+	t.Setenv("AGENT_MONITOR_HOME", t.TempDir())
+	resetWave2CursorTestState(t)
+
+	logsRoot := t.TempDir()
+	t.Cleanup(cursorSetLogsDirForTest(logsRoot))
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+
+	nowTime := time.Now()
+	nowMs := nowTime.UnixMilli()
+	fmtTS := func(at time.Time) string { return at.Format("2006-01-02 15:04:05.000") }
+	rootID := "root-active-1"
+
+	insertHeader := func(id string, isSub int, updatedMs, checkpointMs int64, val map[string]any) {
+		b, err := json.Marshal(val)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO composerHeaders(composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, recency, checkpointAt, value) VALUES(?, 'ws-1', ?, ?, 0, ?, ?, ?, ?)`,
+			id, nowMs-8*3600_000, updatedMs, isSub, updatedMs, checkpointMs, string(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	insertHeader(rootID, 0, nowMs-2_000, nowMs-1_000, map[string]any{"name": "Active Parent"})
+	putWave2KV(t, db, "composerData:"+rootID, map[string]any{"status": "running"})
+	if _, err := db.Exec(`INSERT INTO ItemTable(key, value) VALUES(?, ?)`,
+		"glass.agentConversationPanes."+rootID, `{"version":1,"tabAgentIds":["`+rootID+`"],"activeTabId":"`+rootID+`"}`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Place ghost task_v2 bubbles >65 headers back so parent checks exercise cursorParentTaskBubbleByToolCallID.
+	parentHeads := []cursorBubbleHead{
+		{BubbleID: "turn0/t:0_tool_parent_stale", Type: 2},
+		{BubbleID: "turn0/t:0_tool_parent_disp", Type: 2},
+		{BubbleID: "turn0/t:0_tool_parent_fresh", Type: 2},
+	}
+	for i := range 70 {
+		parentHeads = append(parentHeads, cursorBubbleHead{BubbleID: "filler-" + strconv.Itoa(i), Type: 2})
+	}
+	parentHeads = append(parentHeads, cursorBubbleHead{BubbleID: "turn9/t:0_tool_parent_live", Type: 2})
+	putWave2KV(t, db, "composerConvHeaders:"+rootID+":000000", parentHeads)
+
+	putTaskBubble := func(tcID, childID, status, adStatus, termReason string) {
+		ad := map[string]any{
+			"status":             adStatus,
+			"subagentComposerId": childID,
+			"backgrounded":       true,
+		}
+		if termReason != "" {
+			ad["terminationReason"] = termReason
+			ad["backgroundCompletionStatus"] = adStatus
+		}
+		putWave2KV(t, db, "bubbleId:"+rootID+":turn0/t:"+tcID, map[string]any{
+			"type": 2,
+			"toolFormerData": map[string]any{
+				"tool":           48,
+				"name":           "task_v2",
+				"status":         status,
+				"toolCallId":     tcID,
+				"additionalData": ad,
+			},
+		})
+	}
+
+	// Ghost A: exact e42d29b2 shape (terminal parent task_v2, !inGlassTab, 3.6h-old unanswered requesting shell approval).
+	ghostStale := "ghost-stale-open"
+	staleAt := nowTime.Add(-3*time.Hour - 40*time.Minute)
+	insertHeader(ghostStale, 1, staleAt.UnixMilli(), nowMs-90*60_000, map[string]any{
+		"name":                      "Stale Direct Resume Subagent",
+		"hasBlockingPendingActions": true,
+		"subagentInfo": map[string]any{
+			"parentComposerId":         rootID,
+			"rootParentConversationId": rootID,
+			"toolCallId":               "0_tool_parent_stale",
+			"toolCallIdHistory":        []string{"0_tool_parent_stale"},
+		},
+	})
+	putWave2KV(t, db, "composerData:"+ghostStale, map[string]any{"status": "aborted", "unfinishedRunAt": staleAt.UnixMilli()})
+	putWave2KV(t, db, "composerConvHeaders:"+ghostStale+":000000", []cursorBubbleHead{{BubbleID: "turn5/t:0_tool_stale_open", Type: 2}})
+	staleBubble := makeWave2PendingShellBubble("0_tool_stale_open", "echo stale", staleAt)
+	staleBubble["toolFormerData"].(map[string]any)["additionalData"].(map[string]any)["reviewData"] = map[string]any{
+		"status": "Requested", "selectedOption": "rejectAndTellWhatToDoDifferently",
+	}
+	putWave2KV(t, db, "bubbleId:"+ghostStale+":turn5/t:0_tool_stale_open", staleBubble)
+	putTaskBubble("0_tool_parent_stale", ghostStale, "completed", "success", "completed")
+
+	// Ghost B: terminal parent task_v2, !inGlassTab, recent 5m approval whose retried stream was disposed.
+	ghostDisp := "ghost-disposed-recent"
+	dispReqAt := nowTime.Add(-5 * time.Minute)
+	insertHeader(ghostDisp, 1, dispReqAt.UnixMilli(), dispReqAt.UnixMilli(), map[string]any{
+		"name": "Disposed Stream Subagent",
+		"subagentInfo": map[string]any{
+			"parentComposerId": rootID, "rootParentConversationId": rootID, "toolCallId": "0_tool_parent_disp",
+		},
+	})
+	putWave2KV(t, db, "composerData:"+ghostDisp, map[string]any{"status": "aborted"})
+	putWave2KV(t, db, "composerConvHeaders:"+ghostDisp+":000000", []cursorBubbleHead{{BubbleID: "turn1/t:0_tool_disp_recent", Type: 2}})
+	putWave2KV(t, db, "bubbleId:"+ghostDisp+":turn1/t:0_tool_disp_recent", makeWave2PendingShellBubble("0_tool_disp_recent", "echo disposed", dispReqAt))
+	putTaskBubble("0_tool_parent_disp", ghostDisp, "completed", "success", "completed")
+
+	// Ghost C & D: Background shell approval gate and shell nal.tool_call.success resolutions.
+	ghostBG := "ghost-bg-resolved"
+	insertHeader(ghostBG, 0, nowMs-4*60_000, nowMs-4*60_000, map[string]any{"name": "BG Resolved Chat"})
+	putWave2KV(t, db, "composerData:"+ghostBG, map[string]any{"status": "running"})
+	putWave2KV(t, db, "composerConvHeaders:"+ghostBG+":000000", []cursorBubbleHead{
+		{BubbleID: "t1/t:0_tool_bg_done", Type: 2},
+		{BubbleID: "t2/t:0_tool_nal_done", Type: 2},
+	})
+	putWave2KV(t, db, "bubbleId:"+ghostBG+":t1/t:0_tool_bg_done", makeWave2PendingShellBubble("0_tool_bg_done", "echo bg", nowTime.Add(-4*time.Minute)))
+	putWave2KV(t, db, "bubbleId:"+ghostBG+":t2/t:0_tool_nal_done", makeWave2PendingShellBubble("0_tool_nal_done", "echo nal", nowTime.Add(-4*time.Minute)))
+
+	// Live control 1: running subagent (status=aborted, parent task_v2 loading/running) with 2h-old approval and disposed stream.
+	liveRunning := "live-running-old"
+	liveOldAt := nowTime.Add(-2 * time.Hour)
+	insertHeader(liveRunning, 1, liveOldAt.UnixMilli(), liveOldAt.UnixMilli(), map[string]any{
+		"name": "Live Running Subagent",
+		"subagentInfo": map[string]any{
+			"parentComposerId": rootID, "rootParentConversationId": rootID, "toolCallId": "0_tool_parent_live",
+		},
+	})
+	putWave2KV(t, db, "composerData:"+liveRunning, map[string]any{"status": "aborted"})
+	putWave2KV(t, db, "composerConvHeaders:"+liveRunning+":000000", []cursorBubbleHead{{BubbleID: "t1/t:0_tool_live_old", Type: 2}})
+	putWave2KV(t, db, "bubbleId:"+liveRunning+":t1/t:0_tool_live_old", makeWave2PendingShellBubble("0_tool_live_old", "echo live-old", liveOldAt))
+	putWave2KV(t, db, "bubbleId:"+rootID+":turn9/t:0_tool_parent_live", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"tool": 48, "name": "task_v2", "status": "loading", "toolCallId": "0_tool_parent_live",
+			"additionalData": map[string]any{"status": "running", "subagentComposerId": liveRunning, "backgrounded": true},
+		},
+	})
+
+	// Live control 2: terminal parent task_v2, !inGlassTab, fresh 1m-old open approval with active stream.
+	liveFresh := "live-fresh-direct"
+	freshAt := nowTime.Add(-1 * time.Minute)
+	insertHeader(liveFresh, 1, freshAt.UnixMilli(), freshAt.UnixMilli(), map[string]any{
+		"name": "Fresh Direct Subagent",
+		"subagentInfo": map[string]any{
+			"parentComposerId": rootID, "rootParentConversationId": rootID, "toolCallId": "0_tool_parent_fresh",
+		},
+	})
+	putWave2KV(t, db, "composerData:"+liveFresh, map[string]any{"status": "aborted"})
+	putWave2KV(t, db, "composerConvHeaders:"+liveFresh+":000000", []cursorBubbleHead{{BubbleID: "t1/t:0_tool_fresh_open", Type: 2}})
+	putWave2KV(t, db, "bubbleId:"+liveFresh+":t1/t:0_tool_fresh_open", makeWave2PendingShellBubble("0_tool_fresh_open", "echo fresh", freshAt))
+	putTaskBubble("0_tool_parent_fresh", liveFresh, "completed", "success", "completed")
+
+	ahLog := makeWave2AgentHostLog(t, logsRoot)
+	var logLines strings.Builder
+	logLines.WriteString(fmtTS(nowTime.Add(-8*time.Hour)) + " [info] [cursor-agent-host] subagent inherit cleared child=" + ghostStale + "\n")
+	logLines.WriteString(fmtTS(staleAt.Add(time.Second)) + ` [info] Shell permissions: requesting shell approval {"loop":"local_loop","action":"resumeAction","toolCallId":"0_tool_stale_open"}` + "\n")
+	logLines.WriteString(fmtTS(liveOldAt.Add(-time.Minute)) + ` [info] Selected Agent Host turn runtime {"conversationId":"` + liveRunning + `","generationUUID":"req-live-old"}` + "\n")
+	logLines.WriteString(fmtTS(liveOldAt.Add(time.Second)) + ` [info] Shell permissions: requesting shell approval {"loop":"local_loop","toolCallId":"0_tool_live_old"}` + "\n")
+	logLines.WriteString(fmtTS(liveOldAt.Add(40*time.Minute)) + ` [info] [local-loop client stall detector] Stream stall detector disposed {"loop":"local_loop","reqId":"req-live-old"}` + "\n")
+	logLines.WriteString(fmtTS(nowTime.Add(-10*time.Minute)) + ` [info] Selected Agent Host turn runtime {"conversationId":"` + ghostDisp + `","generationUUID":"req-disp-orig"}` + "\n")
+	logLines.WriteString(fmtTS(nowTime.Add(-6*time.Minute)) + ` [info] [managed_local_agent_retries] Retrying attempt 1 {"attempt":1,"requestId":"req-disp-retry","originalRequestId":"req-disp-orig"}` + "\n")
+	logLines.WriteString(fmtTS(dispReqAt.Add(time.Second)) + ` [info] Shell permissions: requesting shell approval {"loop":"local_loop","action":"resumeAction","toolCallId":"0_tool_disp_recent"}` + "\n")
+	logLines.WriteString(fmtTS(nowTime.Add(-2*time.Minute)) + ` [info] [local-loop client stall detector] Stream stall detector disposed {"loop":"local_loop","reqId":"req-disp-retry"}` + "\n")
+	logLines.WriteString(fmtTS(nowTime.Add(-4*time.Minute)) + ` [info] Shell permissions: requesting shell approval {"loop":"local_loop","toolCallId":"0_tool_bg_done"}` + "\n")
+	logLines.WriteString(fmtTS(nowTime.Add(-3*time.Minute)) + ` [info] Background shell: approval gate allowed command {"loop":"local_loop","toolCallId":"0_tool_bg_done"}` + "\n")
+	logLines.WriteString(fmtTS(nowTime.Add(-4*time.Minute)) + ` [info] Shell permissions: requesting shell approval {"loop":"local_loop","toolCallId":"0_tool_nal_done"}` + "\n")
+	logLines.WriteString(fmtTS(nowTime.Add(-3*time.Minute)) + ` [info] nal.tool_call.success {"loop":"local_loop","harnessToolName":"Shell","toolName":"shell","toolCallId":"0_tool_nal_done"}` + "\n")
+	logLines.WriteString(fmtTS(freshAt.Add(time.Second)) + ` [info] Shell permissions: requesting shell approval {"loop":"local_loop","toolCallId":"0_tool_fresh_open"}` + "\n")
+	if err := os.WriteFile(ahLog, []byte(logLines.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	waits := cursorWaiting(true)
+	gotTC := map[string]bool{}
+	for _, w := range waits {
+		gotTC[w.ToolCallID] = true
+	}
+	for _, dropped := range []string{"0_tool_stale_open", "0_tool_disp_recent", "0_tool_bg_done", "0_tool_nal_done"} {
+		if gotTC[dropped] {
+			t.Fatalf("ghost/resolved toolCallId %s should be filtered out, got waits: %+v", dropped, waits)
+		}
+	}
+	for _, kept := range []string{"0_tool_live_old", "0_tool_fresh_open"} {
+		if !gotTC[kept] {
+			t.Fatalf("live toolCallId %s missing from waits: %+v", kept, waits)
+		}
+	}
+}
+
+func TestWave3AgentHostSnapshotHeapBoundsAndReuse(t *testing.T) {
+	resetWave2CursorTestState(t)
+	logsRoot := t.TempDir()
+	t.Cleanup(cursorSetLogsDirForTest(logsRoot))
+
+	active1 := makeWave2AgentHostLog(t, logsRoot)
+	logDir := filepath.Dir(active1)
+	active2 := filepath.Join(logDir, "Cursor Agent Host.workspaceId-test.active2.log")
+	archived := filepath.Join(logDir, "Cursor Agent Host.workspaceId-test.archived.log")
+
+	nowTime := time.Now()
+	fmtTS := func(at time.Time) string { return at.Format("2006-01-02 15:04:05.000") }
+
+	// Archived file (>24h mtime) must not be discovered or tailed.
+	archivedLine := fmtTS(nowTime.Add(-1*time.Minute)) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_archived_file"}` + "\n"
+	if err := os.WriteFile(archived, []byte(archivedLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldMtime := nowTime.Add(-25 * time.Hour)
+	if err := os.Chtimes(archived, oldMtime, oldMtime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Active files hold both a >24h entry (must be dropped) and a recent entry (must be retained).
+	active1Content := fmtTS(nowTime.Add(-25*time.Hour)) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_old_entry"}` + "\n" +
+		fmtTS(nowTime.Add(-2*time.Minute)) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_recent_1"}` + "\n"
+	if err := os.WriteFile(active1, []byte(active1Content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	active2Content := fmtTS(nowTime.Add(-2*time.Minute)) + " [info] [cursor-agent-host] subagent inherit cleared child=sub-active-2\n"
+	if err := os.WriteFile(active2, []byte(active2Content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	snap1 := cursorAgentHostSnapshot()
+	if snap1.approvalRequested["0_tool_archived_file"] != 0 {
+		t.Fatal("archived >24h log file should not be tailed")
+	}
+	if snap1.approvalRequested["0_tool_old_entry"] != 0 {
+		t.Fatal("log entry older than 24h should not be retained")
+	}
+	if !snap1.hasOpenApproval("0_tool_recent_1", time.Now()) {
+		t.Fatal("recent entry 0_tool_recent_1 missing from snapshot")
+	}
+	if snap1.subagentCleared["sub-active-2"] == 0 {
+		t.Fatal("recent sub-active-2 clear missing from snapshot")
+	}
+	cursorAgentHostTailer.Lock()
+	_, trackedArchived := cursorAgentHostTailer.files[archived]
+	_, trackedActive2 := cursorAgentHostTailer.files[active2]
+	cursorAgentHostTailer.Unlock()
+	if trackedArchived || !trackedActive2 {
+		t.Fatalf("unexpected files map state: archived=%v active2=%v", trackedArchived, trackedActive2)
+	}
+
+	// Unchanged tick and irrelevant log append must reuse the exact same *cursorAgentHostState pointer.
+	if snap2 := cursorAgentHostSnapshot(); snap2 != snap1 {
+		t.Fatal("unchanged tick allocated a new snapshot instead of reusing pointer")
+	}
+	appendTo := func(path, s string) {
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(s); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		_ = f.Close()
+	}
+	appendTo(active1, fmtTS(nowTime.Add(-1*time.Minute))+` [info] Running step {"loop":"local_loop"}`+"\n")
+	active1Info, err := os.Stat(active1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap3 := cursorAgentHostSnapshot(); snap3 != snap1 {
+		t.Fatal("irrelevant log append allocated a new snapshot instead of reusing pointer")
+	}
+	cursorAgentHostTailer.Lock()
+	gotOff := cursorAgentHostTailer.files[active1].offset
+	cursorAgentHostTailer.Unlock()
+	if gotOff != active1Info.Size() {
+		t.Fatalf("tailer offset after irrelevant append = %d, want %d", gotOff, active1Info.Size())
+	}
+
+	// Aging active2 past 24h must prune its entry from cursorAgentHostTailer.files on the next scan.
+	if err := os.Chtimes(active2, oldMtime, oldMtime); err != nil {
+		t.Fatal(err)
+	}
+	_ = cursorAgentHostSnapshot()
+	cursorAgentHostTailer.Lock()
+	_, stillTrackedActive2 := cursorAgentHostTailer.files[active2]
+	cursorAgentHostTailer.approvalRequested["0_tool_injected_stale"] = nowTime.Add(-25 * time.Hour).UnixMilli()
+	cursorAgentHostTailer.Unlock()
+	if stillTrackedActive2 {
+		t.Fatal("stale >24h file state was not pruned from cursorAgentHostTailer.files")
+	}
+	snapPruned := cursorAgentHostSnapshot()
+	if snapPruned == snap1 || snapPruned.approvalRequested["0_tool_injected_stale"] != 0 {
+		t.Fatal("injected >24h entry was not pruned on idle scan")
+	}
+	cursorAgentHostTailer.Lock()
+	_, stillInTailer := cursorAgentHostTailer.approvalRequested["0_tool_injected_stale"]
+	cursorAgentHostTailer.Unlock()
+	if stillInTailer {
+		t.Fatal("injected >24h entry remained in tailer map after prune")
+	}
+
+	// Map cap keeps only the 2,048 newest entries.
+	bigMap := make(map[string]int64, 2100)
+	baseMs := nowTime.Add(-1 * time.Hour).UnixMilli()
+	for i := range 2100 {
+		bigMap["tc-"+strconv.Itoa(i)] = baseMs + int64(i)
+	}
+	if !pruneAgentHostMap(bigMap, nowTime.Add(-24*time.Hour).UnixMilli(), agentHostMaxMapEntries) {
+		t.Fatal("expected pruneAgentHostMap to evict excess entries")
+	}
+	if len(bigMap) != agentHostMaxMapEntries {
+		t.Fatalf("pruned map len = %d, want %d", len(bigMap), agentHostMaxMapEntries)
+	}
+	if _, ok := bigMap["tc-0"]; ok {
+		t.Fatal("oldest entry tc-0 should have been evicted")
+	}
+	if _, ok := bigMap["tc-2099"]; !ok {
+		t.Fatal("newest entry tc-2099 should have been retained")
+	}
+
+	// Oversized line without newline must discard instead of bloating fs.partial, then recover on next newline.
+	appendTo(active1, strings.Repeat("x", 96<<10))
+	_ = cursorAgentHostSnapshot()
+	cursorAgentHostTailer.Lock()
+	fs1 := cursorAgentHostTailer.files[active1]
+	pLen1, drop1 := len(fs1.partial), fs1.dropLine
+	cursorAgentHostTailer.Unlock()
+	if pLen1 != 0 || !drop1 {
+		t.Fatalf("oversized partial line not discarded: partialLen=%d dropLine=%v", pLen1, drop1)
+	}
+
+	appendTo(active1, strings.Repeat("y", 40<<10))
+	_ = cursorAgentHostSnapshot()
+	cursorAgentHostTailer.Lock()
+	fs2 := cursorAgentHostTailer.files[active1]
+	pLen2, drop2 := len(fs2.partial), fs2.dropLine
+	cursorAgentHostTailer.Unlock()
+	if pLen2 != 0 || !drop2 {
+		t.Fatalf("continuation of discarded line bloated partial: partialLen=%d dropLine=%v", pLen2, drop2)
+	}
+
+	appendTo(active1, "tail\n"+fmtTS(nowTime)+` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_after_giant"}`+"\n")
+	snapAfter := cursorAgentHostSnapshot()
+	cursorAgentHostTailer.Lock()
+	fs3 := cursorAgentHostTailer.files[active1]
+	pLen3, drop3 := len(fs3.partial), fs3.dropLine
+	cursorAgentHostTailer.Unlock()
+	if pLen3 != 0 || drop3 {
+		t.Fatalf("expected dropLine reset after newline: partialLen=%d dropLine=%v", pLen3, drop3)
+	}
+	if !snapAfter.hasOpenApproval("0_tool_after_giant", time.Now()) {
+		t.Fatal("expected valid event after discarded oversized line to be parsed")
+	}
+}
+
+func makeWave3RendererLog(t *testing.T, logsRoot string) string {
+	t.Helper()
+	dir := filepath.Join(logsRoot, "20261216T010000", "window1_wb1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "renderer.log")
+}
+
+func clearWave3WakelockCache() {
+	wakelockCache.Lock()
+	wakelockCache.root = ""
+	wakelockCache.stamp = ""
+	wakelockCache.at = time.Time{}
+	wakelockCache.held = nil
+	wakelockCache.resumedAt = nil
+	wakelockCache.approvalReleasedAt = nil
+	wakelockCache.Unlock()
+}
+
+func TestWave3OpenApprovalWakelockTTLAndImmediateDrops(t *testing.T) {
+	_, db := makeTempCursorDesktopDB(t)
+	t.Setenv("AGENT_MONITOR_HOME", t.TempDir())
+	resetWave2CursorTestState(t)
+	clearWave3WakelockCache()
+	t.Cleanup(clearWave3WakelockCache)
+
+	logsRoot := t.TempDir()
+	t.Cleanup(cursorSetLogsDirForTest(logsRoot))
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	fmtTS := func(at time.Time) string { return at.Format("2006-01-02 15:04:05.000") }
+
+	rlog := makeWave3RendererLog(t, logsRoot)
+	var wlLines strings.Builder
+	for i, cid := range []string{"sub-wl-20m", "sub-wl-over2h", "sub-wl-cleared", "sub-wl-disposed", "sub-wl-resolved"} {
+		wlLines.WriteString(fmtTS(now.Add(-2*time.Minute)) + ` [info] [ComposerWakelockManager] Acquired wakelock id=` + strconv.Itoa(700+i) + ` reason="agent-loop" composerId=` + cid + "\n")
+	}
+	if err := os.WriteFile(rlog, []byte(wlLines.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clearWave3WakelockCache()
+
+	ahLog := makeWave2AgentHostLog(t, logsRoot)
+	var ahLines strings.Builder
+	ahLines.WriteString(fmtTS(now.Add(-20*time.Minute)) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_wl_20m"}` + "\n")
+	ahLines.WriteString(fmtTS(now.Add(-2*time.Hour-5*time.Minute)) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_wl_over2h"}` + "\n")
+	ahLines.WriteString(fmtTS(now.Add(-10*time.Minute)) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_wl_cleared"}` + "\n")
+	ahLines.WriteString(fmtTS(now.Add(-5*time.Minute)) + " [info] [cursor-agent-host] subagent inherit cleared child=sub-wl-cleared\n")
+	ahLines.WriteString(fmtTS(now.Add(-12*time.Minute)) + ` [info] Selected Agent Host turn runtime {"conversationId":"sub-wl-disposed","generationUUID":"req-wl-disp"}` + "\n")
+	ahLines.WriteString(fmtTS(now.Add(-10*time.Minute)) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_wl_disposed"}` + "\n")
+	ahLines.WriteString(fmtTS(now.Add(-5*time.Minute)) + ` [info] [local-loop client stall detector] Stream stall detector disposed {"reqId":"req-wl-disp"}` + "\n")
+	ahLines.WriteString(fmtTS(now.Add(-10*time.Minute)) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_wl_resolved"}` + "\n")
+	ahLines.WriteString(fmtTS(now.Add(-5*time.Minute)) + ` [info] Shell stream: approval gate allowed command {"toolCallId":"0_tool_wl_resolved"}` + "\n")
+	ahLines.WriteString(fmtTS(now.Add(-20*time.Minute)) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_nowl_20m"}` + "\n")
+	ahLines.WriteString(fmtTS(now.Add(-35*time.Minute)) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_nowl_35m"}` + "\n")
+	if err := os.WriteFile(ahLog, []byte(ahLines.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := cursorAgentHostSnapshot()
+	if !snap.hasOpenApprovalFor("sub-wl-20m", "0_tool_wl_20m", now) {
+		t.Fatal("expected >15m approval with active wakelock to stay open")
+	}
+	if !snap.hasOpenApprovalFor("sub-wl-20m", "0_tool_wl_20m", now.Add(25*time.Minute)) {
+		t.Fatal("expected 45m-old approval with active wakelock to stay open under 2h ceiling")
+	}
+	if snap.hasOpenApprovalFor("sub-wl-over2h", "0_tool_wl_over2h", now) {
+		t.Fatal("expected >2h approval with active wakelock to drop at safety ceiling")
+	}
+	if snap.hasOpenApprovalFor("sub-wl-cleared", "0_tool_wl_cleared", now) {
+		t.Fatal("expected explicit subagentCleared > req to drop approval immediately")
+	}
+	if snap.hasOpenApprovalFor("sub-wl-disposed", "0_tool_wl_disposed", now) {
+		t.Fatal("expected explicit convDisposed >= req to drop approval immediately")
+	}
+	if snap.hasOpenApprovalFor("sub-wl-resolved", "0_tool_wl_resolved", now) {
+		t.Fatal("expected explicit approvalResolved >= req to drop approval immediately")
+	}
+	if !snap.hasOpenApprovalFor("sub-nowl-20m", "0_tool_nowl_20m", now) {
+		t.Fatal("expected 20m approval without wakelock to stay open under 30m TTL")
+	}
+	if snap.hasOpenApprovalFor("sub-nowl-35m", "0_tool_nowl_35m", now) {
+		t.Fatal("expected 35m approval without wakelock to drop past 30m TTL")
+	}
+
+	// End-to-end check on terminal-parent subagents: 20m with wakelock stays open; 35m without wakelock and disposed drop.
+	rootID := "root-wl-e2e"
+	insertHeader := func(id string, isSub int, val map[string]any) {
+		b, err := json.Marshal(val)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO composerHeaders(composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, recency, checkpointAt, value) VALUES(?, 'ws-1', ?, ?, 0, ?, ?, ?, ?)`,
+			id, nowMs-3600_000, nowMs-5_000, isSub, nowMs-5_000, nowMs-5_000, string(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertHeader(rootID, 0, map[string]any{"name": "WL Root"})
+	putWave2KV(t, db, "composerData:"+rootID, map[string]any{"status": "running"})
+
+	addSub := func(subID, parentTC, shellTC string, createdAt time.Time) {
+		insertHeader(subID, 1, map[string]any{
+			"name":         subID,
+			"subagentInfo": map[string]any{"parentComposerId": rootID, "rootParentConversationId": rootID, "toolCallId": parentTC},
+		})
+		putWave2KV(t, db, "composerData:"+subID, map[string]any{"status": "aborted"})
+		putWave2KV(t, db, "composerConvHeaders:"+subID+":000000", []cursorBubbleHead{{BubbleID: "t1/t:" + shellTC, Type: 2}})
+		putWave2KV(t, db, "bubbleId:"+subID+":t1/t:"+shellTC, makeWave2PendingShellBubble(shellTC, "echo "+subID, createdAt))
+		putWave2KV(t, db, "bubbleId:"+rootID+":turn0/t:"+parentTC, map[string]any{
+			"type": 2,
+			"toolFormerData": map[string]any{
+				"name": "task_v2", "status": "completed", "toolCallId": parentTC,
+				"additionalData": map[string]any{"status": "success", "terminationReason": "completed", "subagentComposerId": subID},
+			},
+		})
+	}
+	putWave2KV(t, db, "composerConvHeaders:"+rootID+":000000", []cursorBubbleHead{
+		{BubbleID: "turn0/t:0_tool_p_wl", Type: 2},
+		{BubbleID: "turn0/t:0_tool_p_nowl35", Type: 2},
+		{BubbleID: "turn0/t:0_tool_p_disp", Type: 2},
+	})
+	addSub("sub-wl-20m", "0_tool_p_wl", "0_tool_wl_20m", now.Add(-20*time.Minute))
+	addSub("sub-nowl-35m", "0_tool_p_nowl35", "0_tool_nowl_35m", now.Add(-35*time.Minute))
+	addSub("sub-wl-disposed", "0_tool_p_disp", "0_tool_wl_disposed", now.Add(-10*time.Minute))
+
+	waits := cursorWaiting(true)
+	got := map[string]bool{}
+	for _, w := range waits {
+		got[w.SubagentID] = true
+	}
+	if !got["sub-wl-20m"] {
+		t.Fatalf("expected >15m terminal-parent subagent with active wakelock to stay in waits: %+v", waits)
+	}
+	if got["sub-nowl-35m"] || got["sub-wl-disposed"] {
+		t.Fatalf("expected stale >30m and disposed subagents to be dropped: %+v", waits)
+	}
+}
+
+func TestWave3ParentToolCallIDHistoryFallback(t *testing.T) {
+	_, db := makeTempCursorDesktopDB(t)
+	t.Setenv("AGENT_MONITOR_HOME", t.TempDir())
+	resetWave2CursorTestState(t)
+	t.Cleanup(cursorSetLogsDirForTest(t.TempDir()))
+
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	rootID := "root-hist-fallback"
+	ghostSub := "sub-hist-ghost"
+	liveSub := "sub-hist-live"
+
+	insertHeader := func(id string, isSub int, val map[string]any) {
+		b, err := json.Marshal(val)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO composerHeaders(composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, recency, checkpointAt, value) VALUES(?, 'ws-1', ?, ?, 0, ?, ?, ?, ?)`,
+			id, nowMs-3600_000, nowMs-5_000, isSub, nowMs-5_000, nowMs-5_000, string(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	insertHeader(rootID, 0, map[string]any{"name": "History Root"})
+	putWave2KV(t, db, "composerData:"+rootID, map[string]any{"status": "running"})
+
+	// Omit subagentInfo.toolCallId and populate only toolCallIdHistory, placing task_v2 >65 headers back.
+	insertHeader(ghostSub, 1, map[string]any{
+		"name": "History Ghost",
+		"subagentInfo": map[string]any{
+			"parentComposerId":         rootID,
+			"rootParentConversationId": rootID,
+			"toolCallIdHistory":        []string{"0_tool_hist_older", "0_tool_hist_term", "  "},
+		},
+	})
+	insertHeader(liveSub, 1, map[string]any{
+		"name": "History Live",
+		"subagentInfo": map[string]any{
+			"parentComposerId":         rootID,
+			"rootParentConversationId": rootID,
+			"toolCallIdHistory":        []string{"0_tool_hist_live"},
+		},
+	})
+
+	parentHeads := []cursorBubbleHead{
+		{BubbleID: "turn0/t:0_tool_hist_term", Type: 2},
+		{BubbleID: "turn0/t:0_tool_hist_live", Type: 2},
+	}
+	for i := range 70 {
+		parentHeads = append(parentHeads, cursorBubbleHead{BubbleID: "hist-filler-" + strconv.Itoa(i), Type: 2})
+	}
+	putWave2KV(t, db, "composerConvHeaders:"+rootID+":000000", parentHeads)
+	putWave2KV(t, db, "bubbleId:"+rootID+":turn0/t:0_tool_hist_term", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name": "task_v2", "status": "completed", "toolCallId": "0_tool_hist_term",
+			"additionalData": map[string]any{"status": "success", "terminationReason": "completed", "subagentComposerId": ghostSub},
+		},
+	})
+	putWave2KV(t, db, "bubbleId:"+rootID+":turn0/t:0_tool_hist_live", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name": "task_v2", "status": "loading", "toolCallId": "0_tool_hist_live",
+			"additionalData": map[string]any{"status": "running", "subagentComposerId": liveSub},
+		},
+	})
+
+	for _, s := range []struct{ id, tc string }{{ghostSub, "0_tool_h_g_shell"}, {liveSub, "0_tool_h_l_shell"}} {
+		putWave2KV(t, db, "composerData:"+s.id, map[string]any{"status": "aborted"})
+		putWave2KV(t, db, "composerConvHeaders:"+s.id+":000000", []cursorBubbleHead{{BubbleID: "t1/t:" + s.tc, Type: 2}})
+		putWave2KV(t, db, "bubbleId:"+s.id+":t1/t:"+s.tc, makeWave2PendingShellBubble(s.tc, "echo "+s.id, now.Add(-1*time.Minute)))
+	}
+
+	waits := cursorWaiting(true)
+	got := map[string]bool{}
+	for _, w := range waits {
+		got[w.SubagentID] = true
+	}
+	if got[ghostSub] {
+		t.Fatalf("ghost subagent using toolCallIdHistory fallback should be filtered out, got: %+v", waits)
+	}
+	if !got[liveSub] {
+		t.Fatalf("live subagent using toolCallIdHistory fallback should be kept, got: %+v", waits)
+	}
+}
+
+func TestWave3CachedWaitExpiresWithoutFreshOrSQLiteRescan(t *testing.T) {
+	_, db := makeTempCursorDesktopDB(t)
+	t.Setenv("AGENT_MONITOR_HOME", t.TempDir())
+	resetWave2CursorTestState(t)
+	clearWave3WakelockCache()
+	t.Cleanup(clearWave3WakelockCache)
+
+	logsRoot := t.TempDir()
+	t.Cleanup(cursorSetLogsDirForTest(logsRoot))
+
+	t0 := time.Now().Truncate(time.Millisecond)
+	var clockMu sync.Mutex
+	curNow := t0
+	setNow := func(at time.Time) {
+		clockMu.Lock()
+		curNow = at
+		clockMu.Unlock()
+	}
+	t.Cleanup(cursorSetWaitNowForTest(func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}))
+
+	var openMu sync.Mutex
+	openCount := 0
+	t.Cleanup(cursorSetOpenDesktopForTest(func() (*sql.DB, error) {
+		openMu.Lock()
+		openCount++
+		openMu.Unlock()
+		return openCursorDesktop()
+	}))
+	getOpens := func() int {
+		openMu.Lock()
+		defer openMu.Unlock()
+		return openCount
+	}
+
+	rootID := "root-exp-cache"
+	subID := "sub-exp-cache"
+	reqAt := t0.Add(-1 * time.Minute)
+	wantExp := reqAt.Add(agentHostOpenApprovalNoWakelockTTL).UnixMilli()
+	nowMs := t0.UnixMilli()
+
+	if _, err := db.Exec(`INSERT INTO composerHeaders(composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, recency, checkpointAt, value) VALUES(?, 'ws-1', ?, ?, 0, 0, ?, ?, '{"name":"Expiry Root"}')`,
+		rootID, nowMs-120_000, nowMs-5_000, nowMs-5_000, nowMs-5_000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO composerHeaders(composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, recency, checkpointAt, value) VALUES(?, 'ws-1', ?, ?, 0, 1, ?, ?, ?)`,
+		subID, nowMs-120_000, nowMs-5_000, nowMs-5_000, nowMs-5_000,
+		`{"name":"Expiry Sub","subagentInfo":{"parentComposerId":"`+rootID+`","rootParentConversationId":"`+rootID+`","toolCallId":"0_tool_p_exp"}}`); err != nil {
+		t.Fatal(err)
+	}
+	putWave2KV(t, db, "composerData:"+rootID, map[string]any{"status": "running"})
+	putWave2KV(t, db, "composerConvHeaders:"+rootID+":000000", []cursorBubbleHead{{BubbleID: "turn0/t:0_tool_p_exp", Type: 2}})
+	putWave2KV(t, db, "bubbleId:"+rootID+":turn0/t:0_tool_p_exp", map[string]any{
+		"type": 2,
+		"toolFormerData": map[string]any{
+			"name": "task_v2", "status": "completed", "toolCallId": "0_tool_p_exp",
+			"additionalData": map[string]any{"status": "success", "terminationReason": "completed", "subagentComposerId": subID},
+		},
+	})
+	putWave2KV(t, db, "composerData:"+subID, map[string]any{"status": "aborted"})
+	putWave2KV(t, db, "composerConvHeaders:"+subID+":000000", []cursorBubbleHead{{BubbleID: "t1/t:0_tool_exp_shell", Type: 2}})
+	putWave2KV(t, db, "bubbleId:"+subID+":t1/t:0_tool_exp_shell", makeWave2PendingShellBubble("0_tool_exp_shell", "echo expire", reqAt))
+
+	ahLog := makeWave2AgentHostLog(t, logsRoot)
+	reqLine := reqAt.Format("2006-01-02 15:04:05.000") + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_exp_shell"}` + "\n"
+	if err := os.WriteFile(ahLog, []byte(reqLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Path 1: cursorWaiting(false) via cursorWaitingRefresh cache check (refresher paused).
+	waits := cursorWaiting(false)
+	if len(waits) != 1 || waits[0].SubagentID != subID {
+		t.Fatalf("initial cached waits = %+v, want [%s]", waits, subID)
+	}
+	if getOpens() != 1 {
+		t.Fatalf("initial openCount = %d, want 1", getOpens())
+	}
+	snap := cursorWaitSnap.Load()
+	if snap == nil || snap.expiresAt != wantExp {
+		t.Fatalf("snapshot expiresAt = %+v, want %d", snap, wantExp)
+	}
+
+	setNow(reqAt.Add(agentHostOpenApprovalNoWakelockTTL - time.Second))
+	if waits = cursorWaiting(false); len(waits) != 1 {
+		t.Fatalf("wait should remain open 1s before expiresAt, got %+v", waits)
+	}
+	if getOpens() != 1 {
+		t.Fatalf("pre-expiry openCount = %d, want 1", getOpens())
+	}
+
+	// Advance clock to exact expiry deadline without changing any files or passing fresh=true.
+	setNow(reqAt.Add(agentHostOpenApprovalNoWakelockTTL))
+	if waits = cursorWaiting(false); len(waits) != 0 {
+		t.Fatalf("expected cached wait to expire at TTL via cursorWaiting(false), got %+v", waits)
+	}
+	if getOpens() != 1 {
+		t.Fatalf("expiry re-filter reopened SQLite: openCount = %d, want 1", getOpens())
+	}
+	if snap = cursorWaitSnap.Load(); snap == nil || len(snap.list) != 0 || snap.expiresAt != 0 {
+		t.Fatalf("snapshot after expiry = %+v, want empty list and expiresAt=0", snap)
+	}
+
+	// Path 2: cursorWaiting(false) fast snapshot path with refresher running and unpaused.
+	setNow(t0)
+	clearCursorWaitCache()
+	if waits = cursorWaiting(false); len(waits) != 1 {
+		t.Fatalf("re-populated waits = %+v, want 1", waits)
+	}
+	opensBeforeFast := getOpens()
+	prevRunning := cursorWaitRefresherRunning.Swap(true)
+	t.Cleanup(func() { cursorWaitRefresherRunning.Store(prevRunning) })
+	cursorWaitRefresherPaused.Store(false)
+	defer cursorWaitRefresherPaused.Store(true)
+
+	setNow(reqAt.Add(agentHostOpenApprovalNoWakelockTTL + time.Second))
+	if waits = cursorWaiting(false); len(waits) != 0 {
+		t.Fatalf("refresher fast-path cursorWaiting(false) did not expire cached wait: %+v", waits)
+	}
+	if getOpens() != opensBeforeFast {
+		t.Fatalf("fast-path expiry reopened SQLite: openCount = %d, want %d", getOpens(), opensBeforeFast)
+	}
+	if snap = cursorWaitSnap.Load(); snap == nil || len(snap.list) != 0 || snap.expiresAt != 0 {
+		t.Fatalf("fast-path snapshot after expiry = %+v, want empty list and expiresAt=0", snap)
+	}
+}
+
+func TestWave3AgentHostSnapshotImmutability(t *testing.T) {
+	resetWave2CursorTestState(t)
+	logsRoot := t.TempDir()
+	t.Cleanup(cursorSetLogsDirForTest(logsRoot))
+	ahLog := makeWave2AgentHostLog(t, logsRoot)
+
+	base := time.Now().Add(-5 * time.Minute)
+	fmtTS := func(d time.Duration) string { return base.Add(d).Format("2006-01-02 15:04:05.000") }
+
+	initial := fmtTS(1*time.Second) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_imm_1"}` + "\n" +
+		fmtTS(2*time.Second) + " [info] [cursor-agent-host] subagent inherit cleared child=sub-imm-1\n" +
+		fmtTS(3*time.Second) + ` [info] Selected Agent Host turn runtime {"conversationId":"conv-imm-1","generationUUID":"req-imm-1"}` + "\n" +
+		fmtTS(4*time.Second) + ` [info] [local-loop client stall detector] Stream stall detector disposed {"reqId":"req-imm-1"}` + "\n"
+	if err := os.WriteFile(ahLog, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	snap1 := cursorAgentHostSnapshot()
+	req1 := copyInt64Map(snap1.approvalRequested)
+	res1 := copyInt64Map(snap1.approvalResolved)
+	clr1 := copyInt64Map(snap1.subagentCleared)
+	dsp1 := copyInt64Map(snap1.convDisposed)
+
+	f, err := os.OpenFile(ahLog, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(
+		fmtTS(10*time.Second) + ` [info] Shell stream: approval gate allowed command {"toolCallId":"0_tool_imm_1"}` + "\n" +
+			fmtTS(11*time.Second) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_imm_2"}` + "\n" +
+			fmtTS(12*time.Second) + " [info] [cursor-agent-host] subagent inherit cleared child=sub-imm-2\n" +
+			fmtTS(13*time.Second) + ` [info] Selected Agent Host turn runtime {"conversationId":"conv-imm-2","generationUUID":"req-imm-2"}` + "\n" +
+			fmtTS(14*time.Second) + ` [info] [local-loop client stall detector] Stream stall detector disposed {"reqId":"req-imm-2"}` + "\n",
+	)
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snap2 := cursorAgentHostSnapshot()
+	if snap2 == snap1 {
+		t.Fatal("expected a new snapshot pointer after new log events")
+	}
+	if snap2.approvalResolved["0_tool_imm_1"] == 0 || snap2.approvalRequested["0_tool_imm_2"] == 0 || snap2.subagentCleared["sub-imm-2"] == 0 || snap2.convDisposed["conv-imm-2"] == 0 {
+		t.Fatalf("snap2 missing newly appended events: %+v", snap2)
+	}
+
+	assertEqual := func(name string, got, want map[string]int64) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("snap1.%s mutated length: got %v, want %v", name, got, want)
+		}
+		for k, v := range want {
+			if got[k] != v {
+				t.Fatalf("snap1.%s[%q] mutated: got %d, want %d", name, k, got[k], v)
+			}
+		}
+	}
+	assertEqual("approvalRequested", snap1.approvalRequested, req1)
+	assertEqual("approvalResolved", snap1.approvalResolved, res1)
+	assertEqual("subagentCleared", snap1.subagentCleared, clr1)
+	assertEqual("convDisposed", snap1.convDisposed, dsp1)
+}
+
+func TestWave3SupersededRequestDisposalDoesNotSuppressNewerApproval(t *testing.T) {
+	resetWave2CursorTestState(t)
+	logsRoot := t.TempDir()
+	t.Cleanup(cursorSetLogsDirForTest(logsRoot))
+	ahLog := makeWave2AgentHostLog(t, logsRoot)
+
+	base := time.Now().Add(-3 * time.Minute)
+	fmtTS := func(d time.Duration) string { return base.Add(d).Format("2006-01-02 15:04:05.000") }
+
+	// Subcase 1: delayed disposal of req-1 after retry req-2 must not suppress req-2's live approval.
+	// Subcase 2: delayed disposal of turn-1 after newer turn-2 must not suppress turn-2's live approval.
+	content := fmtTS(1*time.Second) + ` [info] Selected Agent Host turn runtime {"conversationId":"conv-retry","generationUUID":"req-1"}` + "\n" +
+		fmtTS(5*time.Second) + ` [info] [managed_local_agent_retries] Retrying attempt 1 {"attempt":1,"requestId":"req-2","originalRequestId":"req-1"}` + "\n" +
+		fmtTS(10*time.Second) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_req2"}` + "\n" +
+		fmtTS(15*time.Second) + ` [info] [local-loop client stall detector] Stream stall detector disposed {"reqId":"req-1"}` + "\n" +
+		fmtTS(1*time.Second) + ` [info] Selected Agent Host turn runtime {"conversationId":"conv-turn","generationUUID":"gen-1"}` + "\n" +
+		fmtTS(6*time.Second) + ` [info] Selected Agent Host turn runtime {"conversationId":"conv-turn","generationUUID":"gen-2"}` + "\n" +
+		fmtTS(10*time.Second) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_gen2"}` + "\n" +
+		fmtTS(16*time.Second) + ` [info] [local-loop client stall detector] Stream stall detector disposed {"reqId":"gen-1"}` + "\n"
+	if err := os.WriteFile(ahLog, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	snap := cursorAgentHostSnapshot()
+	if !snap.hasOpenApprovalFor("conv-retry", "0_tool_req2", now) {
+		t.Fatalf("superseded req-1 disposal wrongly suppressed req-2 approval: disposed=%v", snap.convDisposed)
+	}
+	if !snap.hasOpenApprovalFor("conv-turn", "0_tool_gen2", now) {
+		t.Fatalf("superseded gen-1 disposal wrongly suppressed gen-2 approval: disposed=%v", snap.convDisposed)
+	}
+
+	// Disposing the active req-2 itself must suppress 0_tool_req2 immediately.
+	f, err := os.OpenFile(ahLog, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(fmtTS(20*time.Second) + ` [info] [local-loop client stall detector] Stream stall detector disposed {"reqId":"req-2"}` + "\n")
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap2 := cursorAgentHostSnapshot()
+	if snap2.hasOpenApprovalFor("conv-retry", "0_tool_req2", now) {
+		t.Fatal("active req-2 disposal should immediately close 0_tool_req2")
+	}
+	if !snap2.hasOpenApprovalFor("conv-turn", "0_tool_gen2", now) {
+		t.Fatal("disposing conv-retry must not affect conv-turn")
+	}
+}
+
+func TestWave3MultiFileBacklogOrderingAndSeekTruncatedToolDone(t *testing.T) {
+	resetWave2CursorTestState(t)
+	logsRoot := t.TempDir()
+	t.Cleanup(cursorSetLogsDirForTest(logsRoot))
+
+	olderLog := makeWave2AgentHostLog(t, logsRoot)
+	newerLog := filepath.Join(filepath.Dir(olderLog), "Cursor Agent Host.workspaceId-test.newer.log")
+
+	prevCap := cursorAgentHostMaxDeltaRead.Swap(256)
+	t.Cleanup(func() { cursorAgentHostMaxDeltaRead.Store(prevCap) })
+
+	base := time.Now().Add(-3 * time.Minute)
+	fmtTS := func(d time.Duration) string { return base.Add(d).Format("2006-01-02 15:04:05.000") }
+
+	var olderSB strings.Builder
+	for i := range 10 {
+		olderSB.WriteString(fmtTS(1*time.Second) + " [info] older filler line " + strconv.Itoa(i) + " " + strings.Repeat("a", 50) + "\n")
+	}
+	olderSB.WriteString(fmtTS(5*time.Second) + ` [info] Selected Agent Host turn runtime {"conversationId":"conv-multi","generationUUID":"req-multi"}` + "\n")
+	if err := os.WriteFile(olderLog, []byte(olderSB.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newerContent := fmtTS(10*time.Second) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_multi"}` + "\n" +
+		fmtTS(15*time.Second) + ` [info] [local-loop client stall detector] Stream stall detector disposed {"reqId":"req-multi"}` + "\n" +
+		fmtTS(16*time.Second) + ` [info] nal.tool_call.success {"loop":"local_loop","harnessToolName":"Shell","toolName":"shell","toolCallId":"0_tool_before_seek"}` + "\n"
+	if err := os.WriteFile(newerLog, []byte(newerContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	olderMtime := time.Now().Add(-2 * time.Minute)
+	newerMtime := time.Now().Add(-1 * time.Minute)
+	if err := os.Chtimes(olderLog, olderMtime, olderMtime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(newerLog, newerMtime, newerMtime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Scan 1 reads only the first chunk of olderLog and must NOT advance into newerLog yet.
+	_ = cursorAgentHostSnapshot()
+	cursorAgentHostTailer.Lock()
+	olderFS := cursorAgentHostTailer.files[olderLog]
+	newerFS := cursorAgentHostTailer.files[newerLog]
+	firstBacklog := cursorAgentHostTailer.hasBacklog
+	cursorAgentHostTailer.Unlock()
+	if !firstBacklog || olderFS == nil || olderFS.offset != 256 {
+		t.Fatalf("expected olderLog partial drain on scan 1: backlog=%v olderFS=%+v", firstBacklog, olderFS)
+	}
+	if newerFS != nil && newerFS.offset > 0 {
+		t.Fatalf("newerLog was read before olderLog finished draining: offset=%d", newerFS.offset)
+	}
+
+	var snap *cursorAgentHostState
+	for range 30 {
+		snap = cursorAgentHostSnapshot()
+		cursorAgentHostTailer.Lock()
+		stillBacklog := cursorAgentHostTailer.hasBacklog
+		cursorAgentHostTailer.Unlock()
+		if !stillBacklog {
+			break
+		}
+	}
+	if !snap.isConvDisposedAfter("conv-multi", base.Add(10*time.Second).UnixMilli()) {
+		t.Fatalf("expected req-multi disposal in newerLog to map via turn start in olderLog: disposed=%v", snap.convDisposed)
+	}
+	if snap.hasOpenApprovalFor("conv-multi", "0_tool_multi", time.Now()) {
+		t.Fatal("expected 0_tool_multi to close after cross-file disposal")
+	}
+	if !snap.isToolCallResolved("0_tool_before_seek", base.UnixMilli()) {
+		t.Fatal("expected nal.tool_call.success without prior approvalRequested to resolve via isToolCallResolved")
+	}
+
+	// Verify nal.tool_call.success also parses when approvalRequested is completely empty (e.g. after 4 MiB seek).
+	emptyReqRoot := t.TempDir()
+	restoreEmpty := cursorSetLogsDirForTest(emptyReqRoot)
+	defer restoreEmpty()
+	clearCursorAgentHostLogCache()
+	onlyDoneLog := makeWave2AgentHostLog(t, emptyReqRoot)
+	onlyDoneLine := fmtTS(20*time.Second) + ` [info] nal.tool_call.success {"loop":"local_loop","harnessToolName":"Shell","toolName":"shell","toolCallId":"0_tool_only_done"}` + "\n"
+	if err := os.WriteFile(onlyDoneLog, []byte(onlyDoneLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapOnlyDone := cursorAgentHostSnapshot()
+	if len(snapOnlyDone.approvalRequested) != 0 {
+		t.Fatalf("expected empty approvalRequested map, got %v", snapOnlyDone.approvalRequested)
+	}
+	if !snapOnlyDone.isToolCallResolved("0_tool_only_done", base.UnixMilli()) {
+		t.Fatal("expected nal.tool_call.success to resolve even when approvalRequested is empty")
+	}
+}
+
+func TestWave3ApprovalMapCapPreservesOpenAndCRLFBoundary(t *testing.T) {
+	now := time.Now()
+	baseMs := now.Add(-10 * time.Minute).UnixMilli()
+	cutoffMs := now.Add(-24 * time.Hour).UnixMilli()
+
+	// Resolved entries must be evicted before older open unanswered approvals when enforcing the 2,048 cap.
+	req := make(map[string]int64, 2070)
+	res := make(map[string]int64, 2070)
+	for i := range 10 {
+		req["open-"+strconv.Itoa(i)] = baseMs + int64(i)
+	}
+	for i := range 2060 {
+		k := "res-" + strconv.Itoa(i)
+		req[k] = baseMs + 100 + int64(i)
+		res[k] = baseMs + 200 + int64(i)
+	}
+	if !pruneAgentHostRequestedMap(req, res, cutoffMs, agentHostMaxMapEntries) {
+		t.Fatal("expected pruneAgentHostRequestedMap to report eviction")
+	}
+	if len(req) != agentHostMaxMapEntries {
+		t.Fatalf("pruned req len = %d, want %d", len(req), agentHostMaxMapEntries)
+	}
+	for i := range 10 {
+		if _, ok := req["open-"+strconv.Itoa(i)]; !ok {
+			t.Fatalf("open approval open-%d was evicted despite resolved entries available", i)
+		}
+	}
+	if _, ok := req["res-0"]; ok {
+		t.Fatal("oldest resolved entry res-0 should have been evicted first")
+	}
+
+	// approvalResolved cap must evict entries without a matching request first so known resolved requests stay resolved.
+	req2 := map[string]int64{"known-done": baseMs}
+	res2 := make(map[string]int64, 2070)
+	res2["known-done"] = baseMs + 50
+	for i := range 2060 {
+		res2["nal-only-"+strconv.Itoa(i)] = baseMs + 100 + int64(i)
+	}
+	if !pruneAgentHostResolvedMap(res2, req2, cutoffMs, agentHostMaxMapEntries) {
+		t.Fatal("expected pruneAgentHostResolvedMap to report eviction")
+	}
+	if len(res2) != agentHostMaxMapEntries {
+		t.Fatalf("pruned res2 len = %d, want %d", len(res2), agentHostMaxMapEntries)
+	}
+	if res2["known-done"] == 0 {
+		t.Fatal("resolved entry matching an existing request was evicted")
+	}
+
+	// 65,536-byte CRLF line split right before \n must parse identically to an unsplit line.
+	prefix := now.Format("2006-01-02 15:04:05.000") + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_crlf_exact","pad":"`
+	suffix := `"}`
+	padLen := agentHostMaxPartialBytes - len(prefix) - len(suffix)
+	exactPayload := prefix + strings.Repeat("p", padLen) + suffix
+	if len(exactPayload) != agentHostMaxPartialBytes {
+		t.Fatalf("exactPayload len = %d, want %d", len(exactPayload), agentHostMaxPartialBytes)
+	}
+	exactCRLF := []byte(exactPayload + "\r\n")
+
+	fsSplit := &cursorAgentHostFileState{}
+	reqSplit, resSplit, clrSplit, dspSplit := map[string]int64{}, map[string]int64{}, map[string]int64{}, map[string]int64{}
+	rtcSplit, clrReqSplit := map[string]agentHostStrEntry{}, map[string]agentHostStrEntry{}
+	consumeAgentHostBytes(fsSplit, exactCRLF[:len(exactCRLF)-1], cutoffMs, reqSplit, resSplit, clrSplit, dspSplit, rtcSplit, clrReqSplit)
+	if fsSplit.dropLine {
+		t.Fatal("65,536-byte CRLF line split before \\n wrongly set dropLine")
+	}
+	consumeAgentHostBytes(fsSplit, exactCRLF[len(exactCRLF)-1:], cutoffMs, reqSplit, resSplit, clrSplit, dspSplit, rtcSplit, clrReqSplit)
+	if reqSplit["0_tool_crlf_exact"] == 0 {
+		t.Fatal("65,536-byte CRLF line split before \\n failed to parse")
+	}
+
+	// 65,537-byte CRLF line split before \n must still be dropped.
+	overPayload := prefix + strings.Repeat("p", padLen+1) + suffix
+	overCRLF := []byte(overPayload + "\r\n")
+	fsOver := &cursorAgentHostFileState{}
+	reqOver := map[string]int64{}
+	consumeAgentHostBytes(fsOver, overCRLF[:len(overCRLF)-1], cutoffMs, reqOver, map[string]int64{}, map[string]int64{}, map[string]int64{}, map[string]agentHostStrEntry{}, map[string]agentHostStrEntry{})
+	if !fsOver.dropLine {
+		t.Fatal("65,537-byte CRLF line split before \\n should trigger dropLine")
+	}
+	consumeAgentHostBytes(fsOver, overCRLF[len(overCRLF)-1:], cutoffMs, reqOver, map[string]int64{}, map[string]int64{}, map[string]int64{}, map[string]agentHostStrEntry{}, map[string]agentHostStrEntry{})
+	if reqOver["0_tool_crlf_exact"] != 0 {
+		t.Fatal("65,537-byte CRLF line should not have been parsed")
+	}
+}
+
+func TestWave3SubagentHasNewerRunFiltersDisposedAndStaleGhosts(t *testing.T) {
+	_, db := makeTempCursorDesktopDB(t)
+	t.Setenv("AGENT_MONITOR_HOME", t.TempDir())
+	resetWave2CursorTestState(t)
+	clearWave3WakelockCache()
+	clearCursorSubStateCache()
+	t.Cleanup(clearWave3WakelockCache)
+	t.Cleanup(clearCursorSubStateCache)
+
+	prevStore := store
+	store = NewStore()
+	t.Cleanup(func() { store = prevStore })
+
+	logsRoot := t.TempDir()
+	t.Cleanup(cursorSetLogsDirForTest(logsRoot))
+
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	fmtTS := func(at time.Time) string { return at.Format("2006-01-02 15:04:05.000") }
+	rootID := "root-newer-run"
+	doneAt := now.Add(-4 * time.Hour)
+	doneState := cursorSubTaskState{active: false, createdAt: doneAt}
+
+	subDisposed := "sub-nr-disposed"
+	subStale := "sub-nr-stale"
+	subRecent := "sub-nr-recent"
+	subWakelock := "sub-nr-wakelock"
+	subOpenAppr := "sub-nr-open-appr"
+	allSubs := []string{subDisposed, subStale, subRecent, subWakelock, subOpenAppr}
+	t.Cleanup(func() {
+		cursorSubs.mu.Lock()
+		for _, id := range allSubs {
+			delete(cursorSubs.byChild, id)
+		}
+		cursorSubs.mu.Unlock()
+	})
+
+	insertHeader := func(id string, isSub int, val map[string]any) {
+		b, err := json.Marshal(val)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO composerHeaders(composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, recency, checkpointAt, value) VALUES(?, 'ws-1', ?, ?, 0, ?, ?, ?, ?)`,
+			id, doneAt.UnixMilli(), nowMs-5_000, isSub, nowMs-5_000, nowMs-5_000, string(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertHeader(rootID, 0, map[string]any{"name": "NewerRun Root"})
+	putWave2KV(t, db, "composerData:"+rootID, map[string]any{"status": "running"})
+
+	var parentHeads []cursorBubbleHead
+	addSub := func(id string, unfAt time.Time, shellTC string) {
+		parentTC := "0_tool_p_" + id
+		insertHeader(id, 1, map[string]any{
+			"name":         id,
+			"subagentInfo": map[string]any{"parentComposerId": rootID, "rootParentConversationId": rootID, "toolCallId": parentTC},
+		})
+		putWave2KV(t, db, "composerData:"+id, map[string]any{"status": "aborted", "unfinishedRunAt": unfAt.UnixMilli()})
+		parentHeads = append(parentHeads, cursorBubbleHead{BubbleID: "turn0/t:" + parentTC, Type: 2, CreatedAt: doneAt.UTC().Format(time.RFC3339Nano)})
+		putWave2KV(t, db, "bubbleId:"+rootID+":turn0/t:"+parentTC, map[string]any{
+			"type":      2,
+			"createdAt": doneAt.UTC().Format(time.RFC3339Nano),
+			"toolFormerData": map[string]any{
+				"name": "task_v2", "status": "completed", "toolCallId": parentTC,
+				"additionalData": map[string]any{"status": "success", "terminationReason": "completed", "subagentComposerId": id},
+			},
+		})
+		if shellTC != "" {
+			putWave2KV(t, db, "composerConvHeaders:"+id+":000000", []cursorBubbleHead{{BubbleID: "t1/t:" + shellTC, Type: 2}})
+			putWave2KV(t, db, "bubbleId:"+id+":t1/t:"+shellTC, makeWave2PendingShellBubble(shellTC, "echo "+id, now.Add(-5*time.Minute)))
+		}
+		cursorRecordSub(cursorSub{ID: id, Parent: rootID, Name: id, Started: doneAt.UnixMilli()})
+		store.Upsert(UpsertInput{
+			Tool: ToolCursor, SessionID: id, Title: id,
+			State: StateRunning, HasState: true, LastActivityAtOverride: unfAt.UnixMilli(),
+		})
+		store.SetState(ToolCursor, id, StateAwaitingPermission, "waiting")
+	}
+
+	addSub(subDisposed, now.Add(-5*time.Minute), "")
+	addSub(subStale, now.Add(-45*time.Minute), "")
+	addSub(subRecent, now.Add(-5*time.Minute), "")
+	addSub(subWakelock, now.Add(-45*time.Minute), "")
+	addSub(subOpenAppr, now.Add(-45*time.Minute), "0_tool_nr_open")
+	putWave2KV(t, db, "composerConvHeaders:"+rootID+":000000", parentHeads)
+
+	rlog := makeWave3RendererLog(t, logsRoot)
+	wlLine := fmtTS(now.Add(-2*time.Minute)) + ` [info] [ComposerWakelockManager] Acquired wakelock id=901 reason="agent-loop" composerId=` + subWakelock + "\n"
+	if err := os.WriteFile(rlog, []byte(wlLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clearWave3WakelockCache()
+
+	ahLog := makeWave2AgentHostLog(t, logsRoot)
+	ahContent := fmtTS(now.Add(-6*time.Minute)) + ` [info] Selected Agent Host turn runtime {"conversationId":"` + subDisposed + `","generationUUID":"req-nr-disp"}` + "\n" +
+		fmtTS(now.Add(-2*time.Minute)) + ` [info] [local-loop client stall detector] Stream stall detector disposed {"reqId":"req-nr-disp"}` + "\n" +
+		fmtTS(now.Add(-5*time.Minute)) + ` [info] Shell permissions: requesting shell approval {"toolCallId":"0_tool_nr_open"}` + "\n"
+	if err := os.WriteFile(ahLog, []byte(ahContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	wakelocks := cursorActiveWakelocks()
+	if cursorSubagentHasNewerRun(subDisposed, doneState, sessionFor(sid(ToolCursor, subDisposed)), wakelocks) {
+		t.Fatal("disposed aborted ghost subagent must not report an active run")
+	}
+	if cursorSubagentHasNewerRun(subStale, doneState, sessionFor(sid(ToolCursor, subStale)), wakelocks) {
+		t.Fatal("stale >30m aborted ghost subagent without wakelock or open approval must not report an active run")
+	}
+	if !cursorSubagentHasNewerRun(subRecent, doneState, sessionFor(sid(ToolCursor, subRecent)), wakelocks) {
+		t.Fatal("recent <30m non-disposed aborted subagent should report an active run")
+	}
+	if !cursorSubagentHasNewerRun(subWakelock, doneState, sessionFor(sid(ToolCursor, subWakelock)), wakelocks) {
+		t.Fatal("aborted subagent with active wakelock should report an active run")
+	}
+	if !cursorSubagentHasNewerRun(subWakelock, doneState, sessionFor(sid(ToolCursor, subWakelock)), nil) {
+		t.Fatal("aborted subagent with active wakelock and nil wakelocks map should report an active run")
+	}
+	if !cursorSubagentHasNewerRun(subOpenAppr, doneState, sessionFor(sid(ToolCursor, subOpenAppr)), wakelocks) {
+		t.Fatal("stale >30m aborted subagent with fresh open approval should report an active run")
+	}
+
+	kids := cursorChildren(watchedRef{ID: sid(ToolCursor, rootID), Tool: ToolCursor, RawID: rootID})
+	statusByID := map[string]string{}
+	for _, ch := range kids.Children {
+		statusByID[ch.SessionID] = ch.Status
+	}
+	if statusByID[sid(ToolCursor, subDisposed)] != "completed" {
+		t.Fatalf("disposed ghost child status = %q, want completed", statusByID[sid(ToolCursor, subDisposed)])
+	}
+	if statusByID[sid(ToolCursor, subStale)] != "completed" {
+		t.Fatalf("stale ghost child status = %q, want completed", statusByID[sid(ToolCursor, subStale)])
+	}
+	if statusByID[sid(ToolCursor, subWakelock)] != "running" {
+		t.Fatalf("wakelock child status = %q, want running", statusByID[sid(ToolCursor, subWakelock)])
+	}
+	if statusByID[sid(ToolCursor, subRecent)] != "running" || statusByID[sid(ToolCursor, subOpenAppr)] != "running" {
+		t.Fatalf("recent/open-approval child statuses = recent:%q openAppr:%q, want running", statusByID[sid(ToolCursor, subRecent)], statusByID[sid(ToolCursor, subOpenAppr)])
 	}
 }

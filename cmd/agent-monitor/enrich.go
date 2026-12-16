@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -103,9 +104,11 @@ var summaryCache = struct {
 }{m: map[string]*summaryEntry{}}
 
 type summaryEntry struct {
-	size, mtime int64
-	parserRev   uint64
-	sum         *TraceSummary
+	size, mtime   int64
+	parserRev     uint64
+	sum           *TraceSummary
+	computedAt    time.Time
+	computedState State
 }
 
 func initTraceTables(db *SessionDB) {
@@ -188,6 +191,30 @@ func summaryFresh(sess *Session, st os.FileInfo) (*TraceSummary, bool) {
 	return nil, false
 }
 
+func summaryEqual(a, b *TraceSummary) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Segments == b.Segments &&
+		a.Compacts == b.Compacts &&
+		a.Clears == b.Clears &&
+		a.Spans == b.Spans &&
+		a.Errors == b.Errors &&
+		a.CostUSD == b.CostUSD &&
+		a.CostEstimated == b.CostEstimated &&
+		a.ContextUsed == b.ContextUsed &&
+		a.ContextWindow == b.ContextWindow &&
+		a.LastPoint == b.LastPoint &&
+		a.LastOutcome == b.LastOutcome &&
+		a.Learnings == b.Learnings &&
+		a.Outputs == b.Outputs &&
+		slices.Equal(a.SegWeights, b.SegWeights) &&
+		slices.Equal(a.SegKinds, b.SegKinds)
+}
+
 // cachedSummary returns the stored summary at once and recomputes a stale or missing one in the background.
 func cachedSummary(sess *Session) *TraceSummary {
 	if !hasTraceParser(sess) {
@@ -201,79 +228,170 @@ func cachedSummary(sess *Session) *TraceSummary {
 	if fresh && !claudeChildrenChanged(sess) {
 		return sum
 	}
-	scheduleSummary(sess)
+	immediate := false
+	summaryCache.mu.Lock()
+	e := summaryCache.m[sess.ID]
+	if e != nil && e.sum != nil && !e.computedAt.IsZero() && sess.State != StateRunning && e.computedState == StateRunning {
+		immediate = true
+	}
+	summaryCache.mu.Unlock()
+	scheduleSummary(sess, immediate)
 	return sum
 }
 
 // summaryMinInterval caps how often one growing transcript is re-summarised.
-const summaryMinInterval = 30 * time.Second
+const (
+	summaryMinInterval        = 30 * time.Second
+	summaryRunningMinInterval = 15 * time.Second
+)
 
 var summaryQueue = struct {
-	mu       sync.Mutex
-	pending  map[string]bool
-	last     map[string]time.Time // last enqueue per session
-	trailing map[string]bool      // a deferred refresh is armed
-	ch       chan *Session
-}{pending: map[string]bool{}, last: map[string]time.Time{}, trailing: map[string]bool{}, ch: make(chan *Session, 4096)}
+	mu               sync.Mutex
+	pending          map[string]bool
+	requeue          map[string]bool
+	requeueImmediate map[string]bool
+	requeueSess      map[string]*Session
+	last             map[string]time.Time // last summary enqueue/finish per session
+	trailing         map[string]bool      // a deferred refresh is armed
+	ch               chan *Session
+}{
+	pending:          map[string]bool{},
+	requeue:          map[string]bool{},
+	requeueImmediate: map[string]bool{},
+	requeueSess:      map[string]*Session{},
+	last:             map[string]time.Time{},
+	trailing:         map[string]bool{},
+	ch:               make(chan *Session, 4096),
+}
 
-// summaryStore resolves the current *Session when a deferred refresh fires.
-var summaryStore *Store
+// summaryStore resolves the current *Session when a deferred refresh fires (guarded by summaryQueue.mu).
+var (
+	summaryStore       *Store
+	summaryRefreshHook func(id string) // test hook; guarded by summaryQueue.mu
+)
 
-func scheduleSummary(sess *Session) {
+func scheduleSummary(sess *Session, immediate bool) {
 	summaryQueue.mu.Lock()
+	scheduleSummaryLocked(sess, immediate)
+	summaryQueue.mu.Unlock()
+}
+
+func scheduleSummaryLocked(sess *Session, immediate bool) {
 	if summaryQueue.pending[sess.ID] {
-		summaryQueue.mu.Unlock()
+		summaryQueue.requeue[sess.ID] = true
+		summaryQueue.requeueImmediate[sess.ID] = summaryQueue.requeueImmediate[sess.ID] || immediate
+		summaryQueue.requeueSess[sess.ID] = sess
 		return
 	}
-	if wait := summaryMinInterval - time.Since(summaryQueue.last[sess.ID]); wait > 0 {
-		// Throttled: arm one trailing refresh so the final state still lands.
-		if !summaryQueue.trailing[sess.ID] {
-			summaryQueue.trailing[sess.ID] = true
-			id := sess.ID
-			time.AfterFunc(wait, func() {
-				summaryQueue.mu.Lock()
-				delete(summaryQueue.trailing, id)
-				summaryQueue.mu.Unlock()
-				cur := sess
-				if summaryStore != nil {
-					if s := summaryStore.Get(id); s != nil {
-						cur = s
-					}
-				}
-				cachedSummary(cur)
-			})
+	if !immediate {
+		minInterval := summaryMinInterval
+		if sess.State == StateRunning {
+			minInterval = summaryRunningMinInterval
 		}
-		summaryQueue.mu.Unlock()
-		return
+		if wait := minInterval - time.Since(summaryQueue.last[sess.ID]); wait > 0 {
+			// Throttled: arm one trailing refresh so the final state still lands.
+			if !summaryQueue.trailing[sess.ID] {
+				summaryQueue.trailing[sess.ID] = true
+				id := sess.ID
+				time.AfterFunc(wait, func() {
+					summaryQueue.mu.Lock()
+					delete(summaryQueue.trailing, id)
+					st := summaryStore
+					summaryQueue.mu.Unlock()
+					cur := sess
+					if st != nil {
+						if s := st.Get(id); s != nil {
+							cur = s
+						}
+					}
+					cachedSummary(cur)
+				})
+			}
+			return
+		}
 	}
 	summaryQueue.pending[sess.ID] = true
 	summaryQueue.last[sess.ID] = time.Now()
-	summaryQueue.mu.Unlock()
 	select {
 	case summaryQueue.ch <- sess:
 	default:
-		summaryQueue.mu.Lock()
 		delete(summaryQueue.pending, sess.ID)
 		delete(summaryQueue.last, sess.ID)
-		summaryQueue.mu.Unlock()
 	}
 }
 
 var summaryWorkersOnce sync.Once
 
-// startSummaryWorkers computes trace summaries off the request path using one worker to cap heap pressure.
-func startSummaryWorkers(s *Store) {
-	summaryStore = s
+func ensureSummaryWorker() {
 	summaryWorkersOnce.Do(func() {
 		go func() {
 			for sess := range summaryQueue.ch {
-				refreshSummary(sess)
-				summaryQueue.mu.Lock()
-				delete(summaryQueue.pending, sess.ID)
-				summaryQueue.mu.Unlock()
+				processSummaryItem(sess)
 			}
 		}()
 	})
+}
+
+func processSummaryItem(sess *Session) {
+	summaryQueue.mu.Lock()
+	st := summaryStore
+	summaryQueue.mu.Unlock()
+	cur := sess
+	if st != nil {
+		if latest := st.Get(sess.ID); latest != nil {
+			cur = latest
+		}
+	}
+	refreshSummary(cur)
+	summaryQueue.mu.Lock()
+	summaryQueue.last[sess.ID] = time.Now()
+	req := summaryQueue.requeue[sess.ID]
+	reqImm := summaryQueue.requeueImmediate[sess.ID]
+	reqSess := summaryQueue.requeueSess[sess.ID]
+	delete(summaryQueue.requeue, sess.ID)
+	delete(summaryQueue.requeueImmediate, sess.ID)
+	delete(summaryQueue.requeueSess, sess.ID)
+	st = summaryStore
+	if !req {
+		delete(summaryQueue.pending, sess.ID)
+		summaryQueue.mu.Unlock()
+		return
+	}
+	summaryQueue.mu.Unlock()
+
+	next := reqSess
+	if next == nil {
+		next = cur
+	}
+	if st != nil {
+		if latest := st.Get(sess.ID); latest != nil {
+			next = latest
+		}
+	}
+	if !reqImm && cur.State == StateRunning && next.State != StateRunning {
+		reqImm = true
+	}
+	summaryQueue.mu.Lock()
+	if summaryQueue.requeueImmediate[sess.ID] {
+		reqImm = true
+	}
+	if rs := summaryQueue.requeueSess[sess.ID]; rs != nil {
+		next = rs
+	}
+	delete(summaryQueue.requeue, sess.ID)
+	delete(summaryQueue.requeueImmediate, sess.ID)
+	delete(summaryQueue.requeueSess, sess.ID)
+	delete(summaryQueue.pending, sess.ID)
+	scheduleSummaryLocked(next, reqImm)
+	summaryQueue.mu.Unlock()
+}
+
+// startSummaryWorkers computes trace summaries off the request path using one worker to cap heap pressure.
+func startSummaryWorkers(s *Store) {
+	summaryQueue.mu.Lock()
+	summaryStore = s
+	summaryQueue.mu.Unlock()
+	ensureSummaryWorker()
 	// Warm only sessions whose file size/mtime differs from trace_summaries.
 	go func() {
 		time.Sleep(3 * time.Second)
@@ -288,7 +406,7 @@ func startSummaryWorkers(s *Store) {
 			if _, fresh := summaryFresh(sess, st); fresh {
 				continue
 			}
-			scheduleSummary(sess)
+			scheduleSummary(sess, false)
 		}
 	}()
 }
@@ -304,35 +422,68 @@ func refreshSummary(sess *Session) {
 	if _, fresh := summaryFresh(sess, st); fresh && !claudeChildrenChanged(sess) {
 		return
 	}
-	tr := traceFor(sess, false)
+	now := time.Now()
+	viewed := traceViewed(sess.ID)
+	keep := viewed || keepClaudeParser(sess, now)
+	var preRev uint64
+	if !keep && sess.Tool == ToolClaude {
+		preRev = claudeParserRev(sess.ID)
+	}
+	var tr *SessionTrace
+	if keep {
+		tr = traceFor(sess, false)
+	} else {
+		// Cold historical sessions parse one-shot so they never evict live incremental parsers.
+		tr = traceOneShot(sess, st)
+	}
 	if tr == nil {
 		return
 	}
+	summaryQueue.mu.Lock()
+	hook := summaryRefreshHook
+	summaryQueue.mu.Unlock()
+	if hook != nil {
+		hook(sess.ID)
+	}
 	sum := summarizeTrace(tr)
+	parserAbsent := false
+	if !viewed && !keep {
+		parserAbsent = dropTrace(sess.ID)
+	}
 	deriveTrace(sess.ID, tr)
-	if !traceViewed(sess.ID) {
-		now := time.Now()
-		quiet := sess.LastActivityAt == 0 || now.Sub(time.UnixMilli(sess.LastActivityAt)) > traceIdleTTL
-		if quiet && !parserSessionLive(sess.ID, now) {
-			defer dropTrace(sess.ID) // quiet: drop the copy and the parser
-		} else {
-			defer dropSnapshot(sess.ID) // live: keep the parser, so new lines stay cheap
+	parserRev := tr.parserRev
+	if parserAbsent {
+		parserRev = 0
+	} else if parserRev == 0 && sess.Tool == ToolClaude {
+		curRev := claudeParserRev(sess.ID)
+		if keep || (curRev != 0 && curRev == preRev) {
+			parserRev = curRev
 		}
 	}
-	parserRev := tr.parserRev
-	if parserRev == 0 && sess.Tool == ToolClaude {
-		parserRev = claudeParserRev(sess.ID)
+	size, mtime := st.Size(), st.ModTime().UnixMilli()
+	if tr.srcSize > 0 {
+		size, mtime = tr.srcSize, tr.srcMtime
 	}
+	doneAt := time.Now()
 	summaryCache.mu.Lock()
 	prev := summaryCache.m[sess.ID]
-	summaryCache.m[sess.ID] = &summaryEntry{size: st.Size(), mtime: st.ModTime().UnixMilli(), parserRev: parserRev, sum: sum}
+	summaryCache.m[sess.ID] = &summaryEntry{
+		size: size, mtime: mtime, parserRev: parserRev, sum: sum,
+		computedAt: doneAt, computedState: sess.State,
+	}
 	db := summaryCache.db
 	summaryCache.mu.Unlock()
+	summaryQueue.mu.Lock()
+	summaryQueue.last[sess.ID] = doneAt
+	summaryQueue.mu.Unlock()
+	if prev == nil || !summaryEqual(prev.sum, sum) {
+		invalidateThreads()
+	}
 	if db != nil {
 		raw, _ := json.Marshal(sum)
 		_, _ = db.db.Exec(`INSERT INTO trace_summaries(id,size,mtime,data) VALUES(?,?,?,?)
 			ON CONFLICT(id) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, data=excluded.data`,
-			sess.ID, st.Size(), st.ModTime().UnixMilli(), string(raw))
+			sess.ID, size, mtime, string(raw))
 	}
 	// A new boundary appeared → tell clients, and enrich the closed segment.
 	if prev != nil && prev.sum != nil && sum.Segments > prev.sum.Segments {
