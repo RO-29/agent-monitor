@@ -155,8 +155,8 @@ func claudeDesktopDegraded(st map[string]any) *ThreadDegradedState {
 }
 
 func registerCapabilityRoutes(mux *http.ServeMux) {
+	// /api/session/{id}/capabilities is served by watchedSessionRoute under /api/session/ to avoid conflicting with GET /api/session/owner/{id}.
 	mux.HandleFunc("GET /api/thread/{id}/capabilities", handleThreadCapabilities)
-	mux.HandleFunc("GET /api/session/{id}/capabilities", handleThreadCapabilities)
 }
 
 func handleThreadCapabilities(w http.ResponseWriter, r *http.Request) {

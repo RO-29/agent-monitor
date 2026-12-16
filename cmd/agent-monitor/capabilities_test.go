@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -129,12 +130,21 @@ func TestThreadCapabilitiesEndpoint(t *testing.T) {
 	}
 	store.Upsert(UpsertInput{Tool: ToolCursor, SessionID: compID, Cwd: repo, HasCwd: true, State: StateIdle, HasState: true})
 
-	// Register both /api/thread/ (like api_trace.go) and /api/thread/{id}/capabilities to verify coexistence.
+	// Register /api/thread/, /api/session/, session owner, capabilities, and wave5 on one mux to catch ServeMux conflicts.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/thread/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"route": "thread-detail", "path": r.URL.Path})
 	})
+	mux.HandleFunc("/api/session/", func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/api/session/")
+		if watchedSessionRoute(w, r, path) {
+			return
+		}
+		http.NotFound(w, r)
+	})
+	registerSessionOwnerRoutes(mux)
 	registerCapabilityRoutes(mux)
+	registerWave5Routes(mux)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
@@ -215,6 +225,18 @@ func TestThreadCapabilitiesEndpoint(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&detail)
 	if resp.StatusCode != http.StatusOK || detail["route"] != "thread-detail" {
 		t.Fatalf("GET /api/thread/{id} broken: code=%d body=%+v", resp.StatusCode, detail)
+	}
+
+	// 8. GET /api/session/{id}/capabilities works via watchedSessionRoute alongside GET /api/session/owner/{id}.
+	sResp, err := http.Get(srv.URL + "/api/session/claude:w-cli-1/capabilities")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sResp.Body.Close()
+	var sCap ThreadCapabilities
+	_ = json.NewDecoder(sResp.Body).Decode(&sCap)
+	if sResp.StatusCode != http.StatusOK || sCap.Kind != "watched-cli" {
+		t.Fatalf("GET /api/session/{id}/capabilities: code=%d cap=%+v", sResp.StatusCode, sCap)
 	}
 	_ = os.RemoveAll(filepath.Join(e.dir, "statusline"))
 }
