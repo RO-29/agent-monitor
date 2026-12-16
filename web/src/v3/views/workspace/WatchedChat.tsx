@@ -1,5 +1,6 @@
 // Watched (terminal) sessions in the same conversation view as driven threads.
-import { markFeedScroll, ScrollJump, useKeepPlace, useStickBottom } from "./ScrollJump";
+import { scrollFeedToBottom, ScrollJump, syncFeedTopAttr, useKeepPlace, useStickBottom } from "./ScrollJump";
+import { clockOf, stripMarkdownSnippet } from "./ChatBlocks";
 import { SessionLifeBtn } from "./SessionLife";
 import { agentCommands } from "./agentCommands";
 import { FillCtx } from "../../components/Markdown";
@@ -343,14 +344,16 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   // Before paint, so a thread never shows its top for a frame on open.
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (pinned.current) scrollFeedToBottom(el);
+    else syncFeedTopAttr(el);
   }, [size, row.id, tab]);
   useEffect(() => {
     pinned.current = true;
     setAtBottom(true);
     setMore(false);
   }, [row.id, tab]);
-  useStickBottom(scroller, pinned, `${row.id}|${tab}|${!!linkedPage}`);
+  useStickBottom(scroller, pinned, `${row.id}|${tab}|${!!linkedPage}`, setAtBottom);
 
   const tabs = useSessionTabs(row);
   const curTab = tab || sid;
@@ -1178,12 +1181,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       <div
         className={`wfeed ${sel.on ? "wselecting" : ""}`}
         ref={scroller}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          markFeedScroll(el);
-          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-          if (pinned.current !== atBottom) setAtBottom(pinned.current);
-        }}
+        data-scroll-at-top="true"
       >
         {!f && !feed.error && (
           <div className="skel">
@@ -1238,24 +1236,32 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         {!oldTab &&
           prompts
             .filter((p) => !asks.length || p.promptKey?.startsWith("cursor-wait:") || p.promptKey?.startsWith("claude-wait:"))
-            .map((p) => (
-              <div
-                key={p.key}
-                data-turn-id={`prompt:${p.key}`}
-                data-turn-role="approval"
-                data-turn-speaker="Approval"
-                data-turn-snippet={(p.message || "Approval waiting").replace(/\s+/g, " ").trim().slice(0, 120)}
-              >
-                <Boundary what="This prompt">
-                  <PromptCard
-                    item={p}
-                    onOpenPane={session && mode === "tmux" ? () => shell.openPane(session) : undefined}
-                    onOpenCursor={mode === "cursor" || p.promptKey?.startsWith("cursor-wait:") || p.agent === "cursor" ? () => void openInCursor("") : undefined}
-                    onOpenClaudeDesk={mode === "claude-desktop" || p.promptKey?.startsWith("claude-wait:") ? () => void runClaudeDeskAct("open") : undefined}
-                  />
-                </Boundary>
-              </div>
-            ))}
+            .map((p) => {
+              const pTitle = stripMarkdownSnippet(p.title || p.why || "Approval waiting", 120) || "Approval waiting";
+              const pReply = stripMarkdownSnippet(p.message || "", 180);
+              return (
+                <div
+                  key={p.key}
+                  data-turn-id={`prompt:${p.key}`}
+                  data-turn-role="approval"
+                  data-turn-status="need"
+                  data-turn-speaker={agentName(p.agent || row.agent)}
+                  data-turn-prompt={pTitle}
+                  data-turn-reply={pReply}
+                  data-turn-snippet={(pReply || pTitle).slice(0, 120)}
+                  data-turn-time={clockOf(p.at)}
+                >
+                  <Boundary what="This prompt">
+                    <PromptCard
+                      item={p}
+                      onOpenPane={session && mode === "tmux" ? () => shell.openPane(session) : undefined}
+                      onOpenCursor={mode === "cursor" || p.promptKey?.startsWith("cursor-wait:") || p.agent === "cursor" ? () => void openInCursor("") : undefined}
+                      onOpenClaudeDesk={mode === "claude-desktop" || p.promptKey?.startsWith("claude-wait:") ? () => void runClaudeDeskAct("open") : undefined}
+                    />
+                  </Boundary>
+                </div>
+              );
+            })}
         {!oldTab && threadSt === "working" && (q.activity || running) && (
           <div className="wactivity" role="status" aria-live="polite">
             <span className="wic run wpulse">●</span> {q.activity || `${cliName} is working…`}
@@ -1274,19 +1280,27 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           <BgLine sid={sid} runs={session.bgRunning} />
         )}
         {!oldTab && <AskAnnouncer asks={asks} />}
-        {!oldTab && asks.map((a) => (
-          <div
-            key={a.approvalId}
-            data-turn-id={`ask:${a.approvalId}`}
-            data-turn-role="approval"
-            data-turn-speaker="Approval"
-            data-turn-snippet={(a.body || a.verb || "Approval required").replace(/\s+/g, " ").trim().slice(0, 120)}
-          >
-            <Boundary what="This request">
-              <WsApproval ask={a} />
-            </Boundary>
-          </div>
-        ))}
+        {!oldTab && asks.map((a) => {
+          const promptText = stripMarkdownSnippet(a.verb || "Approval required", 120) || "Approval required";
+          const replyText = stripMarkdownSnippet(a.body || "", 180);
+          return (
+            <div
+              key={a.approvalId}
+              data-turn-id={`ask:${a.approvalId}`}
+              data-turn-role="approval"
+              data-turn-status="need"
+              data-turn-speaker={agentName(a.agent || row.agent)}
+              data-turn-prompt={promptText}
+              data-turn-reply={replyText}
+              data-turn-snippet={(replyText || promptText).slice(0, 120)}
+              data-turn-time={clockOf(a.approval?.createdAt)}
+            >
+              <Boundary what="This request">
+                <WsApproval ask={a} />
+              </Boundary>
+            </div>
+          );
+        })}
         {tqShown && (
           <Boundary what="This question">
             <TermQuestionCard sessionId={sid} st={tq} agent={agentName(row.agent)} onOpenPane={session ? () => shell.openPane(session) : undefined} />
@@ -1304,7 +1318,16 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           </div>
         )}
       </div>
-      <ScrollJump el={scroller} showNew={newMark.showJump} onSawNew={newMark.onSawNew} onJumpNew={newMark.onJumpNew} />
+      <ScrollJump
+        el={scroller}
+        showNew={newMark.showJump}
+        onSawNew={newMark.onSawNew}
+        onJumpNew={newMark.onJumpNew}
+        onPinBottom={() => {
+          pinned.current = true;
+          setAtBottom(true);
+        }}
+      />
       </div>
       </ChatAgentCtx.Provider>
       </HitCtx.Provider>

@@ -8,7 +8,7 @@ import { req } from "../../api/orch";
 import { agentName } from "../../live";
 import { Boundary } from "../../components/Boundary";
 import { blocksOf, RunBlock, useTick } from "./DrivenChat";
-import { markFeedScroll } from "./ScrollJump";
+import { scrollFeedToBottom, syncFeedTopAttr, useKeepPlace, useStickBottom } from "./ScrollJump";
 import { Composer } from "./Composer";
 import { ListShowBtn, TopReveal } from "./barToggles";
 import { TermQuestionCard, termQuestionShown, useTermQuestion } from "./TermQuestion";
@@ -34,11 +34,15 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
   const [text, setText] = useDraft("w:" + row.id);
   const [busy, setBusy] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
+  const keepPlace = useKeepPlace(scroller);
   const pinned = useRef(true);
   useEffect(() => {
     const el = scroller.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (pinned.current) scrollFeedToBottom(el);
+    else syncFeedTopAttr(el);
   }, [f?.items.length]);
+  useStickBottom(scroller, pinned, row.id);
 
   const send = async () => {
     const body = text.trim();
@@ -78,11 +82,7 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
       <div
         className="wfeed"
         ref={scroller}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          markFeedScroll(el);
-          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-        }}
+        data-scroll-at-top="true"
       >
         {!f && !feed.error && (
           <div className="skel">
@@ -93,7 +93,7 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
         {!f && feed.error && feed.error !== "waiting" && <div className="werr">Could not read this session on {machine}: {feed.error}</div>}
         {f && blocks.length === 0 && <div className="state">No messages in this session yet.</div>}
         {feed.loadEarlier && (
-          <button className="wearlier" disabled={feed.earlierBusy} onClick={feed.loadEarlier}>
+          <button className="wearlier" disabled={feed.earlierBusy} onClick={() => (keepPlace(), feed.loadEarlier?.())}>
             {feed.earlierBusy ? "Loading earlier turns…" : "Show earlier turns"}
           </button>
         )}

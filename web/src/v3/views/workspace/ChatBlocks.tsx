@@ -21,11 +21,55 @@ export const isReviewItem = (it: OItem) => it.kind === "review" || (it.kind === 
 
 /** The chat's agent, for the icon on its answers. */
 export const ChatAgentCtx = createContext("");
+const TurnGroupCtx = createContext("");
 
-const clockOf = (v?: number | string) => {
+export const clockOf = (v?: number | string) => {
   const ms = toMs(v);
   return ms ? new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
 };
+
+// Strips fenced code blocks (including blockquoted/4+ char fences) and markdown syntax for previews.
+export function stripMarkdownSnippet(raw: string, maxLen = 180): string {
+  if (!raw) return "";
+  const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+  const out: string[] = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+  for (const line of lines) {
+    const unquoted = line.replace(/^\s*(?:>\s*)+/, "");
+    const fm = /^\s*(`{3,}|~{3,})(.*)$/.exec(unquoted);
+    if (fm) {
+      const ch = fm[1][0];
+      const len = fm[1].length;
+      if (!fenceChar) {
+        fenceChar = ch;
+        fenceLen = len;
+        continue;
+      }
+      if (ch === fenceChar && len >= fenceLen && /^\s*$/.test(fm[2])) {
+        fenceChar = "";
+        fenceLen = 0;
+        continue;
+      }
+    }
+    if (fenceChar) continue;
+    const clean = line
+      .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/, "")
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/[*_`~]+/g, "")
+      .trim();
+    if (clean) out.push(clean);
+  }
+  const text = out.join(" ").replace(/\s+/g, " ").trim();
+  return text.length > maxLen ? text.slice(0, maxLen).trimEnd() + "…" : text;
+}
+
+export function cleanPromptSnippet(raw: string, maxLen = 280): string {
+  const note = splitFileNote(raw || "");
+  const clean = cleanMessageText(note.text).replace(/\s+/g, " ").trim();
+  return clean.length > maxLen ? clean.slice(0, maxLen).trimEnd() + "…" : clean;
+}
 
 function PersonIcon() {
   return (
@@ -66,6 +110,7 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
   const [cmdAll, setCmdAll] = useState(false);
   const full = useCmdPref();
   const chatAgent = useContext(ChatAgentCtx);
+  const turnGroup = useContext(TurnGroupCtx);
   useEffect(() => {
     if (hl && (it.kind === "command" || it.kind === "reasoning" || it.kind === "mcp" || it.kind === "web" || it.kind === "other")) setOpen(true);
   }, [hl, it.kind]);
@@ -138,14 +183,17 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
   }
   if (it.kind === "agent") {
     const who = agentName(chatAgent || agentKey(it.threadId));
-    const snippet = (it.text || "").replace(/[#*`>_~[\]()]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+    const snippet = stripMarkdownSnippet(it.text || "", 180);
     return (
       <div
         className={`wagent ${it.status === "started" ? "streaming" : ""}`}
         data-turn-id={`a:${it.id}`}
         data-turn-role="assistant"
+        data-turn-group={turnGroup || it.runId || undefined}
         data-turn-speaker={who}
-        data-turn-snippet={snippet}
+        data-turn-reply={snippet}
+        data-turn-snippet={snippet.slice(0, 120)}
+        data-turn-status={it.status === "started" ? "run" : "ok"}
         data-turn-time={clockOf(it.startedAt)}
       >
         <MsgMeta it={it} />
@@ -209,13 +257,18 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
   }
   if (isAsk(it)) {
     const answers = [...(it.output || "").matchAll(/"((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"/g)].map((m) => m[2]);
+    const askPrompt = stripMarkdownSnippet(it.text || "Question", 180) || "Question";
     return (
       <div
         className="wagent wqa"
         data-turn-id={`q:${it.id}`}
         data-turn-role="approval"
+        data-turn-group={turnGroup || it.runId || undefined}
+        data-turn-status={it.status === "started" ? "need" : "ok"}
         data-turn-speaker="Question"
-        data-turn-snippet={(it.text || "Question").replace(/\s+/g, " ").trim().slice(0, 120)}
+        data-turn-prompt={askPrompt}
+        data-turn-reply={answers.length > 0 ? `Answered: ${answers.join(", ")}` : it.status === "started" ? "Waiting for your answer" : ""}
+        data-turn-snippet={askPrompt.slice(0, 120)}
         data-turn-time={clockOf(it.startedAt)}
       >
         <MsgMeta it={it} />
@@ -367,12 +420,23 @@ const isSlash = (it: OItem) => it.by === "user" && it.text.startsWith("/");
 const UserShell = memo(function UserShell({ it }: { it: OItem }) {
   const [all, setAll] = useState(false);
   const hl = useContext(HitCtx) === it.id;
+  const turnGroup = useContext(TurnGroupCtx);
   const out = (it.output || "").replace(/\s+$/, "");
   const lines = out ? out.split("\n") : [];
   const slash = isSlash(it);
   const args = slash ? (it.command || "").slice(it.text.length).trim() : "";
+  const cmdPrompt = cleanPromptSnippet(it.command || it.text || "", 280) || "Command";
   return (
-    <div className={`wu-wrap wbang ${hl ? "whit" : ""}`} data-iid={it.id}>
+    <div
+      className={`wu-wrap wbang ${hl ? "whit" : ""}`}
+      data-iid={it.id}
+      data-turn-id={`u:${it.id}`}
+      data-turn-role="user"
+      data-turn-group={turnGroup || it.runId || undefined}
+      data-turn-speaker="You"
+      data-turn-prompt={cmdPrompt}
+      data-turn-time={clockOf(it.startedAt)}
+    >
       <div className="wu wbang-b">
         {slash ? (
           <div className="wbang-c">
@@ -541,24 +605,40 @@ function RunBlockImpl({ run, items, now, after, diff, onDiff, idle, boxed }: Run
   const took = start && end > start ? fmtDuration(end - start) : "";
   const tail = run?.status === "interrupted" ? " · stopped" : run?.status === "failed" ? " · failed" : "";
   const cost = run?.usage?.costUsd != null && run.status !== "running" ? fmtUsd(run.usage.costUsd) : "";
+  const turnKey = run?.id || items[0]?.id || "turn";
   const bubble = (u0: OItem) => {
-    if (u0.by === "schedule")
+    if (u0.by === "schedule") {
+      const schedTitle = wakeTitle(u0.text || "") || "Scheduled task";
       return (
-        <div key={u0.id} className="wwake" data-iid={u0.id} title={u0.text}>
-          <span className="wwake-t">{wakeTitle(u0.text || "")}</span>
+        <div
+          key={u0.id}
+          className="wwake"
+          data-iid={u0.id}
+          data-turn-id={`u:${u0.id}`}
+          data-turn-role="user"
+          data-turn-group={turnKey}
+          data-turn-speaker="Scheduled"
+          data-turn-prompt={schedTitle}
+          data-turn-time={clockOf(u0.startedAt)}
+          title={u0.text}
+        >
+          <span className="wwake-t">{schedTitle}</span>
           {u0.wakeRuns && <span className="wwake-n"> · {u0.wakeRuns.n} runs since {new Date(u0.wakeRuns.since).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}, same answer</span>}
         </div>
       );
+    }
     const note = splitFileNote(u0.text || "");
     const u = note.files.length ? { ...u0, text: note.text, attachments: [...(u0.attachments || []), ...note.files] } : u0;
-    const uSnippet = cleanMessageText(u.text || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    const uPrompt = cleanMessageText(u.text || "").replace(/\s+/g, " ").trim().slice(0, 280);
     return (
     <div
       key={u.id}
       data-turn-id={`u:${u.id}`}
       data-turn-role="user"
+      data-turn-group={turnKey}
       data-turn-speaker="You"
-      data-turn-snippet={uSnippet}
+      data-turn-prompt={uPrompt || (u.attachments?.length ? "Attached file" : "")}
+      data-turn-snippet={uPrompt.slice(0, 120)}
       data-turn-time={clockOf(u.startedAt)}
     >
     <div className={`wu-wrap ${hl === u.id ? "whit" : ""} ${sel?.on ? "wsel-on" : ""} ${sel?.picked.has(u.id) ? "wsel-y" : ""}`} data-iid={u.id} onClick={sel?.on ? () => sel.toggle(u.id) : undefined}>
@@ -586,10 +666,48 @@ function RunBlockImpl({ run, items, now, after, diff, onDiff, idle, boxed }: Run
     </div>
     );
   };
+  const chatAgent = useContext(ChatAgentCtx);
+  const turnSpeaker = agentName(chatAgent || agentKey(items[0]?.threadId || ""));
+  const schedUser = users.find((u) => u.by === "schedule");
+  const leadCmd = lead[0] || bangs[0];
+  const rawPrompt = firstPrompt
+    ? cleanPromptSnippet(firstPrompt.text || "", 280) || (firstPrompt.attachments?.length ? "Attached file" : "")
+    : schedUser
+      ? wakeTitle(schedUser.text || "") || "Scheduled task"
+      : leadCmd
+        ? cleanPromptSnippet(leadCmd.command || leadCmd.text || "", 280) || "Command"
+        : run?.prompt
+          ? cleanPromptSnippet(run.prompt, 280)
+          : "";
+  const turnPrompt = rawPrompt || (schedUser ? "Scheduled task" : leadCmd ? "Command" : "Turn");
+  const lastAgent = final || [...rest].reverse().find((i) => i.kind === "agent" && i.text?.trim());
+  const firstErr = rest.find((i) => i.kind === "error" && i.text?.trim());
+  const turnReply = stripMarkdownSnippet(lastAgent?.text || firstErr?.text || "", 180);
+  const turnStatus: "need" | "err" | "run" | "ok" = items.some((i) => isAsk(i) && i.status === "started")
+    ? "need"
+    : running
+      ? "run"
+      : run?.status === "failed" || items.some((i) => i.kind === "error")
+        ? "err"
+        : "ok";
+  const turnTime = clockOf(run?.startedAt || items[0]?.startedAt);
   const Box = boxed ? "div" : Fragment;
-  const boxProps = boxed ? { className: `wrun${running || (!!hl && items.some((i) => i.id === hl)) ? " wrun-live" : ""}` } : {};
+  const boxProps = boxed
+    ? {
+        className: `wrun${running || (!!hl && items.some((i) => i.id === hl)) ? " wrun-live" : ""}`,
+        "data-turn-id": `run:${run?.id || items[0]?.id || "turn"}`,
+        "data-turn-role": "turn",
+        "data-turn-prompt": turnPrompt,
+        "data-turn-reply": turnReply,
+        "data-turn-time": turnTime,
+        "data-turn-status": turnStatus,
+        "data-turn-steps": String(work.length),
+        "data-turn-speaker": turnSpeaker,
+      }
+    : {};
   return (
     <Box {...boxProps}>
+      <TurnGroupCtx.Provider value={turnKey}>
       {lead.map((b) => (
         <UserShell key={b.id} it={b} />
       ))}
@@ -645,6 +763,7 @@ function RunBlockImpl({ run, items, now, after, diff, onDiff, idle, boxed }: Run
         </div>
       )}
       {after}
+      </TurnGroupCtx.Provider>
     </Box>
   );
 }

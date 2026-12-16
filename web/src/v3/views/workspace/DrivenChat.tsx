@@ -24,7 +24,7 @@ import { useShell } from "../../ctx";
 import { agentName, useV3 } from "../../live";
 import { DetailsBtn, ListShowBtn, TopBarItem, TopReveal } from "./barToggles";
 import { agentCommands } from "./agentCommands";
-import { blocksOf, ChatAgentCtx, FoldItem, isReviewItem, kidState, RunBlock, SubagentCard, useTick } from "./ChatBlocks";
+import { blocksOf, ChatAgentCtx, clockOf, FoldItem, isReviewItem, kidState, RunBlock, stripMarkdownSnippet, SubagentCard, useTick } from "./ChatBlocks";
 import { Composer, useAttachments, type PickCommand } from "./Composer";
 import { DiffDrawer } from "./DiffDrawer";
 import { gitKey, isLoopback, runDiff, useDiffNav, useGit } from "./git";
@@ -39,7 +39,7 @@ import { claudeModelList } from "./NewThread";
 import { QueueList, type QueueListHandle } from "./QueueList";
 import { ReviewCard, ReviewStart } from "./Review";
 import { childMap, descendants, drivenLabel, drivenThreads, PERM_MODES, WORKSPACE_LABEL, workspaceOf } from "./rows";
-import { markFeedScroll, ScrollJump, useKeepPlace, useStickBottom } from "./ScrollJump";
+import { scrollFeedToBottom, ScrollJump, syncFeedTopAttr, useKeepPlace, useStickBottom } from "./ScrollJump";
 import { NewLine, PendingBubbles, sinceText, useNewMark, usePendingSends } from "./sendMarks";
 import { drivenTerm, TermDock, toggleTerm, useTermOpen } from "./TermDock";
 import { ComposerPills, ContextRing, DegradedBanner, requestMacAccessibility, type ControlPillSpec } from "./UnifiedComposer";
@@ -279,12 +279,15 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
   // Before paint, so a thread never shows its top for a frame on open.
   useLayoutEffect(() => {
     const el = feed.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (pinned.current) scrollFeedToBottom(el);
+    else syncFeedTopAttr(el);
   }, [lastLen, t.id]);
   useEffect(() => {
     pinned.current = true;
+    setAtBottom(true);
   }, [t.id]);
-  useStickBottom(feed, pinned, t.id);
+  useStickBottom(feed, pinned, t.id, setAtBottom);
   const hlId = useHitFocus({ hit: hit || null, items: detail.items, runs: detail.runs, scroller: feed, pinned });
   const sel = useSelection(t.id);
   const allBlocks = useMemo(() => [...pastBlocks, ...blocks], [pastBlocks, blocks]);
@@ -639,12 +642,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
       <div
         className={`wfeed ${sel.on ? "wselecting" : ""}`}
         ref={feed}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          markFeedScroll(el);
-          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-          if (pinned.current !== atBottom) setAtBottom(pinned.current);
-        }}
+        data-scroll-at-top="true"
       >
         {parent && (
           <div className="wsubof">
@@ -685,27 +683,56 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
           );
         })}
         <PendingBubbles list={sent.list} drop={sent.drop} />
-        {t.error && t.status === "error" && !running && <ErrorCard t={t} runs={detail.runs} items={detail.items} />}
+        {t.error && t.status === "error" && !running && (
+          <div
+            data-turn-id="err:thread"
+            data-turn-role="error"
+            data-turn-status="err"
+            data-turn-speaker={agentName(t.agent)}
+            data-turn-prompt="Thread error"
+            data-turn-reply={stripMarkdownSnippet(t.error, 180)}
+            data-turn-time={clockOf(t.updatedAt)}
+          >
+            <ErrorCard t={t} runs={detail.runs} items={detail.items} />
+          </div>
+        )}
         {[...cards.keys()].filter((k) => !usedCards.has(k)).map((k) => (
           <SubagentCard key={k} list={cards.get(k)!} kids={kids} needIds={needIds} now={now} />
         ))}
         {!reviewInBlock && reviewCard}
         <AskAnnouncer asks={asks} />
-        {asks.map((a) => (
-          <div
-            key={a.approvalId}
-            data-turn-id={`ask:${a.approvalId}`}
-            data-turn-role="approval"
-            data-turn-speaker="Approval"
-            data-turn-snippet={(a.body || a.verb || "Approval required").replace(/\s+/g, " ").trim().slice(0, 120)}
-          >
-            <Boundary what="This request">
-              <WsApproval ask={a} />
-            </Boundary>
-          </div>
-        ))}
+        {asks.map((a) => {
+          const promptText = stripMarkdownSnippet(a.verb || "Approval required", 120) || "Approval required";
+          const replyText = stripMarkdownSnippet(a.body || "", 180);
+          return (
+            <div
+              key={a.approvalId}
+              data-turn-id={`ask:${a.approvalId}`}
+              data-turn-role="approval"
+              data-turn-status="need"
+              data-turn-speaker={agentName(a.agent || t.agent)}
+              data-turn-prompt={promptText}
+              data-turn-reply={replyText}
+              data-turn-snippet={(replyText || promptText).slice(0, 120)}
+              data-turn-time={clockOf(a.approval?.createdAt)}
+            >
+              <Boundary what="This request">
+                <WsApproval ask={a} />
+              </Boundary>
+            </div>
+          );
+        })}
       </div>
-      <ScrollJump el={feed} showNew={newMark.showJump} onSawNew={newMark.onSawNew} onJumpNew={newMark.onJumpNew} />
+      <ScrollJump
+        el={feed}
+        showNew={newMark.showJump}
+        onSawNew={newMark.onSawNew}
+        onJumpNew={newMark.onJumpNew}
+        onPinBottom={() => {
+          pinned.current = true;
+          setAtBottom(true);
+        }}
+      />
       </div>
       </ChatAgentCtx.Provider>
       </HitCtx.Provider>

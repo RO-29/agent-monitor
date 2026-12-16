@@ -45,6 +45,8 @@ struct ThreadChatView: View {
     @State private var atBottom = true
     /// When the bottom marker last left the screen; a composer that grows pushes it out without a scroll.
     @State private var bottomLeftAt = Date.distantPast
+    @State private var scrubUntil = Date.distantPast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var atTop = true
     @State private var selecting = false
     @State private var selected: Set<String> = []
@@ -474,6 +476,7 @@ struct ThreadChatView: View {
     }
     func clampFind(_ n: Int) { if findAt >= n { findAt = max(n - 1, 0) } }
     func follow(_ proxy: ScrollViewProxy) {
+        guard Date() >= scrubUntil else { return }
         if atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 { proxy.scrollTo("bottom", anchor: .bottom) }
     }
     var findState: (on: Bool, text: String, at: Int, hits: Int) { (finding, findText, findAt, findHits.count) }
@@ -775,7 +778,10 @@ struct ThreadChatView: View {
             chatFooterCards(target)
             Color.clear.frame(height: 1).id("bottom")
                 .onAppear { atBottom = true }
-                .onDisappear { atBottom = false; bottomLeftAt = Date() }
+                .onDisappear {
+                    atBottom = false
+                    if Date() >= scrubUntil { bottomLeftAt = Date() }
+                }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
@@ -821,7 +827,7 @@ struct ThreadChatView: View {
                 .accessibilityElement(children: .combine)
         }
         if let e = driven?.error, !e.isEmpty, driven?.status == "error" {
-            InlineError(message: e)
+            InlineError(message: e).id("err:thread")
         }
         if let d = drivenID, thread?.handover == "terminal" {
             HStack(spacing: 8) {
@@ -859,7 +865,10 @@ struct ThreadChatView: View {
             .background(Tok.panel2, in: RoundedRectangle(cornerRadius: Radius.card))
             .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(Tok.err.opacity(0.45), lineWidth: 1))
         }
-        ForEach(asks) { a in HookApprovalCard(a: a, showHeader: false, fromTitle: approvalFromTitle(a)) }
+        ForEach(asks) { a in
+            HookApprovalCard(a: a, showHeader: false, fromTitle: approvalFromTitle(a))
+                .id("ask:\(a.id)")
+        }
         let visiblePrompts = asks.isEmpty
             ? sessionPrompts
             : sessionPrompts.filter {
@@ -868,6 +877,7 @@ struct ThreadChatView: View {
             }
         ForEach(visiblePrompts) { it in
             PromptNeedCard(item: it, showHeader: false, api: api)
+                .id("prompt:\(it.id)")
         }
         ForEach(cursorStoppedItems) { it in
             let sid = it.sessionId ?? it.threadId ?? sessionID ?? ""
@@ -958,12 +968,48 @@ struct ThreadChatView: View {
                 // The queue panel or an error makes the composer taller: keep a reader who was at the bottom there.
                 .background(GeometryReader { g in
                     Color.clear.onChange(of: g.size.height) { old, new in
-                        guard new != old, atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 else { return }
+                        guard new != old, Date() >= scrubUntil, atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 else { return }
                         // No slide: rows that come and go one by one (Working, Alert, mode line) made the chat bounce.
                         var t = Transaction(); t.disablesAnimations = true
                         withTransaction(t) { proxy.scrollTo("bottom", anchor: .bottom) }
                     }
                 })
+            }
+        }
+    }
+
+    @ViewBuilder private func turnScrubberOverlay(_ proxy: ScrollViewProxy) -> some View {
+        if loaded && !finding && !selecting {
+            let visiblePrompts = asks.isEmpty
+                ? sessionPrompts
+                : sessionPrompts.filter {
+                    let pk = $0.promptKey ?? ""
+                    return pk.hasPrefix("cursor-wait:") || pk.hasPrefix("claude-wait:")
+                }
+            let threadErr = (driven?.status == "error") ? driven?.error : nil
+            let turns = TurnScrubberBuilder.build(
+                top: scriptTree.top,
+                kids: scriptTree.kids,
+                running: running,
+                threadError: threadErr,
+                asks: asks,
+                prompts: visiblePrompts
+            )
+            if turns.count >= 2 {
+                TurnScrubberRail(turns: turns) { entry, isContinuous in
+                    scrubUntil = Date().addingTimeInterval(0.75)
+                    atBottom = false
+                    bottomLeftAt = .distantPast
+                    if isContinuous || reduceMotion {
+                        proxy.scrollTo(entry.scrollId, anchor: .top)
+                    } else {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            proxy.scrollTo(entry.scrollId, anchor: .top)
+                        }
+                    }
+                }
+                .padding(.top, 56)
+                .padding(.bottom, 56)
             }
         }
     }
@@ -1058,6 +1104,7 @@ struct ThreadChatView: View {
                     if new > old, atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
                 }
                 .environment(\.canFillComposer, true)
+                .overlay(alignment: .trailing) { turnScrubberOverlay(proxy) }
                 .overlay(alignment: .topTrailing) { scrollTopButton(proxy) }
                 .overlay(alignment: .bottom) { scrollBottomButton(proxy) }
                 .task(id: jump) { if let jump { await jumpTo(jump, target, proxy) } }

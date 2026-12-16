@@ -1,24 +1,61 @@
-import { useLayoutEffect, useRef, useEffect, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useEffect, useState, type MutableRefObject, type RefObject } from "react";
 
-const scrollTimers = new WeakMap<HTMLElement, number>();
+const smoothUntil = new WeakMap<HTMLElement, number>();
+const unpinHooks = new WeakMap<HTMLElement, () => void>();
+const prefersReducedMotion = () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-// Prevents horizontal drift on chat feeds and briefly reveals the subtle overlay scrollbar while scrolling.
-export function markFeedScroll(el: HTMLElement) {
-  if (el.scrollLeft !== 0) el.scrollLeft = 0;
-  el.classList.add("is-scrolling");
-  const prev = scrollTimers.get(el);
-  if (prev) window.clearTimeout(prev);
-  scrollTimers.set(
-    el,
-    window.setTimeout(() => {
-      el.classList.remove("is-scrolling");
-      scrollTimers.delete(el);
-    }, 900),
-  );
+// Flips data-scroll-at-top only when crossing 4px so top-edge fade does not thrash styles per pixel.
+export function syncFeedTopAttr(el: HTMLElement) {
+  const next = el.scrollTop <= 4 ? "true" : "false";
+  if (el.dataset.scrollAtTop !== next) el.dataset.scrollAtTop = next;
+}
+
+// Follows bottom without cutting short an active smooth scroll from ScrollJump.
+export function scrollFeedToBottom(el: HTMLElement) {
+  if (el.scrollHeight - el.scrollTop - el.clientHeight <= 1) {
+    syncFeedTopAttr(el);
+    return;
+  }
+  if (Date.now() < (smoothUntil.get(el) || 0)) {
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  } else {
+    el.scrollTop = el.scrollHeight;
+  }
+  syncFeedTopAttr(el);
+}
+
+// Suspends bottom-follow before explicit upward jumps (e.g. turn scrubber click or drag).
+export function unpinFeed(el: HTMLElement) {
+  smoothUntil.delete(el);
+  unpinHooks.get(el)?.();
+}
+
+function hasScrollableUpwardAncestor(target: EventTarget | null, boundary: HTMLElement): boolean {
+  let node = target instanceof HTMLElement ? target : null;
+  while (node && node !== boundary) {
+    if (node.scrollTop > 0 && node.scrollHeight > node.clientHeight + 1) {
+      const oy = window.getComputedStyle(node).overflowY;
+      if (oy === "auto" || oy === "scroll" || oy === "overlay") return true;
+    }
+    node = node.parentElement;
+  }
+  return false;
 }
 
 /** Top and Bottom buttons over a chat feed; each shows only when that end is far away. */
-export function ScrollJump({ el, showNew = true, onSawNew, onJumpNew }: { el: RefObject<HTMLDivElement | null>; showNew?: boolean; onSawNew?: () => void; onJumpNew?: () => void }) {
+export function ScrollJump({
+  el,
+  showNew = true,
+  onSawNew,
+  onJumpNew,
+  onPinBottom,
+}: {
+  el: RefObject<HTMLDivElement | null>;
+  showNew?: boolean;
+  onSawNew?: () => void;
+  onJumpNew?: () => void;
+  onPinBottom?: () => void;
+}) {
   const [pos, setPos] = useState({ top: false, bottom: false, fresh: "" as "" | "up" | "down" });
   const sawRef = useRef(onSawNew);
   sawRef.current = onSawNew;
@@ -26,6 +63,7 @@ export function ScrollJump({ el, showNew = true, onSawNew, onJumpNew }: { el: Re
     const f = el.current;
     if (!f) return;
     const read = () => {
+      syncFeedTopAttr(f);
       const far = Math.max(300, f.clientHeight);
       const nl = f.querySelector<HTMLElement>(".wnewline");
       const y = nl ? nl.getBoundingClientRect().top - f.getBoundingClientRect().top : 0;
@@ -51,10 +89,21 @@ export function ScrollJump({ el, showNew = true, onSawNew, onJumpNew }: { el: Re
   }, [el]);
   const go = (to: "top" | "bottom") => {
     const f = el.current;
-    if (f) f.scrollTo({ top: to === "top" ? 0 : f.scrollHeight, behavior: "auto" });
+    if (!f) return;
+    const behavior: ScrollBehavior = prefersReducedMotion() ? "auto" : "smooth";
+    if (to === "bottom") {
+      if (behavior === "smooth") smoothUntil.set(f, Date.now() + 380);
+      onPinBottom?.();
+    } else {
+      unpinFeed(f);
+    }
+    f.scrollTo({ top: to === "top" ? 0 : f.scrollHeight, behavior });
   };
   const toNew = () => {
-    el.current?.querySelector<HTMLElement>(".wnewline")?.scrollIntoView({ block: "start", inline: "nearest" });
+    const f = el.current;
+    if (f) unpinFeed(f);
+    const behavior: ScrollBehavior = prefersReducedMotion() ? "auto" : "smooth";
+    f?.querySelector<HTMLElement>(".wnewline")?.scrollIntoView({ block: "start", inline: "nearest", behavior });
     onJumpNew?.();
   };
   const wantNew = showNew && !!pos.fresh;
@@ -93,6 +142,7 @@ export function useKeepPlace(el: RefObject<HTMLDivElement | null>) {
     if (a && Date.now() - a.t > 15_000) at.current = null; // the load failed: forget the mark
     if (!f || !at.current || !a || f.scrollHeight === a.h) return;
     f.scrollTop = a.top + f.scrollHeight - a.h;
+    syncFeedTopAttr(f);
     at.current = null;
   });
   return () => {
@@ -101,22 +151,119 @@ export function useKeepPlace(el: RefObject<HTMLDivElement | null>) {
   };
 }
 
-// While pinned, keep the feed at the bottom when the box shrinks (queue, composer) or any turn grows in place.
-export function useStickBottom(el: RefObject<HTMLDivElement | null>, pinned: RefObject<boolean>, key: unknown) {
+// Tracks scroll-up intent so streaming never fights the user; re-pins within 16px of bottom.
+export function useStickBottom(
+  el: RefObject<HTMLDivElement | null>,
+  pinned: MutableRefObject<boolean>,
+  key: unknown,
+  onAtBottom?: (atBottom: boolean) => void,
+) {
+  const onBottomRef = useRef(onAtBottom);
+  onBottomRef.current = onAtBottom;
   useEffect(() => {
     const f = el.current;
     if (!f) return;
     let raf = 0;
+    let prevTop = f.scrollTop;
+    let prevH = f.scrollHeight;
+    let prevC = f.clientHeight;
+    let lastReported: boolean | null = null;
+    let touchWasPinned = false;
+    let touchMovedUp = false;
+    syncFeedTopAttr(f);
+
+    const report = (val: boolean) => {
+      if (lastReported !== val) {
+        lastReported = val;
+        onBottomRef.current?.(val);
+      }
+    };
+    const unpin = () => {
+      smoothUntil.delete(f);
+      pinned.current = false;
+      report(false);
+    };
+    unpinHooks.set(f, unpin);
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0 && !hasScrollableUpwardAncestor(e.target, f)) unpin();
+    };
+    const onTouchStart = () => {
+      touchWasPinned = pinned.current;
+      touchMovedUp = false;
+      if (pinned.current) {
+        smoothUntil.delete(f);
+        pinned.current = false;
+      }
+    };
+    const onTouchEnd = () => {
+      if (!touchWasPinned) return;
+      const below = f.scrollHeight - f.scrollTop - f.clientHeight;
+      if (!touchMovedUp && below <= 16) {
+        pinned.current = true;
+        report(true);
+      } else {
+        report(false);
+      }
+      touchWasPinned = false;
+    };
+    const onScroll = () => {
+      const top = f.scrollTop;
+      const h = f.scrollHeight;
+      const c = f.clientHeight;
+      const below = h - top - c;
+      const shrank = h < prevH || c > prevC;
+      const movedUp = top < prevTop - 0.5 && !(shrank && below <= 16);
+      prevTop = top;
+      prevH = h;
+      prevC = c;
+      syncFeedTopAttr(f);
+      if (movedUp) {
+        touchMovedUp = true;
+        unpin();
+      } else if (below <= 16) {
+        smoothUntil.delete(f);
+        pinned.current = true;
+        report(true);
+      } else {
+        // Keep UI unread tracking aligned even if another hook mutated pinned.current directly.
+        report(pinned.current);
+      }
+    };
     const stick = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        if (pinned.current && f.scrollHeight - f.scrollTop - f.clientHeight > 1) f.scrollTop = f.scrollHeight;
+        if (pinned.current) {
+          scrollFeedToBottom(f);
+          prevTop = f.scrollTop;
+          prevH = f.scrollHeight;
+          prevC = f.clientHeight;
+        } else {
+          syncFeedTopAttr(f);
+        }
+        report(pinned.current);
       });
     };
+
+    f.addEventListener("wheel", onWheel, { passive: true });
+    f.addEventListener("touchstart", onTouchStart, { passive: true });
+    f.addEventListener("touchend", onTouchEnd, { passive: true });
+    f.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    f.addEventListener("scroll", onScroll, { passive: true });
     const ro = new ResizeObserver(stick);
     ro.observe(f);
     const mo = new MutationObserver(stick);
     mo.observe(f, { childList: true, subtree: true, characterData: true });
-    return () => (cancelAnimationFrame(raf), ro.disconnect(), mo.disconnect());
+    return () => {
+      cancelAnimationFrame(raf);
+      if (unpinHooks.get(f) === unpin) unpinHooks.delete(f);
+      f.removeEventListener("wheel", onWheel);
+      f.removeEventListener("touchstart", onTouchStart);
+      f.removeEventListener("touchend", onTouchEnd);
+      f.removeEventListener("touchcancel", onTouchEnd);
+      f.removeEventListener("scroll", onScroll);
+      ro.disconnect();
+      mo.disconnect();
+    };
   }, [el, pinned, key]);
 }

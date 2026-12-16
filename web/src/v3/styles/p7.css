@@ -176,7 +176,7 @@
 .v3 .ws .wbang-c{position:relative;padding-right:96px}
 .v3 .ws .wbang-c .wcpy{position:absolute;right:0;top:-2px}
 /* code blocks: Copy sits in a header strip, so it never covers the end of a long line */
-.v3 .md .mdcode-w{border:1px solid var(--line);border-radius:8px;margin:12px 0 14px;overflow:hidden;max-width:100%;min-width:0;background:var(--panel-2)}
+.v3 .md .mdcode-w{border:1px solid var(--line);border-radius:8px;margin:18px 0;overflow:hidden;max-width:100%;min-width:0;background:var(--panel-2)}
 .v3 .md .mdcode-h{display:flex;align-items:center;gap:8px;min-height:28px;padding:3px 6px 3px 14px;border-bottom:1px solid var(--line);font:11.5px var(--f-mono);color:var(--muted)}
 .v3 .md .mdcode-h .mdlang{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .v3 .md .mdcode-w .mdcpy,.v3 .md .mdcode-w .mdfill{padding:2px 7px;opacity:1;border-color:transparent;background:none;color:var(--muted)}
