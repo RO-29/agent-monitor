@@ -107,7 +107,7 @@ func newOrchManager(store *OrchStore, approvals *ApprovalStore) *OrchManager {
 		claude:  defaultClaudeConfig(),
 		watched: lookupWatched,
 		git:     newOrchGit(), agents: newOrchAgents(),
-		acpCommand: func(a acpAgent, th *OThread) (*exec.Cmd, error) { return acpCommandFor(a) },
+		acpCommand: func(a acpAgent, th *OThread) (*exec.Cmd, error) { return acpCommandForThread(a, th) },
 		mcp:        defaultOrchMCP, daemonURL: defaultDaemonURL(), stateDir: stateDir(),
 	}
 	m.holdFor = func() time.Duration {
@@ -118,6 +118,11 @@ func newOrchManager(store *OrchStore, approvals *ApprovalStore) *OrchManager {
 		defer approvals.mu.Unlock()
 		return time.Duration(approvals.settings.DrivenApprovalTimeoutSec) * time.Second
 	}
+	if approvals != nil {
+		approvals.mu.Lock()
+		approvals.drivenReadOnly = m.approvalThreadReadOnly
+		approvals.mu.Unlock()
+	}
 	if err := store.RecoverAfterRestart(); err != nil {
 		log.Printf("orch: recover: %v", err)
 	}
@@ -126,7 +131,7 @@ func newOrchManager(store *OrchStore, approvals *ApprovalStore) *OrchManager {
 	}
 	if threads, _, err := store.Threads(); err == nil {
 		for _, th := range threads {
-			if th.NativeID != "" {
+			if th.NativeID != "" && !th.PendingFork {
 				m.natives[th.NativeID] = th.ID
 			}
 		}
@@ -182,6 +187,8 @@ func (m *OrchManager) driver(id string) (orchDriver, error) {
 			turnRuns: map[string]string{}, waits: map[string]*orchWait{}}
 	case "pi":
 		d = newPiDriver(base, th)
+	case "opencode":
+		d = newOpencodeHTTPDriver(base, th)
 	default:
 		d = newACPDriver(base, th)
 	}
@@ -205,6 +212,11 @@ type orchCreate struct {
 	Workspace string `json:"workspace,omitempty"`
 	// Attachments are upload ids sent with the first prompt.
 	Attachments []string `json:"attachments,omitempty"`
+	// Cursor ACP launch options (-w, --worktree-base, --add-dir, --auto-review).
+	CursorWorktree   string   `json:"cursorWorktree,omitempty"`
+	WorktreeBase     string   `json:"worktreeBase,omitempty"`
+	AddDirs          []string `json:"addDirs,omitempty"`
+	CursorAutoReview bool     `json:"cursorAutoReview,omitempty"`
 	// Set by template runs and schedules.
 	TemplateID string `json:"-"`
 	ScheduleID string `json:"-"`
@@ -385,8 +397,19 @@ func (m *OrchManager) newThread(in orchCreate, nativeID string) (*OThread, error
 		if a, _ := m.acpAgent(in.Agent); resolveBinary(a.Command) == "" {
 			return nil, orchBadRequest(a.Name + " is not installed: " + a.Command + " was not found")
 		}
+		if in.Agent == "opencode" {
+			if err := opencodeThreadOptions(th, in); err != nil {
+				return nil, err
+			}
+			return th, nil
+		}
 		if err := acpThreadOptions(th, in); err != nil {
 			return nil, err
+		}
+		if in.Agent == "cursor" {
+			if err := cursorThreadOptions(th, in); err != nil {
+				return nil, err
+			}
 		}
 		return th, nil
 	}
@@ -449,10 +472,54 @@ func (m *OrchManager) insertThread(th *OThread) error {
 	}); err != nil {
 		return err
 	}
-	if th.NativeID != "" {
+	if th.NativeID != "" && !th.PendingFork {
 		m.setNative(th.ID, th.NativeID)
 	}
 	return nil
+}
+
+// opencodeThreadOptions validates the OpenCode agent mode and enforces plan mode for read-only sandboxes.
+func opencodeThreadOptions(th *OThread, in orchCreate) error {
+	mode, err := normalizeOpencodeMode(in.PermissionMode, false)
+	if err != nil {
+		return err
+	}
+	if in.Sandbox == "read-only" || in.Workspace == "read-only" || (th != nil && threadReadOnly(th)) {
+		mode, err = normalizeOpencodeMode("plan", true)
+		if err != nil {
+			return err
+		}
+	}
+	th.PermissionMode = mode
+	return nil
+}
+
+// approvalThreadReadOnly reports whether an approval belongs to a read-only driven thread.
+func (m *OrchManager) approvalThreadReadOnly(a *Approval) bool {
+	if m == nil || m.store == nil || a == nil {
+		return false
+	}
+	id := strings.TrimSpace(a.DrivenID)
+	if id == "" && a.SessionID != "" {
+		native := a.SessionID
+		if _, rest, ok := strings.Cut(native, ":"); ok {
+			native = rest
+		}
+		id = m.DrivenID(native)
+	}
+	if id == "" {
+		return false
+	}
+	th, err := m.store.Thread(id)
+	return err == nil && threadReadOnly(th)
+}
+
+// checkSendGates enforces handover and spend-cap guards before sending or queueing work on a thread.
+func (m *OrchManager) checkSendGates(id string) error {
+	if m.handover(id).Live {
+		return orchConflict("live")
+	}
+	return m.spendGate(id)
 }
 
 func (m *OrchManager) Send(id, text string) (string, error) {
@@ -481,7 +548,7 @@ func (m *OrchManager) SendWith(id, text string, attachments []string) (string, e
 	if cmd := bangCommand(text); cmd != "" && len(attachments) == 0 {
 		return m.runBang(id, cmd)
 	}
-	if err := m.spendGate(id); err != nil {
+	if err := m.checkSendGates(id); err != nil {
 		return "", err
 	}
 	d, err := m.driver(id)
@@ -531,4 +598,321 @@ func (m *OrchManager) Shutdown() {
 		go func() { defer wg.Done(); d.shutdown() }()
 	}
 	wg.Wait()
+}
+
+// cursorThreadOptions validates and stores Cursor-specific ACP launch options on th.
+func cursorThreadOptions(th *OThread, in orchCreate) error {
+	switch in.Sandbox {
+	case "":
+	case "enabled", "disabled":
+		th.Sandbox = in.Sandbox
+	case "read-only":
+		th.Sandbox = "enabled"
+	default:
+		return orchBadRequest("cursor sandbox must be enabled or disabled")
+	}
+	if wt := strings.TrimSpace(in.CursorWorktree); wt != "" {
+		if strings.HasPrefix(wt, "-") {
+			return orchBadRequest("cursorWorktree must not start with -")
+		}
+		th.CursorWorktree = wt
+	}
+	if base := strings.TrimSpace(in.WorktreeBase); base != "" {
+		if strings.HasPrefix(base, "-") {
+			return orchBadRequest("worktreeBase must not start with -")
+		}
+		th.WorktreeBase = base
+	}
+	for _, raw := range in.AddDirs {
+		dir := strings.TrimSpace(raw)
+		if dir == "" {
+			continue
+		}
+		if strings.HasPrefix(dir, "~/") {
+			dir = filepath.Join(homeDir(), dir[2:])
+		}
+		if !filepath.IsAbs(dir) {
+			return orchBadRequest("addDirs entries must be absolute paths")
+		}
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			return orchBadRequest("addDirs directory does not exist: " + dir)
+		}
+		th.AddDirs = append(th.AddDirs, filepath.Clean(dir))
+	}
+	th.CursorAutoReview = in.CursorAutoReview
+	return nil
+}
+
+// Steer sends a mid-turn steering prompt using the driver's native steer support.
+func (m *OrchManager) Steer(id, text string, attachments []string) (string, error) {
+	if strings.TrimSpace(text) == "" && len(attachments) == 0 {
+		return "", orchBadRequest("text is required")
+	}
+	imgs, err := m.resolveUploads(attachments)
+	if err != nil {
+		return "", err
+	}
+	if _, err := m.store.Thread(id); err != nil {
+		return "", err
+	}
+	if err := m.checkSendGates(id); err != nil {
+		return "", err
+	}
+	d, err := m.driver(id)
+	if err != nil {
+		return "", err
+	}
+	switch drv := d.(type) {
+	case *piDriver:
+		return drv.Steer(text, imgs)
+	case *opencodeHTTPDriver:
+		return drv.Steer(text, imgs)
+	case *acpDriver:
+		return drv.Steer(text, imgs)
+	default:
+		return d.send(text, imgs)
+	}
+}
+
+// FollowUp queues a message natively on Pi or Codex, or falls back to the daemon queue.
+func (m *OrchManager) FollowUp(ctx context.Context, id, text string, attachments []string) (string, error) {
+	if strings.TrimSpace(text) == "" && len(attachments) == 0 {
+		return "", orchBadRequest("text is required")
+	}
+	imgs, err := m.resolveUploads(attachments)
+	if err != nil {
+		return "", err
+	}
+	if _, err := m.store.Thread(id); err != nil {
+		return "", err
+	}
+	if err := m.checkSendGates(id); err != nil {
+		return "", err
+	}
+	d, err := m.driver(id)
+	if err != nil {
+		return "", err
+	}
+	switch drv := d.(type) {
+	case *piDriver:
+		return drv.FollowUp(text, imgs)
+	case *codexDriver:
+		if len(imgs) == 0 && drv.live() {
+			if _, qerr := drv.QueueAdd(ctx, text); qerr == nil {
+				return "queued", nil
+			}
+		}
+	}
+	if m.queue != nil {
+		if _, err := m.queue.Add(id, queueAdd{Text: text, Attachments: attachments}); err != nil {
+			return "", err
+		}
+		return "queued", nil
+	}
+	return m.SendWith(id, text, attachments)
+}
+
+type orchRevertIn struct {
+	MessageID string `json:"messageId,omitempty"`
+	TurnID    string `json:"turnId,omitempty"`
+	PartID    string `json:"partId,omitempty"`
+	NumTurns  int    `json:"numTurns,omitempty"`
+	DryRun    bool   `json:"dryRun,omitempty"`
+	Unrevert  bool   `json:"unrevert,omitempty"`
+}
+
+// Revert invokes native file rewind or turn rollback for Claude, Codex, and OpenCode drivers.
+func (m *OrchManager) Revert(ctx context.Context, id string, in orchRevertIn) (map[string]any, error) {
+	if _, err := m.store.Thread(id); err != nil {
+		return nil, err
+	}
+	d, err := m.driver(id)
+	if err != nil {
+		return nil, err
+	}
+	switch drv := d.(type) {
+	case *claudeDriver:
+		res, err := drv.RewindFiles(ctx, in.MessageID, in.DryRun)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "via": "claude-rewind", "result": res}, nil
+	case *codexDriver:
+		var res *CodexRevertResult
+		if strings.TrimSpace(in.TurnID) != "" {
+			res, err = drv.Revert(ctx, in.TurnID)
+		} else {
+			n := in.NumTurns
+			if n <= 0 {
+				n = 1
+			}
+			res, err = drv.Rollback(ctx, n)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "via": "codex-revert", "result": res}, nil
+	case *opencodeHTTPDriver:
+		var info *opencodeHTTPSessionInfo
+		if in.Unrevert {
+			info, err = drv.Unrevert(ctx)
+		} else {
+			info, err = drv.Revert(ctx, in.MessageID, in.PartID)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "via": "opencode-revert", "session": info}, nil
+	default:
+		return nil, orchBadRequest("this agent does not support native revert")
+	}
+}
+
+// Compact triggers native context compaction for Pi or session summarization for OpenCode.
+func (m *OrchManager) Compact(ctx context.Context, id, instructions string) (map[string]any, error) {
+	if _, err := m.store.Thread(id); err != nil {
+		return nil, err
+	}
+	d, err := m.driver(id)
+	if err != nil {
+		return nil, err
+	}
+	switch drv := d.(type) {
+	case *piDriver:
+		res, err := drv.Compact(instructions)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "via": "pi-compact", "result": res}, nil
+	case *opencodeHTTPDriver:
+		if err := drv.Summarize(ctx, "", "", true); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "via": "opencode-summarize"}, nil
+	default:
+		return nil, orchBadRequest("this agent does not support native compact")
+	}
+}
+
+// NativeQueueList reads the driver's built-in queue for Codex, Pi, or ACP threads.
+func (m *OrchManager) NativeQueueList(ctx context.Context, id string) (map[string]any, error) {
+	if _, err := m.store.Thread(id); err != nil {
+		return nil, err
+	}
+	d, err := m.driver(id)
+	if err != nil {
+		return nil, err
+	}
+	switch drv := d.(type) {
+	case *codexDriver:
+		items, err := drv.QueueList(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"via": "codex-queue", "items": items}, nil
+	case *piDriver:
+		steer, follow := drv.QueuedMessages()
+		return map[string]any{"via": "pi-queue", "steering": steer, "followUp": follow}, nil
+	case *acpDriver:
+		return map[string]any{"via": "acp-queue", "prompts": drv.queuedPrompts()}, nil
+	default:
+		return nil, orchBadRequest("this agent does not expose a native queue")
+	}
+}
+
+// NativeQueueAdd appends an item to a driven Codex, Pi, or ACP queue.
+func (m *OrchManager) NativeQueueAdd(ctx context.Context, id, text string) (map[string]any, error) {
+	if strings.TrimSpace(text) == "" {
+		return nil, orchBadRequest("text is required")
+	}
+	if _, err := m.store.Thread(id); err != nil {
+		return nil, err
+	}
+	if err := m.checkSendGates(id); err != nil {
+		return nil, err
+	}
+	d, err := m.driver(id)
+	if err != nil {
+		return nil, err
+	}
+	switch drv := d.(type) {
+	case *codexDriver:
+		item, err := drv.QueueAdd(ctx, text)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "via": "codex-queue", "item": item}, nil
+	case *piDriver:
+		mode, err := drv.FollowUp(text, nil)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "via": "pi-queue", "mode": mode}, nil
+	case *acpDriver:
+		mode, err := drv.send(text, nil)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "via": "acp-queue", "mode": mode}, nil
+	default:
+		return nil, orchBadRequest("this agent does not expose a native queue")
+	}
+}
+
+// NativeQueueUpdate updates one queued item on a driven Codex thread.
+func (m *OrchManager) NativeQueueUpdate(ctx context.Context, id, itemID, text string) (*CodexQueuedSubmission, error) {
+	d, err := m.driver(id)
+	if err != nil {
+		return nil, err
+	}
+	cd, ok := d.(*codexDriver)
+	if !ok {
+		return nil, orchBadRequest("native queue update is supported on Codex threads")
+	}
+	return cd.QueueUpdate(ctx, itemID, text)
+}
+
+// NativeQueueDelete removes one queued item on a driven Codex thread.
+func (m *OrchManager) NativeQueueDelete(ctx context.Context, id, itemID string) (bool, error) {
+	d, err := m.driver(id)
+	if err != nil {
+		return false, err
+	}
+	cd, ok := d.(*codexDriver)
+	if !ok {
+		return false, orchBadRequest("native queue delete is supported on Codex threads")
+	}
+	return cd.QueueDelete(ctx, itemID)
+}
+
+// NativeQueueReorder reorders queued items on a driven Codex thread.
+func (m *OrchManager) NativeQueueReorder(ctx context.Context, id string, ids []string) error {
+	d, err := m.driver(id)
+	if err != nil {
+		return err
+	}
+	cd, ok := d.(*codexDriver)
+	if !ok {
+		return orchBadRequest("native queue reorder is supported on Codex threads")
+	}
+	return cd.QueueReorder(ctx, ids)
+}
+
+// NativeQueueStart starts the next queued item immediately on a driven Codex thread.
+func (m *OrchManager) NativeQueueStart(ctx context.Context, id string) (*CodexQueueStartResult, error) {
+	if _, err := m.store.Thread(id); err != nil {
+		return nil, err
+	}
+	if err := m.checkSendGates(id); err != nil {
+		return nil, err
+	}
+	d, err := m.driver(id)
+	if err != nil {
+		return nil, err
+	}
+	cd, ok := d.(*codexDriver)
+	if !ok {
+		return nil, orchBadRequest("native queue start is supported on Codex threads")
+	}
+	return cd.QueueStart(ctx)
 }

@@ -10,7 +10,7 @@ import { useLive } from "../../lib/ws";
 import { NavIcon } from "./NavIcon";
 import "../styles/usage.css";
 
-const AGENT: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "opencode", cursor: "Cursor", pi: "pi" };
+const AGENT: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", cursor: "Cursor", pi: "Pi" };
 const SHORT_NAME: Record<string, string> = { claude: "Claude", codex: "Codex" };
 const ORDER = ["claude", "codex", "opencode", "cursor", "pi"];
 const MAIN = new Set(["claude", "codex"]);

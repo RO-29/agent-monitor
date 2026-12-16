@@ -55,6 +55,10 @@ type queueDriven interface {
 	send(id, text string, atts []string) (string, error)
 }
 
+type queueDrivenSteerer interface {
+	steer(id, text string, atts []string) (string, error)
+}
+
 // queueWatched reads and types into a watched session's tmux pane; tests swap in a fake.
 type queueWatched interface {
 	phase(session string) (phase string, pane string)
@@ -371,12 +375,20 @@ func (q *QueueManager) release(threadID string) {
 }
 
 // deliver sends a claimed item. keep: a refusal that leaves the message queued (cannot steer, terminal live).
-func (q *QueueManager) deliver(it *QItem) (string, error) {
+func (q *QueueManager) deliver(it *QItem, steer bool) (string, error) {
 	defer q.release(it.ThreadID)
 	var mode string
 	var err error
 	if isDrivenID(it.ThreadID) {
-		mode, err = q.driven.send(it.ThreadID, it.Text, it.Attachments)
+		if steer {
+			if ds, ok := q.driven.(queueDrivenSteerer); ok {
+				mode, err = ds.steer(it.ThreadID, it.Text, it.Attachments)
+			} else {
+				mode, err = q.driven.send(it.ThreadID, it.Text, it.Attachments)
+			}
+		} else {
+			mode, err = q.driven.send(it.ThreadID, it.Text, it.Attachments)
+		}
 	} else if wa, ok := q.watched.(queueWatchedAttachments); ok && len(it.Attachments) > 0 {
 		mode, err = "pane", wa.sendWith(it.Session, it.Text, it.Attachments)
 	} else {
@@ -410,11 +422,16 @@ func (q *QueueManager) deliver(it *QItem) (string, error) {
 
 // SendNow sends one message at once: a steer for a running driven thread, a pane send for a watched session.
 func (q *QueueManager) SendNow(threadID, id string) (*QItem, string, error) {
+	return q.SendNowWithOptions(threadID, id, false)
+}
+
+// SendNowWithOptions sends one queued message immediately, steering the active turn when steer is true.
+func (q *QueueManager) SendNowWithOptions(threadID, id string, steer bool) (*QItem, string, error) {
 	it, err := q.claim(threadID, id)
 	if err != nil {
 		return nil, "", err
 	}
-	mode, err := q.deliver(it)
+	mode, err := q.deliver(it, steer)
 	if err != nil {
 		return it, "", err
 	}
@@ -503,7 +520,7 @@ func (q *QueueManager) Kick(threadID string) {
 	q.mu.Lock()
 	q.attempt[threadID] = q.now()
 	q.mu.Unlock()
-	if _, err := q.deliver(it); err != nil {
+	if _, err := q.deliver(it, false); err != nil {
 		log.Printf("queue: %s: %v", threadID, err)
 	}
 }
@@ -646,6 +663,9 @@ func (d orchQueueDriven) status(id string) string {
 func (d orchQueueDriven) terminal(id string) bool { return d.m.handover(id).Terminal }
 func (d orchQueueDriven) send(id, text string, atts []string) (string, error) {
 	return d.m.SendWith(id, text, atts)
+}
+func (d orchQueueDriven) steer(id, text string, atts []string) (string, error) {
+	return d.m.Steer(id, text, atts)
 }
 
 type paneQueueWatched struct{}
@@ -798,8 +818,14 @@ func (m *OrchManager) queueRoutes(mux *http.ServeMux) {
 		writeJSON(w, map[string]any{"ok": true, "items": items})
 	}))
 	mux.HandleFunc("POST /api/queue/{thread}/{id}/send-now", on(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Steer bool `json:"steer"`
+		}
+		if !decodeOptional(w, r, &in) {
+			return
+		}
 		id := r.PathValue("thread")
-		it, mode, err := m.queue.SendNow(id, r.PathValue("id"))
+		it, mode, err := m.queue.SendNowWithOptions(id, r.PathValue("id"), in.Steer)
 		if err != nil {
 			orchWriteErr(w, err)
 			return

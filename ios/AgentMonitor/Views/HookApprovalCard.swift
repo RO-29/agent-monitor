@@ -267,15 +267,22 @@ struct HookApprovalCard: View {
                                 }
                                 if q.isSecret != true { DraftStore.shared.set(draftKey(q.key), text: v) }
                             })
+                        let hint = (q.placeholder?.isEmpty == false ? q.placeholder! : nil)
+                            ?? (q.options.isEmpty ? "Type or say an answer" : "Other: type or say an answer")
                         if q.isSecret == true {
-                            SecureField("Other: enter secret", text: binding)
+                            SecureField(q.placeholder ?? (q.options.isEmpty ? "Enter secret" : "Other: enter secret"), text: binding)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .amField()
                                 .disabled(locked)
                                 .onSubmit { submitAnswers(qs) }
+                        } else if q.isMultiline {
+                            TextField(q.placeholder ?? "Type your response", text: binding, axis: .vertical)
+                                .lineLimit(4...10)
+                                .amField()
+                                .disabled(locked)
                         } else {
-                            VoiceField(placeholder: "Other: type or say an answer", text: binding, disabled: locked) {
+                            VoiceField(placeholder: hint, text: binding, disabled: locked) {
                                 submitAnswers(qs)
                             }
                         }
@@ -395,9 +402,11 @@ struct HookApprovalCard: View {
                         .buttonStyle(.am(o.allows ? .allow : .normal, big: true, full: true))
                         .disabled(locked)
                     }
-                    Button { send(.deny(trimmed(denyMsg) ?? "Keep planning. Do not start yet.")) } label: { Text("Keep planning") }
-                        .buttonStyle(.am(.ghost, big: true, full: true))
-                        .disabled(locked)
+                    if !opts.contains(where: { !$0.allows }) {
+                        Button { send(.deny(trimmed(denyMsg) ?? "Keep planning. Do not start yet.")) } label: { Text("Keep planning") }
+                            .buttonStyle(.am(.ghost, big: true, full: true))
+                            .disabled(locked)
+                    }
                 }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -467,7 +476,11 @@ struct HookApprovalCard: View {
     private func restoreDrafts() {
         for q in a.parsedQuestions where q.isSecret != true && other[q.key] == nil {
             let t = DraftStore.shared.text(draftKey(q.key))
-            if !t.isEmpty { other[q.key] = t }
+            if !t.isEmpty {
+                other[q.key] = t
+            } else if let pre = q.prefill, !pre.isEmpty {
+                other[q.key] = pre
+            }
         }
         if denyMsg.isEmpty {
             denyMsg = DraftStore.shared.text(draftKey("deny"))

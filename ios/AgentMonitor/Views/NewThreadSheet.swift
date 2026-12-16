@@ -211,9 +211,16 @@ struct NewThreadSheet: View {
                     }
                     modelPicker("Codex default")
                 } else {
-                    Picker("Permissions", selection: $perm) {
-                        ForEach(kind == "acp" ? Self.permModes.filter { $0.0 == "manual" || $0.0 == "acceptEdits" } : Self.permModes, id: \.0) {
-                            Text($0.1).tag($0.0)
+                    if agentKey(agent) == "opencode" {
+                        Picker("Mode", selection: $perm) {
+                            Text("Build").tag("build")
+                            Text("Plan").tag("plan")
+                        }
+                    } else if agentKey(agent) != "pi" {
+                        Picker("Permissions", selection: $perm) {
+                            ForEach(kind == "acp" ? Self.permModes.filter { $0.0 == "manual" || $0.0 == "acceptEdits" } : Self.permModes, id: \.0) {
+                                Text($0.1).tag($0.0)
+                            }
                         }
                     }
                     if kind == "claude" {
@@ -241,7 +248,16 @@ struct NewThreadSheet: View {
         .scrollDismissesKeyboard(.interactively)
         .contentMargins(.bottom, 16, for: .scrollContent)
         .safeAreaInset(edge: .bottom, spacing: 0) { startBar }
-        .onChange(of: agent) { _, _ in customModel = false; model = ""; restoreModel(); if kind == "acp" && perm != "acceptEdits" { perm = "manual" } }
+        .onChange(of: agent) { _, _ in
+            customModel = false; model = ""; restoreModel()
+            if agentKey(agent) == "opencode" {
+                if perm != "build" && perm != "plan" { perm = "build" }
+            } else if kind == "acp" && perm != "acceptEdits" {
+                perm = "manual"
+            } else if perm == "build" {
+                perm = "manual"
+            }
+        }
         .onChange(of: loginName) { _, _ in if kind == "claude", !model.isEmpty, !customModel, !modelOptions.contains(where: { $0.id == model }) { model = ""; restoreModel() } }
         .onChange(of: store.claudeLogins) { _, _ in if model.isEmpty { restoreModel() } }
         .onChange(of: store.orchAgents) { _, _ in if model.isEmpty { restoreModel() } }
@@ -522,7 +538,11 @@ struct NewThreadSheet: View {
         if !tray.ids.isEmpty { body["attachments"] = tray.ids }
         let m = model.trimmingCharacters(in: .whitespaces)
         if !m.isEmpty { body["model"] = m }
-        if kind == "codex" { body["sandbox"] = sandbox } else { body["permissionMode"] = perm }
+        if kind == "codex" {
+            body["sandbox"] = sandbox
+        } else if agentKey(agent) != "pi" {
+            body["permissionMode"] = perm
+        }
         if kind == "claude", store.claudeLogins.count > 1, !loginName.isEmpty { body["profile"] = loginName }
         do {
             if place == .terminal {

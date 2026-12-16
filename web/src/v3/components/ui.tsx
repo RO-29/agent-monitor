@@ -5,9 +5,9 @@ import type { ApiState } from "../api/client";
 import { Glyph } from "./NavIcon";
 
 export function AgentBadge({ tool, small, title }: { tool?: string; small?: boolean; title?: string }) {
-  const t = (tool || "").toLowerCase();
-  const cls = t === "claude" ? "cl" : t === "codex" ? "cx" : t === "subagent" || t === "sub" ? "sb" : t === "opencode" ? "oc" : t === "gemini" ? "gm" : t === "cursor" ? "cu" : "ot";
-  const ch = t === "claude" ? "C" : t === "codex" ? "X" : t === "subagent" || t === "sub" ? "S" : (t[0] || "?").toUpperCase();
+  const t = (tool || "").toLowerCase().split(":")[0];
+  const cls = t.startsWith("claude") ? "cl" : t.startsWith("codex") ? "cx" : t === "subagent" || t === "sub" ? "sb" : t.startsWith("opencode") ? "oc" : t.startsWith("gemini") ? "gm" : t.startsWith("cursor") ? "cu" : t === "pi" || t.startsWith("pi-") ? "pi" : "ot";
+  const ch = cls === "cl" ? "C" : cls === "cx" ? "X" : cls === "sb" ? "S" : cls === "pi" ? "π" : (t[0] || "?").toUpperCase();
   return (
     <span className={`ag ${cls}${small ? " sm" : ""}`} title={title || tool}>
       {ch}

@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -102,7 +103,32 @@ func orchSlug(title string) string {
 	return s
 }
 
-// addWorktree runs git worktree add for a child; the worktree is never removed automatically.
+var lookCowWorktree = func() (string, error) {
+	return exec.LookPath("git-cow-worktree")
+}
+
+var runGitWorktreeCmd = func(ctx context.Context, dir string, args ...string) error {
+	_, _, err := (gitRun{ctx: ctx, dir: dir, timeout: 60 * time.Second}).run(args...)
+	return err
+}
+
+// addGitWorktree prefers git cow-worktree when present, falling back to git worktree add.
+func addGitWorktree(ctx context.Context, dir, path, branch, base string) error {
+	if p, err := lookCowWorktree(); err == nil && p != "" {
+		if err := runGitWorktreeCmd(ctx, dir, "cow-worktree", path, "-b", branch, base); err == nil {
+			return nil
+		}
+		_ = runGitWorktreeCmd(ctx, dir, "worktree", "remove", "--force", path)
+		_ = os.RemoveAll(path)
+		_ = runGitWorktreeCmd(ctx, dir, "branch", "-D", branch)
+	}
+	if err := runGitWorktreeCmd(ctx, dir, "worktree", "add", "-b", branch, path, base); err != nil {
+		return fmt.Errorf("git worktree add: %w", err)
+	}
+	return nil
+}
+
+// addWorktree creates a child worktree using git cow-worktree when available; it is never removed automatically.
 func (m *OrchManager) addWorktree(parentCwd, childID, title string) (*OWorktree, string, error) {
 	top, err := gitTopErr(parentCwd)
 	if errors.Is(err, errNotGitRepo) {
@@ -118,8 +144,8 @@ func (m *OrchManager) addWorktree(parentCwd, childID, title string) (*OWorktree,
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	originBranch, _ := git(ctx, parentCwd, "symbolic-ref", "--short", "-q", "HEAD")
-	if _, _, err := (gitRun{ctx: ctx, dir: parentCwd, timeout: 60 * time.Second}).run("worktree", "add", "-b", branch, path, "HEAD"); err != nil {
-		return nil, "", fmt.Errorf("git worktree add: %w", err)
+	if err := addGitWorktree(ctx, parentCwd, path, branch, "HEAD"); err != nil {
+		return nil, "", err
 	}
 	cwd := path
 	real, _ := filepath.EvalSymlinks(parentCwd)

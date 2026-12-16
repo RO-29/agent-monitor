@@ -109,7 +109,10 @@ struct Composer: View {
     private var claudeDeskActive: Bool { busyCLI || (claudeDesk?.running == true) }
     private var claudeDeskSendBlocked: Bool { claudeDesktop && claudeDesk?.canSend == false }
     private var reachable: Bool {
-        drivenID != nil ? !closed : (isCursorDesktopSession || isClaudeDesktopSession) ? true : (pane?.sendable ?? true)
+        if drivenID != nil { return !closed }
+        if isCursorDesktopSession || isClaudeDesktopSession { return true }
+        if capabilities?.canSend == true { return true }
+        return pane?.sendable ?? true
     }
     private var cursorDirectReady: Bool {
         guard let c = cursorChat, c.canSend else { return false }
@@ -130,22 +133,28 @@ struct Composer: View {
     private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !tray.ids.isEmpty }
     private var canSend: Bool {
         reachable
+            && (isCursorDesktopSession || isClaudeDesktopSession || capabilities?.canSend != false)
             && !cursorSendBlocked && !claudeDeskSendBlocked
             && !(isCursorDesktopSession && cursorChat == nil)
             && !(isClaudeDesktopSession && claudeDesk == nil)
             && !sending && !tray.uploading && hasContent
     }
     private var canStopNow: Bool {
-        if drivenID != nil { return !closed && (busyCLI || drivenStatus == "waiting") }
+        if drivenID != nil { return !closed && (busyCLI || drivenStatus == "waiting") && (capabilities?.canStop ?? true) }
         if cursorDesktop { return cursorActive && (capabilities?.canStop ?? true) }
-        if claudeDesktop { return claudeDeskActive }
-        return busyCLI && sessionID != nil && !isCursorDesktopSession && !isClaudeDesktopSession && reachable
+        if claudeDesktop { return claudeDeskActive && (capabilities?.canStop ?? true) }
+        return busyCLI && sessionID != nil && !isCursorDesktopSession && !isClaudeDesktopSession && reachable && (capabilities?.canStop ?? (pane?.sendable ?? true))
     }
     private var draftKey: String { "chat:" + (draftID ?? sessionID ?? drivenID ?? "") }
     /// Claude Code and Codex run a line that starts with ! as a shell command in their terminal.
     private var bashCapable: Bool { sessionID != nil && ["claude", "codex"].contains(agentKey(agent)) }
-    /// A Cursor CLI chat in a terminal agent-monitor can type into: it gets the slash menu, not the ! shell line.
-    private var cursorPane: Bool { sessionID != nil && agentKey(agent) == "cursor" && pane?.sendable == true }
+    /// Agents with slash commands and skill completion in driven threads or sendable terminal panes.
+    private var slashCapable: Bool {
+        let key = agentKey(agent)
+        guard ["claude", "codex", "cursor", "opencode", "pi"].contains(key) else { return false }
+        if drivenID != nil && !closed { return true }
+        return bashCapable || (sessionID != nil && pane?.sendable == true)
+    }
     private var bangTyped: Bool { text.hasPrefix("!") }
     private var bashMode: Bool { bashCapable && bangTyped }
     /// The text Clear removed, kept 5 s for Undo.
@@ -157,7 +166,7 @@ struct Composer: View {
     @State private var skillCmds: [(String, String)] = []
     /// While the box holds "/word" with no space: the agent's built-in commands and skills that match.
     private var slashHits: [(String, String)] {
-        guard bashCapable || cursorPane, text.hasPrefix("/"), !text.contains(" "), !text.contains("\n") else { return [] }
+        guard slashCapable, text.hasPrefix("/"), !text.contains(" "), !text.contains("\n") else { return [] }
         let q = text.dropFirst().lowercased()
         let all = agentSlashCommands(agentKey(agent)) + skillCmds
         var seen = Set<String>()
@@ -312,6 +321,9 @@ struct Composer: View {
                 await openInClaudeDesktop()
             } else if isCursorDesktopSession || cursorDesktop || capabilities?.kind == "cursor-desktop" {
                 await openInCursor()
+            } else if session?.entrypoint == "codex-desktop" || capabilities?.kind == "codex-desktop" {
+                status = "Open this thread in Codex Desktop on your Mac."
+                ToastCenter.shared.show("Open in Codex Desktop on your Mac", icon: "macwindow")
             } else {
                 store.tab = .settings
             }
@@ -1209,7 +1221,7 @@ struct Composer: View {
                         }
                         HStack(spacing: 6) {
                             Spacer(minLength: 0)
-                            let canSteer = drivenID != nil && busyCLI
+                            let canSteer = busyCLI && (capabilities?.canSteer ?? (drivenID != nil))
                             Button(canSteer || it.mode == "steer" ? "Steer" : "Send now") {
                                 Task { await daemonQueueSendNow(threadKey, item: it, steer: canSteer) }
                             }
@@ -1314,8 +1326,9 @@ struct Composer: View {
         case "read-only": return "Read only"
         case "workspace-write": return "Workspace write"
         case "danger-full-access": return "Full access"
+        case "build": return "Build"
         case "agent": return "Agent"
-        case "plan": return agentKey(agent) == "cursor" ? "Plan" : "Plan first"
+        case "plan": return ["cursor", "opencode"].contains(agentKey(agent)) ? "Plan" : "Plan first"
         case "ask": return "Ask"
         case "manual": return "Ask each time"
         case "acceptEdits": return "Accept edits"
@@ -1325,10 +1338,13 @@ struct Composer: View {
     }
 
     private var drivenModeChoices: [(id: String, label: String)] {
-        if let capOpts = capabilities?.controls?.mode?.options, !capOpts.isEmpty {
-            return capOpts.map { ($0, modeDisplayLabel($0)) }
+        if let cap = capabilities?.controls?.mode {
+            if cap.supported == false { return [] }
+            if !cap.options.isEmpty { return cap.options.map { ($0, modeDisplayLabel($0)) } }
         }
         let key = agentKey(agent)
+        if key == "pi" { return [] }
+        if key == "opencode" { return [("build", "Build"), ("plan", "Plan")] }
         if key == "codex" { return [("read-only", "Read only"), ("workspace-write", "Workspace write")] }
         if key == "cursor" { return [("agent", "Agent"), ("plan", "Plan"), ("ask", "Ask")] }
         return [("manual", "Ask each time"), ("acceptEdits", "Accept edits"), ("plan", "Plan first"), ("auto", "Auto")]
@@ -1340,28 +1356,36 @@ struct Composer: View {
             if !cap.options.isEmpty { return cap.options }
         }
         let key = agentKey(agent)
-        if key == "claude" { return ["low", "medium", "high", "xhigh", "max"] }
-        if key == "codex" { return ["low", "medium", "high", "xhigh"] }
+        if key == "claude" { return ["off", "low", "medium", "high", "xhigh", "max"] }
+        if key == "codex" { return ["none", "minimal", "low", "medium", "high", "xhigh", "max"] }
+        if key == "opencode" { return ["low", "medium", "high", "max"] }
+        if key == "pi" { return ["off", "minimal", "low", "medium", "high", "xhigh"] }
         return []
     }
 
     private func drivenPickerBar(_ d: String) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let modelSup = capabilities?.controls?.model?.supported != false
+        let modeSup = capabilities?.controls?.mode?.supported != false
+        let effortSup = capabilities?.controls?.effort?.supported != false
+        let hasModel = modelSup && (!drivenModelChoices.isEmpty || !(pickedModel ?? capabilities?.controls?.model?.current ?? model ?? "").isEmpty)
+        let hasMode = modeSup && (!drivenModeChoices.isEmpty || !(pickedMode ?? capabilities?.controls?.mode?.current ?? drivenMode ?? "").isEmpty)
+        let hasEffort = effortSup && (!drivenEffortChoices.isEmpty || !(pickedEffort ?? capabilities?.controls?.effort?.current ?? drivenEffort ?? "").isEmpty)
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                if !drivenModelChoices.isEmpty { modelMenuChip(d) }
-                modeMenuChip(d)
-                if !drivenEffortChoices.isEmpty { effortMenuChip(d) }
+                if hasModel { modelMenuChip(d) }
+                if hasMode { modeMenuChip(d) }
+                if hasEffort { effortMenuChip(d) }
                 if let pct = contextPercent { contextBadgeView(pct) }
             }
             .padding(.horizontal, 6)
         }
     }
 
-    private func pickerChipLabel(_ text: String, icon: String? = nil) -> some View {
+    private func pickerChipLabel(_ text: String, icon: String? = nil, editable: Bool = true) -> some View {
         HStack(spacing: 4) {
             if let icon { Image(systemName: icon).font(.caption2) }
             Text(text).lineLimit(1)
-            Image(systemName: "chevron.down").font(.caption2)
+            if editable { Image(systemName: "chevron.down").font(.caption2) }
         }
         .font(Typo.xs.weight(.medium)).foregroundStyle(Tok.fg2)
         .padding(.horizontal, 9).padding(.vertical, 5)
@@ -1369,55 +1393,75 @@ struct Composer: View {
         .overlay(Capsule().stroke(Tok.lineHair, lineWidth: 0.75))
     }
 
+    @ViewBuilder
     private func modelMenuChip(_ d: String) -> some View {
         let curModel = pickedModel ?? capabilities?.controls?.model?.current ?? model ?? ""
         let modelLabel = drivenModelChoices.first(where: { $0.id == curModel })?.shown ?? (curModel.isEmpty ? "Default model" : curModel)
-        return Menu {
-            ForEach(drivenModelChoices, id: \.id) { m in
-                Button {
-                    Task { await setDrivenModel(d, model: m.id) }
-                } label: {
-                    if m.id == curModel { Label(m.shown, systemImage: "checkmark") } else { Text(m.shown) }
+        let editable = capabilities?.controls?.model?.editable != false && !drivenModelChoices.isEmpty
+        if editable {
+            Menu {
+                ForEach(drivenModelChoices, id: \.id) { m in
+                    Button {
+                        Task { await setDrivenModel(d, model: m.id) }
+                    } label: {
+                        if m.id == curModel { Label(m.shown, systemImage: "checkmark") } else { Text(m.shown) }
+                    }
                 }
+            } label: {
+                pickerChipLabel(modelLabel)
             }
-        } label: {
-            pickerChipLabel(modelLabel)
+            .disabled(acting)
+        } else {
+            pickerChipLabel(modelLabel, editable: false)
         }
-        .disabled(acting || capabilities?.controls?.model?.editable == false)
     }
 
+    @ViewBuilder
     private func modeMenuChip(_ d: String) -> some View {
-        let curMode = pickedMode ?? capabilities?.controls?.mode?.current ?? drivenMode ?? (agentKey(agent) == "codex" ? "read-only" : agentKey(agent) == "cursor" ? "agent" : "manual")
+        let key = agentKey(agent)
+        let fallbackMode = key == "codex" ? "read-only" : key == "cursor" ? "agent" : key == "opencode" ? "build" : key == "pi" ? "" : "manual"
+        let curMode = pickedMode ?? capabilities?.controls?.mode?.current ?? drivenMode ?? fallbackMode
         let modeLabel = drivenModeChoices.first(where: { $0.id == curMode })?.label ?? modeDisplayLabel(curMode)
-        return Menu {
-            ForEach(drivenModeChoices, id: \.id) { m in
-                Button {
-                    Task { await setDrivenMode(d, mode: m.id) }
-                } label: {
-                    if m.id == curMode { Label(m.label, systemImage: "checkmark") } else { Text(m.label) }
+        let editable = capabilities?.controls?.mode?.editable != false && !drivenModeChoices.isEmpty
+        if editable {
+            Menu {
+                ForEach(drivenModeChoices, id: \.id) { m in
+                    Button {
+                        Task { await setDrivenMode(d, mode: m.id) }
+                    } label: {
+                        if m.id == curMode { Label(m.label, systemImage: "checkmark") } else { Text(m.label) }
+                    }
                 }
+            } label: {
+                pickerChipLabel(modeLabel)
             }
-        } label: {
-            pickerChipLabel(modeLabel)
+            .disabled(acting)
+        } else if !modeLabel.isEmpty {
+            pickerChipLabel(modeLabel, editable: false)
         }
-        .disabled(acting || capabilities?.controls?.mode?.editable == false)
     }
 
+    @ViewBuilder
     private func effortMenuChip(_ d: String) -> some View {
         let curEffort = pickedEffort ?? capabilities?.controls?.effort?.current ?? drivenEffort ?? ""
         let label = curEffort.isEmpty ? "Effort" : curEffort.capitalized
-        return Menu {
-            ForEach(drivenEffortChoices, id: \.self) { level in
-                Button {
-                    Task { await setDrivenEffort(d, effort: level) }
-                } label: {
-                    if level == curEffort { Label(level.capitalized, systemImage: "checkmark") } else { Text(level.capitalized) }
+        let editable = capabilities?.controls?.effort?.editable != false && !drivenEffortChoices.isEmpty
+        if editable {
+            Menu {
+                ForEach(drivenEffortChoices, id: \.self) { level in
+                    Button {
+                        Task { await setDrivenEffort(d, effort: level) }
+                    } label: {
+                        if level == curEffort { Label(level.capitalized, systemImage: "checkmark") } else { Text(level.capitalized) }
+                    }
                 }
+            } label: {
+                pickerChipLabel(label, icon: "dial.medium")
             }
-        } label: {
-            pickerChipLabel(label, icon: "dial.medium")
+            .disabled(acting)
+        } else if !curEffort.isEmpty {
+            pickerChipLabel(label, icon: "dial.medium", editable: false)
         }
-        .disabled(acting || capabilities?.controls?.effort?.editable == false)
     }
 
     private func setDrivenModel(_ d: String, model m: String) async {
@@ -1429,6 +1473,7 @@ struct Composer: View {
             try await api.drivenModel(d, model: m)
             error = nil
             status = "Model set to \(m)."
+            await loadCapabilities()
         } catch {
             pickedModel = prev
             self.error = error.localizedDescription
@@ -1444,6 +1489,7 @@ struct Composer: View {
             try await api.drivenMode(d, mode: m)
             error = nil
             status = "Mode set to \(drivenModeChoices.first(where: { $0.id == m })?.label ?? m)."
+            await loadCapabilities()
         } catch {
             pickedMode = prev
             self.error = error.localizedDescription
@@ -1459,6 +1505,7 @@ struct Composer: View {
             try await api.drivenEffort(d, effort: level)
             error = nil
             status = "Effort set to \(level)."
+            await loadCapabilities()
         } catch {
             pickedEffort = prev
             self.error = error.localizedDescription
@@ -1467,10 +1514,13 @@ struct Composer: View {
 
     @ViewBuilder private func watchedControlBar(_ sid: String) -> some View {
         let mode = agentKey(agent) == "claude" ? (session?.mode ?? "") : ""
-        if !mode.isEmpty || busyCLI || contextPercent != nil {
+        let capModel = capabilities?.controls?.model?.supported == true ? (capabilities?.controls?.model?.current ?? "") : ""
+        let capMode = mode.isEmpty && capabilities?.controls?.mode?.supported == true ? (capabilities?.controls?.mode?.current ?? "") : ""
+        let capEffort = capabilities?.controls?.effort?.supported == true ? (capabilities?.controls?.effort?.current ?? "") : ""
+        if !mode.isEmpty || !capModel.isEmpty || !capMode.isEmpty || !capEffort.isEmpty || (busyCLI && pane?.sendable == true) || contextPercent != nil {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    if !mode.isEmpty {
+                    if !mode.isEmpty, pane?.sendable == true {
                         Button {
                             Task {
                                 acting = true
@@ -1494,8 +1544,11 @@ struct Composer: View {
                         .buttonStyle(.plain).disabled(acting)
                         .accessibilityLabel("Cycle Claude permission mode")
                     }
+                    if !capModel.isEmpty { pickerChipLabel(capModel, editable: false) }
+                    if !capMode.isEmpty { pickerChipLabel(modeDisplayLabel(capMode), editable: false) }
+                    if !capEffort.isEmpty { pickerChipLabel(capEffort.capitalized, icon: "dial.medium", editable: false) }
                     if let pct = contextPercent { contextBadgeView(pct) }
-                    if busyCLI {
+                    if busyCLI, pane?.sendable == true {
                         Button("Ctrl+C") {
                             Task {
                                 acting = true
@@ -1661,7 +1714,11 @@ struct Composer: View {
                 : "Message the Cursor chat"
         }
         if bashCapable && busyCLI == false { return "Message \(agentName(agent)), or ! for bash" }
-        if drivenID != nil { return "Message \(agentName(agent))" }
+        if drivenID != nil {
+            if capabilities?.canSend == false { return "Cannot send right now" }
+            if busyCLI && capabilities?.canQueue == false && capabilities?.canSteer == true { return "Steer \(agentName(agent))" }
+            return busyCLI && capabilities?.canQueue != false ? "Queue a message for \(agentName(agent))" : "Message \(agentName(agent))"
+        }
         return busyCLI ? "Queue a message" : "Message \(agentName(agent))"
     }
 
@@ -1837,17 +1894,19 @@ struct Composer: View {
         do {
             // A side question and a ! command never wait: neither starts a turn in this thread.
             let now = ids.isEmpty && (body.hasPrefix("!") || (body.hasPrefix("/side ") && body.count > 6))
+            let allowQueue = capabilities?.canQueue ?? true
+            let allowSteer = capabilities?.canSteer ?? false
             if let d = drivenID, now {
                 try await api.drivenSend(d, text: body, attachments: [])
                 status = body.hasPrefix("/side ") ? "Side question sent: a read-only agent answers it." : nil
-            } else if let d = drivenID, busyCLI || drivenStatus == "waiting" || !daemonQueue.isEmpty {
-                // The web queues too: a message never jumps into a running turn or ahead of queued turns.
+            } else if let d = drivenID, (busyCLI || drivenStatus == "waiting" || !daemonQueue.isEmpty), (allowQueue || !daemonQueue.isEmpty || !allowSteer) {
+                // Queue while working when supported; direct steer runs below when canQueue is false.
                 try await api.drivenQueue(d, text: body, attachments: ids)
                 status = "Queued: it goes when the turn ends."
                 refreshDriven = d
             } else if let d = drivenID {
                 try await api.drivenSend(d, text: body, attachments: ids)
-                status = nil
+                status = (busyCLI && allowSteer) ? "Steered into the running turn." : nil
             } else if let sid = sessionID, claudeDesktop {
                 guard ids.isEmpty else {
                     error = "Claude Desktop takes text only from the phone. Remove the files and send again."
@@ -2291,9 +2350,9 @@ func whyText(_ why: String?) -> String {
     return first.uppercased() + w.dropFirst() + (w.hasSuffix(".") ? "" : ".")
 }
 
-/// Built-in slash commands of the terminal agents, with a short label.
+/// Built-in slash commands of the supported agents, with a short label.
 func agentSlashCommands(_ agent: String) -> [(String, String)] {
-    switch agent {
+    switch agentKey(agent) {
     case "claude":
         return [("compact", "Compact the conversation"), ("clear", "Clear the conversation"), ("context", "Show context use"),
                 ("cost", "Show the session cost"), ("usage", "Show plan usage"), ("review", "Review a pull request"),
@@ -2307,6 +2366,14 @@ func agentSlashCommands(_ agent: String) -> [(String, String)] {
                 ("rewind", "Jump back to an earlier message"), ("mcp", "Manage MCP servers"), ("changes", "Review the changes"), ("jobs", "Show active tasks"),
                 ("usage", "Show plan usage"), ("auto-review", "Toggle Auto-review"), ("run-everything", "Toggle Run Everything"), ("sandbox", "Sandbox settings"),
                 ("max-mode", "Toggle Max mode"), ("fast", "Toggle Fast mode")]
+    case "opencode":
+        return [("compact", "Summarize and compact the session"), ("new", "Start a new session"), ("undo", "Revert the last message"),
+                ("redo", "Restore a reverted message"), ("models", "List available models"), ("agents", "Switch agent mode"),
+                ("diff", "Show session file changes"), ("init", "Create AGENTS.md"), ("share", "Share the session"), ("help", "Show available commands")]
+    case "pi":
+        return [("compact", "Compact session context"), ("tree", "Show session tree"), ("fork", "Fork from an earlier message"),
+                ("model", "Switch provider and model"), ("thinking", "Set thinking effort level"), ("new", "Start a new session"),
+                ("resume", "Switch to another session"), ("settings", "Show Pi settings"), ("clear", "Clear the conversation")]
     default:
         return []
     }

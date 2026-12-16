@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -14,36 +15,207 @@ import (
 // Read-only scanner for Claude Desktop's local session metadata, waiting-input, and limit-held markers.
 
 type claudeDesktopPostTurn struct {
-	StatusCategory string `json:"status_category"`
-	StatusDetail   string `json:"status_detail"`
-	NeedsAction    bool   `json:"needs_action"`
-	Summary        string `json:"summary"`
-	Headline       string `json:"headline"`
+	Title           string `json:"title,omitempty"`
+	Description     string `json:"description,omitempty"`
+	StatusCategory  string `json:"status_category,omitempty"`
+	StatusDetail    string `json:"status_detail,omitempty"`
+	RecentAction    string `json:"recent_action,omitempty"`
+	NeedsAction     bool   `json:"needs_action,omitempty"`
+	NeedsActionText string `json:"needs_action_text,omitempty"`
+	AsksUser        bool   `json:"asks_user,omitempty"`
+	AsksUserText    string `json:"asks_user_text,omitempty"`
+	GoesOn          bool   `json:"goes_on,omitempty"`
+	IsNoteworthy    bool   `json:"is_noteworthy,omitempty"`
+	SummarizesUUID  string `json:"summarizes_uuid,omitempty"`
+	Summary         string `json:"summary,omitempty"`
+	Headline        string `json:"headline,omitempty"`
+}
+
+func (p *claudeDesktopPostTurn) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*p = claudeDesktopPostTurn{}
+		return nil
+	}
+	var w struct {
+		Title          string          `json:"title"`
+		Description    string          `json:"description"`
+		StatusCategory string          `json:"status_category"`
+		StatusDetail   string          `json:"status_detail"`
+		RecentAction   string          `json:"recent_action"`
+		NeedsAction    json.RawMessage `json:"needs_action"`
+		AsksUser       json.RawMessage `json:"asks_user"`
+		GoesOn         json.RawMessage `json:"goes_on"`
+		IsNoteworthy   json.RawMessage `json:"is_noteworthy"`
+		SummarizesUUID string          `json:"summarizes_uuid"`
+		Summary        string          `json:"summary"`
+		Headline       string          `json:"headline"`
+	}
+	if err := json.Unmarshal(trimmed, &w); err != nil {
+		return err
+	}
+	needsAction, needsText := parseFlexBoolAndText(w.NeedsAction)
+	asksUser, asksText := parseFlexBoolAndText(w.AsksUser)
+	goesOn, _ := parseFlexBoolAndText(w.GoesOn)
+	noteworthy, _ := parseFlexBoolAndText(w.IsNoteworthy)
+	*p = claudeDesktopPostTurn{
+		Title:           strings.TrimSpace(w.Title),
+		Description:     strings.TrimSpace(w.Description),
+		StatusCategory:  strings.TrimSpace(w.StatusCategory),
+		StatusDetail:    strings.TrimSpace(w.StatusDetail),
+		RecentAction:    strings.TrimSpace(w.RecentAction),
+		NeedsAction:     needsAction,
+		NeedsActionText: needsText,
+		AsksUser:        asksUser,
+		AsksUserText:    asksText,
+		GoesOn:          goesOn,
+		IsNoteworthy:    noteworthy,
+		SummarizesUUID:  strings.TrimSpace(w.SummarizesUUID),
+		Summary:         strings.TrimSpace(w.Summary),
+		Headline:        strings.TrimSpace(w.Headline),
+	}
+	return nil
+}
+
+type claudeDesktopTurnWrapUp struct {
+	Description string `json:"description,omitempty"`
+	NeedsUser   bool   `json:"needsUser,omitempty"`
+	AsksUser    bool   `json:"asksUser,omitempty"`
+}
+
+func (u *claudeDesktopTurnWrapUp) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*u = claudeDesktopTurnWrapUp{}
+		return nil
+	}
+	var w struct {
+		Description  string          `json:"description"`
+		NeedsUser    json.RawMessage `json:"needsUser"`
+		NeedsUserSnk json.RawMessage `json:"needs_user"`
+		AsksUser     json.RawMessage `json:"asksUser"`
+		AsksUserSnk  json.RawMessage `json:"asks_user"`
+	}
+	if err := json.Unmarshal(trimmed, &w); err != nil {
+		return err
+	}
+	nu1, _ := parseFlexBoolAndText(w.NeedsUser)
+	nu2, _ := parseFlexBoolAndText(w.NeedsUserSnk)
+	au1, _ := parseFlexBoolAndText(w.AsksUser)
+	au2, _ := parseFlexBoolAndText(w.AsksUserSnk)
+	*u = claudeDesktopTurnWrapUp{
+		Description: strings.TrimSpace(w.Description),
+		NeedsUser:   nu1 || nu2,
+		AsksUser:    au1 || au2,
+	}
+	return nil
+}
+
+type claudeDesktopStandingAsk struct {
+	At   int64  `json:"at,omitempty"`
+	Text string `json:"text,omitempty"`
+	ID   string `json:"id,omitempty"`
+}
+
+func (a *claudeDesktopStandingAsk) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*a = claudeDesktopStandingAsk{}
+		return nil
+	}
+	var w struct {
+		At   json.RawMessage `json:"at"`
+		Text string          `json:"text"`
+		ID   string          `json:"id"`
+	}
+	if err := json.Unmarshal(trimmed, &w); err != nil {
+		return err
+	}
+	*a = claudeDesktopStandingAsk{
+		At:   parseFlexTimeMs(w.At),
+		Text: strings.TrimSpace(w.Text),
+		ID:   strings.TrimSpace(w.ID),
+	}
+	return nil
+}
+
+type claudeDesktopWorktree struct {
+	Path       string `json:"path,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	RepoRoot   string `json:"repoRoot,omitempty"`
+	BaseBranch string `json:"baseBranch,omitempty"`
+	SessionID  string `json:"sessionId,omitempty"`
 }
 
 type claudeDesktopSession struct {
-	LocalID                      string                `json:"localId"`
-	CLISessionID                 string                `json:"cliSessionId"`
-	Cwd                          string                `json:"cwd"`
-	OriginCwd                    string                `json:"originCwd"`
-	Title                        string                `json:"title"`
-	Model                        string                `json:"model"`
-	Effort                       string                `json:"effort"`
-	PermissionMode               string                `json:"permissionMode"`
-	IsArchived                   bool                  `json:"isArchived"`
-	Entrypoint                   string                `json:"entrypoint"`
-	CreatedAt                    int64                 `json:"createdAt"`
-	TurnOpenAt                   int64                 `json:"turnOpenAt"`
-	LastActivityAt               int64                 `json:"lastActivityAt"`
-	LastFocusedAt                int64                 `json:"lastFocusedAt"`
-	LastTurnEdgeAt               int64                 `json:"lastTurnEdgeAt"`
-	LatestUserFrameAt            int64                 `json:"latestUserFrameAt"`
-	PostTurnSummary              claudeDesktopPostTurn `json:"postTurnSummary"`
-	InterruptedAtPermissionsCard bool                  `json:"interruptedAtPermissionsCard"`
-	InterruptedAwaitingPerson    bool                  `json:"interruptedAwaitingPerson"`
-	WaitingInput                 bool                  `json:"waitingInput"`
-	WaitingMessage               string                `json:"waitingMessage"`
-	LimitHeld                    bool                  `json:"limitHeld"`
+	LocalID                      string                   `json:"localId"`
+	CLISessionID                 string                   `json:"cliSessionId"`
+	Cwd                          string                   `json:"cwd"`
+	OriginCwd                    string                   `json:"originCwd"`
+	Title                        string                   `json:"title"`
+	Model                        string                   `json:"model"`
+	Effort                       string                   `json:"effort"`
+	PermissionMode               string                   `json:"permissionMode"`
+	IsArchived                   bool                     `json:"isArchived"`
+	Entrypoint                   string                   `json:"entrypoint"`
+	CreatedAt                    int64                    `json:"createdAt"`
+	TurnOpenAt                   int64                    `json:"turnOpenAt"`
+	LastActivityAt               int64                    `json:"lastActivityAt"`
+	LastFocusedAt                int64                    `json:"lastFocusedAt"`
+	LastTurnEdgeAt               int64                    `json:"lastTurnEdgeAt"`
+	LatestUserFrameAt            int64                    `json:"latestUserFrameAt"`
+	PostTurnSummary              claudeDesktopPostTurn    `json:"postTurnSummary"`
+	PostTurnSummaryFor           string                   `json:"postTurnSummaryFor,omitempty"`
+	TurnWrapUp                   claudeDesktopTurnWrapUp  `json:"turnWrapUp,omitempty"`
+	StandingAsk                  claudeDesktopStandingAsk `json:"standingAsk,omitempty"`
+	TaskSummary                  string                   `json:"taskSummary,omitempty"`
+	StoppedUntilPersonSends      bool                     `json:"stoppedUntilPersonSends,omitempty"`
+	InterruptedAtPermissionsCard bool                     `json:"interruptedAtPermissionsCard"`
+	InterruptedAwaitingPerson    bool                     `json:"interruptedAwaitingPerson"`
+	WaitingInput                 bool                     `json:"waitingInput"`
+	WaitingMessage               string                   `json:"waitingMessage"`
+	LimitHeld                    bool                     `json:"limitHeld"`
+	WorktreePath                 string                   `json:"worktreePath,omitempty"`
+	WorktreeBranch               string                   `json:"worktreeBranch,omitempty"`
+	WorktreeRepo                 string                   `json:"worktreeRepo,omitempty"`
+}
+
+func (m *claudeDesktopSession) needsUserInput() bool {
+	if m == nil {
+		return false
+	}
+	cat := strings.ToLower(strings.TrimSpace(m.PostTurnSummary.StatusCategory))
+	return cat == "blocked" || cat == "need_input" || cat == "needs_input" || cat == "failed" ||
+		m.PostTurnSummary.NeedsAction || m.PostTurnSummary.AsksUser ||
+		m.TurnWrapUp.NeedsUser || m.TurnWrapUp.AsksUser ||
+		m.StandingAsk.Text != "" ||
+		m.StoppedUntilPersonSends || m.InterruptedAwaitingPerson
+}
+
+func (m *claudeDesktopSession) summaryHeadline() string {
+	if m == nil {
+		return ""
+	}
+	return firstOf(
+		m.StandingAsk.Text,
+		m.PostTurnSummary.NeedsActionText,
+		m.PostTurnSummary.AsksUserText,
+		m.PostTurnSummary.Headline,
+		m.PostTurnSummary.StatusDetail,
+		m.PostTurnSummary.Title,
+		m.PostTurnSummary.Description,
+		m.TurnWrapUp.Description,
+		m.PostTurnSummary.RecentAction,
+		m.PostTurnSummary.Summary,
+		m.TaskSummary,
+	)
+}
+
+func (m *claudeDesktopSession) summaryMessage() string {
+	if m == nil {
+		return ""
+	}
+	return firstOf(m.WaitingMessage, m.summaryHeadline())
 }
 
 type claudeDesktopSnapshot struct {
@@ -112,6 +284,10 @@ func claudeDesktopCollectFiles(baseDir string) (sessionFiles []struct{ path, ent
 
 	checkMarkerDir(filepath.Join(baseDir, "waiting-input"), &waitDirs)
 	checkMarkerDir(filepath.Join(baseDir, "limit-held"), &limitDirs)
+	wtPath := filepath.Join(baseDir, "git-worktrees.json")
+	if fi, err := os.Stat(wtPath); err == nil && !fi.IsDir() {
+		addStat(wtPath, fi)
+	}
 
 	roots := []struct {
 		rel        string
@@ -211,9 +387,10 @@ func parseFlexTimeMs(raw json.RawMessage) int64 {
 	return 0
 }
 
-func parseFlexBoolOrMsg(raw json.RawMessage) (bool, string) {
+// parseFlexBoolAndText handles JSON bool, string, or object flags without dropping sessions.
+func parseFlexBoolAndText(raw json.RawMessage) (bool, string) {
 	s := strings.TrimSpace(string(raw))
-	if s == "" || s == "null" || s == "false" || s == `""` || s == "{}" || s == "[]" {
+	if s == "" || s == "null" || s == "false" || s == `""` || s == "{}" || s == "[]" || s == "0" {
 		return false, ""
 	}
 	if s == "true" {
@@ -222,14 +399,198 @@ func parseFlexBoolOrMsg(raw json.RawMessage) (bool, string) {
 	var txt string
 	if json.Unmarshal(raw, &txt) == nil {
 		txt = strings.TrimSpace(txt)
-		return txt != "", txt
+		switch strings.ToLower(txt) {
+		case "", "false", "none", "no", "null", "n/a", "0":
+			return false, ""
+		case "true", "yes":
+			return true, ""
+		default:
+			return true, txt
+		}
 	}
 	var obj map[string]any
 	if json.Unmarshal(raw, &obj) == nil && len(obj) > 0 {
-		msg := firstOf(str(obj["message"]), str(obj["reason"]), str(obj["summary"]), str(obj["toolName"]), str(obj["tool_name"]))
+		msg := firstOf(str(obj["message"]), str(obj["text"]), str(obj["reason"]), str(obj["summary"]), str(obj["detail"]), str(obj["toolName"]), str(obj["tool_name"]))
 		return true, strings.TrimSpace(msg)
 	}
 	return false, ""
+}
+
+func parseFlexBoolOrMsg(raw json.RawMessage) (bool, string) {
+	return parseFlexBoolAndText(raw)
+}
+
+func parseFlexText(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return ""
+	}
+	var txt string
+	if json.Unmarshal(raw, &txt) == nil {
+		return strings.TrimSpace(txt)
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) == nil {
+		return strings.TrimSpace(firstOf(str(obj["summary"]), str(obj["description"]), str(obj["text"]), str(obj["title"]), str(obj["headline"])))
+	}
+	return ""
+}
+
+type claudeDesktopWorktreeIndex struct {
+	bySession map[string]claudeDesktopWorktree
+	byPath    map[string]claudeDesktopWorktree
+}
+
+func cleanDesktopPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	return filepath.Clean(p)
+}
+
+func (idx *claudeDesktopWorktreeIndex) add(wt claudeDesktopWorktree, keys ...string) {
+	wt.Path = cleanDesktopPath(wt.Path)
+	wt.RepoRoot = cleanDesktopPath(wt.RepoRoot)
+	wt.Branch = strings.TrimSpace(wt.Branch)
+	wt.BaseBranch = strings.TrimSpace(wt.BaseBranch)
+	wt.SessionID = strings.TrimSpace(wt.SessionID)
+	if wt.Path == "" && wt.Branch == "" {
+		return
+	}
+	merge := func(prev, next claudeDesktopWorktree) claudeDesktopWorktree {
+		if next.Path != "" {
+			prev.Path = next.Path
+		}
+		if next.Branch != "" {
+			prev.Branch = next.Branch
+		}
+		if next.RepoRoot != "" {
+			prev.RepoRoot = next.RepoRoot
+		}
+		if next.BaseBranch != "" {
+			prev.BaseBranch = next.BaseBranch
+		}
+		if next.SessionID != "" {
+			prev.SessionID = next.SessionID
+		}
+		return prev
+	}
+	if wt.Path != "" {
+		idx.byPath[wt.Path] = merge(idx.byPath[wt.Path], wt)
+	}
+	if wt.SessionID != "" {
+		idx.bySession[wt.SessionID] = merge(idx.bySession[wt.SessionID], wt)
+	}
+	for _, k := range keys {
+		k = strings.TrimSpace(k)
+		if k != "" {
+			idx.bySession[k] = merge(idx.bySession[k], wt)
+		}
+	}
+}
+
+func (idx claudeDesktopWorktreeIndex) lookup(m *claudeDesktopSession) (claudeDesktopWorktree, bool) {
+	if m == nil {
+		return claudeDesktopWorktree{}, false
+	}
+	for _, id := range []string{m.LocalID, m.CLISessionID} {
+		if id != "" {
+			if wt, ok := idx.bySession[id]; ok {
+				return wt, true
+			}
+		}
+	}
+	for _, p := range []string{cleanDesktopPath(m.Cwd), cleanDesktopPath(m.OriginCwd)} {
+		if p != "" {
+			if wt, ok := idx.byPath[p]; ok {
+				return wt, true
+			}
+		}
+	}
+	return claudeDesktopWorktree{}, false
+}
+
+// parseClaudeDesktopWorktrees extracts session/path worktree metadata from Desktop's git-worktrees.json.
+func parseClaudeDesktopWorktrees(data []byte) claudeDesktopWorktreeIndex {
+	idx := claudeDesktopWorktreeIndex{
+		bySession: map[string]claudeDesktopWorktree{},
+		byPath:    map[string]claudeDesktopWorktree{},
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return idx
+	}
+	var root any
+	if json.Unmarshal(data, &root) != nil {
+		return idx
+	}
+	var walk func(v any, keyHint, parentKey string, depth int)
+	walk = func(v any, keyHint, parentKey string, depth int) {
+		if depth > 6 || v == nil {
+			return
+		}
+		switch x := v.(type) {
+		case []any:
+			for _, item := range x {
+				walk(item, "", parentKey, depth+1)
+			}
+		case map[string]any:
+			if keyHint == "roots" {
+				for k, rv := range x {
+					if repo, ok := rv.(string); ok && filepath.IsAbs(k) {
+						idx.add(claudeDesktopWorktree{Path: k, RepoRoot: repo})
+					} else {
+						walk(rv, k, keyHint, depth+1)
+					}
+				}
+				return
+			}
+			wtPath := firstOf(str(x["worktreePath"]), str(x["worktree_path"]), str(x["path"]), str(x["dir"]), str(x["cwd"]))
+			branch := firstOf(str(x["branch"]), str(x["branchName"]), str(x["branch_name"]), str(x["gitBranch"]), str(x["headBranch"]))
+			repo := firstOf(str(x["repoPath"]), str(x["repo_path"]), str(x["repoRoot"]), str(x["repo_root"]), str(x["originCwd"]), str(x["rootPath"]), str(x["sourceRepo"]))
+			baseBranch := firstOf(str(x["baseBranch"]), str(x["base_branch"]), str(x["originBranch"]))
+			sessID := firstOf(str(x["sessionId"]), str(x["session_id"]), str(x["cliSessionId"]), str(x["localId"]))
+			if wtPath == "" && filepath.IsAbs(keyHint) && (branch != "" || repo != "" || sessID != "") {
+				wtPath = keyHint
+			}
+			if sessID == "" && keyHint != "" && !filepath.IsAbs(keyHint) &&
+				(strings.HasPrefix(keyHint, "local_") || parentKey == "sessions" || parentKey == "bySession" || parentKey == "sessionWorktrees") {
+				sessID = keyHint
+			}
+			if wtPath != "" || branch != "" {
+				var extraKeys []string
+				if ids, ok := x["sessionIds"].([]any); ok {
+					for _, rawID := range ids {
+						if s := strings.TrimSpace(str(rawID)); s != "" {
+							extraKeys = append(extraKeys, s)
+						}
+					}
+				}
+				idx.add(claudeDesktopWorktree{
+					Path: wtPath, Branch: branch, RepoRoot: repo, BaseBranch: baseBranch, SessionID: sessID,
+				}, extraKeys...)
+			}
+			for k, child := range x {
+				switch child.(type) {
+				case map[string]any, []any:
+					walk(child, k, keyHint, depth+1)
+				}
+			}
+		}
+	}
+	walk(root, "", "", 0)
+	return idx
+}
+
+func loadClaudeDesktopWorktrees(baseDir string) claudeDesktopWorktreeIndex {
+	b, err := os.ReadFile(filepath.Join(baseDir, "git-worktrees.json"))
+	if err != nil || len(b) == 0 {
+		return claudeDesktopWorktreeIndex{
+			bySession: map[string]claudeDesktopWorktree{},
+			byPath:    map[string]claudeDesktopWorktree{},
+		}
+	}
+	return parseClaudeDesktopWorktrees(b)
 }
 
 func parseClaudeDesktopFile(path, entrypoint string) *claudeDesktopSession {
@@ -238,24 +599,32 @@ func parseClaudeDesktopFile(path, entrypoint string) *claudeDesktopSession {
 		return nil
 	}
 	var raw struct {
-		SessionID                    string                `json:"sessionId"`
-		CLISessionID                 string                `json:"cliSessionId"`
-		Cwd                          string                `json:"cwd"`
-		OriginCwd                    string                `json:"originCwd"`
-		Title                        string                `json:"title"`
-		Model                        string                `json:"model"`
-		Effort                       string                `json:"effort"`
-		PermissionMode               string                `json:"permissionMode"`
-		IsArchived                   bool                  `json:"isArchived"`
-		CreatedAt                    json.RawMessage       `json:"createdAt"`
-		TurnOpenAt                   json.RawMessage       `json:"turnOpenAt"`
-		LastActivityAt               json.RawMessage       `json:"lastActivityAt"`
-		LastFocusedAt                json.RawMessage       `json:"lastFocusedAt"`
-		LastTurnEdgeAt               json.RawMessage       `json:"lastTurnEdgeAt"`
-		LatestUserFrameAt            json.RawMessage       `json:"latestUserFrameAt"`
-		PostTurnSummary              claudeDesktopPostTurn `json:"postTurnSummary"`
-		InterruptedAtPermissionsCard json.RawMessage       `json:"interruptedAtPermissionsCard"`
-		InterruptedAwaitingPerson    json.RawMessage       `json:"interruptedAwaitingPerson"`
+		SessionID                    string          `json:"sessionId"`
+		CLISessionID                 string          `json:"cliSessionId"`
+		Cwd                          string          `json:"cwd"`
+		OriginCwd                    string          `json:"originCwd"`
+		FolderPlace                  json.RawMessage `json:"folderPlace"`
+		Title                        string          `json:"title"`
+		Model                        string          `json:"model"`
+		Effort                       string          `json:"effort"`
+		PermissionMode               string          `json:"permissionMode"`
+		IsArchived                   bool            `json:"isArchived"`
+		CreatedAt                    json.RawMessage `json:"createdAt"`
+		TurnOpenAt                   json.RawMessage `json:"turnOpenAt"`
+		LastActivityAt               json.RawMessage `json:"lastActivityAt"`
+		LastFocusedAt                json.RawMessage `json:"lastFocusedAt"`
+		LastTurnEdgeAt               json.RawMessage `json:"lastTurnEdgeAt"`
+		LatestUserFrameAt            json.RawMessage `json:"latestUserFrameAt"`
+		PostTurnSummary              json.RawMessage `json:"postTurnSummary"`
+		PostTurnSummaryFor           string          `json:"postTurnSummaryFor"`
+		TurnWrapUp                   json.RawMessage `json:"turnWrapUp"`
+		StandingAsk                  json.RawMessage `json:"standingAsk"`
+		TaskSummary                  json.RawMessage `json:"taskSummary"`
+		StoppedUntilPersonSends      json.RawMessage `json:"stoppedUntilPersonSends"`
+		InterruptedAtPermissionsCard json.RawMessage `json:"interruptedAtPermissionsCard"`
+		InterruptedAwaitingPerson    json.RawMessage `json:"interruptedAwaitingPerson"`
+		WorktreePath                 string          `json:"worktreePath"`
+		WorktreeBranch               string          `json:"worktreeBranch"`
 	}
 	if json.Unmarshal(b, &raw) != nil {
 		return nil
@@ -268,12 +637,30 @@ func parseClaudeDesktopFile(path, entrypoint string) *claudeDesktopSession {
 	if localID == "" && cliID == "" {
 		return nil
 	}
-	permCard, permMsg := parseFlexBoolOrMsg(raw.InterruptedAtPermissionsCard)
-	awaitPerson, awaitMsg := parseFlexBoolOrMsg(raw.InterruptedAwaitingPerson)
+	var pts claudeDesktopPostTurn
+	_ = json.Unmarshal(raw.PostTurnSummary, &pts)
+	var wrap claudeDesktopTurnWrapUp
+	_ = json.Unmarshal(raw.TurnWrapUp, &wrap)
+	var ask claudeDesktopStandingAsk
+	_ = json.Unmarshal(raw.StandingAsk, &ask)
+
+	cwd := strings.TrimSpace(raw.Cwd)
+	if cwd == "" && len(raw.FolderPlace) > 0 {
+		var fp struct {
+			Cwd      string `json:"cwd"`
+			RealPath string `json:"realPath"`
+		}
+		if json.Unmarshal(raw.FolderPlace, &fp) == nil {
+			cwd = strings.TrimSpace(firstOf(fp.Cwd, fp.RealPath))
+		}
+	}
+	permCard, permMsg := parseFlexBoolAndText(raw.InterruptedAtPermissionsCard)
+	awaitPerson, awaitMsg := parseFlexBoolAndText(raw.InterruptedAwaitingPerson)
+	stoppedUntil, stoppedMsg := parseFlexBoolAndText(raw.StoppedUntilPersonSends)
 	return &claudeDesktopSession{
 		LocalID:                      localID,
 		CLISessionID:                 cliID,
-		Cwd:                          strings.TrimSpace(raw.Cwd),
+		Cwd:                          cwd,
 		OriginCwd:                    strings.TrimSpace(raw.OriginCwd),
 		Title:                        strings.TrimSpace(raw.Title),
 		Model:                        strings.TrimSpace(raw.Model),
@@ -287,10 +674,17 @@ func parseClaudeDesktopFile(path, entrypoint string) *claudeDesktopSession {
 		LastFocusedAt:                parseFlexTimeMs(raw.LastFocusedAt),
 		LastTurnEdgeAt:               parseFlexTimeMs(raw.LastTurnEdgeAt),
 		LatestUserFrameAt:            parseFlexTimeMs(raw.LatestUserFrameAt),
-		PostTurnSummary:              raw.PostTurnSummary,
+		PostTurnSummary:              pts,
+		PostTurnSummaryFor:           strings.TrimSpace(raw.PostTurnSummaryFor),
+		TurnWrapUp:                   wrap,
+		StandingAsk:                  ask,
+		TaskSummary:                  parseFlexText(raw.TaskSummary),
+		StoppedUntilPersonSends:      stoppedUntil,
 		InterruptedAtPermissionsCard: permCard,
 		InterruptedAwaitingPerson:    awaitPerson,
-		WaitingMessage:               firstOf(permMsg, awaitMsg),
+		WaitingMessage:               firstOf(permMsg, awaitMsg, stoppedMsg),
+		WorktreePath:                 cleanDesktopPath(raw.WorktreePath),
+		WorktreeBranch:               strings.TrimSpace(raw.WorktreeBranch),
 	}
 }
 
@@ -350,11 +744,29 @@ func loadClaudeDesktopSnapshot() *claudeDesktopSnapshot {
 	}
 	waiting := readClaudeDesktopMarkers(waitDirs)
 	limited := readClaudeDesktopMarkers(limitDirs)
+	worktrees := loadClaudeDesktopWorktrees(baseDir)
 
 	for _, sf := range sessionFiles {
 		m := parseClaudeDesktopFile(sf.path, sf.entrypoint)
 		if m == nil {
 			continue
+		}
+		if wt, ok := worktrees.lookup(m); ok {
+			if m.WorktreePath == "" {
+				m.WorktreePath = wt.Path
+			}
+			if m.WorktreeBranch == "" {
+				m.WorktreeBranch = wt.Branch
+			}
+			if m.WorktreeRepo == "" {
+				m.WorktreeRepo = wt.RepoRoot
+			}
+			if m.Cwd == "" && wt.Path != "" {
+				m.Cwd = wt.Path
+			}
+			if m.OriginCwd == "" && wt.RepoRoot != "" {
+				m.OriginCwd = wt.RepoRoot
+			}
 		}
 		if msg, ok := waiting[m.CLISessionID]; ok {
 			m.WaitingInput = true
@@ -478,10 +890,16 @@ func claudeDesktopUpsertNoop(prev *Session, u UpsertInput) bool {
 	if u.HasModel && prev.Model != u.Model {
 		return false
 	}
+	if u.HasBranch && prev.Branch != u.Branch {
+		return false
+	}
 	if u.HasMode && prev.Mode != u.Mode {
 		return false
 	}
-	if u.HasTitle && prev.Title != u.Title {
+	if u.HasTitle && prev.Title != stripHeadingMark(u.Title) {
+		return false
+	}
+	if u.HasMessage && prev.LastMessage != u.Message {
 		return false
 	}
 	if u.LastActivityAtOverride != prev.LastActivityAt {
@@ -514,7 +932,7 @@ func syncClaudeDesktopSessions(st *Store) {
 		prev := st.Get(fullID)
 		act := firstOfInt64(m.LastActivityAt, m.LastTurnEdgeAt, m.LatestUserFrameAt, m.TurnOpenAt, m.CreatedAt)
 		waitingPerm := m.WaitingInput || m.InterruptedAtPermissionsCard
-		blocked := strings.EqualFold(m.PostTurnSummary.StatusCategory, "blocked") || m.PostTurnSummary.NeedsAction || m.InterruptedAwaitingPerson
+		blocked := m.needsUserInput()
 		if prev == nil {
 			// Only synthesize brand-new Store entries for recent or actively waiting Desktop sessions.
 			if m.CLISessionID == "" && !waitingPerm && !blocked {
@@ -527,8 +945,8 @@ func syncClaudeDesktopSessions(st *Store) {
 
 		ep := firstOf(m.Entrypoint, "claude-desktop")
 		mode := normalizeClaudePermissionMode(m.PermissionMode)
-		title := cleanTitle(m.Title)
-		cwd := firstOf(m.Cwd, m.OriginCwd)
+		title := cleanTitle(firstOf(m.Title, m.PostTurnSummary.Title, m.TaskSummary))
+		cwd := firstOf(m.Cwd, m.WorktreePath, m.OriginCwd)
 		u := UpsertInput{
 			Tool:          ToolClaude,
 			SessionID:     rawID,
@@ -540,13 +958,19 @@ func syncClaudeDesktopSessions(st *Store) {
 		if m.Model != "" {
 			u.Model, u.HasModel = m.Model, true
 		}
+		if m.WorktreeBranch != "" {
+			u.Branch, u.HasBranch = m.WorktreeBranch, true
+		}
 		if mode != "" {
 			u.Mode, u.HasMode = mode, true
 		}
 		if title != "" && (prev == nil || prev.Title == "" || prev.Entrypoint == "claude-desktop" || prev.Entrypoint == "local-agent") {
 			u.Title, u.HasTitle = title, true
 		}
-		permMsg := firstOf(m.WaitingMessage, m.PostTurnSummary.Headline, m.PostTurnSummary.StatusDetail, m.PostTurnSummary.Summary, "Claude Desktop is waiting for approval.")
+		if summary := m.summaryMessage(); summary != "" && (prev == nil || prev.LastMessage == "" || prev.Entrypoint == "claude-desktop" || prev.Entrypoint == "local-agent") {
+			u.Message, u.HasMessage = summary, true
+		}
+		permMsg := firstOf(m.summaryMessage(), "Claude Desktop is waiting for approval.")
 		if prev != nil {
 			if prev.LastActivityAt >= act {
 				u.LastActivityAtOverride = prev.LastActivityAt

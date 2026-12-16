@@ -452,16 +452,18 @@ export const STATIC_AGENTS: OAgentInfo[] = [
 ];
 const KNOWN: Record<string, { name: string; cls: string }> = {
   claude: { name: "Claude", cls: "cl" },
+  "claude-desktop": { name: "Claude Desktop", cls: "cl" },
   codex: { name: "Codex", cls: "cx" },
+  "codex-desktop": { name: "Codex Desktop", cls: "cx" },
   opencode: { name: "OpenCode", cls: "oc" },
   gemini: { name: "Gemini", cls: "gm" },
   cursor: { name: "Cursor", cls: "cu" },
   "cursor-agent": { name: "Cursor", cls: "cu" },
-  pi: { name: "Pi", cls: "ot" },
+  pi: { name: "Pi", cls: "pi" },
 };
 /** CSS class suffix for an agent dot; unknown ids get the neutral "ot". */
 export const agentCls = (id?: string) => KNOWN[(id || "").toLowerCase()]?.cls || "ot";
-export const agentVar = (id?: string) => ({ cl: "var(--claude)", cx: "var(--codex)", oc: "var(--opencode)", gm: "var(--gemini)", cu: "var(--cursor)" })[agentCls(id)] || "var(--muted)";
+export const agentVar = (id?: string) => ({ cl: "var(--claude)", cx: "var(--codex)", oc: "var(--opencode)", gm: "var(--gemini)", cu: "var(--cursor)", pi: "var(--pi)" })[agentCls(id)] || "var(--muted)";
 /** Display name: registry name, then a built-in name, then the id itself. */
 export function agentLabel(id?: string): string {
   const k = (id || "").toLowerCase();

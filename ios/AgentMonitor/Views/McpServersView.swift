@@ -23,7 +23,7 @@ struct McpServersView: View {
     @State private var note: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private static let agents = ["claude": "Claude Code", "codex": "Codex", "cursor": "Cursor Agent", "opencode": "opencode"]
+    private static let agents = ["claude": "Claude Code", "codex": "Codex", "cursor": "Cursor Agent", "opencode": "OpenCode", "pi": "Pi"]
 
     var body: some View {
         List {
@@ -49,7 +49,7 @@ struct McpServersView: View {
                         }
                     }
                 } header: {
-                    Text((Self.agents[g.agent] ?? g.agent) + (g.profile.map { $0.isEmpty ? "" : " · \($0)" } ?? "") + (g.refreshing == true ? " · reading…" : ""))
+                    Text((Self.agents[g.agent] ?? agentName(g.agent)) + (g.profile.map { $0.isEmpty ? "" : " · \($0)" } ?? "") + (g.refreshing == true ? " · reading…" : ""))
                 }
                 .listRowBackground(Tok.panel)
             }

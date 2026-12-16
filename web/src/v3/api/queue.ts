@@ -137,7 +137,7 @@ export const queueApi = {
     const r = await call("PATCH", `/api/queue/${enc(threadId)}/${enc(id)}`, p);
     if (r.items) set(threadId, { items: r.items });
   },
-  async sendNow(threadId: string, id: string) {
+  async sendNow(threadId: string, id: string, steer = false) {
     if (mockWanted()) {
       const it = mockItems(threadId).find((x) => x.id === id);
       if (!it) return;
@@ -146,7 +146,7 @@ export const queueApi = {
       await sendMessage(threadId, it.text, it.attachments);
       return;
     }
-    const r = await call("POST", `/api/queue/${enc(threadId)}/${enc(id)}/send-now`);
+    const r = await call("POST", `/api/queue/${enc(threadId)}/${enc(id)}/send-now`, steer ? { steer: true } : undefined);
     if (r.items) set(threadId, { items: r.items });
   },
 };

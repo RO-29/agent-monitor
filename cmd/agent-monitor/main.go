@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -403,6 +404,16 @@ func runServer() {
 			writeJSON(w, map[string]any{"ok": true, "via": via})
 			return
 		}
+		if body.Enter && !watchedPane(id).Sendable && codexDesktopAppInstalled() {
+			if rawID := codexDesktopTargetID(id); rawID != "" {
+				if err := codexQueueMessageAndWakeDesktop(r.Context(), rawID, body.Text); err != nil {
+					writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+					return
+				}
+				writeJSON(w, map[string]any{"ok": true, "via": "codex-desktop"})
+				return
+			}
+		}
 		rt, code, err := withTerminal(id, func(t string) error { return targetText(t, body.Text, body.Enter) })
 		if err != nil {
 			writeJSONStatus(w, code, map[string]any{"error": err.Error()})
@@ -444,6 +455,14 @@ func runServer() {
 		}
 		id := strings.TrimPrefix(r.URL.Path, "/api/session/cancel/")
 		if drivenSessionAction(w, id, "cancel", "") {
+			return
+		}
+		if tool, _ := splitAgentID(id); (tool == ToolOpencode || (tool == "" && resolveWatched(id).Tool == ToolOpencode)) && opencodeWatchedActive(id) {
+			if err := opencodeWatchedAbort(id); err != nil {
+				writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true, "via": "opencode-http"})
 			return
 		}
 		key := cancelKeyFor(id, r.URL.Query().Get("signal"))
@@ -1246,6 +1265,17 @@ func codexInternalCwd(tool Tool, cwd string) bool {
 
 // Cursor CLI runs Claude Code hooks with its own event names (sessionStart, stop) and its chat id.
 
+// codexDesktopTargetID returns the raw Codex thread id for an existing watched Codex session, or "".
+func codexDesktopTargetID(id string) string {
+	if ref := resolveWatched(id); ref.Resolved && ref.Tool == ToolCodex && validCodexThreadID(ref.RawID) {
+		return ref.RawID
+	}
+	if tool, raw := splitAgentID(id); (tool == ToolCodex || tool == "") && validCodexThreadID(raw) && codexThreadKnownInState(raw) {
+		return raw
+	}
+	return ""
+}
+
 // hookHandler serves /events/claude and /events/codex.
 func hookHandler(tool Tool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -1253,16 +1283,22 @@ func hookHandler(tool Tool) http.HandlerFunc {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		var p ClaudeHookPayload
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&p); err != nil {
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+		if err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		if tool == ToolClaude && isCursorClaudeHookPayload(p) {
+		var ep ClaudeExtraHookPayload
+		if err := json.Unmarshal(raw, &ep); err != nil {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if tool == ToolClaude && isCursorClaudeHookPayload(ep.ClaudeHookPayload) {
 			writeJSON(w, map[string]any{"ok": true, "ignored": "cursor hook"})
 			return
 		}
-		tool, p := cursorHookAsCursor(tool, p) // a new tool per request: assigning the captured one relabeled every later Claude hook
+		tool, p := cursorHookAsCursor(tool, ep.ClaudeHookPayload) // a new tool per request: assigning the captured one relabeled every later Claude hook
+		ep.ClaudeHookPayload = p
 		if tool == ToolCursor && claudeOwnsID(p.SessionID) {
 			// A Cursor CLI started inside a Claude Code session inherits that session's id: not a chat of its own.
 			writeJSON(w, map[string]any{"ok": true, "ignored": "inherited claude session id"})
@@ -1274,7 +1310,7 @@ func hookHandler(tool Tool) http.HandlerFunc {
 		if tool == ToolCursor && p.HookEventName == "Stop" {
 			// Cursor at its prompt is idle, not a terminal question waiting for an answer.
 			store.SetState(ToolCursor, p.SessionID, StateIdle, "")
-		} else {
+		} else if !handleClaudeExtraHook(store, tool, ep) {
 			handleHook(store, tool, p)
 		}
 		// Hooks run under `agent-monitor run` name their host, linking the session to it.

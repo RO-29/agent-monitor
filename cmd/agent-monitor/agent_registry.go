@@ -97,7 +97,8 @@ var agentRegistry = []agentKind{
 					return obj{{"command", cmd}, {"timeout", 3600}, {"loop_limit", nil}}
 				case "preToolUse": // shell and MCP calls arrive through their own hooks
 					return obj{{"command", cmd}, {"timeout", 180}, {"matcher", cursorPreToolMatcher}}
-				case "sessionStart", "sessionEnd", "beforeSubmitPrompt", "subagentStart", "subagentStop":
+				case "sessionStart", "sessionEnd", "beforeSubmitPrompt", "subagentStart", "subagentStop",
+					"postToolUse", "postToolUseFailure", "afterFileEdit", "afterAgentResponse", "preCompact":
 					return obj{{"command", cmd}, {"timeout", 10}}
 				}
 				return obj{{"command", cmd}, {"timeout", 180}}

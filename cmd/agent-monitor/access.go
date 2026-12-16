@@ -102,6 +102,7 @@ var accessRules = []accessRule{
 	{"", "/api/orch/threads/", "/git", LevelAdmin},
 	{"", "/api/orch/threads/", "/diff", LevelAdmin},
 	{"POST", "/api/orch/threads/", "/restore", LevelAdmin},
+	{"POST", "/api/orch/threads/", "/revert", LevelAdmin},
 	{"POST", "/api/orch/threads/", "/commit", LevelAdmin},
 	{"POST", "/api/orch/threads/", "/push", LevelAdmin},
 	{"POST", "/api/orch/threads/", "/pr", LevelAdmin},
@@ -133,6 +134,7 @@ var accessRules = []accessRule{
 	{"POST", "/api/orch/terminal$", "", LevelControl},
 	{"POST", "/api/orch/uploads$", "", LevelControl},
 	{"GET", "/api/orch/uploads/", "", LevelControl},
+	{"PATCH DELETE", "/api/orch/threads/", "/queue/", LevelControl},
 	{"POST", "/api/orch/threads", "", LevelControl},
 	{"POST", "/api/session-title$", "", LevelControl},
 	{"POST DELETE", "/api/devices/me/bio-key$", "", LevelView}, // a device sets its own Face ID key; a replacement needs the old one

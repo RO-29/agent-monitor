@@ -154,6 +154,58 @@ func (m *OrchManager) routes(mux *http.ServeMux) {
 			var mode string
 			mode, err = m.SendWith(id, in.Text, in.Attachments)
 			out["mode"] = mode
+		case "steer":
+			var in struct {
+				Text        string   `json:"text"`
+				Attachments []string `json:"attachments"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+				orchWriteErr(w, orchBadRequest("bad json"))
+				return
+			}
+			if denyBang(w, r, in.Text) {
+				return
+			}
+			var mode string
+			mode, err = m.Steer(id, in.Text, in.Attachments)
+			out["mode"] = mode
+		case "follow-up":
+			var in struct {
+				Text        string   `json:"text"`
+				Attachments []string `json:"attachments"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+				orchWriteErr(w, orchBadRequest("bad json"))
+				return
+			}
+			if denyBang(w, r, in.Text) {
+				return
+			}
+			var mode string
+			mode, err = m.FollowUp(r.Context(), id, in.Text, in.Attachments)
+			out["mode"] = mode
+		case "revert":
+			var in orchRevertIn
+			if !decodeOptional(w, r, &in) {
+				return
+			}
+			var res map[string]any
+			res, err = m.Revert(r.Context(), id, in)
+			for k, v := range res {
+				out[k] = v
+			}
+		case "compact":
+			var in struct {
+				Instructions string `json:"instructions"`
+			}
+			if !decodeOptional(w, r, &in) {
+				return
+			}
+			var res map[string]any
+			res, err = m.Compact(r.Context(), id, in.Instructions)
+			for k, v := range res {
+				out[k] = v
+			}
 		case "interrupt":
 			// No body keeps the phase 2 behaviour; a body cascades unless cascade is false.
 			in := struct {
@@ -273,6 +325,80 @@ func (m *OrchManager) routes(mux *http.ServeMux) {
 		}
 		writeJSON(w, map[string]any{"tasks": res, "timedOut": timedOut})
 	})
+	mux.HandleFunc("GET /api/orch/threads/{id}/queue", func(w http.ResponseWriter, r *http.Request) {
+		res, err := m.NativeQueueList(r.Context(), r.PathValue("id"))
+		if err != nil {
+			orchWriteErr(w, err)
+			return
+		}
+		writeJSON(w, res)
+	})
+	mux.HandleFunc("POST /api/orch/threads/{id}/queue", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+			orchWriteErr(w, orchBadRequest("bad json"))
+			return
+		}
+		if denyBang(w, r, in.Text) {
+			return
+		}
+		res, err := m.NativeQueueAdd(r.Context(), r.PathValue("id"), in.Text)
+		if err != nil {
+			orchWriteErr(w, err)
+			return
+		}
+		writeJSONStatus(w, http.StatusCreated, res)
+	})
+	mux.HandleFunc("PATCH /api/orch/threads/{id}/queue/{itemId}", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+			orchWriteErr(w, orchBadRequest("bad json"))
+			return
+		}
+		if denyBang(w, r, in.Text) {
+			return
+		}
+		item, err := m.NativeQueueUpdate(r.Context(), r.PathValue("id"), r.PathValue("itemId"), in.Text)
+		if err != nil {
+			orchWriteErr(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "item": item})
+	})
+	mux.HandleFunc("DELETE /api/orch/threads/{id}/queue/{itemId}", func(w http.ResponseWriter, r *http.Request) {
+		deleted, err := m.NativeQueueDelete(r.Context(), r.PathValue("id"), r.PathValue("itemId"))
+		if err != nil {
+			orchWriteErr(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "deleted": deleted})
+	})
+	mux.HandleFunc("POST /api/orch/threads/{id}/queue/reorder", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			IDs []string `json:"ids"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+			orchWriteErr(w, orchBadRequest("bad json"))
+			return
+		}
+		if err := m.NativeQueueReorder(r.Context(), r.PathValue("id"), in.IDs); err != nil {
+			orchWriteErr(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true})
+	})
+	mux.HandleFunc("POST /api/orch/threads/{id}/queue/start", func(w http.ResponseWriter, r *http.Request) {
+		res, err := m.NativeQueueStart(r.Context(), r.PathValue("id"))
+		if err != nil {
+			orchWriteErr(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "result": res})
+	})
 	m.uploadRoutes(mux)
 	m.composerRoutes(mux)
 	m.reviewRoutes(mux)
@@ -327,9 +453,19 @@ func denyBang(w http.ResponseWriter, r *http.Request, text string) bool {
 	return true
 }
 
+func isNoApprovalsMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "yolo", "bypasspermissions", "dontask", "auto", "full-auto", "never", "danger-full-access":
+		return true
+	}
+	return false
+}
+
 // denyNoApprovals answers 403 when a caller below admin asks for an agent that runs with no approvals; that agent is a shell.
 func denyNoApprovals(w http.ResponseWriter, r *http.Request, policy, mode, sandbox string) bool {
-	if !belowAdmin(r) || (policy != "never" && mode != "auto" && mode != "bypassPermissions" && sandbox != "danger-full-access") {
+	p := strings.ToLower(strings.TrimSpace(policy))
+	sb := strings.ToLower(strings.TrimSpace(sandbox))
+	if !belowAdmin(r) || (p != "never" && !isNoApprovalsMode(mode) && sb != "danger-full-access" && sb != "dangerfullaccess") {
 		return false
 	}
 	writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "a thread with no approvals needs admin access"})

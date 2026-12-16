@@ -1,9 +1,18 @@
 import type { Session, SessionState, SpanFamily, Tool } from "../api/types";
 
-export const TOOLS: Tool[] = ["claude", "codex", "opencode", "cursor", "cursor-agent"];
+export const TOOLS: Tool[] = ["claude", "codex", "opencode", "cursor", "cursor-agent", "pi"];
 
 export const toolName = (t: Tool | string): string =>
-  ({ claude: "Claude Code", codex: "Codex", opencode: "opencode", cursor: "Cursor IDE", "cursor-agent": "cursor-agent" } as Record<string, string>)[t] || t;
+  ({
+    claude: "Claude Code",
+    codex: "Codex",
+    opencode: "OpenCode",
+    cursor: "Cursor IDE",
+    "cursor-agent": "cursor-agent",
+    pi: "Pi",
+    "codex-desktop": "Codex Desktop",
+    "claude-desktop": "Claude Desktop",
+  } as Record<string, string>)[t] || t;
 
 export const toolColorVar = (t: Tool | string) => `var(--tool-${t})`;
 

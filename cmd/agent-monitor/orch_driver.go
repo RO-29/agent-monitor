@@ -19,6 +19,81 @@ type orchDriver interface {
 	procAlive() bool
 }
 
+// Optional driver interfaces verified at compile time against Wave 4 native drivers.
+type orchSteerer interface {
+	Steer(text string, imgs []orchImage) (string, error)
+}
+
+type orchFollowUpper interface {
+	FollowUp(text string, imgs []orchImage) (string, error)
+}
+
+type orchModelSetter interface {
+	setModel(model string) error
+}
+
+type orchModeSetter interface {
+	setMode(mode string) error
+}
+
+type orchEffortSetter interface {
+	SetEffort(effort string) error
+}
+
+type orchContextCapProvider interface {
+	ContextCap() (ThreadContextCap, bool)
+}
+
+type orchCodexQueuer interface {
+	QueueAdd(ctx context.Context, text string) (*CodexQueuedSubmission, error)
+	QueueList(ctx context.Context) ([]CodexQueuedSubmission, error)
+	QueueUpdate(ctx context.Context, itemID, text string) (*CodexQueuedSubmission, error)
+	QueueDelete(ctx context.Context, itemID string) (bool, error)
+	QueueReorder(ctx context.Context, ids []string) error
+	QueueStart(ctx context.Context) (*CodexQueueStartResult, error)
+}
+
+type orchFileRewinder interface {
+	RewindFiles(ctx context.Context, userMessageID string, dryRun bool) (*claudeRewindFilesResult, error)
+}
+
+type orchCompactor interface {
+	Compact(customInstructions string) (*piCompactResult, error)
+}
+
+type orchCommandLister interface {
+	GetCommands() ([]piCommandInfo, error)
+}
+
+var (
+	_ orchDriver             = (*claudeDriver)(nil)
+	_ orchDriver             = (*codexDriver)(nil)
+	_ orchDriver             = (*piDriver)(nil)
+	_ orchDriver             = (*opencodeHTTPDriver)(nil)
+	_ orchDriver             = (*acpDriver)(nil)
+	_ orchSteerer            = (*piDriver)(nil)
+	_ orchSteerer            = (*opencodeHTTPDriver)(nil)
+	_ orchSteerer            = (*acpDriver)(nil)
+	_ orchFollowUpper        = (*piDriver)(nil)
+	_ orchModelSetter        = (*claudeDriver)(nil)
+	_ orchModelSetter        = (*codexDriver)(nil)
+	_ orchModelSetter        = (*piDriver)(nil)
+	_ orchModelSetter        = (*opencodeHTTPDriver)(nil)
+	_ orchModelSetter        = (*acpDriver)(nil)
+	_ orchModeSetter         = (*claudeDriver)(nil)
+	_ orchModeSetter         = (*codexDriver)(nil)
+	_ orchModeSetter         = (*opencodeHTTPDriver)(nil)
+	_ orchModeSetter         = (*acpDriver)(nil)
+	_ orchEffortSetter       = (*claudeDriver)(nil)
+	_ orchEffortSetter       = (*piDriver)(nil)
+	_ orchEffortSetter       = (*opencodeHTTPDriver)(nil)
+	_ orchContextCapProvider = (*piDriver)(nil)
+	_ orchCodexQueuer        = (*codexDriver)(nil)
+	_ orchFileRewinder       = (*claudeDriver)(nil)
+	_ orchCompactor          = (*piDriver)(nil)
+	_ orchCommandLister      = (*piDriver)(nil)
+)
+
 // orchBase holds the store bookkeeping that every agent adapter shares.
 type orchBase struct {
 	m  *OrchManager

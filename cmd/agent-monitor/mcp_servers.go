@@ -227,6 +227,45 @@ func parseCursorMCPConfig(b []byte) ([]mcpServer, error) {
 	return servers, nil
 }
 
+// piMCPConfigPath is Pi's global mcp.json path, honoring PI_CODING_AGENT_DIR.
+func piMCPConfigPath() string {
+	if v := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")); v != "" {
+		return filepath.Join(v, "mcp.json")
+	}
+	return filepath.Join(homeDir(), ".pi", "agent", "mcp.json")
+}
+
+// parsePiMCPConfig reads ~/.pi/agent/mcp.json names, transports and URL hosts without decoding secrets.
+func parsePiMCPConfig(b []byte) ([]mcpServer, error) {
+	var cfg struct {
+		Servers map[string]struct {
+			Type    string `json:"type"`
+			URL     string `json:"url"`
+			Command string `json:"command"`
+			Enabled *bool  `json:"enabled"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		return nil, err
+	}
+	servers := []mcpServer{}
+	for name, s := range cfg.Servers {
+		row := mcpServer{Name: name, Scope: "user", State: "unknown", Transport: "stdio"}
+		if s.URL != "" {
+			row.Transport, row.Host = "http", mcpHost(s.URL)
+			if strings.EqualFold(s.Type, "sse") {
+				row.Transport = "sse"
+			}
+		}
+		if s.Enabled != nil && !*s.Enabled {
+			row.Raw = "disabled"
+		}
+		servers = append(servers, row)
+	}
+	sort.Slice(servers, func(i, j int) bool { return servers[i].Name < servers[j].Name })
+	return servers, nil
+}
+
 func runMCPCmd(bin, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
@@ -266,13 +305,22 @@ func readMCPGroup(agent, dir string) ([]mcpServer, error) {
 			return nil, err
 		}
 		return parseCursorMCPConfig(b)
+	case "pi":
+		b, err := os.ReadFile(piMCPConfigPath())
+		if err != nil {
+			if os.IsNotExist(err) {
+				return []mcpServer{}, nil
+			}
+			return nil, err
+		}
+		return parsePiMCPConfig(b)
 	}
 	return nil, os.ErrInvalid
 }
 
 type mcpTarget struct{ agent, profile, dir string }
 
-// mcpTargets lists what is installed: Claude per profile, then Codex, Cursor Agent and opencode.
+// mcpTargets lists what is installed: Claude per profile, then Codex, Cursor Agent, opencode and pi.
 func mcpTargets() []mcpTarget {
 	var ts []mcpTarget
 	if mcpResolveBin("claude") != "" {
@@ -280,7 +328,7 @@ func mcpTargets() []mcpTarget {
 			ts = append(ts, mcpTarget{"claude", p.Name, p.Dir})
 		}
 	}
-	for _, a := range []struct{ agent, bin string }{{"codex", "codex"}, {"cursor", "cursor-agent"}, {"opencode", "opencode"}} {
+	for _, a := range []struct{ agent, bin string }{{"codex", "codex"}, {"cursor", "cursor-agent"}, {"opencode", "opencode"}, {"pi", "pi"}} {
 		if mcpResolveBin(a.bin) != "" {
 			ts = append(ts, mcpTarget{a.agent, "", ""})
 		}
@@ -366,6 +414,8 @@ func mcpAuthCommand(agent, dir, verb, server string) (string, bool) {
 		bin, args = mcpResolveBin("cursor-agent"), "mcp login"
 	case "opencode":
 		bin, args = mcpResolveBin("opencode"), "mcp "+map[string]string{"login": "auth", "logout": "logout"}[verb]
+	case "pi":
+		bin, args = mcpResolveBin("pi"), "mcp "+verb
 	}
 	if bin == "" {
 		return "", false

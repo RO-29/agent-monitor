@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +35,7 @@ func readJSONCapped(fp string) ([]byte, error) {
 
 type opencodeSession struct {
 	ID        string `json:"id"`
+	ParentID  string `json:"parentID,omitempty"`
 	Directory string `json:"directory"`
 	Title     string `json:"title"`
 	Time      struct {
@@ -41,10 +44,261 @@ type opencodeSession struct {
 	} `json:"time"`
 }
 
+type opencodeSessionLink struct {
+	ID        string
+	ParentID  string
+	Title     string
+	Directory string
+	Created   int64
+	Updated   int64
+}
+
 var (
 	opencodeWatchedMu sync.Mutex
 	opencodeWatched   = map[string]time.Time{} // watch key -> last seen
+
+	opencodeLineageMu sync.Mutex
+	opencodeParents   = map[string]string{}                         // childID -> parentID
+	opencodeChildren  = map[string]map[string]opencodeSessionLink{} // parentID -> childID -> link
 )
+
+// opencodeNoteParent records a parent-child session link and bumps the parent's subagent count once.
+func opencodeNoteParent(s *Store, childID, parentID, title, dir string, created, updated int64) {
+	childID = opencodeRawID(childID)
+	parentID = opencodeRawID(parentID)
+	if childID == "" || parentID == "" || childID == parentID {
+		return
+	}
+	opencodeLineageMu.Lock()
+	prevParent := opencodeParents[childID]
+	isNew := prevParent != parentID
+	if prevParent != "" && prevParent != parentID {
+		delete(opencodeChildren[prevParent], childID)
+	}
+	opencodeParents[childID] = parentID
+	if opencodeChildren[parentID] == nil {
+		opencodeChildren[parentID] = map[string]opencodeSessionLink{}
+	}
+	existing := opencodeChildren[parentID][childID]
+	link := opencodeSessionLink{
+		ID:        childID,
+		ParentID:  parentID,
+		Title:     firstOf(title, existing.Title),
+		Directory: firstOf(dir, existing.Directory),
+		Created:   created,
+		Updated:   updated,
+	}
+	if link.Created == 0 {
+		link.Created = existing.Created
+	}
+	if link.Updated == 0 {
+		link.Updated = existing.Updated
+	}
+	opencodeChildren[parentID][childID] = link
+	opencodeLineageMu.Unlock()
+
+	if isNew && s != nil {
+		s.Upsert(UpsertInput{
+			Tool: ToolOpencode, SessionID: parentID,
+			SubagentDelta: 1, EventKind: "subagent",
+		})
+	}
+}
+
+func opencodeParentOf(id string) string {
+	raw := opencodeRawID(id)
+	if raw == "" {
+		return ""
+	}
+	opencodeLineageMu.Lock()
+	defer opencodeLineageMu.Unlock()
+	return opencodeParents[raw]
+}
+
+func opencodeChildrenOf(parentID string) []opencodeSessionLink {
+	raw := opencodeRawID(parentID)
+	if raw == "" {
+		return nil
+	}
+	opencodeLineageMu.Lock()
+	children := opencodeChildren[raw]
+	out := make([]opencodeSessionLink, 0, len(children))
+	for _, c := range children {
+		out = append(out, c)
+	}
+	opencodeLineageMu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Created != out[j].Created {
+			return out[i].Created < out[j].Created
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// scanOpencodeSessionLinks scans storage/session/* for ses_*.json files with parentID set.
+func scanOpencodeSessionLinks(sessionRoot string) map[string][]opencodeSession {
+	if sessionRoot == "" {
+		sessionRoot = filepath.Join(homeDir(), ".local", "share", "opencode", "storage", "session")
+	}
+	out := map[string][]opencodeSession{}
+	projects, err := os.ReadDir(sessionRoot)
+	if err != nil {
+		return out
+	}
+	for _, proj := range projects {
+		if !proj.IsDir() {
+			continue
+		}
+		projPath := filepath.Join(sessionRoot, proj.Name())
+		files, err := os.ReadDir(projPath)
+		if err != nil {
+			continue
+		}
+		for _, f := range files {
+			name := f.Name()
+			if !strings.HasPrefix(name, "ses_") || !strings.HasSuffix(name, ".json") {
+				continue
+			}
+			data, err := readJSONCapped(filepath.Join(projPath, name))
+			if err != nil {
+				continue
+			}
+			var rec opencodeSession
+			if json.Unmarshal(data, &rec) != nil || rec.ID == "" || rec.ParentID == "" {
+				continue
+			}
+			out[rec.ParentID] = append(out[rec.ParentID], rec)
+		}
+	}
+	for pid, list := range out {
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].Time.Created != list[j].Time.Created {
+				return list[i].Time.Created < list[j].Time.Created
+			}
+			return list[i].ID < list[j].ID
+		})
+		out[pid] = list
+	}
+	return out
+}
+
+// opencodeSessionChildren returns subagent children for an OpenCode session from disk, lineage, and live HTTP.
+func opencodeSessionChildren(parentID, sessionRoot string) []*SessionChild {
+	raw := opencodeRawID(parentID)
+	if raw == "" {
+		return nil
+	}
+	merged := map[string]opencodeSessionLink{}
+	for _, link := range opencodeChildrenOf(raw) {
+		merged[link.ID] = link
+	}
+	for _, rec := range scanOpencodeSessionLinks(sessionRoot)[raw] {
+		prev := merged[rec.ID]
+		merged[rec.ID] = opencodeSessionLink{
+			ID:        rec.ID,
+			ParentID:  rec.ParentID,
+			Title:     firstOf(rec.Title, prev.Title),
+			Directory: firstOf(rec.Directory, prev.Directory),
+			Created:   rec.Time.Created,
+			Updated:   rec.Time.Updated,
+		}
+	}
+	if cl, _, err := opencodeHTTP.ClientFor(raw); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		kids, kErr := cl.SessionChildren(ctx, raw)
+		cancel()
+		if kErr == nil {
+			for _, k := range kids {
+				if k.ID == "" {
+					continue
+				}
+				prev := merged[k.ID]
+				merged[k.ID] = opencodeSessionLink{
+					ID:        k.ID,
+					ParentID:  raw,
+					Title:     firstOf(k.Title, prev.Title),
+					Directory: firstOf(k.Directory, prev.Directory),
+					Created:   k.Time.Created,
+					Updated:   k.Time.Updated,
+				}
+			}
+		}
+	}
+	links := make([]opencodeSessionLink, 0, len(merged))
+	for _, link := range merged {
+		links = append(links, link)
+	}
+	sort.Slice(links, func(i, j int) bool {
+		if links[i].Created != links[j].Created {
+			return links[i].Created < links[j].Created
+		}
+		return links[i].ID < links[j].ID
+	})
+	out := make([]*SessionChild, 0, len(links))
+	for _, link := range links {
+		status := "stopped"
+		if link.Updated > 0 && time.Now().UnixMilli()-link.Updated < 60_000 {
+			status = "running"
+		}
+		out = append(out, &SessionChild{
+			Key:         link.ID,
+			Kind:        "subagent",
+			Agent:       string(ToolOpencode),
+			SessionID:   string(ToolOpencode) + ":" + link.ID,
+			Name:        link.Title,
+			Description: link.Title,
+			Cwd:         link.Directory,
+			Status:      status,
+			StartedAt:   link.Created,
+			LinkBasis:   "parentID",
+		})
+	}
+	return out
+}
+
+func opencodeWatchedActive(id string) bool { return opencodeHTTP.Active(id) }
+
+func opencodeWatchedReplyPermission(id, permissionID, decision, message string) error {
+	return opencodeHTTP.ReplyPermission(id, permissionID, decision, message)
+}
+
+func opencodeWatchedReplyQuestion(id, requestID string, answers [][]string) error {
+	return opencodeHTTP.ReplyQuestion(id, requestID, answers)
+}
+
+func opencodeWatchedRejectQuestion(id, requestID string) error {
+	return opencodeHTTP.RejectQuestion(id, requestID)
+}
+
+func opencodeWatchedAbort(id string) error { return opencodeHTTP.Abort(id) }
+
+func opencodeWatchedPendingPermissions(id string) []opencodeHTTPPermission {
+	return opencodeHTTP.PendingPermissions(id)
+}
+
+func opencodeWatchedPendingQuestions(id string) []opencodeHTTPQuestion {
+	return opencodeHTTP.PendingQuestions(id)
+}
+
+// opencodeWatchedTUISubmit navigates a watched OpenCode TUI to id, appends text, and submits it.
+func opencodeWatchedTUISubmit(id, text string) error {
+	cl, raw, err := opencodeHTTP.ClientFor(id)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := cl.TUISelectSession(ctx, raw); err != nil {
+		return err
+	}
+	if strings.TrimSpace(text) != "" {
+		if err := cl.TUIAppendPrompt(ctx, text); err != nil {
+			return err
+		}
+	}
+	return cl.TUISubmitPrompt(ctx)
+}
 
 func startOpencodeAdapter(s *Store) {
 	startOpencodeHTTPAdapter(s)
@@ -114,8 +368,7 @@ var (
 )
 
 func opencodeSeed(s *Store, fp string) {
-	// Skip re-seeding the same session on every periodic scan — that's what
-	// generated the 80 "seed" events the user saw in the timeline.
+	// Skip re-seeding the same session on every periodic scan to avoid duplicate timeline seed events.
 	opencodeSeededMu.Lock()
 	_, done := opencodeSeeded[fp]
 	opencodeSeeded[fp] = time.Now()
@@ -133,6 +386,9 @@ func opencodeSeed(s *Store, fp string) {
 	if err := json.Unmarshal(data, &rec); err != nil || rec.ID == "" {
 		return
 	}
+	if rec.ParentID != "" {
+		opencodeNoteParent(s, rec.ID, rec.ParentID, rec.Title, rec.Directory, rec.Time.Created, rec.Time.Updated)
+	}
 	ageMs := time.Now().UnixMilli() - rec.Time.Updated
 	state := ClassifyAge(ageMs)
 	msgDir, partRoot := opencodeStoragePaths(rec.ID)
@@ -148,8 +404,7 @@ func opencodeSeed(s *Store, fp string) {
 	if rec.Title != "" && !opencodeDefaultTitle(rec.Title) {
 		in.Title, in.HasTitle = rec.Title, true
 	}
-	// Pull the rich aggregate (token totals, tool histogram, files, message
-	// count, first/last message) from the message + part files on disk.
+	// Pull aggregates (tokens, tool histogram, files, message count, first/last message) from message + part files.
 	if agg, err := scanOpencodeStorage(rec.ID, msgDir, partRoot, nil, 0); err == nil {
 		t := agg.Tokens
 		in.Tokens = &t
@@ -318,9 +573,7 @@ func opencodePrune() {
 	opencodeSeededMu.Unlock()
 }
 
-// opencodeScanParts: when a new part lands, the parent message id tells us
-// which session is active. We map message id back to session by checking which
-// message subdir contains the parent message file.
+// opencodeScanParts marks a session running when a new part lands under part/<messageID>/.
 func opencodeScanParts(s *Store, messageRoot, partRoot string) {
 	if !pathExists(partRoot) {
 		return

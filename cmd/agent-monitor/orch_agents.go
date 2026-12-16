@@ -336,6 +336,9 @@ func (m *OrchManager) agentRoutes(mux *http.ServeMux) {
 				orchWriteErr(w, orchBadRequest("value is required"))
 				return
 			}
+			if field == "mode" && denyNoApprovals(w, r, "", val, "") {
+				return
+			}
 			if err := m.setAcpSetting(r.PathValue("id"), field, val); err != nil {
 				orchWriteErr(w, err)
 				return
@@ -367,12 +370,47 @@ func (m *OrchManager) agentRoutes(mux *http.ServeMux) {
 	})
 }
 
+// cursorACPArgs appends Cursor-specific CLI flags (-w, --worktree-base, --add-dir, --auto-review, --sandbox).
+func cursorACPArgs(a acpAgent, th *OThread) []string {
+	args := append([]string(nil), a.Args...)
+	if a.ID != "cursor" || th == nil {
+		return args
+	}
+	for _, dir := range th.AddDirs {
+		if dir = strings.TrimSpace(dir); dir != "" && filepath.IsAbs(dir) {
+			args = append(args, "--add-dir", filepath.Clean(dir))
+		}
+	}
+	if th.Sandbox == "enabled" || th.Sandbox == "disabled" {
+		args = append(args, "--sandbox", th.Sandbox)
+	}
+	if th.CursorAutoReview {
+		args = append(args, "--auto-review")
+	}
+	if base := strings.TrimSpace(th.WorktreeBase); base != "" && !strings.HasPrefix(base, "-") {
+		args = append(args, "--worktree-base", base)
+	}
+	// Place -w last because its optional [name] argument must not consume the acp subcommand.
+	if wt := strings.TrimSpace(th.CursorWorktree); wt != "" && !strings.HasPrefix(wt, "-") {
+		if wt == "true" || wt == "auto" {
+			args = append(args, "-w")
+		} else {
+			args = append(args, "-w", wt)
+		}
+	}
+	return args
+}
+
 func acpCommandFor(a acpAgent) (*exec.Cmd, error) {
+	return acpCommandForThread(a, nil)
+}
+
+func acpCommandForThread(a acpAgent, th *OThread) (*exec.Cmd, error) {
 	path := resolveBinary(a.Command)
 	if path == "" {
 		return nil, fmt.Errorf("%s is not installed (%s not found)", a.Name, a.Command)
 	}
-	cmd := exec.Command(path, a.Args...)
+	cmd := exec.Command(path, cursorACPArgs(a, th)...)
 	cmd.Env = binPathEnv(os.Environ(), path)
 	return cmd, nil
 }
@@ -394,13 +432,23 @@ func getStoredThreadEffort(id string) string {
 	return threadEffortState.m[id]
 }
 
-// setAcpSetting changes the model or mode of a driven Claude, Codex, or ACP thread.
+// setAcpSetting changes the model or mode of a driven thread.
 func (m *OrchManager) setAcpSetting(id, field, value string) error {
 	d, err := m.driver(id)
 	if err != nil {
 		return err
 	}
 	switch drv := d.(type) {
+	case *piDriver:
+		if field == "mode" {
+			return orchBadRequest("pi does not support switching mode while the thread lives")
+		}
+		return drv.setModel(value)
+	case *opencodeHTTPDriver:
+		if field == "mode" {
+			return drv.setMode(value)
+		}
+		return drv.setModel(value)
 	case *acpDriver:
 		if field == "mode" {
 			return drv.setMode(value)
@@ -421,7 +469,7 @@ func (m *OrchManager) setAcpSetting(id, field, value string) error {
 	}
 }
 
-// setThreadEffort changes the reasoning effort of a driven Claude, Codex, or ACP thread.
+// setThreadEffort changes the reasoning effort of a driven thread.
 func (m *OrchManager) setThreadEffort(id, value string) error {
 	d, err := m.driver(id)
 	if err != nil {
@@ -429,6 +477,18 @@ func (m *OrchManager) setThreadEffort(id, value string) error {
 	}
 	switch drv := d.(type) {
 	case *claudeDriver:
+		if err := drv.SetEffort(value); err != nil {
+			return err
+		}
+		setStoredThreadEffort(id, strings.ToLower(strings.TrimSpace(value)))
+		return nil
+	case *piDriver:
+		if err := drv.SetEffort(value); err != nil {
+			return err
+		}
+		setStoredThreadEffort(id, strings.ToLower(strings.TrimSpace(value)))
+		return nil
+	case *opencodeHTTPDriver:
 		if err := drv.SetEffort(value); err != nil {
 			return err
 		}

@@ -54,6 +54,62 @@ func statDBAndWAL(dbPath string) string {
 	return b.String()
 }
 
+// opencodeStorageWatchSig hashes mtimes and sizes across OpenCode's message/, part/, and session/ files.
+func opencodeStorageWatchSig(msgDir string) string {
+	clean := filepath.Clean(msgDir)
+	sessionID := filepath.Base(clean)
+	parent := filepath.Dir(clean)
+	if filepath.Base(parent) != "message" || sessionID == "" {
+		return ""
+	}
+	storageRoot := filepath.Dir(parent)
+	partRoot := filepath.Join(storageRoot, "part")
+	sessionRoot := filepath.Join(storageRoot, "session")
+	if !pathExists(partRoot) && !pathExists(sessionRoot) && !strings.HasPrefix(sessionID, "ses_") {
+		return ""
+	}
+
+	h := sha1.New()
+	if fi, err := os.Stat(partRoot); err == nil {
+		fmt.Fprintf(h, "proot=%d;", fi.ModTime().UnixNano())
+	}
+	if msgs, err := os.ReadDir(clean); err == nil {
+		for _, m := range msgs {
+			name := m.Name()
+			if fi, err := m.Info(); err == nil {
+				fmt.Fprintf(h, "m:%s=%d:%d;", name, fi.Size(), fi.ModTime().UnixNano())
+			}
+			if !strings.HasSuffix(name, ".json") {
+				continue
+			}
+			msgID := strings.TrimSuffix(name, ".json")
+			partDir := filepath.Join(partRoot, msgID)
+			if pfi, err := os.Stat(partDir); err == nil {
+				fmt.Fprintf(h, "pd:%s=%d;", msgID, pfi.ModTime().UnixNano())
+				if parts, err := os.ReadDir(partDir); err == nil {
+					for _, pe := range parts {
+						if fi, err := pe.Info(); err == nil {
+							fmt.Fprintf(h, "p:%s/%s=%d:%d;", msgID, pe.Name(), fi.Size(), fi.ModTime().UnixNano())
+						}
+					}
+				}
+			}
+		}
+	}
+	if projs, err := os.ReadDir(sessionRoot); err == nil {
+		sesFile := sessionID + ".json"
+		for _, proj := range projs {
+			if !proj.IsDir() {
+				continue
+			}
+			if fi, err := os.Stat(filepath.Join(sessionRoot, proj.Name(), sesFile)); err == nil {
+				fmt.Fprintf(h, "s:%s/%s=%d:%d;", proj.Name(), sesFile, fi.Size(), fi.ModTime().UnixNano())
+			}
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
 // threadParts returns one signature per part of an open watched thread: its transcript, terminal queue and question.
 func threadParts(id string) map[string]string {
 	out := map[string]string{}
@@ -85,6 +141,9 @@ func threadParts(id string) map[string]string {
 					if fi, err := os.Stat(filepath.Join(p, f)); err == nil {
 						sig += fmt.Sprintf(";%s=%d:%d", f, fi.Size(), fi.ModTime().UnixNano())
 					}
+				}
+				if ocSig := opencodeStorageWatchSig(p); ocSig != "" {
+					sig += ";oc=" + ocSig
 				}
 			}
 			out["items"] = sig

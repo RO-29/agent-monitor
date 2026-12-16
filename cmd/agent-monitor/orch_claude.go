@@ -288,6 +288,8 @@ type claudeDriver struct {
 	steers             []claudeSteer
 	orphans            []claudeSteer
 	wantThinkingTokens *int
+	wantEffort         string
+	forkSession        bool
 	costBase           float64
 	curByScope         map[string]string
 	blocks             map[string][]*claudeBlock
@@ -298,14 +300,18 @@ type claudeDriver struct {
 
 func newClaudeDriver(base orchBase, th *OThread) *claudeDriver {
 	return &claudeDriver{
-		orchBase: base, nativeID: th.NativeID, closing: th.Status == "closed",
+		orchBase: base, nativeID: th.NativeID, forkSession: th.PendingFork, closing: th.Status == "closed",
 		curByScope: map[string]string{}, blocks: map[string][]*claudeBlock{},
 		tools: map[string]claudeTool{}, denied: map[string]bool{}, waits: map[string]*orchWait{},
 	}
 }
 
 func (d *claudeDriver) ctx() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), d.m.rpcTimeout)
+	timeout := 30 * time.Second
+	if d.m != nil && d.m.rpcTimeout > 0 {
+		timeout = d.m.rpcTimeout
+	}
+	return context.WithTimeout(context.Background(), timeout)
 }
 
 // send starts a turn, or writes the text into the running turn (the CLI folds it in).
@@ -388,22 +394,63 @@ func (d *claudeDriver) failRun(runID, msg string) {
 	d.writeRunFailure(runID, msg, true)
 }
 
+type claudeLaunchOpts struct {
+	Effort            string
+	ForkSession       bool
+	IncludeHookEvents bool
+}
+
+func normalizeClaudeEffortLevel(effort string) string {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "low", "medium", "high", "xhigh", "max":
+		return strings.ToLower(strings.TrimSpace(effort))
+	default:
+		return ""
+	}
+}
+
 func claudeArgs(th *OThread, resume bool, extra []string) []string {
+	opts := claudeLaunchOpts{
+		Effort:            getStoredThreadEffort(th.ID),
+		IncludeHookEvents: true,
+	}
+	return claudeArgsWithOpts(th, resume, opts, extra)
+}
+
+func claudeArgsWithOpts(th *OThread, resume bool, opts claudeLaunchOpts, extra []string) []string {
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--include-partial-messages", "--forward-subagent-text", "--permission-prompt-tool", "stdio"}
-	if resume {
+	if opts.IncludeHookEvents {
+		args = append(args, "--include-hook-events")
+	}
+	if resume || opts.ForkSession {
 		args = append(args, "--resume", th.NativeID)
+		if opts.ForkSession {
+			args = append(args, "--fork-session")
+		}
 	} else {
 		args = append(args, "--session-id", th.NativeID)
 	}
 	if th.Model != "" {
 		args = append(args, "--model", th.Model)
 	}
+	if lvl := normalizeClaudeEffortLevel(opts.Effort); lvl != "" {
+		args = append(args, "--effort", lvl)
+	}
 	readOnly := threadReadOnly(th)
 	// An explicit mode, so the user's permissions.defaultMode never loosens a manual or read-only thread.
 	mode := "default"
+	bypass := false
 	if th.PermissionMode != "" && th.PermissionMode != "manual" && (!readOnly || th.PermissionMode == "plan") {
-		mode = th.PermissionMode
+		if strings.EqualFold(th.PermissionMode, "yolo") || th.PermissionMode == "bypassPermissions" {
+			mode = "bypassPermissions"
+			bypass = true
+		} else {
+			mode = th.PermissionMode
+		}
+	}
+	if bypass {
+		args = append(args, "--allow-dangerously-skip-permissions")
 	}
 	args = append(args, "--permission-mode", mode)
 	if readOnly {
@@ -501,8 +548,15 @@ func (d *claudeDriver) ensureProcess() (*claudeProc, error) {
 	}
 	cfg := d.m.claude
 	resume := cfg.SessionExists != nil && cfg.SessionExists(th.NativeID)
+	d.mu.Lock()
+	launchOpts := claudeLaunchOpts{
+		Effort:            firstOf(d.wantEffort, getStoredThreadEffort(d.id)),
+		ForkSession:       d.forkSession || th.PendingFork,
+		IncludeHookEvents: true,
+	}
+	d.mu.Unlock()
 	mcpArgs := d.m.claudeMCPArgs(th)
-	cmd := cfg.Command(claudeArgs(th, resume, append(mcpArgs, cfg.ExtraArgs...)))
+	cmd := cfg.Command(claudeArgsWithOpts(th, resume, launchOpts, append(mcpArgs, cfg.ExtraArgs...)))
 	cmd.Dir = th.Cwd
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
@@ -558,7 +612,9 @@ func (d *claudeDriver) ensureProcess() (*claudeProc, error) {
 		_, _ = proc.control(tctx, map[string]any{"subtype": "set_max_thinking_tokens", "max_thinking_tokens": *wantTokens})
 		tcancel()
 	}
-	d.m.setNative(d.id, th.NativeID)
+	if !th.PendingFork {
+		d.m.setNative(d.id, th.NativeID)
+	}
 	_ = d.m.store.write(func(t *orchTx) error {
 		th, err := t.thread(d.id)
 		if err != nil {
@@ -597,9 +653,14 @@ func (d *claudeDriver) SetMode(mode string) error {
 	switch wire {
 	case "manual", "default":
 		wire = "default"
+	case "yolo":
+		wire = "bypassPermissions"
 	case "acceptEdits", "auto", "bypassPermissions", "dontAsk", "plan":
 	default:
 		return orchBadRequest("unsupported Claude permission mode: " + mode)
+	}
+	if th, err := d.m.store.Thread(d.id); err == nil && threadReadOnly(th) && wire != "default" && wire != "plan" {
+		return orchBadRequest("read-only thread cannot switch to a writable mode")
 	}
 	d.mu.Lock()
 	proc := d.proc
@@ -688,6 +749,7 @@ func (d *claudeDriver) SetEffort(effort string) error {
 	}
 	d.mu.Lock()
 	d.wantThinkingTokens = &tokens
+	d.wantEffort = normalizeClaudeEffortLevel(effort)
 	proc := d.proc
 	d.mu.Unlock()
 	if proc != nil && proc.alive() {
@@ -698,6 +760,13 @@ func (d *claudeDriver) SetEffort(effort string) error {
 		}
 	}
 	return nil
+}
+
+// SetForkSession configures the next process launch to pass --resume <id> --fork-session.
+func (d *claudeDriver) SetForkSession(fork bool) {
+	d.mu.Lock()
+	d.forkSession = fork
+	d.mu.Unlock()
 }
 
 // StopTask cancels a running subagent or background task via stop_task.
@@ -718,6 +787,281 @@ func (d *claudeDriver) StopTask(taskID string) error {
 		return orchConflict("stop_task failed: " + err.Error())
 	}
 	return nil
+}
+
+type claudeRewindFilesResult struct {
+	CanRewind    bool            `json:"canRewind"`
+	Error        string          `json:"error,omitempty"`
+	FilesChanged []string        `json:"filesChanged,omitempty"`
+	Insertions   int             `json:"insertions,omitempty"`
+	Deletions    int             `json:"deletions,omitempty"`
+	Raw          json.RawMessage `json:"-"`
+}
+
+type claudeContextCategory struct {
+	Name   string `json:"name"`
+	Tokens int64  `json:"tokens"`
+	Color  string `json:"color,omitempty"`
+}
+
+type claudeContextUsage struct {
+	Categories           []claudeContextCategory `json:"categories,omitempty"`
+	TotalTokens          int64                   `json:"totalTokens,omitempty"`
+	MaxTokens            int64                   `json:"maxTokens,omitempty"`
+	RawMaxTokens         int64                   `json:"rawMaxTokens,omitempty"`
+	Percentage           float64                 `json:"percentage,omitempty"`
+	Model                string                  `json:"model,omitempty"`
+	IsAutoCompactEnabled bool                    `json:"isAutoCompactEnabled,omitempty"`
+	AutoCompactThreshold int64                   `json:"autoCompactThreshold,omitempty"`
+	Raw                  json.RawMessage         `json:"-"`
+}
+
+type claudePlanResult struct {
+	Plan         string          `json:"plan,omitempty"`
+	Content      string          `json:"content,omitempty"`
+	PlanFilePath string          `json:"planFilePath,omitempty"`
+	Active       bool            `json:"active,omitempty"`
+	Raw          json.RawMessage `json:"-"`
+}
+
+type claudeMCPServerStatus struct {
+	Name   string   `json:"name"`
+	Status string   `json:"status"`
+	Error  string   `json:"error,omitempty"`
+	Scope  string   `json:"scope,omitempty"`
+	Tools  []string `json:"tools,omitempty"`
+}
+
+func (s *claudeMCPServerStatus) UnmarshalJSON(data []byte) error {
+	var w struct {
+		Name   string            `json:"name"`
+		Status string            `json:"status"`
+		Error  string            `json:"error"`
+		Scope  string            `json:"scope"`
+		Tools  []json.RawMessage `json:"tools"`
+	}
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	tools := make([]string, 0, len(w.Tools))
+	for _, raw := range w.Tools {
+		var name string
+		if json.Unmarshal(raw, &name) == nil && name != "" {
+			tools = append(tools, name)
+			continue
+		}
+		var obj struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(raw, &obj) == nil && obj.Name != "" {
+			tools = append(tools, obj.Name)
+		}
+	}
+	*s = claudeMCPServerStatus{Name: w.Name, Status: w.Status, Error: w.Error, Scope: w.Scope, Tools: tools}
+	return nil
+}
+
+type claudeMCPStatusResult struct {
+	Servers []claudeMCPServerStatus `json:"mcpServers"`
+	Raw     json.RawMessage         `json:"-"`
+}
+
+func (d *claudeDriver) controlCall(ctx context.Context, req map[string]any) (json.RawMessage, error) {
+	d.mu.Lock()
+	proc := d.proc
+	d.mu.Unlock()
+	if proc == nil || !proc.alive() {
+		return nil, orchConflict("no running claude process")
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = d.ctx()
+		defer cancel()
+	}
+	return proc.control(ctx, req)
+}
+
+// RewindFiles rewinds workspace files to a prior user message checkpoint.
+func (d *claudeDriver) RewindFiles(ctx context.Context, userMessageID string, dryRun bool) (*claudeRewindFilesResult, error) {
+	userMessageID = strings.TrimSpace(userMessageID)
+	if userMessageID == "" {
+		return nil, orchBadRequest("user_message_id is required")
+	}
+	raw, err := d.controlCall(ctx, map[string]any{
+		"subtype":         "rewind_files",
+		"user_message_id": userMessageID,
+		"dry_run":         dryRun,
+	})
+	if err != nil {
+		return nil, err
+	}
+	res := &claudeRewindFilesResult{Raw: raw}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, res)
+		var snake struct {
+			CanRewind    *bool    `json:"can_rewind"`
+			FilesChanged []string `json:"files_changed"`
+		}
+		if json.Unmarshal(raw, &snake) == nil {
+			if snake.CanRewind != nil && !res.CanRewind {
+				res.CanRewind = *snake.CanRewind
+			}
+			if len(res.FilesChanged) == 0 && len(snake.FilesChanged) > 0 {
+				res.FilesChanged = snake.FilesChanged
+			}
+		}
+	}
+	return res, nil
+}
+
+// GetContextUsage queries the live context window breakdown via get_context_usage.
+func (d *claudeDriver) GetContextUsage(ctx context.Context) (*claudeContextUsage, error) {
+	raw, err := d.controlCall(ctx, map[string]any{"subtype": "get_context_usage"})
+	if err != nil {
+		return nil, err
+	}
+	res := &claudeContextUsage{Raw: raw}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, res)
+	}
+	return res, nil
+}
+
+// GetPlan fetches the active plan content via get_plan.
+func (d *claudeDriver) GetPlan(ctx context.Context) (*claudePlanResult, error) {
+	raw, err := d.controlCall(ctx, map[string]any{"subtype": "get_plan"})
+	if err != nil {
+		return nil, err
+	}
+	res := &claudePlanResult{Raw: raw}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, res)
+		var snake struct {
+			PlanFilePath string `json:"plan_file_path"`
+		}
+		if json.Unmarshal(raw, &snake) == nil && res.PlanFilePath == "" {
+			res.PlanFilePath = snake.PlanFilePath
+		}
+		if res.Plan == "" && res.Content != "" {
+			res.Plan = res.Content
+		}
+	}
+	return res, nil
+}
+
+// RenameSession renames the live Claude Code session via rename_session and persists the title.
+func (d *claudeDriver) RenameSession(ctx context.Context, title string) error {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return orchBadRequest("title is required")
+	}
+	if _, err := d.controlCall(ctx, map[string]any{"subtype": "rename_session", "title": title}); err != nil {
+		return err
+	}
+	if d.m != nil && d.m.store != nil {
+		return d.m.store.write(func(t *orchTx) error {
+			th, err := t.thread(d.id)
+			if err != nil {
+				return err
+			}
+			th.Title = title
+			d.putThreadTx(t, th)
+			return nil
+		})
+	}
+	return nil
+}
+
+// UpdateQueuedMessage edits a queued async user message via update_queued_message.
+func (d *claudeDriver) UpdateQueuedMessage(ctx context.Context, uuid, text string) (json.RawMessage, error) {
+	uuid = strings.TrimSpace(uuid)
+	text = strings.TrimSpace(text)
+	if uuid == "" {
+		return nil, orchBadRequest("uuid is required")
+	}
+	if text == "" {
+		return nil, orchBadRequest("text is required")
+	}
+	return d.controlCall(ctx, map[string]any{
+		"subtype": "update_queued_message",
+		"uuid":    uuid,
+		"text":    text,
+	})
+}
+
+// CancelAsyncMessage cancels a queued async user message via cancel_async_message.
+func (d *claudeDriver) CancelAsyncMessage(ctx context.Context, uuid string) (json.RawMessage, error) {
+	uuid = strings.TrimSpace(uuid)
+	if uuid == "" {
+		return nil, orchBadRequest("uuid is required")
+	}
+	return d.controlCall(ctx, map[string]any{
+		"subtype": "cancel_async_message",
+		"uuid":    uuid,
+	})
+}
+
+// InterruptMode interrupts the live turn with an optional mode (cancel_queued or send_now).
+func (d *claudeDriver) InterruptMode(ctx context.Context, mode string) (json.RawMessage, error) {
+	mode = strings.TrimSpace(mode)
+	req := map[string]any{"subtype": "interrupt"}
+	switch mode {
+	case "":
+	case "cancel_queued", "send_now":
+		req["mode"] = mode
+	default:
+		return nil, orchBadRequest("interrupt mode must be empty, cancel_queued, or send_now")
+	}
+	d.mu.Lock()
+	if d.runID != "" {
+		d.interrupting = true
+	}
+	d.mu.Unlock()
+	return d.controlCall(ctx, req)
+}
+
+// MCPStatus queries connected MCP servers via mcp_status.
+func (d *claudeDriver) MCPStatus(ctx context.Context) (*claudeMCPStatusResult, error) {
+	raw, err := d.controlCall(ctx, map[string]any{"subtype": "mcp_status"})
+	if err != nil {
+		return nil, err
+	}
+	res := &claudeMCPStatusResult{Raw: raw}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return res, nil
+	}
+	if err := json.Unmarshal(raw, res); err != nil || len(res.Servers) == 0 {
+		var list []claudeMCPServerStatus
+		if json.Unmarshal(raw, &list) == nil {
+			res.Servers = list
+		} else {
+			var alt struct {
+				Servers []claudeMCPServerStatus `json:"servers"`
+			}
+			if json.Unmarshal(raw, &alt) == nil && len(alt.Servers) > 0 {
+				res.Servers = alt.Servers
+			}
+		}
+	}
+	return res, nil
+}
+
+// MCPReconnect reconnects an MCP server by name via mcp_reconnect.
+func (d *claudeDriver) MCPReconnect(ctx context.Context, server string) (json.RawMessage, error) {
+	server = strings.TrimSpace(server)
+	if server == "" {
+		return nil, orchBadRequest("server is required")
+	}
+	return d.controlCall(ctx, map[string]any{"subtype": "mcp_reconnect", "serverName": server})
+}
+
+// MCPToggle enables or disables an MCP server via mcp_toggle.
+func (d *claudeDriver) MCPToggle(ctx context.Context, server string, enabled bool) (json.RawMessage, error) {
+	server = strings.TrimSpace(server)
+	if server == "" {
+		return nil, orchBadRequest("server is required")
+	}
+	return d.controlCall(ctx, map[string]any{"subtype": "mcp_toggle", "serverName": server, "enabled": enabled})
 }
 
 func (d *claudeDriver) takeWaits(runID string) []*orchWait {
@@ -824,6 +1168,10 @@ type claudeLine struct {
 	SessionID       string          `json:"session_id"`
 	Model           string          `json:"model"`
 	PermissionMode  string          `json:"permissionMode"`
+	HookID          string          `json:"hook_id"`
+	HookName        string          `json:"hook_name"`
+	HookEvent       string          `json:"hook_event"`
+	Outcome         string          `json:"outcome"`
 	ToolUseResult   json.RawMessage `json:"tool_use_result"`
 	IsError         bool            `json:"is_error"`
 	Result          string          `json:"result"`
@@ -878,6 +1226,8 @@ func (d *claudeDriver) onLine(p *claudeProc, line []byte) {
 		}
 	case "system":
 		d.onSystem(&l)
+	case "hook_event":
+		// Hook lifecycle lines emitted under --include-hook-events are informational here.
 	case "stream_event":
 		d.onStream(claudeParentToolID(l.ParentToolUseID), l.Event)
 	case "assistant":
@@ -917,27 +1267,44 @@ func (d *claudeDriver) parentItemID(runID, parentToolID string) string {
 }
 
 func (d *claudeDriver) onSystem(l *claudeLine) {
-	model, mode := "", l.PermissionMode
+	model, mode, newNative, clearPendingFork := "", l.PermissionMode, "", false
 	switch l.Subtype {
 	case "init":
 		model = l.Model
 		mode = ""
+		if sid := strings.TrimSpace(l.SessionID); sid != "" {
+			d.mu.Lock()
+			if d.nativeID != "" && d.nativeID != sid {
+				newNative = sid
+				if d.forkSession {
+					clearPendingFork = true
+				}
+			}
+			d.mu.Unlock()
+		}
 	case "status":
+	case "hook_started", "hook_progress", "hook_response":
+		return
 	default:
 		return
 	}
-	if model == "" && mode == "" {
+	if model == "" && mode == "" && newNative == "" && !clearPendingFork {
 		return
 	}
 	if mode == "default" {
 		mode = "manual"
 	}
-	_ = d.m.store.write(func(t *orchTx) error {
+	if d.m == nil || d.m.store == nil {
+		return
+	}
+	// Persist NativeID and PendingFork before mutating in-memory state so write errors preserve retryable fork state.
+	err := d.m.store.write(func(t *orchTx) error {
 		th, err := t.thread(d.id)
 		if err != nil {
-			return nil
+			return err
 		}
-		if (model == "" || th.Model == model) && (mode == "" || th.PermissionMode == mode) {
+		shouldClearFork := clearPendingFork || (newNative != "" && th.PendingFork)
+		if (model == "" || th.Model == model) && (mode == "" || th.PermissionMode == mode) && (newNative == "" || th.NativeID == newNative) && (!shouldClearFork || !th.PendingFork) {
 			return nil
 		}
 		if model != "" && th.Model == "" {
@@ -946,9 +1313,32 @@ func (d *claudeDriver) onSystem(l *claudeLine) {
 		if mode != "" {
 			th.PermissionMode = mode
 		}
-		d.putThreadTx(t, th)
+		if newNative != "" {
+			th.NativeID = newNative
+		}
+		if shouldClearFork {
+			th.PendingFork = false
+		}
+		th.UpdatedAt = t.now
+		if err := t.putThread(th); err != nil {
+			return err
+		}
+		t.emit(d.id, "thread.updated", map[string]any{"thread": th})
 		return nil
 	})
+	if err != nil {
+		log.Printf("orch claude onSystem(%s) store write failed: %v", d.id, err)
+		return
+	}
+	if newNative != "" {
+		d.mu.Lock()
+		d.nativeID = newNative
+		if clearPendingFork {
+			d.forkSession = false
+		}
+		d.mu.Unlock()
+		d.m.setNative(d.id, newNative)
+	}
 }
 
 func (d *claudeDriver) block(msgID string, index int) *claudeBlock {
@@ -1687,4 +2077,128 @@ func claudeAnswers(qs []map[string]any, in map[string]string) map[string]string 
 		}
 	}
 	return out
+}
+
+// ── background (--bg) agent discovery ──
+
+type claudeBackgroundAgent struct {
+	ID        string `json:"id"`
+	SessionID string `json:"sessionId"`
+	Name      string `json:"name,omitempty"`
+	Cwd       string `json:"cwd,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	State     string `json:"state,omitempty"`
+	StartedAt int64  `json:"startedAt,omitempty"`
+	EndedAt   int64  `json:"endedAt,omitempty"`
+	Pid       int    `json:"pid,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+	Worktree  string `json:"worktree,omitempty"`
+	Model     string `json:"model,omitempty"`
+}
+
+func (a *claudeBackgroundAgent) UnmarshalJSON(data []byte) error {
+	var w struct {
+		ID           string          `json:"id"`
+		SessionID    string          `json:"sessionId"`
+		SessionIDSnk string          `json:"session_id"`
+		Name         string          `json:"name"`
+		Title        string          `json:"title"`
+		Cwd          string          `json:"cwd"`
+		Kind         string          `json:"kind"`
+		State        string          `json:"state"`
+		Status       string          `json:"status"`
+		StartedAt    json.RawMessage `json:"startedAt"`
+		StartedAtSnk json.RawMessage `json:"started_at"`
+		EndedAt      json.RawMessage `json:"endedAt"`
+		EndedAtSnk   json.RawMessage `json:"ended_at"`
+		Pid          int             `json:"pid"`
+		Branch       string          `json:"branch"`
+		Worktree     string          `json:"worktree"`
+		Model        string          `json:"model"`
+	}
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	*a = claudeBackgroundAgent{
+		ID:        strings.TrimSpace(w.ID),
+		SessionID: strings.TrimSpace(firstOf(w.SessionID, w.SessionIDSnk)),
+		Name:      strings.TrimSpace(firstOf(w.Name, w.Title)),
+		Cwd:       strings.TrimSpace(w.Cwd),
+		Kind:      strings.TrimSpace(w.Kind),
+		State:     strings.TrimSpace(firstOf(w.State, w.Status)),
+		StartedAt: firstOfInt64(parseFlexTimeMs(w.StartedAt), parseFlexTimeMs(w.StartedAtSnk)),
+		EndedAt:   firstOfInt64(parseFlexTimeMs(w.EndedAt), parseFlexTimeMs(w.EndedAtSnk)),
+		Pid:       w.Pid,
+		Branch:    strings.TrimSpace(w.Branch),
+		Worktree:  strings.TrimSpace(w.Worktree),
+		Model:     strings.TrimSpace(w.Model),
+	}
+	return nil
+}
+
+// parseClaudeBackgroundAgents decodes JSON output from `claude agents --json --all`.
+func parseClaudeBackgroundAgents(raw []byte) ([]claudeBackgroundAgent, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	var items []claudeBackgroundAgent
+	if trimmed[0] == '[' {
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil, err
+		}
+	} else {
+		var env struct {
+			Agents   []claudeBackgroundAgent `json:"agents"`
+			Sessions []claudeBackgroundAgent `json:"sessions"`
+		}
+		if err := json.Unmarshal(trimmed, &env); err != nil {
+			return nil, err
+		}
+		items = env.Agents
+		if len(items) == 0 {
+			items = env.Sessions
+		}
+	}
+	out := make([]claudeBackgroundAgent, 0, len(items))
+	for _, it := range items {
+		if it.ID == "" && it.SessionID == "" {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out, nil
+}
+
+var claudeAgentsCmdFn = func(ctx context.Context) ([]byte, []byte, error) {
+	cmd := exec.CommandContext(ctx, claudeBinary(), "agents", "--json", "--all")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stdout.Bytes(), stderr.Bytes(), err
+}
+
+// listClaudeBackgroundAgents runs `claude agents --json --all` with a short timeout.
+func listClaudeBackgroundAgents(ctx context.Context) ([]claudeBackgroundAgent, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	stdout, stderr, err := claudeAgentsCmdFn(tctx)
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if tctx.Err() != nil {
+			return nil, tctx.Err()
+		}
+		errTxt := strings.ToLower(string(stderr))
+		if strings.Contains(errTxt, "unknown command") || strings.Contains(errTxt, "unknown option") || strings.Contains(errTxt, "unrecognized") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("claude agents: %w", err)
+	}
+	return parseClaudeBackgroundAgents(stdout)
 }

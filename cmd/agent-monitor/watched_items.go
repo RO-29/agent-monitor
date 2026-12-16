@@ -181,6 +181,10 @@ func serveWatchedItems(w http.ResponseWriter, r *http.Request, id string) {
 		serveHermesItems(w, ref, after)
 		return
 	}
+	if ref.Tool == ToolPi {
+		servePiItems(w, ref, after)
+		return
+	}
 	if isExtraTool(ref.Tool) {
 		serveExtraAgentItems(w, ref, after)
 		return
@@ -198,6 +202,31 @@ func serveWatchedItems(w http.ResponseWriter, r *http.Request, id string) {
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	writeJSON(w, res)
+}
+
+func servePiItems(w http.ResponseWriter, ref watchedRef, after int64) {
+	items, runs, err := piItemsFor(ref.ID, ref.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		items, runs, err = nil, nil, nil
+	}
+	if err != nil {
+		writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	res := &WatchedItems{ID: ref.ID, Agent: ToolPi, Items: items, Runs: runs, Cursor: cursorChatCursor(items, runs)}
+	if after >= 0 && after == res.Cursor {
+		items, runs = nil, nil
+	} else if after >= 0 {
+		res.Reset = true
+	}
+	if items == nil {
+		items = []*OItem{}
+	}
+	if runs == nil {
+		runs = []*ORun{}
+	}
+	res.Items, res.Runs = items, runs
 	writeJSON(w, res)
 }
 

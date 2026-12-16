@@ -18,7 +18,10 @@ import (
 
 // Strong signals that a pane is parked on a decision prompt (not just idle at
 // the "❯ " input box or busy with a spinner).
-var reMenuCursor = regexp.MustCompile(`^\s*[❯›]\s*[1-9]\.`)
+var (
+	reMenuCursor      = regexp.MustCompile(`^\s*[❯›]\s*[1-9]\.`)
+	reBoxPromptFooter = regexp.MustCompile(`(?i)(enter to select|enter to confirm|enter continue · esc|↑/↓ to navigate|esc to cancel|(?:^|\n)\s*[❯›]?\s*[1-9]\.\s)`)
+)
 
 // panePromptOpen: a menu-like screen is a prompt unless Claude's input box (❯, ! or # mode) is drawn below the menu text.
 func panePromptOpen(screen string) bool {
@@ -39,7 +42,8 @@ func panePromptOpen(screen string) bool {
 	for k := 0; k+1 < len(rules); k++ {
 		a, b := rules[k], rules[k+1]
 		box := strings.TrimSpace(strings.Join(lines[a+1:b], "\n"))
-		if a > last && strings.ContainsAny(firstRune(box), "❯!#") && !reMenuCursor.MatchString(box) {
+		if strings.ContainsAny(firstRune(box), "❯!#") && !reMenuCursor.MatchString(box) &&
+			(a > last || (b > last && !reBoxPromptFooter.MatchString(box))) {
 			return false
 		}
 	}

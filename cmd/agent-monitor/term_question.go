@@ -720,6 +720,12 @@ func termQuestionFor(id string) (*TermQuestion, string, int, error) {
 	if !ref.Resolved {
 		return nil, "", http.StatusNotFound, errors.New("session not found")
 	}
+	if ref.Tool == ToolOpencode && opencodeWatchedActive(ref.ID) {
+		if qs := opencodeWatchedPendingQuestions(ref.ID); len(qs) > 0 {
+			return opencodeQuestionToTermQuestion(qs[0]), "", 0, nil
+		}
+		return &TermQuestion{}, "", 0, nil
+	}
 	if ref.Tool == ToolCursor || ref.Tool == ToolCursorAgent {
 		if strings.HasPrefix(ref.Path, cursorDeskPrefix) {
 			return &TermQuestion{Why: "Cursor desktop prompts use the desktop bridge"}, "", 0, nil
@@ -830,6 +836,66 @@ func serveTermAnswer(w http.ResponseWriter, r *http.Request, id string) {
 	var body tqAnswerBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if ref := resolveWatched(id); ref.Tool == ToolOpencode && opencodeWatchedActive(ref.ID) {
+		qs := opencodeWatchedPendingQuestions(ref.ID)
+		if len(qs) == 0 {
+			writeJSONStatus(w, http.StatusConflict, map[string]any{"error": "no question waits in OpenCode"})
+			return
+		}
+		oq := qs[0]
+		if body.ToolUseID != "" && body.ToolUseID != oq.ID {
+			matched := false
+			for _, cand := range qs {
+				if cand.ID == body.ToolUseID {
+					oq, matched = cand, true
+					break
+				}
+			}
+			if !matched {
+				writeJSONStatus(w, http.StatusConflict, map[string]any{"error": "OpenCode now shows a different question"})
+				return
+			}
+		}
+		if body.Cancel {
+			if err := opencodeWatchedRejectQuestion(ref.ID, oq.ID); err != nil {
+				writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true, "toolUseId": oq.ID, "via": "opencode-http"})
+			return
+		}
+		ans := body.Answers
+		if len(ans) == 0 && len(oq.Questions) == 1 && (body.QuestionIndex == nil || *body.QuestionIndex == 0) {
+			ans = []tqAnswer{{Option: body.OptionIndex, Text: body.Text}}
+		}
+		reply := make([][]string, len(oq.Questions))
+		for i, qi := range oq.Questions {
+			if i >= len(ans) {
+				reply[i] = []string{}
+				continue
+			}
+			a := ans[i]
+			var vals []string
+			for _, idx := range a.Options {
+				if idx >= 0 && idx < len(qi.Options) {
+					vals = append(vals, qi.Options[idx].Label)
+				}
+			}
+			if a.Option != nil && *a.Option >= 0 && *a.Option < len(qi.Options) {
+				vals = append(vals, qi.Options[*a.Option].Label)
+			}
+			if txt := strings.TrimSpace(a.Text); txt != "" {
+				vals = append(vals, txt)
+			}
+			reply[i] = vals
+		}
+		if err := opencodeWatchedReplyQuestion(ref.ID, oq.ID, reply); err != nil {
+			writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "toolUseId": oq.ID, "via": "opencode-http"})
 		return
 	}
 	q, paneID, code, err := termQuestionFor(id)

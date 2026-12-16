@@ -53,6 +53,11 @@ interface ParRow {
 }
 // ACP agents get the two modes that make sense without Claude's plan and auto modes.
 export const ACP_MODES = PERM_MODES.filter((m) => m.key === "manual" || m.key === "acceptEdits");
+export const OPENCODE_MODES: { key: "build" | "plan"; label: string; hint: string }[] = [
+  { key: "build", label: "Build", hint: "OpenCode runs with full build and edit tools." },
+  { key: "plan", label: "Plan", hint: "OpenCode reads and plans without editing files." },
+];
+type NewThreadPerm = OPermissionMode | "build";
 export const kindOf = (id: string, agents: OAgentInfo[]) => agents.find((a) => a.id === id)?.kind || (id === "claude" || id === "codex" ? id : "acp");
 export const agentSub = (a: OAgentInfo) => (!a.installed ? (a.hint ? `Not installed. Run: ${a.hint}` : "Not installed on this Mac") : a.kind === "codex" || a.kind === "claude" ? "Terminal or headless" : "Headless only");
 export const agentVersion = (a: OAgentInfo) => (a.installed && a.version ? `v${a.version.replace(/^v/, "")}` : "");
@@ -63,18 +68,32 @@ interface FormSig {
   prompt: string;
   model: string;
   sandbox: OSandbox;
-  perm: OPermissionMode;
+  perm: NewThreadPerm;
   wspace: ORootWorkspace;
   fan: FanRow[];
   where: OWhere;
 }
 /** Every field that changes what runs; fields that do not apply to the agent kind are left out. */
 function sigOf(f: FormSig): string {
+  const mode =
+    f.kind === "codex"
+      ? f.sandbox
+      : f.agent === "opencode"
+        ? f.perm === "plan"
+          ? "plan"
+          : "build"
+        : f.kind === "acp"
+          ? f.perm === "acceptEdits"
+            ? "acceptEdits"
+            : "manual"
+          : f.perm === "build"
+            ? "manual"
+            : f.perm;
   return JSON.stringify([
     f.agent,
     f.prompt,
     f.model.trim(),
-    f.kind === "codex" ? f.sandbox : f.kind === "acp" && f.perm !== "acceptEdits" ? "manual" : f.perm,
+    mode,
     f.where,
     f.where === "terminal" ? "" : f.wspace,
     f.fan.map((r) => [r.agent, r.title, r.prompt, r.workspace, r.model.trim()]),
@@ -393,7 +412,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
   const [model, setModel] = useState("");
   const [claudeModel, setClaudeModel] = useState("");
   const [acpModel, setAcpModel] = useState("");
-  const [perm, setPerm] = useState<OPermissionMode>("manual");
+  const [perm, setPerm] = useState<NewThreadPerm>("manual");
   const logins = useClaudeProfiles();
   const [login, setLogin] = useState("");
   const loginOf = logins.find((p) => p.name === login && !p.default);
@@ -427,7 +446,8 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
     setPrompt(x.prompt);
     setAgent(x.agent);
     const k = kindOf(x.agent, agents);
-    const f: FormSig = { agent: x.agent, kind: k, prompt: x.prompt, model: x.model || "", sandbox: "read-only", perm: x.permissionMode || "manual", wspace: x.workspace === "worktree" ? "worktree" : "here", fan: [], where: tplWhere(x) };
+    const tplPerm: NewThreadPerm = x.agent === "opencode" ? (x.permissionMode === "plan" ? "plan" : "build") : x.permissionMode || "manual";
+    const f: FormSig = { agent: x.agent, kind: k, prompt: x.prompt, model: x.model || "", sandbox: "read-only", perm: tplPerm, wspace: x.workspace === "worktree" ? "worktree" : "here", fan: [], where: tplWhere(x) };
     setWhere(f.where);
     if (k === "codex") {
       f.sandbox = x.sandbox || (x.workspace === "read-only" ? "read-only" : "workspace-write");
@@ -488,11 +508,16 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
         return;
       }
       const vv = { ...vars, cwd: dir.trim(), date: new Date().toISOString().slice(0, 10) };
+      const claudePerm: OPermissionMode = perm === "build" ? "manual" : perm;
+      const ocPerm = (perm === "plan" ? "plan" : "build") as OPermissionMode;
       if (parOn) {
         const body = (r: ParRow) => {
           const k = kindOf(r.agent, agents);
           const model = r.model.trim() || undefined;
-          return k === "codex" ? { agent: r.agent, model, sandbox: sandbox === "read-only" ? "workspace-write" : sandbox } : { agent: r.agent, model, permissionMode: k === "acp" && perm !== "acceptEdits" ? "manual" : perm };
+          if (k === "codex") return { agent: r.agent, model, sandbox: sandbox === "read-only" ? "workspace-write" : sandbox };
+          if (r.agent === "pi") return { agent: r.agent, model };
+          const permissionMode = r.agent === "opencode" ? (perm === "plan" ? "plan" : "build") : k === "acp" ? (perm === "acceptEdits" ? "acceptEdits" : "manual") : claudePerm;
+          return { agent: r.agent, model, permissionMode };
         };
         const g = await startCompare({ cwd: dir.trim(), prompt: fillVars(prompt.trim(), vv), attachments: files, runs: par.map(body) });
         setPrompt(clearSent(prompt));
@@ -504,7 +529,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
       if (inTerm) {
         const tb = { agent: kind as "claude" | "codex", cwd: dir.trim(), prompt: fillVars(prompt.trim(), vv), attachments: files };
         if (agent === "cursor") await term.start({ ...tb, agent: "cursor", model: acpModel || undefined, permissionMode: perm === "plan" ? "plan" : undefined });
-        else await term.start(kind === "codex" ? { ...tb, sandbox, approvalPolicy: policy, model: model.trim() || undefined } : { ...tb, permissionMode: perm, model: claudeModel || undefined, profile: loginOf?.name });
+        else await term.start(kind === "codex" ? { ...tb, sandbox, approvalPolicy: policy, model: model.trim() || undefined } : { ...tb, permissionMode: claudePerm, model: claudeModel || undefined, profile: loginOf?.name });
         setPrompt(clearSent(prompt));
         att.clear();
         setBusy(false);
@@ -512,7 +537,15 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
       }
       const base = { agent, cwd: dir.trim(), attachments: files, prompt: fillVars(prompt.trim(), vv), children: fanFilled.length ? fanFilled.map((r) => toSpec({ ...r, prompt: fillVars(r.prompt, vv) })) : undefined, workspace: wspace === "worktree" ? wspace : undefined };
       const t = await createThread(
-        kind === "codex" ? { ...base, sandbox, model: model.trim() || undefined } : kind === "claude" ? { ...base, permissionMode: perm, model: claudeModel || undefined, profile: loginOf?.name } : { ...base, permissionMode: perm === "acceptEdits" ? perm : "manual", model: acpModel || undefined },
+        kind === "codex"
+          ? { ...base, sandbox, model: model.trim() || undefined }
+          : kind === "claude"
+            ? { ...base, permissionMode: claudePerm, model: claudeModel || undefined, profile: loginOf?.name }
+            : agent === "pi"
+              ? { ...base, model: acpModel || undefined }
+              : agent === "opencode"
+                ? { ...base, permissionMode: ocPerm, model: acpModel || undefined }
+                : { ...base, permissionMode: perm === "acceptEdits" ? perm : "manual", model: acpModel || undefined },
       );
       setPrompt(clearSent(prompt));
       att.clear();
@@ -529,8 +562,19 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
 
   const agentRow = agents.find((a) => a.id === agent);
   const agentName = agentRow?.name || agentLabel(agent);
-  const permNow: OPermissionMode = kind === "acp" && perm !== "acceptEdits" ? "manual" : perm;
-  const modes = kind === "acp" ? ACP_MODES : PERM_MODES;
+  const isOpencode = agent === "opencode";
+  const permNow: NewThreadPerm = isOpencode
+    ? perm === "plan"
+      ? "plan"
+      : "build"
+    : kind === "acp"
+      ? perm === "acceptEdits"
+        ? "acceptEdits"
+        : "manual"
+      : perm === "build"
+        ? "manual"
+        : perm;
+  const modes: { key: NewThreadPerm; label: string; hint: string }[] = isOpencode ? OPENCODE_MODES : kind === "acp" ? ACP_MODES : PERM_MODES;
   const modelVal = kind === "codex" ? model : kind === "claude" ? claudeModel : acpModel;
   const setModelVal = kind === "codex" ? setModel : kind === "claude" ? setClaudeModel : setAcpModel;
   const claudeList = kind === "claude" ? (loginOf ?? logins.find((p) => p.default))?.models : undefined;
@@ -539,7 +583,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
     if (kind !== "claude") return modelsOf(agentRow).find((m) => m.id === modelVal)?.name || modelVal;
     return claudeModelList(modelsOf(agentRow), claudeList).find((m) => m.id === modelVal)?.name || modelVal;
   })();
-  const modeName = kind === "codex" ? (sandbox === "read-only" ? "Read only" : "Can edit") : permModeLabel(permNow);
+  const modeName = kind === "codex" ? (sandbox === "read-only" ? "Read only" : "Can edit") : isOpencode ? OPENCODE_MODES.find((m) => m.key === permNow)?.label || "Build" : permModeLabel(permNow);
   const advCount = (tpl ? 1 : 0) + (parOn ? 1 : 0) + (fan.length ? 1 : 0);
   const advSum = [tpl ? `template ${tpl.name}` : "", parOn ? `${par.length} parallel runs` : "", fan.length ? `${fan.length} ${fan.length === 1 ? "subagent" : "subagents"}` : ""].filter(Boolean).join(", ");
   const why = busy
@@ -560,7 +604,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
                   ? "Wait for the files to upload."
                   : "";
   const startLabel = busy ? "Starting…" : parOn ? `Run ${par.length} in parallel` : fanFilled.length ? `Start with ${fanFilled.length} ${fanFilled.length === 1 ? "subagent" : "subagents"}` : inTerm ? "Start in terminal" : "Start headless";
-  const hintOf = (k: OPermissionMode) => modes.find((m) => m.key === k)?.hint.replace("Claude", agentLabel(agent)) || "";
+  const hintOf = (k: NewThreadPerm) => modes.find((m) => m.key === k)?.hint.replace("Claude", agentLabel(agent)) || "";
 
   const settings = (
     <div className="nt-set" role="group" aria-label="Run settings">
@@ -617,6 +661,7 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
                 onPick={() => {
                   setAgent(a.id);
                   setAcpModel("");
+                  setPerm((p) => (a.id === "opencode" ? (p === "plan" ? "plan" : "build") : p === "build" ? "manual" : p));
                   close();
                 }}
               />
@@ -637,31 +682,33 @@ export function NewThread({ onBack }: { onBack?: () => void }) {
       <Pop id="model" open={menu} setOpen={setMenu} label="Model" chip={<><span className="nt-k">Model</span><span className="nt-val">{modelName}</span></>}>
         {(close) => <ModelBody agent={agent} agents={agents} value={modelVal} onChange={setModelVal} claudeModels={claudeList} login={loginOf?.name} mc={mc} close={close} />}
       </Pop>
-      <Pop id="mode" open={menu} setOpen={setMenu} label="Mode" end chip={<><span className="nt-k">Mode</span><span className="nt-val">{modeName}</span></>}>
-        {(close) =>
-          kind === "codex" ? (
-            <>
-              <Group title="Sandbox">
-                {SANDBOXES.map((o) => (
-                  <Opt key={o.key} on={sandbox === o.key} onPick={() => setSandbox(o.key)} title={o.label} sub={o.hint} />
-                ))}
-              </Group>
-              {inTerm && (
-                <Group title="Approvals">
-                  {POLICIES.map((o) => (
-                    <Opt key={o.key} on={policy === o.key} onPick={() => setPolicy(o.key)} title={o.label} sub={o.hint} />
+      {agent !== "pi" && (
+        <Pop id="mode" open={menu} setOpen={setMenu} label="Mode" end chip={<><span className="nt-k">Mode</span><span className="nt-val">{modeName}</span></>}>
+          {(close) =>
+            kind === "codex" ? (
+              <>
+                <Group title="Sandbox">
+                  {SANDBOXES.map((o) => (
+                    <Opt key={o.key} on={sandbox === o.key} onPick={() => setSandbox(o.key)} title={o.label} sub={o.hint} />
                   ))}
                 </Group>
-              )}
-              <button type="button" className="btn sm nt-done" onClick={close}>
-                Done
-              </button>
-            </>
-          ) : (
-            modes.map((m) => <Opt key={m.key} on={permNow === m.key} onPick={() => (setPerm(m.key), close())} title={m.label} sub={hintOf(m.key)} />)
-          )
-        }
-      </Pop>
+                {inTerm && (
+                  <Group title="Approvals">
+                    {POLICIES.map((o) => (
+                      <Opt key={o.key} on={policy === o.key} onPick={() => setPolicy(o.key)} title={o.label} sub={o.hint} />
+                    ))}
+                  </Group>
+                )}
+                <button type="button" className="btn sm nt-done" onClick={close}>
+                  Done
+                </button>
+              </>
+            ) : (
+              modes.map((m) => <Opt key={m.key} on={permNow === m.key} onPick={() => (setPerm(m.key), close())} title={m.label} sub={hintOf(m.key)} />)
+            )
+          }
+        </Pop>
+      )}
       <Pop id="where" open={menu} setOpen={setMenu} label="Where it runs" end title={termOff || "Where it runs"} chip={<span className="nt-val">{inTerm ? "Terminal" : wspace === "worktree" ? "Headless, new worktree" : "Headless"}</span>}>
         {(close) => (
           <>

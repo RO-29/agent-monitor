@@ -48,8 +48,8 @@ func endSession(id string) (bool, int, error) {
 	if s == nil {
 		return false, http.StatusNotFound, errors.New("session not found")
 	}
-	if !lifecycleAgent(s) {
-		return false, http.StatusBadRequest, errors.New("only Claude Code, Codex and Cursor CLI sessions can be ended here")
+	if !lifecycleAgent(s) || isClaudeDesktopSession(id) {
+		return false, http.StatusBadRequest, errors.New("only Claude Code, Codex, Cursor CLI, OpenCode and Pi sessions can be ended here")
 	}
 	defer cliLock(id)()
 	pid := agentPidOf(id)
@@ -120,21 +120,36 @@ func cursorCLIChat(s *Session) bool {
 }
 
 func lifecycleAgent(s *Session) bool {
-	return s.Tool == ToolClaude || s.Tool == ToolCodex || cursorCLIChat(s)
+	return s.Tool == ToolClaude || s.Tool == ToolCodex || s.Tool == ToolOpencode || s.Tool == ToolPi || cursorCLIChat(s)
 }
 
-// resumeSession starts a hosted terminal that resumes an ended Claude, Codex or Cursor CLI session.
+// resumeSession starts a hosted terminal that resumes an ended CLI or idle Claude Desktop session.
 func resumeSession(id, prompt string, attachments []string, origin ...string) (*terminalStarted, int, error) {
 	s := store.Get(id)
 	if s == nil {
 		return nil, http.StatusNotFound, errors.New("session not found")
 	}
 	if !lifecycleAgent(s) {
-		return nil, http.StatusBadRequest, errors.New("only Claude Code, Codex and Cursor CLI sessions can be resumed here")
+		return nil, http.StatusBadRequest, errors.New("only Claude Code, Codex, Cursor CLI, OpenCode and Pi sessions can be resumed here")
 	}
-	switch s.State { // a session with no host or pane has no pid; its state is the only sign it runs
-	case StateRunning, StateAwaitingInput, StateAwaitingPermission, StateIdle:
-		return nil, http.StatusConflict, errors.New("this session looks active; exit it in its terminal or end it first")
+	resumeID := s.SessionID
+	if isClaudeDesktopSession(id) {
+		meta := claudeDesktopMeta(s.SessionID)
+		if meta == nil || strings.TrimSpace(meta.CLISessionID) == "" {
+			return nil, http.StatusBadRequest, errors.New("this Claude Desktop session has no CLI session id to resume")
+		}
+		if claudeDeskSessionRunning(s.SessionID) {
+			return nil, http.StatusConflict, errors.New("this Claude Desktop session is still running")
+		}
+		resumeID = strings.TrimSpace(meta.CLISessionID)
+	} else {
+		switch s.State { // a session with no host or pane has no pid; its state is the only sign it runs
+		case StateRunning, StateAwaitingInput, StateAwaitingPermission, StateIdle:
+			return nil, http.StatusConflict, errors.New("this session looks active; exit it in its terminal or end it first")
+		}
+	}
+	if s.Tool == ToolOpencode && opencodeWatchedActive(id) {
+		return nil, http.StatusConflict, errors.New("this OpenCode session still runs over HTTP")
 	}
 	if pid := agentPidOf(id); (pid > 0 && pidAlive(pid)) || hostForSession(id) != nil {
 		return nil, http.StatusConflict, errors.New("this session still runs in a terminal; open it there or end it first")
@@ -161,7 +176,7 @@ func resumeSession(id, prompt string, attachments []string, origin ...string) (*
 	if s.Tool == ToolClaude {
 		perm = transcriptPermissionMode(s.TranscriptPath)
 	}
-	started, err := startTerminal(terminalStart{Agent: string(s.Tool), Cwd: s.Cwd, Prompt: prompt, Attachments: attachments, Resume: s.SessionID, PermissionMode: perm, CodeMode: codeMode, Origin: firstOf(origin...)})
+	started, err := startTerminal(terminalStart{Agent: string(s.Tool), Cwd: s.Cwd, Prompt: prompt, Attachments: attachments, Resume: resumeID, PermissionMode: perm, CodeMode: codeMode, Origin: firstOf(origin...)})
 	if err != nil {
 		var bad errTerminalBadRequest
 		if errors.As(err, &bad) {

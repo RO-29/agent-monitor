@@ -437,6 +437,67 @@ func registerPromptAnswerRoute(mux *http.ServeMux) {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
 			return
 		}
+		if id := r.PathValue("id"); strings.HasPrefix(in.Key, "oc-perm:") {
+			idx := strings.LastIndexByte(in.Key, ':')
+			permID := ""
+			if idx >= 0 {
+				permID = in.Key[idx+1:]
+			}
+			if permID == "" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "missing OpenCode permission id"})
+				return
+			}
+			decision := "once"
+			switch strings.ToLower(strings.TrimSpace(in.Answer)) {
+			case "option":
+				switch strings.ToLower(strings.TrimSpace(in.Option)) {
+				case "always":
+					decision = "always"
+				case "reject", "no", "deny":
+					decision = "reject"
+				default:
+					decision = "once"
+				}
+			case "always":
+				decision = "always"
+			case "no", "deny", "reject", "dismiss":
+				decision = "reject"
+			}
+			if err := opencodeWatchedReplyPermission(id, permID, decision, ""); err != nil {
+				writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+				return
+			}
+			logAnswer(id, requestDeviceName(r), decision, in.Option, "")
+			writeJSON(w, map[string]any{"ok": true, "via": "opencode-http"})
+			return
+		}
+		if id := r.PathValue("id"); strings.HasPrefix(in.Key, "oc-q:") {
+			idx := strings.LastIndexByte(in.Key, ':')
+			reqID := ""
+			if idx >= 0 {
+				reqID = in.Key[idx+1:]
+			}
+			if reqID == "" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "missing OpenCode question id"})
+				return
+			}
+			ans := strings.ToLower(strings.TrimSpace(in.Answer))
+			if ans == "no" || ans == "reject" || ans == "dismiss" {
+				if err := opencodeWatchedRejectQuestion(id, reqID); err != nil {
+					writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+					return
+				}
+			} else {
+				val := strings.TrimSpace(firstOf(in.Option, in.Answer))
+				if err := opencodeWatchedReplyQuestion(id, reqID, [][]string{{val}}); err != nil {
+					writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+					return
+				}
+			}
+			logAnswer(id, requestDeviceName(r), in.Answer, in.Option, "")
+			writeJSON(w, map[string]any{"ok": true, "via": "opencode-http"})
+			return
+		}
 		if id := r.PathValue("id"); strings.HasPrefix(in.Key, "claude-wait:") {
 			if code, err := claudeDesktopAnswerWait(id, in.Answer, in.Key); err != nil {
 				if code == http.StatusBadGateway {

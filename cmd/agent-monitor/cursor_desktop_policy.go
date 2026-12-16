@@ -60,7 +60,7 @@ func readCursorDesktopRules() *cursorDesktopRules {
 	}
 	cursorDesktopRulesCache.Unlock()
 
-	path := filepath.Join(home, "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb")
+	path := filepath.Join(cursorDesktopDir(), "globalStorage", "state.vscdb")
 	var parsed *cursorDesktopRules
 	if db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(2000)"); err == nil {
 		var raw string
@@ -299,10 +299,52 @@ func cursorDesktopPolicyForPayload(toolName string, input map[string]any, p hook
 	return ""
 }
 
-// cursorDesktopInFront: the user sits at Cursor, so its own prompt is the fastest place to answer.
+var (
+	cursorBundleIDsOnce sync.Once
+	cursorBundleIDsList []string
+	rePlistBundleID     = regexp.MustCompile(`<key>CFBundleIdentifier</key>\s*<string>([^<]+)</string>`)
+)
+
+func cursorDesktopBundleIDs() []string {
+	cursorBundleIDsOnce.Do(func() {
+		seen := map[string]bool{strings.ToLower(cursorDesktopBundle): true}
+		ids := []string{cursorDesktopBundle}
+		for _, app := range cursorAppBundleCandidates {
+			raw, err := os.ReadFile(filepath.Join(app, "Contents", "Info.plist"))
+			if err != nil {
+				continue
+			}
+			if m := rePlistBundleID.FindSubmatch(raw); len(m) == 2 {
+				id := strings.TrimSpace(string(m[1]))
+				low := strings.ToLower(id)
+				if id != "" && !seen[low] {
+					seen[low] = true
+					ids = append(ids, id)
+				}
+			}
+		}
+		cursorBundleIDsList = ids
+	})
+	return cursorBundleIDsList
+}
+
+func isCursorDesktopBundleID(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	for _, want := range cursorDesktopBundleIDs() {
+		if strings.EqualFold(id, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// cursorDesktopInFront: the user sits at Cursor or Grok Build, so its own prompt is fastest to answer.
 var cursorDesktopInFront = func() bool {
 	out, err := macFrontBundle()
-	return err == nil && strings.EqualFold(parseBundleID(out), cursorDesktopBundle)
+	return err == nil && isCursorDesktopBundleID(parseBundleID(out))
 }
 
 var cursorSelectedCache struct {

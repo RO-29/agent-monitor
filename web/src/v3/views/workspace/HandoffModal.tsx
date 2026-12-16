@@ -2,14 +2,20 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { showToast } from "../../../app/toast";
-import { continueIn, forkThread, useAgents } from "../../api/orch";
+import { ApiError } from "../../api/client";
+import { continueIn, forkThread, gitApi, orchThread, useAgents, type ForkThreadBody } from "../../api/orch";
 import { AgentIcon } from "../../components/AgentIcon";
 import { PERM_MODES } from "./rows";
+
+type ForkStrategy = "worktree" | "branch" | "native";
+const NATIVE_FORK_AGENTS = new Set(["claude", "codex", "opencode", "pi"]);
 
 const TARGET_DEFAULTS = [
   { id: "claude", label: "Claude" },
   { id: "codex", label: "Codex" },
   { id: "cursor", label: "Cursor" },
+  { id: "opencode", label: "OpenCode" },
+  { id: "pi", label: "Pi" },
 ];
 
 export function HandoffModal({
@@ -23,6 +29,7 @@ export function HandoffModal({
   canContinueIn,
   checkpoint,
   checkpointLabel,
+  inGitRepo,
 }: {
   open: boolean;
   mode: "continue" | "fork";
@@ -34,6 +41,7 @@ export function HandoffModal({
   canContinueIn?: string[];
   checkpoint?: string;
   checkpointLabel?: string;
+  inGitRepo?: boolean;
 }) {
   const nav = useNavigate();
   const { list: agents } = useAgents();
@@ -42,14 +50,30 @@ export function HandoffModal({
     ? canContinueIn.map((id) => ({ id, label: TARGET_DEFAULTS.find((t) => t.id === id)?.label || agents.find((a) => a.id === id)?.name || id }))
     : TARGET_DEFAULTS;
 
+  const thread = threadId ? orchThread(threadId) : undefined;
+  const hasGitMeta = Boolean(checkpoint || thread?.repo || thread?.branch || thread?.worktree);
+  const nativeSupported = !currentAgent || NATIVE_FORK_AGENTS.has(currentAgent);
+  const currentAgentLabel =
+    TARGET_DEFAULTS.find((t) => t.id === currentAgent)?.label ||
+    agents.find((a) => a.id === currentAgent)?.name ||
+    currentAgent ||
+    "this agent";
+
   const [targetAgent, setTargetAgent] = useState(targets[0]?.id || "claude");
   const [model, setModel] = useState("");
   const [permMode, setPermMode] = useState("");
   const [followUp, setFollowUp] = useState("");
-  const [strategy, setStrategy] = useState<"worktree" | "branch">("worktree");
+  const [strategy, setStrategy] = useState<ForkStrategy>((inGitRepo ?? hasGitMeta) || !nativeSupported ? "worktree" : "native");
+  const [gitDetected, setGitDetected] = useState<boolean | null>(null);
+  const [strategyTouched, setStrategyTouched] = useState(false);
   const [forkName, setForkName] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+
+  const isGitRepo = inGitRepo ?? (gitDetected !== null ? gitDetected : hasGitMeta);
+  const forkUnavailable = mode === "fork" && !isGitRepo && !nativeSupported;
+  const forkBlocked =
+    mode === "fork" && (forkUnavailable || (strategy === "native" && !nativeSupported) || (!isGitRepo && strategy !== "native"));
 
   useEffect(() => {
     if (!open) return;
@@ -60,9 +84,44 @@ export function HandoffModal({
     setModel("");
     setPermMode("");
     setFollowUp("");
-    setStrategy("worktree");
+    setGitDetected(null);
+    setStrategyTouched(false);
+    const initialInGit = inGitRepo ?? hasGitMeta;
+    setStrategy(initialInGit || !nativeSupported ? "worktree" : "native");
     setForkName("");
-  }, [open, mode, currentAgent]);
+  }, [open, mode, currentAgent, threadId, inGitRepo, checkpoint, nativeSupported]);
+
+  // Confirm Git status for forks opened without a checkpoint so non-Git threads default to native.
+  useEffect(() => {
+    if (!open || mode !== "fork" || !threadId || inGitRepo !== undefined || checkpoint) return;
+    let active = true;
+    gitApi()
+      .git(threadId)
+      .then(
+        (g) => {
+          if (!active) return;
+          setGitDetected(g.isRepo !== false && Boolean(g.root || g.repo || g.branch));
+        },
+        (e) => {
+          if (!active) return;
+          if (e instanceof ApiError && e.status === 400) setGitDetected(false);
+        },
+      );
+    return () => {
+      active = false;
+    };
+  }, [open, mode, threadId, inGitRepo, checkpoint]);
+
+  useEffect(() => {
+    if (!open || mode !== "fork") return;
+    if (!isGitRepo && nativeSupported && strategy !== "native") {
+      setStrategy("native");
+    } else if (isGitRepo && !nativeSupported && strategy === "native") {
+      setStrategy("worktree");
+    } else if (!strategyTouched && gitDetected !== null) {
+      setStrategy(gitDetected || !nativeSupported ? "worktree" : "native");
+    }
+  }, [open, mode, isGitRepo, nativeSupported, strategy, strategyTouched, gitDetected]);
 
   useEffect(() => {
     if (!open) return;
@@ -82,20 +141,28 @@ export function HandoffModal({
   const modelOptions = (selectedInfo?.models || []).map((m) => (typeof m === "string" ? { id: m, name: m } : { id: m.id, name: m.name || m.id }));
 
   const modeOptions =
-    targetAgent === "codex"
-      ? [
-          { value: "", label: "Default" },
-          { value: "workspace-write", label: "Workspace write" },
-          { value: "read-only", label: "Read only" },
-        ]
-      : targetAgent === "cursor" || targetAgent === "cursor-agent"
+    targetAgent === "pi"
+      ? []
+      : targetAgent === "opencode"
         ? [
             { value: "", label: "Default" },
-            { value: "agent", label: "Agent" },
+            { value: "build", label: "Build" },
             { value: "plan", label: "Plan" },
-            { value: "ask", label: "Ask" },
           ]
-        : [{ value: "", label: "Default" }, ...PERM_MODES.map((m) => ({ value: m.key, label: m.label }))];
+        : targetAgent === "codex"
+          ? [
+              { value: "", label: "Default" },
+              { value: "workspace-write", label: "Workspace write" },
+              { value: "read-only", label: "Read only" },
+            ]
+          : targetAgent === "cursor" || targetAgent === "cursor-agent"
+            ? [
+                { value: "", label: "Default" },
+                { value: "agent", label: "Agent" },
+                { value: "plan", label: "Plan" },
+                { value: "ask", label: "Ask" },
+              ]
+            : [{ value: "", label: "Default" }, ...PERM_MODES.map((m) => ({ value: m.key, label: m.label }))];
 
   const submit = async () => {
     setBusy(true);
@@ -103,12 +170,20 @@ export function HandoffModal({
     try {
       if (mode === "fork") {
         if (!threadId) throw new Error("Thread id is missing");
-        const res = await forkThread(threadId, {
-          checkpoint: checkpoint || undefined,
+        if (!isGitRepo && !nativeSupported) {
+          throw new Error(`Forking ${currentAgentLabel} requires a Git repository`);
+        }
+        if (strategy === "native" && !nativeSupported) {
+          throw new Error(`Native fork is not supported for ${currentAgentLabel}`);
+        }
+        const payload: Omit<ForkThreadBody, "strategy"> & { strategy?: ForkStrategy; native?: boolean } = {
+          checkpoint: strategy === "native" ? undefined : checkpoint || undefined,
           strategy,
+          native: strategy === "native" ? true : undefined,
           name: forkName.trim() || undefined,
-        });
-        showToast(`Forked onto ${res.branch}`);
+        };
+        const res = await forkThread(threadId, payload as ForkThreadBody);
+        showToast(res.branch ? `Forked onto ${res.branch}` : `Forked ${res.thread.title || "session"}`);
         onClose();
         nav(`/w/${encodeURIComponent(res.thread.id)}`);
       } else {
@@ -148,7 +223,7 @@ export function HandoffModal({
     >
       <div className="hg-modal">
         <div className="hg-modal-hd">
-          <h3>{mode === "fork" ? "Fork from checkpoint" : "Continue in..."}</h3>
+          <h3>{mode === "fork" ? (checkpoint ? "Fork from checkpoint" : "Fork thread") : "Continue in..."}</h3>
           <button type="button" className="btn sm ghost" onClick={onClose} disabled={busy} aria-label="Close">
             ✕
           </button>
@@ -191,16 +266,18 @@ export function HandoffModal({
               </label>
             )}
 
-            <label className="hg-modal-field">
-              <span>Mode</span>
-              <select value={permMode} onChange={(e) => setPermMode(e.target.value)}>
-                {modeOptions.map((m) => (
-                  <option key={m.value} value={m.value}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {modeOptions.length > 0 && (
+              <label className="hg-modal-field">
+                <span>Mode</span>
+                <select value={permMode} onChange={(e) => setPermMode(e.target.value)}>
+                  {modeOptions.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
 
             <label className="hg-modal-field">
               <span>Follow-up prompt (optional)</span>
@@ -221,25 +298,54 @@ export function HandoffModal({
                 <button
                   type="button"
                   className={`hg-modal-opt${strategy === "worktree" ? " on" : ""}`}
-                  onClick={() => setStrategy("worktree")}
+                  disabled={!isGitRepo}
+                  title={isGitRepo ? undefined : "Requires a Git repository"}
+                  onClick={() => {
+                    setStrategyTouched(true);
+                    setStrategy("worktree");
+                  }}
                 >
                   Own worktree
                 </button>
                 <button
                   type="button"
                   className={`hg-modal-opt${strategy === "branch" ? " on" : ""}`}
-                  onClick={() => setStrategy("branch")}
+                  disabled={!isGitRepo}
+                  title={isGitRepo ? undefined : "Requires a Git repository"}
+                  onClick={() => {
+                    setStrategyTouched(true);
+                    setStrategy("branch");
+                  }}
                 >
                   New branch
                 </button>
+                <button
+                  type="button"
+                  className={`hg-modal-opt${strategy === "native" ? " on" : ""}`}
+                  disabled={!nativeSupported}
+                  title={nativeSupported ? "Fork using the agent's native session" : `Native fork is not supported for ${currentAgent}`}
+                  onClick={() => {
+                    setStrategyTouched(true);
+                    setStrategy("native");
+                  }}
+                >
+                  Native session
+                </button>
               </div>
+              {!isGitRepo && (
+                <div className="xs muted">
+                  {nativeSupported
+                    ? "Not a Git repository. Forks using the agent's native session."
+                    : `Not a Git repository. Forking ${currentAgentLabel} requires a Git repository.`}
+                </div>
+              )}
             </div>
             <label className="hg-modal-field">
-              <span>Branch or thread name (optional)</span>
+              <span>{strategy === "native" ? "Thread name (optional)" : "Branch or thread name (optional)"}</span>
               <input
                 value={forkName}
                 onChange={(e) => setForkName(e.target.value)}
-                placeholder="e.g. experiment-alt-fix"
+                placeholder={strategy === "native" ? "e.g. explore-alt-fix" : "e.g. experiment-alt-fix"}
               />
             </label>
           </>
@@ -251,7 +357,7 @@ export function HandoffModal({
           <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button type="button" className="btn pri" disabled={busy} onClick={() => void submit()}>
+          <button type="button" className="btn pri" disabled={busy || forkBlocked} onClick={() => void submit()}>
             {busy ? "Working..." : mode === "fork" ? "Fork thread" : `Continue in ${targets.find((t) => t.id === targetAgent)?.label || targetAgent}`}
           </button>
         </div>

@@ -345,7 +345,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const hlId = useHitFocus({ hit: hit || null, items: f?.items || [], runs: f?.runs || [], scroller, pinned, loadEarlier: feed.loadEarlier, earlierBusy: feed.earlierBusy, onReveal: () => setMore(true) });
 
   const isCursorCli = !!session && cursorCliChat(session);
-  const drivable = row.agent === "claude" || row.agent === "codex" || isCursorCli;
+  const drivable = row.agent === "claude" || row.agent === "codex" || row.agent === "opencode" || row.agent === "pi" || isCursorCli || !!caps.data?.canResume;
   useViewing([row.id, curTab]);
   useEffect(() => {
     shell.setFind({ thread: row.id });
@@ -356,7 +356,15 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const cursorCli = isCursorCli && !live.running;
   const cursorChat = row.agent === "cursor" && !pane.ok && !(cursorCli && !owned);
   const claudeDesk = row.agent === "claude" && (session?.entrypoint === "claude-desktop" || session?.entrypoint === "local-agent") && !pane.ok;
-  const mode: "tmux" | "continue" | "cursor" | "claude-desktop" | "off" = cursorChat ? "cursor" : claudeDesk ? "claude-desktop" : owned ? (pane.ok && pane.target ? "tmux" : "off") : drivable && orch.status !== "missing" ? "continue" : "off";
+  const codexDesk = row.agent === "codex" && (session?.entrypoint === "codex-desktop" || caps.data?.kind === "codex-desktop");
+  const codexRawId = session?.sessionId || (sid.includes(":") ? sid.slice(sid.indexOf(":") + 1) : sid);
+  const openCodexDesktop = (wake = false) => {
+    if (!codexRawId) return;
+    window.location.href = wake ? `codex://threads/wake/${encodeURIComponent(codexRawId)}` : `codex://threads/${encodeURIComponent(codexRawId)}`;
+    showToast(wake ? "Waking turn in Codex Desktop" : "Opening in Codex Desktop");
+  };
+  const capDirect = !cursorChat && !claudeDesk && !pane.ok && !!caps.data?.canSend;
+  const mode: "tmux" | "continue" | "cursor" | "claude-desktop" | "off" = cursorChat ? "cursor" : claudeDesk ? "claude-desktop" : (pane.ok && pane.target) || capDirect ? "tmux" : owned ? "off" : drivable && orch.status !== "missing" ? "continue" : "off";
   const offWhy = owned
     ? "Runs in a terminal agent-monitor cannot reach. Type in that terminal."
     : cursorCli
@@ -387,9 +395,9 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     if (escBusy) return;
     setEscBusy(true);
     try {
-      if (isCursorCli || row.agent === "cursor") {
+      if (isCursorCli || row.agent === "cursor" || capDirect) {
         await api.cancel(sid);
-        showToast("Ctrl+C sent to Cursor CLI");
+        showToast(capDirect ? `Stop sent to ${cliName}` : "Ctrl+C sent to Cursor CLI");
       } else {
         await api.sendKeys(sid, ["Escape"]);
         showToast("Esc sent to the terminal");
@@ -709,7 +717,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     }
   };
   const bashOk = mode === "tmux" && (row.agent === "claude" || row.agent === "codex");
-  const slashOk = bashOk || (mode === "tmux" && row.agent === "cursor");
+  const slashOk = bashOk || (mode === "tmux" && (row.agent === "cursor" || row.agent === "opencode" || row.agent === "pi"));
   const cmdHist = useCmdHistory(sid, bashOk);
   const send = async (again?: string) => {
     const body = again ? "!" + again : text.trim();
@@ -786,7 +794,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     }
   };
 
-  const tq = useTermQuestion(sid, owned && (row.agent === "claude" || row.agent === "codex" || (row.agent === "cursor" && pane.ok)) && !asks.length && (awaiting || running));
+  const tq = useTermQuestion(sid, owned && (row.agent === "claude" || row.agent === "codex" || ((row.agent === "cursor" || row.agent === "opencode" || row.agent === "pi") && pane.ok)) && !asks.length && (awaiting || running));
   const tqShown = termQuestionShown(tq.q) && !oldTab;
   const cursorNoPane = mode === "cursor" || mode === "claude-desktop" || (row.agent === "cursor" && !owned && !pane.ok);
   const waitingInTerm = !cursorNoPane && !asks.length && !prompts.length && session?.state === "awaiting-permission" && !tqShown;
@@ -913,6 +921,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     } else if (action === "open-app") {
       if (mode === "claude-desktop" || caps.data?.kind === "claude-desktop") void runClaudeDeskAct("open");
       else if (mode === "cursor" || caps.data?.kind === "cursor-desktop") void openInCursor(text.trim());
+      else if (codexDesk || caps.data?.kind === "codex-desktop") openCodexDesktop(false);
       else nav("/settings");
     } else if (action === "continue-acp" || action === "cursor-acp") {
       void continueInBackground(text.trim());
@@ -1068,6 +1077,16 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
               <button role="menuitem" disabled={!!cdBusy} onClick={() => void runClaudeDeskAct("open")}>
                 Open in Claude Desktop
               </button>
+            )}
+            {codexDesk && codexRawId && (
+              <>
+                <button role="menuitem" onClick={() => openCodexDesktop(false)}>
+                  Open in Codex Desktop
+                </button>
+                <button role="menuitem" onClick={() => openCodexDesktop(true)}>
+                  Wake queued turn
+                </button>
+              </>
             )}
             {session && owned && !cursorNoPane && (
               <button role="menuitem" onClick={() => shell.openPane(session)}>
@@ -1273,9 +1292,10 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         ref={qref}
         threadId={row.id}
         q={q}
-        sendLabel="Send now"
+        sendLabel={running && caps.data?.canSteer ? "Steer now" : "Send now"}
+        steer={running && !!caps.data?.canSteer}
         onEdit={(body) => setText((cur) => (cur.trim() ? `${cur}\n${body}` : body))}
-        cli={(row.agent === "claude" || row.agent === "codex" || row.agent === "cursor") && owned ? { session: sid, name: cliName, showAll: cliAll, onShowAll: setCliAll } : undefined}
+        cli={(row.agent === "claude" || row.agent === "codex" || row.agent === "cursor" || row.agent === "opencode" || row.agent === "pi") && owned ? { session: sid, name: cliName, showAll: cliAll, onShowAll: setCliAll } : undefined}
       />
       {(!!q.statusLine?.length || !!credits) && (
         <pre className={`wstatus ${statusOpen ? "open" : ""}`} aria-label="Agent status line" title={statusOpen ? "Show one line" : "Show the full status line"} onClick={() => setStatusOpen((o) => !o)}>
@@ -1428,7 +1448,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         history={bashOk ? cmdHist : undefined}
         promptSession={sid}
         agent={row.agent}
-        skills={bashOk}
+        skills={slashOk}
         commands={slashOk ? agentCommands(row.agent).map(([key, label]) => ({ key, label, run: () => setText(`/${key} `) })) : undefined}
         onRunCmd={bashOk ? (cmd) => void send(cmd) : undefined}
         onEmptyUp={() => qref.current?.selectNewest() ?? false}
@@ -1439,7 +1459,9 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             : mode === "tmux"
               ? bashOk
                 ? "Message the agent · ! command · / commands · @ file"
-                : "Message the agent · @ file"
+                : slashOk
+                  ? "Message the agent · / commands · @ file"
+                  : "Message the agent · @ file"
               : mode === "cursor"
                 ? cur.chat?.isSubagent
                   ? "Subagents do not accept direct messages. Open the parent chat or stop this subagent."
@@ -1496,7 +1518,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             onMode={mode === "tmux" && row.agent === "claude" ? () => void sendTermKey("mode") : undefined}
           />
           <span className="sp" />
-          {(row.agent === "claude" || row.agent === "codex" || cursorCli) && (
+          {(row.agent === "claude" || row.agent === "codex" || row.agent === "opencode" || row.agent === "pi" || cursorCli || !!caps.data?.canResume) && (
             <SessionLifeBtn sid={sid} live={mode === "tmux"} owned={owned} prompt={text} files={att.ids} onResumed={() => (setText(clearSent(text)), att.clear())} />
           )}
           {mode === "cursor" && cursorActive && (caps.data?.canStop ?? true) && (
@@ -1541,17 +1563,17 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                 {cdBusy === "stop" ? "Stopping…" : "■ Stop"}
               </button>
             )}
-            {mode === "tmux" && busyNow && (
+            {mode === "tmux" && busyNow && (caps.data?.canStop ?? pane.ok) && (
               <>
-                <button className="btn sm ghost" disabled={escBusy} onClick={() => void pressStopKey()} title={isCursorCli || row.agent === "cursor" ? "Send Ctrl+C to Cursor CLI" : `Press Esc in the terminal: ${cliName} stops its turn`} aria-label={isCursorCli || row.agent === "cursor" ? "Stop with Ctrl+C" : "Stop with Esc"}>
-                  {escBusy ? "Stopping…" : isCursorCli || row.agent === "cursor" ? "Ctrl+C" : "Esc"}
+                <button className="btn sm ghost" disabled={escBusy} onClick={() => void pressStopKey()} title={capDirect ? `Stop the running ${cliName} turn` : isCursorCli || row.agent === "cursor" ? "Send Ctrl+C to Cursor CLI" : `Press Esc in the terminal: ${cliName} stops its turn`} aria-label={capDirect ? "Stop turn" : isCursorCli || row.agent === "cursor" ? "Stop with Ctrl+C" : "Stop with Esc"}>
+                  {escBusy ? "Stopping…" : capDirect ? "■ Stop" : isCursorCli || row.agent === "cursor" ? "Ctrl+C" : "Esc"}
                 </button>
-                {!(isCursorCli || row.agent === "cursor") && (
+                {pane.ok && !(isCursorCli || row.agent === "cursor") && (
                   <button type="button" className="btn sm ghost" disabled={!!keyBusy} onClick={() => void sendTermKey("ctrlc")} title="Kill the running command (Ctrl+C)">
                     {keyBusy === "ctrlc" ? "…" : "Ctrl+C"}
                   </button>
                 )}
-                {row.agent === "claude" && (
+                {pane.ok && row.agent === "claude" && (
                   <button type="button" className="btn sm ghost" disabled={!!keyBusy} onClick={() => void sendTermKey("ctrlb")} title="Move running command to background (Ctrl+B)">
                     {keyBusy === "ctrlb" ? "…" : "Ctrl+B"}
                   </button>

@@ -166,7 +166,7 @@ func TestThreadCapabilitiesEndpoint(t *testing.T) {
 
 	// 2. Driven Codex thread.
 	code, cap = getCap(codexID)
-	if code != http.StatusOK || cap.Kind != "driven" || cap.Agent != "codex" || !cap.CanStop || cap.CanQueue || !cap.CanSteer || !cap.Controls.Effort.Editable {
+	if code != http.StatusOK || cap.Kind != "driven" || cap.Agent != "codex" || !cap.CanStop || !cap.CanQueue || !cap.CanSteer || !cap.Controls.Effort.Editable {
 		t.Fatalf("driven codex cap: code=%d %+v", code, cap)
 	}
 

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -554,6 +555,7 @@ func (realCLITerm) target(session string) string {
 	}
 	return p.Target()
 }
+
 type cliDeepTerm interface {
 	deepScreen(target string) (string, error)
 }
@@ -618,7 +620,9 @@ func cliQueueView(id string, all bool) (*CLIQueueView, string, error) {
 		if t != "" {
 			scr, _ = cliIO.screen(t)
 			v.StatusLine, v.Activity = paneStatusLine(ToolCodex, scr), paneActivity(scr)
-			v.Draft = cliDraftFor(ToolCodex, t)
+			if cliSeesDim(t) {
+				v.Draft = cliDraftFor(ToolCodex, t)
+			}
 			for i, txt := range codexQueued(scr) {
 				qItems = append(qItems, CLIQueueItem{ID: fmt.Sprintf("cq-codex-%d", i), Text: txt, Kind: "user"})
 			}
@@ -641,7 +645,9 @@ func cliQueueView(id string, all bool) (*CLIQueueView, string, error) {
 		if t != "" {
 			scr, _ := cliIO.screen(t)
 			v.StatusLine, v.Activity = paneStatusLine(ref.Tool, scr), paneActivity(scr)
-			v.Draft = cliDraftFor(ref.Tool, t)
+			if cliSeesDim(t) {
+				v.Draft = cliDraftFor(ref.Tool, t)
+			}
 			for i, txt := range cursorFollowUps(scr) {
 				v.Items = append(v.Items, CLIQueueItem{ID: fmt.Sprintf("cq-cursor-%d", i), Text: txt, Kind: "user"})
 			}
@@ -711,7 +717,7 @@ func cliQueueView(id string, all bool) (*CLIQueueView, string, error) {
 			it.Live = bangLive(screen, strings.TrimPrefix(it.Text, "!"))
 		}
 	}
-	if target != "" {
+	if target != "" && cliSeesDim(target) {
 		v.Draft = cliDraft(target)
 	}
 	users := len(cliUserItems(items))
@@ -1305,65 +1311,297 @@ func cliTypedEmpty(target string) bool {
 	return err == nil && cliBoxEmpty(scr)
 }
 
-// dropDim removes text drawn dim (SGR 2) and then every escape sequence.
-// A focused terminal draws its cursor as one inverse letter over a dim suggestion; that letter goes too.
-func dropDim(s string) string {
-	var b []byte
-	dim, inv := false, false
-	invAt, invEnd := -1, -1
-	for i := 0; i < len(s); i++ {
+// stripANSI removes terminal escape sequences while keeping printable text and newlines.
+func stripANSI(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
 		if s[i] != 0x1b {
-			if !dim {
-				b = append(b, s[i])
-			}
+			b.WriteByte(s[i])
+			i++
 			continue
 		}
 		if i+1 < len(s) && s[i+1] == '[' {
 			j := i + 2
-			for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
+			for j < len(s) && s[j] != '\n' && (s[j] < 0x40 || s[j] > 0x7e) {
+				j++
+			}
+			if j < len(s) && s[j] == '\n' {
+				i = j
+			} else {
+				i = j + 1
+			}
+			continue
+		}
+		if i+1 < len(s) && s[i+1] == ']' {
+			j := i + 2
+			for j < len(s) && s[j] != '\n' && s[j] != 0x07 && !(s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\') {
+				j++
+			}
+			if j < len(s) && s[j] == 0x1b {
+				j += 2
+			} else if j < len(s) && s[j] == 0x07 {
+				j++
+			}
+			i = j
+			continue
+		}
+		i += 2
+	}
+	return b.String()
+}
+
+// isMuted256 reports xterm-256 grayscale indices used for inactive placeholder and suggestion text.
+func isMuted256(n int) bool {
+	return n == 8 || n == 59 || n == 102 || n == 145 || (n >= 238 && n <= 250)
+}
+
+// isMutedRGB reports mid-range achromatic RGB colours used for inactive placeholder and suggestion text.
+func isMutedRGB(r, g, b int) bool {
+	if r < 0 || g < 0 || b < 0 || r > 255 || g > 255 || b > 255 {
+		return false
+	}
+	lo := min(r, min(g, b))
+	hi := max(r, max(g, b))
+	return lo >= 64 && hi <= 196 && hi-lo <= 16
+}
+
+func parseColonColor38(param string) bool {
+	sub := strings.Split(param, ":")
+	if len(sub) < 3 {
+		return false
+	}
+	switch sub[1] {
+	case "5":
+		n, err := strconv.Atoi(sub[2])
+		return err == nil && isMuted256(n)
+	case "2":
+		off := 2
+		if len(sub) >= 6 {
+			off = 3
+		}
+		if len(sub) < off+3 {
+			return false
+		}
+		r, e1 := strconv.Atoi(sub[off])
+		g, e2 := strconv.Atoi(sub[off+1])
+		bl, e3 := strconv.Atoi(sub[off+2])
+		return e1 == nil && e2 == nil && e3 == nil && isMutedRGB(r, g, bl)
+	}
+	return false
+}
+
+// mutedInputLines marks input-box lines where muted gray text is a suggestion or placeholder, not chrome.
+func mutedInputLines(lines []string) (dropMuted, hasPrompt []bool) {
+	n := len(lines)
+	dropMuted = make([]bool, n)
+	hasPrompt = make([]bool, n)
+	if a, b := claudeBoxRules(lines); a >= 0 && b > a+1 {
+		for i := a + 1; i < b; i++ {
+			dropMuted[i] = true
+		}
+		hasPrompt[a+1] = true
+		return dropMuted, hasPrompt
+	}
+	for i := n - 1; i >= 0 && i >= n-20; i-- {
+		t := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(t, "›") || reCodexMenuRow.MatchString(t) {
+			continue
+		}
+		for j := i + 1; j < n; j++ {
+			if strings.TrimSpace(lines[j]) != "" {
+				continue
+			}
+			hasFooter := false
+			for k := j + 1; k < n; k++ {
+				if strings.TrimSpace(lines[k]) != "" {
+					hasFooter = true
+					break
+				}
+			}
+			if hasFooter {
+				for m := i; m < j; m++ {
+					dropMuted[m] = true
+				}
+				hasPrompt[i] = true
+				return dropMuted, hasPrompt
+			}
+			break
+		}
+	}
+	for i, ln := range lines {
+		t := strings.TrimSpace(strings.Trim(ln, "│┃║ "))
+		if t == "" || isBoxRule(t) {
+			continue
+		}
+		if strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "!") || strings.HasPrefix(t, "›") ||
+			t == "→" || strings.HasPrefix(t, "→ ") {
+			dropMuted[i] = true
+			hasPrompt[i] = true
+		}
+	}
+	return dropMuted, hasPrompt
+}
+
+// dropDim removes dim (SGR 2) text, muted-gray suggestions in input boxes, and escape sequences.
+// A focused terminal draws its cursor as one inverse letter over a suggestion; that letter goes too.
+func dropDim(s string) string {
+	plainLines := strings.Split(stripANSI(s), "\n")
+	dropMutedLines, hasPromptLines := mutedInputLines(plainLines)
+	var b []byte
+	dim, mutedFG, inv := false, false, false
+	invAt, invEnd := -1, -1
+	lineIdx := 0
+	seenPrompt, afterPrompt := false, false
+	dropMuted := lineIdx < len(dropMutedLines) && dropMutedLines[lineIdx]
+	hasPrompt := lineIdx < len(hasPromptLines) && hasPromptLines[lineIdx]
+	for i := 0; i < len(s); {
+		if s[i] != 0x1b {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if r == '\n' {
+				b = append(b, '\n')
+				lineIdx++
+				seenPrompt, afterPrompt = false, false
+				invAt, invEnd = -1, -1
+				dropMuted = lineIdx < len(dropMutedLines) && dropMutedLines[lineIdx]
+				hasPrompt = lineIdx < len(hasPromptLines) && hasPromptLines[lineIdx]
+				i += size
+				continue
+			}
+			if dropMuted && afterPrompt {
+				afterPrompt = false
+				if unicode.IsSpace(r) {
+					b = append(b, s[i:i+size]...)
+					i += size
+					continue
+				}
+			}
+			if dropMuted && !seenPrompt {
+				switch {
+				case unicode.IsSpace(r) || r == '│' || r == '┃' || r == '║':
+					if !dim {
+						b = append(b, s[i:i+size]...)
+					}
+					i += size
+					continue
+				case hasPrompt && (r == '❯' || r == '!' || r == '›' || r == '→'):
+					seenPrompt, afterPrompt = true, true
+					b = append(b, s[i:i+size]...)
+					i += size
+					continue
+				default:
+					seenPrompt = true
+				}
+			}
+			if dropMuted && !dim && (r == '│' || r == '┃' || r == '║') {
+				b = append(b, s[i:i+size]...)
+				i += size
+				continue
+			}
+			if !(dim || (dropMuted && mutedFG)) {
+				b = append(b, s[i:i+size]...)
+			}
+			i += size
+			continue
+		}
+		if i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && s[j] != '\n' && (s[j] < 0x40 || s[j] > 0x7e) {
 				j++
 			}
 			if j < len(s) && s[j] == 'm' {
+				wasGhost := dim || (dropMuted && mutedFG)
 				ps := strings.Split(s[i+2:j], ";")
 				for k := 0; k < len(ps); k++ {
-					switch ps[k] {
-					case "38", "48", "58": // colour: skip "5;n" or "2;r;g;b"
+					p := ps[k]
+					switch {
+					case p == "" || p == "0":
+						if inv {
+							inv, invEnd = false, len(b)
+						}
+						dim, mutedFG = false, false
+					case p == "2":
+						dim = true
+					case p == "22":
+						dim = false
+					case p == "7":
+						if !inv {
+							inv, invAt = true, len(b)
+						}
+					case p == "27":
+						if inv {
+							inv, invEnd = false, len(b)
+						}
+					case p == "39":
+						mutedFG = false
+					case p == "90":
+						mutedFG = true
+					case p == "38":
+						mutedFG = false
+						if k+1 < len(ps) && ps[k+1] == "5" {
+							if k+2 < len(ps) {
+								if n, err := strconv.Atoi(ps[k+2]); err == nil {
+									mutedFG = isMuted256(n)
+								}
+							}
+							k += 2
+						} else if k+1 < len(ps) && ps[k+1] == "2" {
+							if k+4 < len(ps) {
+								r, e1 := strconv.Atoi(ps[k+2])
+								g, e2 := strconv.Atoi(ps[k+3])
+								bl, e3 := strconv.Atoi(ps[k+4])
+								if e1 == nil && e2 == nil && e3 == nil {
+									mutedFG = isMutedRGB(r, g, bl)
+								}
+							}
+							k += 4
+						}
+					case strings.HasPrefix(p, "38:"):
+						mutedFG = parseColonColor38(p)
+					case p == "48" || p == "58":
 						if k+1 < len(ps) && ps[k+1] == "5" {
 							k += 2
 						} else if k+1 < len(ps) && ps[k+1] == "2" {
 							k += 4
 						}
-					case "2":
-						end := invEnd
-						if inv {
-							end = len(b)
-						}
-						if !dim && end == len(b) && invAt >= 0 && end > invAt && utf8.RuneCount(b[invAt:end]) == 1 {
-							b = b[:invAt]
-						}
-						dim = true
-					case "7":
-						if !inv {
-							inv, invAt = true, len(b)
-						}
-					case "27":
-						if inv {
-							inv, invEnd = false, len(b)
-						}
-					case "", "0":
-						if inv {
-							inv, invEnd = false, len(b)
-						}
-						dim = false
-					case "22":
-						dim = false
+					case (len(p) == 2 && p[0] == '3' && p[1] >= '0' && p[1] <= '7') ||
+						(len(p) == 2 && p[0] == '9' && p[1] >= '1' && p[1] <= '7'):
+						mutedFG = false
 					}
 				}
+				nowGhost := dim || (dropMuted && mutedFG)
+				if !wasGhost && nowGhost {
+					end := invEnd
+					if inv {
+						end = len(b)
+					}
+					if end == len(b) && invAt >= 0 && end > invAt && utf8.RuneCount(b[invAt:end]) == 1 {
+						b = b[:invAt]
+						invAt, invEnd = -1, -1
+					}
+				}
+			}
+			if j < len(s) && s[j] == '\n' {
+				i = j
+			} else {
+				i = j + 1
+			}
+			continue
+		}
+		if i+1 < len(s) && s[i+1] == ']' {
+			j := i + 2
+			for j < len(s) && s[j] != '\n' && s[j] != 0x07 && !(s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\') {
+				j++
+			}
+			if j < len(s) && s[j] == 0x1b {
+				j += 2
+			} else if j < len(s) && s[j] == 0x07 {
+				j++
 			}
 			i = j
 			continue
 		}
-		i++ // a two-byte escape
+		i += 2
 	}
 	return string(b)
 }

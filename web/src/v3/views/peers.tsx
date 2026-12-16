@@ -26,7 +26,7 @@ export interface PeerSession {
   lastActivityAt: number;
   entrypoint?: string;
 }
-export const PEER_PLACE: Record<string, string> = { "claude-desktop": "Desktop", cli: "Terminal", "sdk-cli": "SDK" };
+export const PEER_PLACE: Record<string, string> = { "claude-desktop": "Desktop", "codex-desktop": "Desktop", "local-agent": "Desktop", cli: "Terminal", "sdk-cli": "SDK" };
 
 export async function decidePeer(peer: string, n: PeerNeed, behavior: "allow" | "deny") {
   const id = n.approval?.approvalId || n.approval?.id || n.key;

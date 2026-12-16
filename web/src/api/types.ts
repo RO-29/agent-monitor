@@ -1,7 +1,7 @@
 // JSON shapes served by the Go daemon. Field names mirror the Go struct tags in
 // types.go, trace.go, threads.go, perm.go, talk.go, pane_registry.go.
 
-export type Tool = "claude" | "codex" | "opencode" | "cursor" | "cursor-agent";
+export type Tool = "claude" | "codex" | "opencode" | "cursor" | "cursor-agent" | "pi";
 export type SessionState =
   | "running"
   | "awaiting-permission"
@@ -44,7 +44,7 @@ export interface Session {
   model?: string;
   branch?: string;
   mode?: string;
-  /** Where Claude Code runs now: cli, claude-desktop, sdk-cli. */
+  /** Where the session runs now: cli, claude-desktop, codex-desktop, sdk-cli. */
   entrypoint?: string;
   /** Entrypoints in the order the session used them. */
   places?: string[];

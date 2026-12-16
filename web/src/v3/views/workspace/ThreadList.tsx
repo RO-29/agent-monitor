@@ -148,7 +148,7 @@ function MoreRow({ label, hint, onClick, to, disabled, expanded, nested }: { lab
   );
 }
 
-const PLACE: Record<string, string> = { "claude-desktop": "Desktop", cli: "Terminal", "sdk-cli": "SDK", "sdk-ts": "SDK", "sdk-py": "SDK" };
+const PLACE: Record<string, string> = { "claude-desktop": "Desktop", "codex-desktop": "Desktop", "local-agent": "Desktop", cli: "Terminal", "sdk-cli": "SDK", "sdk-ts": "SDK", "sdk-py": "SDK" };
 
 /** Where a thread runs, in a word or two; a session that moved shows its path, for example "Desktop → Terminal". */
 export function placeText(r: { driven?: unknown; watched?: { session?: { entrypoint?: string; places?: string[] } } }): string {

@@ -190,23 +190,30 @@ type codexFileChange struct {
 }
 
 type codexItem struct {
-	Type             string            `json:"type"`
-	ID               string            `json:"id"`
-	Text             string            `json:"text"`
-	Command          string            `json:"command"`
-	Cwd              string            `json:"cwd"`
-	ExitCode         *int              `json:"exitCode"`
-	AggregatedOutput *string           `json:"aggregatedOutput"`
-	Status           string            `json:"status"`
-	Summary          []string          `json:"summary"`
-	Content          json.RawMessage   `json:"content"`
-	Changes          []codexFileChange `json:"changes"`
-	Server           string            `json:"server"`
-	Tool             string            `json:"tool"`
-	Result           json.RawMessage   `json:"result"`
-	Error            json.RawMessage   `json:"error"`
-	Query            string            `json:"query"`
-	Path             string            `json:"path"`
+	Type              string            `json:"type"`
+	ID                string            `json:"id"`
+	Text              string            `json:"text"`
+	Command           string            `json:"command"`
+	Cwd               string            `json:"cwd"`
+	ExitCode          *int              `json:"exitCode"`
+	AggregatedOutput  *string           `json:"aggregatedOutput"`
+	Status            string            `json:"status"`
+	Summary           []string          `json:"summary"`
+	Content           json.RawMessage   `json:"content"`
+	Changes           []codexFileChange `json:"changes"`
+	Server            string            `json:"server"`
+	Tool              string            `json:"tool"`
+	Result            json.RawMessage   `json:"result"`
+	Error             json.RawMessage   `json:"error"`
+	Query             string            `json:"query"`
+	Path              string            `json:"path"`
+	Kind              string            `json:"kind"`
+	AgentThreadID     string            `json:"agentThreadId"`
+	SenderThreadID    string            `json:"senderThreadId"`
+	ReceiverThreadIDs []string          `json:"receiverThreadIds"`
+	Prompt            string            `json:"prompt"`
+	AgentNickname     string            `json:"agentNickname"`
+	AgentRole         string            `json:"agentRole"`
 }
 
 func codexChangesPatch(changes []codexFileChange) string {
@@ -307,7 +314,17 @@ func mapCodexItem(ci *codexItem, threadID, runID, defStatus string) (*OItem, boo
 		it.Kind, it.Text = "plan", ci.Text
 	case "contextCompaction":
 		it.Kind, it.Text = "other", "Context compacted"
-	case "dynamicToolCall", "collabAgentToolCall":
+	case "subAgentActivity":
+		it.Kind, it.Command, it.ChildID = "other", "subagent", ci.AgentThreadID
+		it.Text = codexSubagentSummary(firstOf(ci.Kind, "activity"), ci.AgentNickname, ci.AgentRole, ci.AgentThreadID, firstOf(ci.Text, ci.Prompt))
+	case "collabAgentToolCall":
+		it.Kind, it.Command = "other", firstOf(ci.Tool, "collab")
+		if len(ci.ReceiverThreadIDs) > 0 {
+			it.ChildID = ci.ReceiverThreadIDs[0]
+		}
+		summary := codexSubagentSummary(firstOf(ci.Tool, "collab"), ci.AgentNickname, ci.AgentRole, it.ChildID, ci.Prompt)
+		it.Text = firstOf(summary, ci.Type+": "+ci.Tool)
+	case "dynamicToolCall":
 		it.Kind, it.Text = "other", ci.Type+": "+ci.Tool
 	case "imageView":
 		it.Kind, it.Text = "other", "Viewed image "+ci.Path
@@ -317,18 +334,42 @@ func mapCodexItem(ci *codexItem, threadID, runID, defStatus string) (*OItem, boo
 	return it, true
 }
 
+func codexSubagentSummary(action, nickname, role, childID, prompt string) string {
+	var head []string
+	if action != "" {
+		head = append(head, action)
+	}
+	if nickname != "" {
+		if role != "" {
+			head = append(head, nickname+" ("+role+")")
+		} else {
+			head = append(head, nickname)
+		}
+	} else if role != "" {
+		head = append(head, role)
+	} else if childID != "" {
+		head = append(head, childID)
+	}
+	out := strings.Join(head, " ")
+	if p := clipString(strings.TrimSpace(prompt), 200); p != "" {
+		if out != "" {
+			return out + ": " + p
+		}
+		return p
+	}
+	return out
+}
+
 func (d *codexDriver) onNotify(c *codexConn, method string, params json.RawMessage) {
 	var p struct {
-		ThreadID string          `json:"threadId"`
-		TurnID   string          `json:"turnId"`
-		ItemID   string          `json:"itemId"`
-		Delta    string          `json:"delta"`
-		Item     json.RawMessage `json:"item"`
-		Turn     json.RawMessage `json:"turn"`
-		Status   json.RawMessage `json:"status"`
-		Error    *struct {
-			Message string `json:"message"`
-		} `json:"error"`
+		ThreadID   string          `json:"threadId"`
+		TurnID     string          `json:"turnId"`
+		ItemID     string          `json:"itemId"`
+		Delta      string          `json:"delta"`
+		Item       json.RawMessage `json:"item"`
+		Turn       json.RawMessage `json:"turn"`
+		Status     json.RawMessage `json:"status"`
+		Error      json.RawMessage `json:"error"`
 		WillRetry  bool            `json:"willRetry"`
 		TokenUsage json.RawMessage `json:"tokenUsage"`
 		RequestID  json.RawMessage `json:"requestId"`
@@ -385,6 +426,11 @@ func (d *codexDriver) onNotify(c *codexConn, method string, params json.RawMessa
 			delete(d.fileChanges, it.ID)
 			d.mu.Unlock()
 		}
+		if ci.Type == "plan" && strings.TrimSpace(ci.Text) != "" {
+			d.mu.Lock()
+			d.lastPlanText = ci.Text
+			d.mu.Unlock()
+		}
 		store.flushDeltas(it.ID)
 		_ = store.write(func(t *orchTx) error {
 			now := t.now
@@ -419,12 +465,34 @@ func (d *codexDriver) onNotify(c *codexConn, method string, params json.RawMessa
 		if runID := d.runFor(p.TurnID); runID != "" {
 			store.AppendDelta(d.id, runID+"."+p.ItemID, "output", p.Delta)
 		}
+	case "turn/diff/updated":
+		d.onTurnDiffUpdated(p.TurnID, params)
+	case "turn/plan/updated":
+		d.onTurnPlanUpdated(p.TurnID, params)
+	case "item/fileChange/patchUpdated":
+		d.onFileChangePatchUpdated(p.TurnID, p.ItemID, params)
+	case "item/autoApprovalReview/started":
+		d.onAutoApprovalReview(false, params)
+	case "item/autoApprovalReview/completed":
+		d.onAutoApprovalReview(true, params)
+	case "thread/queue/changed":
+		d.onQueueChanged(params)
 	case "thread/tokenUsage/updated":
 		d.onTokenUsage(p.TurnID, p.TokenUsage)
 	case "thread/settings/updated":
 		d.onSettingsUpdated(params)
+	case "codex/event/collab_agent_spawn_begin", "codex/event/collab_agent_spawn_end",
+		"codex/event/collab_agent_interaction_begin", "codex/event/collab_agent_interaction_end",
+		"codex/event/collab_waiting_begin", "codex/event/collab_waiting_end",
+		"codex/event/collab_resume_begin", "codex/event/collab_resume_end",
+		"codex/event/collab_close_begin", "codex/event/collab_close_end",
+		"subAgentActivity", "codex/event/sub_agent_activity":
+		d.onCollabEvent(method, params)
 	case "error":
-		if p.WillRetry || p.Error == nil {
+		var errObj struct {
+			Message string `json:"message"`
+		}
+		if p.WillRetry || len(p.Error) == 0 || string(p.Error) == "null" || json.Unmarshal(p.Error, &errObj) != nil {
 			return
 		}
 		runID := d.runFor(p.TurnID)
@@ -435,7 +503,7 @@ func (d *codexDriver) onNotify(c *codexConn, method string, params json.RawMessa
 		d.runErr = true
 		d.mu.Unlock()
 		_ = store.write(func(t *orchTx) error {
-			it := &OItem{ID: orchID(runID + ".e"), ThreadID: d.id, RunID: runID, Kind: "error", Status: "failed", Text: p.Error.Message, StartedAt: t.now, EndedAt: t.now}
+			it := &OItem{ID: orchID(runID + ".e"), ThreadID: d.id, RunID: runID, Kind: "error", Status: "failed", Text: errObj.Message, StartedAt: t.now, EndedAt: t.now}
 			if err := t.putItem(it); err != nil {
 				return err
 			}
@@ -471,18 +539,469 @@ func (d *codexDriver) onNotify(c *codexConn, method string, params json.RawMessa
 	}
 }
 
+func (d *codexDriver) onTurnDiffUpdated(turnID string, params json.RawMessage) {
+	var p struct {
+		TurnID string `json:"turnId"`
+		Diff   string `json:"diff"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return
+	}
+	tid := firstOf(p.TurnID, turnID)
+	d.mu.Lock()
+	if d.turnDiffs == nil {
+		d.turnDiffs = map[string]string{}
+	}
+	if tid != "" {
+		d.turnDiffs[tid] = p.Diff
+	}
+	d.mu.Unlock()
+	add, del := diffCounts("", p.Diff)
+	runID := d.runFor(tid)
+	_ = d.m.store.write(func(t *orchTx) error {
+		t.emit(d.id, "turn.diff.updated", map[string]any{
+			"turnId": tid,
+			"runId":  runID,
+			"diff":   clipString(p.Diff, 64<<10),
+			"add":    add,
+			"del":    del,
+		})
+		return nil
+	})
+}
+
+func (d *codexDriver) onTurnPlanUpdated(turnID string, params json.RawMessage) {
+	var p struct {
+		TurnID      string `json:"turnId"`
+		Explanation string `json:"explanation"`
+		Plan        []struct {
+			Step   string `json:"step"`
+			Status string `json:"status"`
+		} `json:"plan"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return
+	}
+	tid := firstOf(p.TurnID, turnID)
+	var b strings.Builder
+	if exp := strings.TrimSpace(p.Explanation); exp != "" {
+		b.WriteString(exp)
+		if len(p.Plan) > 0 {
+			b.WriteString("\n\n")
+		}
+	}
+	allDone := len(p.Plan) > 0
+	for i, st := range p.Plan {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		box := "[ ]"
+		switch st.Status {
+		case "completed":
+			box = "[x]"
+		case "inProgress":
+			box = "[~]"
+			allDone = false
+		default:
+			allDone = false
+		}
+		b.WriteString("- " + box + " " + st.Step)
+	}
+	planText := b.String()
+	if strings.TrimSpace(planText) != "" {
+		d.mu.Lock()
+		d.lastPlanText = planText
+		d.mu.Unlock()
+	}
+	runID := d.runFor(tid)
+	_ = d.m.store.write(func(t *orchTx) error {
+		if runID != "" {
+			itemID := runID + ".plan"
+			status := "started"
+			if allDone {
+				status = "completed"
+			}
+			prev, err := t.item(itemID)
+			it := &OItem{ID: itemID, ThreadID: d.id, RunID: runID, Kind: "plan", Status: status, Text: planText, StartedAt: t.now}
+			if err == nil {
+				it.StartedAt = prev.StartedAt
+			}
+			if status == "completed" {
+				it.EndedAt = t.now
+			}
+			if err := t.putItem(it); err == nil {
+				if prev == nil {
+					t.emit(d.id, "item.started", map[string]any{"item": it})
+				}
+				if status == "completed" {
+					t.emit(d.id, "item.completed", map[string]any{"item": it})
+				}
+			}
+		}
+		t.emit(d.id, "turn.plan.updated", map[string]any{
+			"turnId":      tid,
+			"runId":       runID,
+			"explanation": p.Explanation,
+			"plan":        p.Plan,
+		})
+		return nil
+	})
+}
+
+func (d *codexDriver) onFileChangePatchUpdated(turnID, itemID string, params json.RawMessage) {
+	var p struct {
+		TurnID  string            `json:"turnId"`
+		ItemID  string            `json:"itemId"`
+		Changes []codexFileChange `json:"changes"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return
+	}
+	tid := firstOf(p.TurnID, turnID)
+	iid := firstOf(p.ItemID, itemID)
+	runID := d.runFor(tid)
+	fullID := ""
+	if runID != "" && iid != "" {
+		fullID = runID + "." + iid
+		d.mu.Lock()
+		if d.fileChanges == nil {
+			d.fileChanges = map[string][]codexFileChange{}
+		}
+		d.fileChanges[fullID] = append([]codexFileChange(nil), p.Changes...)
+		d.mu.Unlock()
+	}
+	files := make([]OFile, 0, len(p.Changes))
+	paths := make([]string, 0, len(p.Changes))
+	for _, ch := range p.Changes {
+		a, dl := diffCounts(ch.Kind.Type, ch.Diff)
+		files = append(files, OFile{Path: ch.Path, Kind: ch.Kind.Type, Add: a, Del: dl})
+		paths = append(paths, ch.Path)
+	}
+	patch := codexChangesPatch(p.Changes)
+	_ = d.m.store.write(func(t *orchTx) error {
+		if fullID != "" {
+			if prev, err := t.item(fullID); err == nil {
+				prev.Files = files
+				prev.Text = strings.Join(paths, "\n")
+				_ = t.putItem(prev)
+			} else {
+				it := &OItem{ID: fullID, ThreadID: d.id, RunID: runID, Kind: "fileChange", Status: "started", Text: strings.Join(paths, "\n"), Files: files, StartedAt: t.now}
+				if t.putItem(it) == nil {
+					t.emit(d.id, "item.started", map[string]any{"item": it})
+				}
+			}
+		}
+		t.emit(d.id, "item.patch.updated", map[string]any{
+			"itemId": fullID,
+			"turnId": tid,
+			"runId":  runID,
+			"files":  files,
+			"patch":  clipString(patch, 64<<10),
+		})
+		return nil
+	})
+}
+
+func codexGuardianActionSummary(raw json.RawMessage) string {
+	var a struct {
+		Type    string   `json:"type"`
+		Command string   `json:"command"`
+		Program string   `json:"program"`
+		Argv    []string `json:"argv"`
+		Tool    string   `json:"tool"`
+		Server  string   `json:"server"`
+		Path    string   `json:"path"`
+		Stdin   string   `json:"stdin"`
+	}
+	if json.Unmarshal(raw, &a) != nil {
+		return ""
+	}
+	switch {
+	case a.Command != "":
+		return a.Command
+	case a.Program != "":
+		if len(a.Argv) > 0 {
+			return strings.Join(a.Argv, " ")
+		}
+		return a.Program
+	case a.Server != "" && a.Tool != "":
+		return a.Server + "." + a.Tool
+	case a.Tool != "":
+		return a.Tool
+	case a.Path != "":
+		return a.Path
+	case a.Stdin != "":
+		return "writeStdin: " + clipString(strings.TrimSpace(a.Stdin), 120)
+	default:
+		return a.Type
+	}
+}
+
+func (d *codexDriver) onAutoApprovalReview(completed bool, params json.RawMessage) {
+	var p struct {
+		ThreadID       string          `json:"threadId"`
+		TurnID         string          `json:"turnId"`
+		ReviewID       string          `json:"reviewId"`
+		TargetItemID   string          `json:"targetItemId"`
+		StartedAtMs    int64           `json:"startedAtMs"`
+		CompletedAtMs  int64           `json:"completedAtMs"`
+		DecisionSource string          `json:"decisionSource"`
+		Action         json.RawMessage `json:"action"`
+		Review         struct {
+			Status            string `json:"status"`
+			RiskLevel         string `json:"riskLevel"`
+			Rationale         string `json:"rationale"`
+			UserAuthorization string `json:"userAuthorization"`
+		} `json:"review"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return
+	}
+	d.mu.Lock()
+	if d.guardianReviews == nil {
+		d.guardianReviews = map[string]json.RawMessage{}
+	}
+	cp := append(json.RawMessage(nil), params...)
+	if p.ReviewID != "" {
+		d.guardianReviews[p.ReviewID] = cp
+	}
+	if p.TargetItemID != "" {
+		d.guardianReviews[p.TargetItemID] = cp
+	}
+	d.mu.Unlock()
+
+	runID := d.runFor(p.TurnID)
+	actionText := codexGuardianActionSummary(p.Action)
+	var parts []string
+	if st := firstOf(p.Review.Status, "inProgress"); st != "" {
+		parts = append(parts, "guardian "+st)
+	}
+	if p.Review.RiskLevel != "" {
+		parts = append(parts, "risk="+p.Review.RiskLevel)
+	}
+	if actionText != "" {
+		parts = append(parts, clipString(actionText, 180))
+	}
+	if rat := strings.TrimSpace(p.Review.Rationale); rat != "" {
+		parts = append(parts, clipString(rat, 240))
+	}
+	summary := strings.Join(parts, " · ")
+
+	evType := "guardian.review.started"
+	itemStatus := "started"
+	if completed {
+		evType = "guardian.review.completed"
+		switch p.Review.Status {
+		case "denied":
+			itemStatus = "declined"
+		case "timedOut", "aborted":
+			itemStatus = "failed"
+		default:
+			itemStatus = "completed"
+		}
+	}
+	var actionObj any
+	_ = json.Unmarshal(p.Action, &actionObj)
+	_ = d.m.store.write(func(t *orchTx) error {
+		if runID != "" {
+			itemID := runID + ".guardian." + firstOf(p.ReviewID, p.TargetItemID, "review")
+			prev, err := t.item(itemID)
+			startedAt := p.StartedAtMs
+			if startedAt == 0 {
+				startedAt = t.now
+			}
+			it := &OItem{ID: itemID, ThreadID: d.id, RunID: runID, Kind: "other", Command: "guardian", Status: itemStatus, Text: summary, StartedAt: startedAt}
+			if err == nil {
+				it.StartedAt = prev.StartedAt
+			}
+			if completed {
+				it.EndedAt = p.CompletedAtMs
+				if it.EndedAt == 0 {
+					it.EndedAt = t.now
+				}
+			}
+			if t.putItem(it) == nil {
+				if prev == nil {
+					t.emit(d.id, "item.started", map[string]any{"item": it})
+				}
+				if completed {
+					t.emit(d.id, "item.completed", map[string]any{"item": it})
+				}
+			}
+		}
+		t.emit(d.id, evType, map[string]any{
+			"reviewId":          p.ReviewID,
+			"targetItemId":      p.TargetItemID,
+			"turnId":            p.TurnID,
+			"runId":             runID,
+			"status":            p.Review.Status,
+			"riskLevel":         p.Review.RiskLevel,
+			"rationale":         p.Review.Rationale,
+			"userAuthorization": p.Review.UserAuthorization,
+			"decisionSource":    p.DecisionSource,
+			"action":            actionObj,
+		})
+		return nil
+	})
+}
+
+func (d *codexDriver) onQueueChanged(params json.RawMessage) {
+	var p map[string]any
+	if json.Unmarshal(params, &p) != nil || p == nil {
+		p = map[string]any{}
+	}
+	d.mu.Lock()
+	nativeID := d.nativeID
+	d.mu.Unlock()
+	if str(p["threadId"]) == "" && nativeID != "" {
+		p["threadId"] = nativeID
+	}
+	_ = d.m.store.write(func(t *orchTx) error {
+		t.emit(d.id, "thread.queue.changed", p)
+		return nil
+	})
+}
+
+func codexStringSlice(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, x := range arr {
+		if s := strings.TrimSpace(str(x)); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (d *codexDriver) onCollabEvent(method string, params json.RawMessage) {
+	var top map[string]any
+	if json.Unmarshal(params, &top) != nil || top == nil {
+		return
+	}
+	src := top
+	if nested, ok := top["msg"].(map[string]any); ok && nested != nil {
+		src = nested
+	}
+	pick := func(keys ...string) string {
+		for _, k := range keys {
+			if s := strings.TrimSpace(str(src[k])); s != "" {
+				return s
+			}
+			if s := strings.TrimSpace(str(top[k])); s != "" {
+				return s
+			}
+		}
+		return ""
+	}
+	turnID := pick("turnId", "turn_id")
+	callID := pick("callId", "call_id")
+	senderID := pick("senderThreadId", "sender_thread_id")
+	childID := pick("newThreadId", "new_thread_id", "agentThreadId", "agent_thread_id", "receiverThreadId", "receiver_thread_id")
+	receivers := codexStringSlice(src["receiverThreadIds"])
+	if len(receivers) == 0 {
+		receivers = codexStringSlice(src["receiver_thread_ids"])
+	}
+	if len(receivers) == 0 {
+		receivers = codexStringSlice(top["receiverThreadIds"])
+	}
+	if childID == "" && len(receivers) > 0 {
+		childID = receivers[0]
+	}
+	nickname := pick("newAgentNickname", "new_agent_nickname", "agentNickname", "agent_nickname")
+	role := pick("newAgentRole", "new_agent_role", "agentRole", "agent_role")
+	prompt := pick("prompt", "message", "text")
+	status := pick("status", "kind")
+	if status == "" {
+		if rawSt, ok := src["status"].(map[string]any); ok {
+			status = strings.TrimSpace(str(rawSt["type"]))
+		}
+	}
+
+	shortEvent := strings.TrimPrefix(method, "codex/event/")
+	phase := "activity"
+	baseEvent := shortEvent
+	if strings.HasSuffix(shortEvent, "_begin") {
+		phase = "begin"
+		baseEvent = strings.TrimSuffix(shortEvent, "_begin")
+	} else if strings.HasSuffix(shortEvent, "_end") {
+		phase = "end"
+		baseEvent = strings.TrimSuffix(shortEvent, "_end")
+	}
+	summary := codexSubagentSummary(firstOf(baseEvent, "subagent"), nickname, role, childID, prompt)
+	runID := d.runFor(turnID)
+
+	_ = d.m.store.write(func(t *orchTx) error {
+		if runID != "" {
+			key := firstOf(callID, childID, baseEvent)
+			itemID := runID + ".collab." + key
+			prev, err := t.item(itemID)
+			itemStatus := "started"
+			if phase == "end" || (phase == "activity" && (status == "completed" || status == "closed" || status == "failed" || status == "errored")) {
+				itemStatus = "completed"
+				if status == "failed" || status == "errored" || status == "error" {
+					itemStatus = "failed"
+				}
+			}
+			it := &OItem{ID: itemID, ThreadID: d.id, RunID: runID, Kind: "other", Command: "subagent", ChildID: childID, Status: itemStatus, Text: summary, StartedAt: t.now}
+			if err == nil {
+				it.StartedAt = prev.StartedAt
+				if it.ChildID == "" {
+					it.ChildID = prev.ChildID
+				}
+				if it.Text == "" {
+					it.Text = prev.Text
+				}
+			}
+			if itemStatus != "started" {
+				it.EndedAt = t.now
+			}
+			if t.putItem(it) == nil {
+				if prev == nil {
+					t.emit(d.id, "item.started", map[string]any{"item": it})
+				}
+				if itemStatus != "started" {
+					t.emit(d.id, "item.completed", map[string]any{"item": it})
+				}
+			}
+		}
+		ev := map[string]any{
+			"event":             shortEvent,
+			"phase":             phase,
+			"turnId":            turnID,
+			"runId":             runID,
+			"callId":            callID,
+			"senderThreadId":    senderID,
+			"childThreadId":     childID,
+			"receiverThreadIds": receivers,
+			"agentNickname":     nickname,
+			"agentRole":         role,
+			"prompt":            prompt,
+			"status":            status,
+		}
+		t.emit(d.id, "collab.event", ev)
+		return nil
+	})
+}
+
 func (d *codexDriver) onTokenUsage(turnID string, raw json.RawMessage) {
 	var u struct {
 		Total struct {
-			InputTokens       int64 `json:"inputTokens"`
-			CachedInputTokens int64 `json:"cachedInputTokens"`
-			OutputTokens      int64 `json:"outputTokens"`
+			InputTokens           int64 `json:"inputTokens"`
+			CachedInputTokens     int64 `json:"cachedInputTokens"`
+			CacheWriteInputTokens int64 `json:"cacheWriteInputTokens"`
+			OutputTokens          int64 `json:"outputTokens"`
+			ReasoningOutputTokens int64 `json:"reasoningOutputTokens"`
+			TotalTokens           int64 `json:"totalTokens"`
 		} `json:"total"`
 		Last struct {
 			InputTokens       int64 `json:"inputTokens"`
 			CachedInputTokens int64 `json:"cachedInputTokens"`
 			OutputTokens      int64 `json:"outputTokens"`
 		} `json:"last"`
+		ModelContextWindow int64 `json:"modelContextWindow"`
 	}
 	if json.Unmarshal(raw, &u) != nil {
 		return
@@ -497,25 +1016,41 @@ func (d *codexDriver) onTokenUsage(turnID string, raw json.RawMessage) {
 		d.runBase = base
 	}
 	d.lastTotal = total
-	d.mu.Unlock()
-	if runID == "" {
-		return
+	if u.ModelContextWindow > 0 {
+		d.lastContextWindow = u.ModelContextWindow
 	}
+	d.mu.Unlock()
 	_ = d.m.store.write(func(t *orchTx) error {
-		run, err := t.run(runID)
-		if err != nil {
-			return nil
+		var usage *OUsage
+		if runID != "" {
+			if run, err := t.run(runID); err == nil {
+				usage = &OUsage{InTokens: max(0, total.InTokens-base.InTokens), OutTokens: max(0, total.OutTokens-base.OutTokens),
+					CachedIn: max(0, total.CachedIn-base.CachedIn)}
+				// Codex reports no price, so spend limits need a computed one.
+				var model string
+				if th, err := t.thread(d.id); err == nil {
+					model = th.Model
+				}
+				usage.CostUSD, usage.Estimated = codexRunCost(model, usage, d.m.spendSettings())
+				run.Usage = usage
+				if err := t.putRun(run); err != nil {
+					return err
+				}
+			}
 		}
-		usage := &OUsage{InTokens: max(0, total.InTokens-base.InTokens), OutTokens: max(0, total.OutTokens-base.OutTokens),
-			CachedIn: max(0, total.CachedIn-base.CachedIn)}
-		// Codex reports no price, so spend limits need a computed one.
-		var model string
-		if th, err := t.thread(d.id); err == nil {
-			model = th.Model
+		ev := map[string]any{
+			"turnId":                turnID,
+			"runId":                 runID,
+			"total":                 total,
+			"modelContextWindow":    u.ModelContextWindow,
+			"reasoningOutputTokens": u.Total.ReasoningOutputTokens,
+			"cacheWriteInputTokens": u.Total.CacheWriteInputTokens,
 		}
-		usage.CostUSD, usage.Estimated = codexRunCost(model, usage, d.m.spendSettings())
-		run.Usage = usage
-		return t.putRun(run)
+		if usage != nil {
+			ev["usage"] = usage
+		}
+		t.emit(d.id, "thread.tokenUsage.updated", ev)
+		return nil
 	})
 }
 
@@ -576,32 +1111,75 @@ type codexQuestion struct {
 	} `json:"options"`
 }
 
+type codexPickerOption struct {
+	ID          string `json:"id"`
+	Value       string `json:"value"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+func (o *codexPickerOption) UnmarshalJSON(data []byte) error {
+	var s string
+	if json.Unmarshal(data, &s) == nil {
+		s = strings.TrimSpace(s)
+		*o = codexPickerOption{ID: s, Value: s, Label: s}
+		return nil
+	}
+	type plain codexPickerOption
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	if p.Label == "" {
+		p.Label = firstOf(p.Value, p.ID)
+	}
+	*o = codexPickerOption(p)
+	return nil
+}
+
 type codexApprovalParams struct {
-	ThreadID                        string            `json:"threadId"`
-	TurnID                          string            `json:"turnId"`
-	ItemID                          string            `json:"itemId"`
-	Command                         string            `json:"command"`
-	Cwd                             string            `json:"cwd"`
-	Reason                          string            `json:"reason"`
-	GrantRoot                       string            `json:"grantRoot"`
-	Changes                         []codexFileChange `json:"changes"`
-	Permissions                     json.RawMessage   `json:"permissions"`
-	AdditionalPermissions           any               `json:"additionalPermissions"`
-	NetworkApprovalContext          map[string]any    `json:"networkApprovalContext"`
-	ProposedExecpolicyAmendment     []string          `json:"proposedExecpolicyAmendment"`
-	ProposedNetworkPolicyAmendments []map[string]any  `json:"proposedNetworkPolicyAmendments"`
-	Questions                       []codexQuestion   `json:"questions"`
-	ServerName                      string            `json:"serverName"`
-	Message                         string            `json:"message"`
-	URL                             string            `json:"url"`
-	Mode                            string            `json:"mode"`
-	RequestedSchema                 any               `json:"requestedSchema"`
+	ThreadID                        string              `json:"threadId"`
+	TurnID                          string              `json:"turnId"`
+	ItemID                          string              `json:"itemId"`
+	Command                         string              `json:"command"`
+	Cwd                             string              `json:"cwd"`
+	Reason                          string              `json:"reason"`
+	GrantRoot                       string              `json:"grantRoot"`
+	Changes                         []codexFileChange   `json:"changes"`
+	Permissions                     json.RawMessage     `json:"permissions"`
+	AdditionalPermissions           any                 `json:"additionalPermissions"`
+	NetworkApprovalContext          map[string]any      `json:"networkApprovalContext"`
+	ProposedExecpolicyAmendment     []string            `json:"proposedExecpolicyAmendment"`
+	ProposedNetworkPolicyAmendments []map[string]any    `json:"proposedNetworkPolicyAmendments"`
+	Questions                       []codexQuestion     `json:"questions"`
+	ServerName                      string              `json:"serverName"`
+	Message                         string              `json:"message"`
+	URL                             string              `json:"url"`
+	Mode                            string              `json:"mode"`
+	RequestedSchema                 any                 `json:"requestedSchema"`
+	Title                           string              `json:"title"`
+	Header                          string              `json:"header"`
+	Prompt                          string              `json:"prompt"`
+	Question                        string              `json:"question"`
+	Options                         []codexPickerOption `json:"options"`
+	MultiSelect                     bool                `json:"multiSelect"`
+	AllowMultiple                   bool                `json:"allowMultiple"`
+	AllowFreeform                   bool                `json:"allowFreeform"`
+	IsOther                         *bool               `json:"isOther"`
+	Plan                            string              `json:"plan"`
+	PlanText                        string              `json:"planText"`
+	Content                         string              `json:"content"`
+	PlanFilePath                    string              `json:"planFilePath"`
+	AllowedPrompts                  []any               `json:"allowedPrompts"`
+	PlanOptions                     []any               `json:"planOptions"`
 }
 
 func (d *codexDriver) onRequest(c *codexConn, id json.RawMessage, method string, params json.RawMessage) {
 	switch method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
-		"item/permissions/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request":
+		"item/permissions/requestApproval", "item/tool/requestUserInput",
+		"item/tool/requestOptionPicker", "item/plan/requestImplementation",
+		"mcpServer/elicitation/request":
 		// The wait exists before a serverRequest/resolved for it can be read.
 		var t struct {
 			TurnID string `json:"turnId"`
@@ -739,6 +1317,57 @@ func (d *codexDriver) handleApproval(ctx context.Context, cancel context.CancelF
 			qs = append(qs, qm)
 		}
 		input["questions"] = qs
+	case "item/tool/requestOptionPicker":
+		kind, tool = "question", "AskUserQuestion"
+		qid := firstOf(p.ItemID, "optionPicker")
+		header := firstOf(p.Header, p.Title, "Choose an option")
+		question := firstOf(p.Prompt, p.Question, p.Message, p.Title, "Select an option")
+		multi := p.MultiSelect || p.AllowMultiple
+		allowOther := p.AllowFreeform
+		if p.IsOther != nil {
+			allowOther = *p.IsOther
+		}
+		qOpts := make([]any, 0, len(p.Options))
+		for _, o := range p.Options {
+			lbl := firstOf(o.Label, o.Value, o.ID)
+			qOpts = append(qOpts, map[string]any{"label": lbl, "description": o.Description})
+			if !multi {
+				opts = append(opts, acpPermOption{OptionID: firstOf(o.ID, o.Value, lbl), Name: lbl, Kind: "allow_once"})
+			}
+		}
+		if !multi {
+			opts = append(opts, acpPermOption{OptionID: "dismiss", Name: "Dismiss", Kind: "reject_once"})
+		}
+		input["questions"] = []any{map[string]any{
+			"id":          qid,
+			"header":      header,
+			"question":    question,
+			"options":     qOpts,
+			"multiSelect": multi,
+			"isOther":     allowOther,
+		}}
+	case "item/plan/requestImplementation":
+		kind, tool = "plan", "ExitPlanMode"
+		planText := firstOf(p.Plan, p.PlanText, p.Content)
+		if strings.TrimSpace(planText) == "" {
+			d.mu.Lock()
+			planText = d.lastPlanText
+			d.mu.Unlock()
+		}
+		input["plan"] = planText
+		if p.PlanFilePath != "" {
+			input["planFilePath"] = p.PlanFilePath
+		}
+		if len(p.AllowedPrompts) > 0 {
+			input["allowedPrompts"] = p.AllowedPrompts
+		}
+		if len(p.PlanOptions) > 0 {
+			input["planOptions"] = p.PlanOptions
+		}
+		opts = []acpPermOption{
+			{OptionID: "implement", Name: "Implement plan", Kind: "allow_once"},
+			{OptionID: "decline", Name: "Stay in plan mode", Kind: "reject_once"},
+		}
 	case "mcpServer/elicitation/request":
 		kind, tool = "permissions", "mcp__"+firstOf(p.ServerName, "elicitation")+"__elicitation"
 		if p.Message != "" {
@@ -921,6 +1550,97 @@ func pickNetworkPolicyAmendment(amendments []map[string]any) map[string]any {
 	return amendments[0]
 }
 
+func codexMatchPickerOption(opts []codexPickerOption, cand string) (string, bool) {
+	cand = strings.TrimSpace(cand)
+	if cand == "" {
+		return "", false
+	}
+	for _, o := range opts {
+		if cand == o.ID || cand == o.Value || cand == o.Label {
+			return firstOf(o.ID, o.Value, o.Label), true
+		}
+	}
+	for _, o := range opts {
+		if strings.EqualFold(cand, o.ID) || strings.EqualFold(cand, o.Value) || strings.EqualFold(cand, o.Label) {
+			return firstOf(o.ID, o.Value, o.Label), true
+		}
+	}
+	return "", false
+}
+
+func codexOptionPickerResponse(dec approvalDecision, p codexApprovalParams) map[string]any {
+	var raw []string
+	if id := strings.TrimSpace(dec.OptionID); id != "" {
+		raw = append(raw, id)
+	} else if len(dec.Answers) > 0 {
+		qid := firstOf(p.ItemID, "optionPicker")
+		question := firstOf(p.Prompt, p.Question, p.Message, p.Title, "Select an option")
+		header := firstOf(p.Header, p.Title, "Choose an option")
+		var ans string
+		for _, k := range []string{qid, question, header} {
+			if v, ok := dec.Answers[k]; ok && strings.TrimSpace(v) != "" {
+				ans = strings.TrimSpace(v)
+				break
+			}
+		}
+		if ans == "" {
+			keys := make([]string, 0, len(dec.Answers))
+			for k := range dec.Answers {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				if v := strings.TrimSpace(dec.Answers[k]); v != "" {
+					ans = v
+					break
+				}
+			}
+		}
+		if ans != "" {
+			if (p.MultiSelect || p.AllowMultiple) && strings.Contains(ans, ",") {
+				if _, exact := codexMatchPickerOption(p.Options, ans); exact {
+					raw = append(raw, ans)
+				} else {
+					for _, part := range strings.Split(ans, ",") {
+						if s := strings.TrimSpace(part); s != "" {
+							raw = append(raw, s)
+						}
+					}
+				}
+			} else {
+				raw = append(raw, ans)
+			}
+		}
+	}
+	selected := []string{}
+	seen := map[string]bool{}
+	var freeformParts []string
+	for _, cand := range raw {
+		if id, ok := codexMatchPickerOption(p.Options, cand); ok {
+			if !seen[id] {
+				seen[id] = true
+				selected = append(selected, id)
+			}
+		} else if s := strings.TrimSpace(cand); s != "" {
+			freeformParts = append(freeformParts, s)
+		}
+	}
+	if len(selected) == 0 && len(freeformParts) == 0 {
+		if msg := strings.TrimSpace(dec.Message); msg != "" {
+			freeformParts = append(freeformParts, msg)
+		}
+	}
+	var freeform any
+	if len(freeformParts) > 0 {
+		freeform = strings.Join(freeformParts, ", ")
+	}
+	return map[string]any{
+		"action":          "select",
+		"selectedOptions": selected,
+		"freeformAnswer":  freeform,
+	}
+}
+
 // codexApprovalResponse renders a decision in the response shape of each server request.
 func codexApprovalResponse(method string, dec approvalDecision, p codexApprovalParams) any {
 	allow := dec.Behavior == "allow"
@@ -949,6 +1669,31 @@ func codexApprovalResponse(method string, dec approvalDecision, p codexApprovalP
 			}
 		}
 		return map[string]any{"answers": answers}
+	case "item/tool/requestOptionPicker":
+		if !allow || dec.OptionID == "dismiss" {
+			return map[string]any{"action": "dismiss", "selectedOptions": []string{}, "freeformAnswer": nil}
+		}
+		return codexOptionPickerResponse(dec, p)
+	case "item/plan/requestImplementation":
+		if allow {
+			res := map[string]any{"decision": "accept", "approved": true}
+			if dec.PlanMode != "" {
+				res["mode"] = dec.PlanMode
+			}
+			if dec.Message != "" {
+				res["feedback"] = dec.Message
+			}
+			return res
+		}
+		decision := "decline"
+		if dec.Interrupt {
+			decision = "cancel"
+		}
+		res := map[string]any{"decision": decision, "approved": false}
+		if dec.Message != "" {
+			res["feedback"] = dec.Message
+		}
+		return res
 	case "mcpServer/elicitation/request":
 		if allow {
 			content := map[string]any{}

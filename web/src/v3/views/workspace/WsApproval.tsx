@@ -463,6 +463,14 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [secretOther, setSecretOther] = useState<Record<string, string>>({});
   const [otherOf, setOtherOf, clearOther] = useDraftMap(`apv:${ask.approvalId}`);
+  const seededFor = useRef("");
+  useEffect(() => {
+    if (seededFor.current === ask.approvalId) return;
+    seededFor.current = ask.approvalId;
+    qs.forEach((q, i) => {
+      if (!q.isSecret && q.prefill && !otherOf(i)) setOtherOf(i, q.prefill);
+    });
+  }, [ask.approvalId, qs, otherOf, setOtherOf]);
   const other = Object.fromEntries(qs.map((q, i) => [qKey(q), q.isSecret ? secretOther[qKey(q)] || "" : otherOf(i)])) as Record<string, string>;
   const setOtherVal = (q: Question, i: number, v: string) => {
     if (q.isSecret) setSecretOther((prev) => ({ ...prev, [qKey(q)]: v }));
@@ -550,7 +558,7 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
                 <input
                   type="password"
                   className="inp wq-other"
-                  placeholder={q.options.length ? "Other: type a secret answer" : "Type a secret answer"}
+                  placeholder={q.placeholder || (q.options.length ? "Other: type a secret answer" : "Type a secret answer")}
                   value={other[k] || ""}
                   disabled={d.busy}
                   onChange={(e) => {
@@ -563,10 +571,30 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
                     if (e.key === "Enter") submit();
                   }}
                 />
+              ) : q.header?.toLowerCase() === "editor" ? (
+                <textarea
+                  className="inp wq-other"
+                  rows={4}
+                  placeholder={q.placeholder || "Type your response (⌘↵ to send)"}
+                  value={other[k] || ""}
+                  disabled={d.busy}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setOtherOf(idx, v);
+                    if (!q.multiSelect && v.trim()) setPicked((prev) => ({ ...prev, [k]: [] }));
+                  }}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      submit();
+                    }
+                  }}
+                />
               ) : (
                 <VoiceInput
                   className="inp wq-other"
-                  placeholder={q.options.length ? "Other: type an answer" : "Type an answer"}
+                  placeholder={q.placeholder || (q.options.length ? "Other: type an answer" : "Type an answer")}
                   value={other[k] || ""}
                   disabled={d.busy}
                   onChange={(v) => {
@@ -614,8 +642,8 @@ function PlanAsk({ ask }: { ask: AskInfo }) {
       ? (ask.approval!.input.allowedPrompts as unknown[]).map((p) => (typeof p === "string" ? p : typeof (p as { prompt?: string })?.prompt === "string" ? (p as { prompt: string }).prompt : JSON.stringify(p)))
       : [];
   const rawPlanOpts = ask.approval?.planOptions?.length ? ask.approval.planOptions : undefined;
-  const acpPlanOpts = ask.approval?.options?.length ? ask.approval.options : undefined;
-  const modeChoices = acpPlanOpts
+  const acpPlanOpts = ask.approval?.options?.filter((o) => !String(o.kind || "").startsWith("reject"));
+  const modeChoices = acpPlanOpts?.length
     ? acpPlanOpts.map((o) => ({ id: o.optionId, label: o.name, isOptionId: true }))
     : rawPlanOpts
       ? rawPlanOpts.map((label) => ({ id: label, label, isOptionId: false }))
@@ -656,21 +684,23 @@ function PlanAsk({ ask }: { ask: AskInfo }) {
           </ul>
         </div>
       )}
-      <div className="wa-pmodes" role="radiogroup" aria-label="Execution mode">
-        {modeChoices.map((m) => (
-          <button
-            key={m.id}
-            type="button"
-            role="radio"
-            aria-checked={pickedMode === m.id}
-            className={`wa-pmode ${pickedMode === m.id ? "on" : ""}`}
-            disabled={d.busy}
-            onClick={() => setPickedMode(m.id)}
-          >
-            {m.label}
-          </button>
-        ))}
-      </div>
+      {modeChoices.length > 1 && (
+        <div className="wa-pmodes" role="radiogroup" aria-label="Execution mode">
+          {modeChoices.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              role="radio"
+              aria-checked={pickedMode === m.id}
+              className={`wa-pmode ${pickedMode === m.id ? "on" : ""}`}
+              disabled={d.busy}
+              onClick={() => setPickedMode(m.id)}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      )}
       <Armed armed={d.armed === "a" ? "a" : null} what="approve the plan" />
       {keep && (
         <textarea

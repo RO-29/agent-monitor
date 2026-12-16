@@ -837,7 +837,7 @@ struct ThreadChatView: View {
         }
         // The card polls /question itself and shows only while a question is open in the terminal.
         if let rh = resumeHostID { HostWaitCard(hostID: rh, resumed: true) }
-        if case .watched(let sid) = target, asks.isEmpty, ["claude", "codex", "cursor"].contains(agentKey(agent)), hostID == nil {
+        if case .watched(let sid) = target, asks.isEmpty, ["claude", "codex", "cursor", "opencode", "pi"].contains(agentKey(agent)), hostID == nil {
             TermQuestionCard(api: api, sessionID: sid, agent: agent)
         }
         if loaded, let feedError {
@@ -894,7 +894,14 @@ struct ThreadChatView: View {
                          nativeID: session?.sessionId ?? String((sessionID ?? "").split(separator: ":", maxSplits: 1).last ?? ""),
                          closed: driven?.status == "closed",
                          drivenStatus: driven?.status,
-                         drivenMode: driven.map { $0.agent == "codex" ? ($0.sandbox ?? "read-only") : ($0.permissionMode ?? "manual") },
+                         drivenMode: driven.map {
+                             switch agentKey($0.agent) {
+                             case "codex": return $0.sandbox ?? "read-only"
+                             case "opencode": return $0.permissionMode ?? "build"
+                             case "pi": return ""
+                             default: return $0.permissionMode ?? "manual"
+                             }
+                         },
                          drivenEffort: driven?.effort,
                          onSpendBlock: { spendBlock = $0 },
                          onHistory: canTerminalTools && sessionID != nil ? { showHistory = true } : nil,

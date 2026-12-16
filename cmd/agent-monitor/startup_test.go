@@ -10,7 +10,10 @@ func TestLoadSessionSourcesSeedsStoreAndMarksLoaded(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("AGENT_MONITOR_HOME", t.TempDir())
-	t.Cleanup(func() { initTraceTables(nil) })
+	t.Cleanup(func() {
+		stopClaudeProfileWatch()
+		initTraceTables(nil)
+	})
 	proj := filepath.Join(home, ".claude", "projects", "-tmp-r1")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
 		t.Fatal(err)

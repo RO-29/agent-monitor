@@ -22,24 +22,24 @@ import (
 )
 
 type Approval struct {
-	ID          string           `json:"id"`
-	Agent       string           `json:"agent"`
-	SessionID   string           `json:"sessionId"`
-	Cwd         string           `json:"cwd"`
-	Kind        string           `json:"kind"`
-	ToolName    string           `json:"toolName"`
-	Input       map[string]any   `json:"input"`
-	Summary     string           `json:"summary"`
-	Risk        string           `json:"risk"`
-	RiskReason  string           `json:"riskReason"`
+	ID             string           `json:"id"`
+	Agent          string           `json:"agent"`
+	SessionID      string           `json:"sessionId"`
+	Cwd            string           `json:"cwd"`
+	Kind           string           `json:"kind"`
+	ToolName       string           `json:"toolName"`
+	Input          map[string]any   `json:"input"`
+	Summary        string           `json:"summary"`
+	Risk           string           `json:"risk"`
+	RiskReason     string           `json:"riskReason"`
 	Suggestions    []any            `json:"suggestions,omitempty"`
 	Questions      []map[string]any `json:"questions,omitempty"`
 	Plan           string           `json:"plan,omitempty"`
 	AllowedPrompts []string         `json:"allowedPrompts,omitempty"`
 	PlanOptions    []string         `json:"planOptions,omitempty"`
 	Notes          []string         `json:"notes,omitempty"` // facts the card shows beside the tool (sandbox escalation, Auto-review reason)
-	CreatedAt   int64            `json:"createdAt"`
-	HoldUntil   int64            `json:"holdUntil"`
+	CreatedAt      int64            `json:"createdAt"`
+	HoldUntil      int64            `json:"holdUntil"`
 	// Passable: a held hook of a session with a terminal, so "Answer in terminal" can release it there.
 	Passable  bool            `json:"passable,omitempty"`
 	State     string          `json:"state"`
@@ -111,6 +111,8 @@ type approvalDecision struct {
 	proof    *bioProof
 	// limited: the sender is below admin, so it may not add a lasting rule ("always").
 	limited bool
+	// readOnly: the approval belongs to a read-only driven thread.
+	readOnly bool
 	// AlwaysScope "claude" returns the CLI's permission_suggestions instead of adding an agent-monitor rule.
 	AlwaysScope string `json:"alwaysScope,omitempty"`
 	// ApplySuggestions is the web alias for always + alwaysScope "claude".
@@ -152,6 +154,8 @@ type ApprovalStore struct {
 	focused func(storeID string) bool
 	// reachable reports whether the session has a live host or tmux pane to type into.
 	reachable func(storeID string) bool
+	// drivenReadOnly reports whether an approval belongs to a read-only driven thread.
+	drivenReadOnly func(a *Approval) bool
 }
 
 var (
@@ -1013,6 +1017,25 @@ func (s *ApprovalStore) decide(id string, d approvalDecision) (*Approval, int, e
 	if d.limited && d.Always {
 		return nil, http.StatusForbidden, fmt.Errorf("always adds a lasting rule and needs admin access; allow once instead")
 	}
+	d.readOnly = s.approvalReadOnly(a)
+	if d.PlanMode != "" {
+		if d.limited && noApprovalsRequested("", d.PlanMode, "") {
+			return nil, http.StatusForbidden, fmt.Errorf("planMode %q disables approvals and needs admin access", d.PlanMode)
+		}
+		if d.readOnly && planModeRequestsWrite(d.PlanMode) {
+			return nil, http.StatusForbidden, fmt.Errorf("planMode %q is not allowed on a read-only thread", d.PlanMode)
+		}
+	}
+	if terminal && len(a.Options) == 0 && d.OptionID != "" {
+		if _, err := strconv.Atoi(d.OptionID); err != nil {
+			if d.limited && noApprovalsRequested("", d.OptionID, "") {
+				return nil, http.StatusForbidden, fmt.Errorf("option %q disables approvals and needs admin access", d.OptionID)
+			}
+			if d.readOnly && planModeRequestsWrite(d.OptionID) {
+				return nil, http.StatusForbidden, fmt.Errorf("option %q is not allowed on a read-only thread", d.OptionID)
+			}
+		}
+	}
 	if d.limited && d.UpdatedInput != nil && a.Kind == "permission" {
 		return nil, http.StatusForbidden, fmt.Errorf("an edited command needs admin access")
 	}
@@ -1414,6 +1437,53 @@ func (s *ApprovalStore) routes(mux *http.ServeMux) {
 			bad(http.StatusNotFound, "not found")
 		}
 	})
+}
+
+// approvalReadOnly reports whether an approval belongs to a read-only driven thread.
+func (s *ApprovalStore) approvalReadOnly(a *Approval) bool {
+	if a == nil {
+		return false
+	}
+	s.mu.Lock()
+	fn := s.drivenReadOnly
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(a)
+	}
+	if orchMgr != nil {
+		return orchMgr.approvalThreadReadOnly(a)
+	}
+	return false
+}
+
+// noApprovalsRequested reports whether a policy, permission mode, or sandbox disables approvals.
+func noApprovalsRequested(policy, mode, sandbox string) bool {
+	if strings.EqualFold(strings.TrimSpace(policy), "never") {
+		return true
+	}
+	sb := strings.ToLower(strings.TrimSpace(sandbox))
+	if sb == "danger-full-access" || sb == "dangerfullaccess" {
+		return true
+	}
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if isNoApprovalsMode(m) {
+		return true
+	}
+	switch m {
+	case "automode", "auto_mode", "bypass", "bypass_permissions", "bypass-permissions", "dont_ask", "dont-ask", "full_auto", "dangerfullaccess":
+		return true
+	}
+	return false
+}
+
+// planModeRequestsWrite reports whether a planMode value requests a writable (non-plan/non-read-only) mode.
+func planModeRequestsWrite(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "plan", "read-only", "readonly", "read_only":
+		return false
+	default:
+		return true
+	}
 }
 
 // applyOption derives behavior and always from a chosen ACP permission option.

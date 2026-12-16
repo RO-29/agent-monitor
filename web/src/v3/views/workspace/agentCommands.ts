@@ -1,3 +1,5 @@
+import { agentKey } from "../../components/AgentIcon";
+
 /** Built-in slash commands the terminal agents accept; Insert puts "/name " in the box. */
 // Only commands that run without a full-screen dialog: a dialog cannot be driven from a phone.
 export const CLAUDE_COMMANDS: [string, string][] = [
@@ -17,4 +19,22 @@ export const CURSOR_COMMANDS: [string, string][] = [
   ["usage", "Show plan usage"], ["auto-review", "Toggle Auto-review"], ["run-everything", "Toggle Run Everything"], ["sandbox", "Sandbox settings"],
   ["max-mode", "Toggle Max mode"], ["fast", "Toggle Fast mode"],
 ];
-export const agentCommands = (agent: string) => (agent === "codex" ? CODEX_COMMANDS : agent === "claude" ? CLAUDE_COMMANDS : agent === "cursor" ? CURSOR_COMMANDS : []);
+export const OPENCODE_COMMANDS: [string, string][] = [
+  ["compact", "Summarize and compact the session"], ["new", "Start a new session"], ["undo", "Revert the last message"],
+  ["redo", "Restore a reverted message"], ["models", "List available models"], ["agents", "Switch agent mode"],
+  ["diff", "Show session file changes"], ["init", "Create AGENTS.md for this repo"], ["share", "Share the session"], ["help", "Show available commands"],
+];
+export const PI_COMMANDS: [string, string][] = [
+  ["compact", "Compact session context"], ["tree", "Show session tree"], ["fork", "Fork from an earlier message"],
+  ["model", "Switch provider and model"], ["thinking", "Set thinking effort level"], ["new", "Start a new session"],
+  ["resume", "Switch to another session"], ["settings", "Show Pi settings"], ["clear", "Clear the conversation"],
+];
+export const agentCommands = (agent: string) => {
+  const k = agentKey(agent);
+  if (k === "codex") return CODEX_COMMANDS;
+  if (k === "claude") return CLAUDE_COMMANDS;
+  if (k === "cursor") return CURSOR_COMMANDS;
+  if (k === "opencode") return OPENCODE_COMMANDS;
+  if (k === "pi") return PI_COMMANDS;
+  return [];
+};

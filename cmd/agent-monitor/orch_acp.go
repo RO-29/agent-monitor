@@ -121,6 +121,41 @@ type acpConfigOption struct {
 	Options      json.RawMessage `json:"options,omitempty"`
 }
 
+type acpModelConfigValue struct {
+	Value string `json:"value"`
+	Name  string `json:"name,omitempty"`
+}
+
+type acpModelConfigOption struct {
+	ID           string                `json:"id"`
+	Name         string                `json:"name,omitempty"`
+	Description  string                `json:"description,omitempty"`
+	Category     string                `json:"category,omitempty"`
+	Type         string                `json:"type,omitempty"`
+	CurrentValue string                `json:"currentValue,omitempty"`
+	Options      []acpModelConfigValue `json:"options,omitempty"`
+}
+
+type acpAvailableModel struct {
+	Value         string                 `json:"value"`
+	ID            string                 `json:"id,omitempty"`
+	ModelID       string                 `json:"modelId,omitempty"`
+	Name          string                 `json:"name,omitempty"`
+	ConfigOptions []acpModelConfigOption `json:"configOptions,omitempty"`
+}
+
+type acpSessionInfo struct {
+	SessionID string `json:"sessionId"`
+	Cwd       string `json:"cwd,omitempty"`
+	Title     string `json:"title,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+type acpQueuedPrompt struct {
+	text string
+	imgs []orchImage
+}
+
 type acpSubagent struct {
 	sessionID       string
 	parentSessionID string
@@ -139,41 +174,47 @@ type acpSubagent struct {
 
 type acpDriver struct {
 	orchBase
-	opMu sync.Mutex
+	opMu    sync.Mutex
+	steerMu sync.Mutex
 
-	mu            sync.Mutex
-	conn          *codexConn
-	sessionID     string
-	runID         string
-	closing       bool
-	loading       bool
-	stopPrompt    context.CancelFunc
-	cancelTimer   *time.Timer
-	tools         map[string]*acpTool
-	subagents     map[string]*acpSubagent
-	chunkID       string // open agent or reasoning item
-	chunkKind     string
-	chunkN        int
-	planItem      string
-	sawOutput     bool
-	msgChunks     int    // agent_message_chunk updates this turn
-	msgText       string // text of the first one
-	sawNonText    bool   // a tool call or plan came in this turn
-	costBase      float64
-	costLast      float64
-	hasCost       bool
-	waits         map[string]*orchWait
-	lastActive    time.Time
-	modeIDs       []string // modes the live session offers
-	wantMode      string   // mode chosen at runtime, applied again after a restart
-	wantConfig    map[string]string
-	todos         []acpTodo
-	commands      []acpCommand
-	configOptions []acpConfigOption
+	mu              sync.Mutex
+	agentID         string
+	conn            *codexConn
+	sessionID       string
+	runID           string
+	turnDone        chan struct{}
+	steering        bool
+	closing         bool
+	loading         bool
+	canListSessions bool
+	pendingTurns    []acpQueuedPrompt
+	stopPrompt      context.CancelFunc
+	cancelTimer     *time.Timer
+	tools           map[string]*acpTool
+	subagents       map[string]*acpSubagent
+	chunkID         string // open agent or reasoning item
+	chunkKind       string
+	chunkN          int
+	planItem        string
+	sawOutput       bool
+	msgChunks       int    // agent_message_chunk updates this turn
+	msgText         string // text of the first one
+	sawNonText      bool   // a tool call or plan came in this turn
+	costBase        float64
+	costLast        float64
+	hasCost         bool
+	waits           map[string]*orchWait
+	lastActive      time.Time
+	modeIDs         []string // modes the live session offers
+	wantMode        string   // mode chosen at runtime, applied again after a restart
+	wantConfig      map[string]string
+	todos           []acpTodo
+	commands        []acpCommand
+	configOptions   []acpConfigOption
 }
 
 func newACPDriver(base orchBase, th *OThread) *acpDriver {
-	return &acpDriver{orchBase: base, sessionID: th.NativeID, closing: th.Status == "closed",
+	return &acpDriver{orchBase: base, agentID: th.Agent, sessionID: th.NativeID, closing: th.Status == "closed",
 		tools: map[string]*acpTool{}, subagents: map[string]*acpSubagent{}, waits: map[string]*orchWait{},
 		wantConfig: map[string]string{}}
 }
@@ -182,6 +223,11 @@ func newACPDriver(base orchBase, th *OThread) *acpDriver {
 func acpThreadOptions(th *OThread, in orchCreate) error {
 	switch in.PermissionMode {
 	case "":
+		in.PermissionMode = "manual"
+	case "agent":
+		if th.Agent != "cursor" && in.Agent != "cursor" {
+			return orchBadRequest("permissionMode must be manual, acceptEdits, plan, ask or auto for an ACP agent")
+		}
 		in.PermissionMode = "manual"
 	case "manual", "acceptEdits", "plan", "ask", "auto":
 	default:
@@ -236,20 +282,183 @@ func (d *acpDriver) ctx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), d.m.rpcTimeout)
 }
 
+func (d *acpDriver) resetTurnStateLocked(runID string) chan struct{} {
+	done := make(chan struct{})
+	d.runID, d.chunkID, d.chunkKind, d.planItem, d.sawOutput = runID, "", "", "", false
+	d.msgChunks, d.msgText, d.sawNonText = 0, "", false
+	d.tools = map[string]*acpTool{}
+	d.subagents = map[string]*acpSubagent{}
+	d.todos = nil
+	d.costBase = d.costLast
+	d.stopPrompt = nil
+	d.turnDone = done
+	return done
+}
+
+func (d *acpDriver) queuedCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.pendingTurns)
+}
+
+func (d *acpDriver) queuedPrompts() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.pendingTurns) == 0 {
+		return nil
+	}
+	out := make([]string, len(d.pendingTurns))
+	for i, q := range d.pendingTurns {
+		out[i] = q.text
+	}
+	return out
+}
+
 func (d *acpDriver) send(text string, imgs []orchImage) (string, error) {
+	return d.sendWithMode(text, imgs, "")
+}
+
+// Steer dispatches an immediate session/prompt, canceling any active turn inside Cursor CLI.
+func (d *acpDriver) Steer(text string, imgs []orchImage) (string, error) {
+	return d.sendWithMode(text, imgs, "steer")
+}
+
+func (d *acpDriver) sendWithMode(text string, imgs []orchImage, mode string) (string, error) {
 	if pics, _ := splitUploads(imgs); len(pics) > 0 {
 		if err := d.checkImages(); err != nil {
 			return "", err
 		}
+	}
+	if mode == "steer" {
+		d.steerMu.Lock()
+		defer d.steerMu.Unlock()
 	}
 	d.mu.Lock()
 	if d.closing {
 		d.mu.Unlock()
 		return "", orchConflict("thread is closed")
 	}
-	if d.runID != "" {
-		d.mu.Unlock()
-		if d.m.queue != nil {
+	if d.runID != "" || d.steering || (mode != "steer" && len(d.pendingTurns) > 0) {
+		if mode == "steer" {
+			prevRunID := d.runID
+			prevConn := d.conn
+			prevSID := d.sessionID
+			prevDone := d.turnDone
+			prevWaits := d.takeWaits(prevRunID)
+			if d.cancelTimer != nil {
+				d.cancelTimer.Stop()
+				d.cancelTimer = nil
+			}
+			d.steering = true
+			d.mu.Unlock()
+			for _, w := range prevWaits {
+				w.cancel()
+			}
+			// Cancel and drain the previous turn before starting a steered turn; refuse to overlap if it will not stop.
+			var notifyErr error
+			drained := prevDone == nil
+			if prevConn != nil && prevSID != "" {
+				notifyErr = prevConn.notify("session/cancel", map[string]any{"sessionId": prevSID})
+			}
+			if notifyErr == nil && prevDone != nil {
+				timer := time.NewTimer(d.m.acpSteerCancelWait())
+				select {
+				case <-prevDone:
+					drained = true
+				case <-timer.C:
+				}
+				timer.Stop()
+			}
+			if prevRunID != "" && (notifyErr != nil || !drained) {
+				killConn := prevConn
+				if killConn == nil {
+					d.mu.Lock()
+					killConn = d.conn
+					d.mu.Unlock()
+				}
+				if killConn != nil {
+					go killConn.killFast()
+					if prevDone != nil {
+						settle := d.m.acpSteerCancelWait()
+						if settle > 1200*time.Millisecond {
+							settle = 1200 * time.Millisecond
+						}
+						timer := time.NewTimer(settle)
+						select {
+						case <-prevDone:
+							drained = true
+						case <-timer.C:
+						}
+						timer.Stop()
+					}
+				}
+			}
+			d.mu.Lock()
+			d.steering = false
+			if d.closing {
+				d.mu.Unlock()
+				return "", orchConflict("thread is closed")
+			}
+			if prevRunID != "" && !drained {
+				d.mu.Unlock()
+				if notifyErr != nil {
+					return "", orchConflict("steer cancel failed: " + notifyErr.Error())
+				}
+				return "", orchConflict("previous turn did not stop after cancel")
+			}
+			prevStillActive := prevRunID != "" && d.runID == prevRunID
+			if prevStillActive && prevConn != nil && prevConn.alive() {
+				d.mu.Unlock()
+				return "", orchConflict("previous turn is still active")
+			}
+			if d.runID != "" && !prevStillActive {
+				d.mu.Unlock()
+				return "", orchConflict("another turn is active")
+			}
+			var prevStop context.CancelFunc
+			var prevChunk string
+			var extraWaits []*orchWait
+			if prevStillActive {
+				if prevConn != nil && d.conn == prevConn {
+					d.conn = nil
+				}
+				prevStop = d.stopPrompt
+				prevChunk = d.chunkID
+				extraWaits = d.takeWaits(prevRunID)
+			}
+			runID := orchID("or_")
+			done := d.resetTurnStateLocked(runID)
+			d.mu.Unlock()
+			if prevStop != nil {
+				prevStop()
+			}
+			for _, w := range extraWaits {
+				w.cancel()
+			}
+			if prevStillActive {
+				d.completeItem(prevChunk)
+			}
+			if err := d.beginRun(runID, text, imgs); err != nil {
+				d.mu.Lock()
+				if d.runID == runID {
+					d.runID = ""
+					d.turnDone = nil
+				}
+				d.mu.Unlock()
+				close(done)
+				if prevStillActive {
+					d.writeRunEnd(prevRunID, "interrupted", "", nil)
+				}
+				return "", err
+			}
+			if prevStillActive {
+				d.writeRunEnd(prevRunID, "interrupted", "", nil)
+			}
+			go d.runTurn(runID, text, imgs, done)
+			return "steer", nil
+		}
+		if d.m != nil && d.m.queue != nil && mode != "queue" {
+			d.mu.Unlock()
 			var atts []string
 			for _, im := range imgs {
 				if im.ID != "" {
@@ -261,33 +470,42 @@ func (d *acpDriver) send(text string, imgs []orchImage) (string, error) {
 			}
 			return "queued", nil
 		}
+		if d.agentID == "cursor" || mode == "queue" {
+			d.pendingTurns = append(d.pendingTurns, acpQueuedPrompt{text: text, imgs: slices.Clone(imgs)})
+			d.mu.Unlock()
+			return "queued", nil
+		}
+		d.mu.Unlock()
 		return "", orchConflict("this agent cannot take a message while a turn runs: interrupt it first")
 	}
 	runID := orchID("or_")
-	d.runID, d.chunkID, d.chunkKind, d.planItem, d.sawOutput = runID, "", "", "", false
-	d.msgChunks, d.msgText, d.sawNonText = 0, "", false
-	d.tools = map[string]*acpTool{}
-	d.subagents = map[string]*acpSubagent{}
-	d.todos = nil
-	d.costBase = d.costLast
+	done := d.resetTurnStateLocked(runID)
 	d.mu.Unlock()
 	if err := d.beginRun(runID, text, imgs); err != nil {
 		d.mu.Lock()
-		d.runID = ""
+		if d.runID == runID {
+			d.runID = ""
+			d.turnDone = nil
+		}
 		d.mu.Unlock()
+		close(done)
 		return "", err
 	}
-	go d.runTurn(runID, text, imgs)
+	go d.runTurn(runID, text, imgs, done)
 	return "turn", nil
 }
 
-func (d *acpDriver) runTurn(runID, text string, imgs []orchImage) {
+func (d *acpDriver) runTurn(runID, text string, imgs []orchImage, done chan struct{}) {
+	if done != nil {
+		defer close(done)
+	}
 	conn, sid, err := d.ensureProcess(runID)
 	if err != nil {
 		d.mu.Lock()
 		mine := d.runID == runID
 		if mine {
 			d.runID = ""
+			d.pendingTurns = nil
 		}
 		d.mu.Unlock()
 		if mine {
@@ -441,12 +659,40 @@ func (d *acpDriver) endRun(runID, status, errText string, usage *OUsage) {
 		}
 		usage.CostUSD = max(0, d.costLast-d.costBase)
 	}
+	shouldDrain := !d.closing && !d.steering && status != "interrupted" && len(d.pendingTurns) > 0
 	d.mu.Unlock()
 	for _, w := range waits {
 		w.cancel()
 	}
 	d.completeItem(chunk)
 	d.writeRunEnd(runID, status, errText, usage)
+	if shouldDrain {
+		d.drainClientQueue()
+	}
+}
+
+func (d *acpDriver) drainClientQueue() {
+	d.mu.Lock()
+	if d.closing || d.steering || d.runID != "" || len(d.pendingTurns) == 0 {
+		d.mu.Unlock()
+		return
+	}
+	next := d.pendingTurns[0]
+	d.pendingTurns = d.pendingTurns[1:]
+	runID := orchID("or_")
+	done := d.resetTurnStateLocked(runID)
+	d.mu.Unlock()
+	if err := d.beginRun(runID, next.text, next.imgs); err != nil {
+		d.mu.Lock()
+		if d.runID == runID {
+			d.runID = ""
+			d.turnDone = nil
+		}
+		d.mu.Unlock()
+		close(done)
+		return
+	}
+	go d.runTurn(runID, next.text, next.imgs, done)
 }
 
 func (d *acpDriver) takeWaits(runID string) []*orchWait {
@@ -738,12 +984,14 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 			}
 		}
 	}
+	canListSessions := init.AgentCapabilities.SessionCapabilities["list"] != nil
 	d.mu.Lock()
 	if d.closing {
 		d.mu.Unlock()
 		return fail(errOrchClosed)
 	}
 	d.sessionID = sid
+	d.canListSessions = canListSessions
 	if len(modeIDs) > 0 {
 		d.modeIDs = modeIDs
 	}
@@ -755,6 +1003,18 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 		pendingCfg[k] = v
 	}
 	d.mu.Unlock()
+	if agent.ID == "cursor" && canListSessions {
+		go func(c *codexConn) {
+			rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer rcancel()
+			if models, err := acpConnListAvailableModels(rctx, c); err == nil && len(models) > 0 {
+				cacheCursorACPModels(models)
+				if d.m != nil && d.m.agents != nil {
+					d.m.agents.setModels("cursor", cursorACPModelRows(models, ""))
+				}
+			}
+		}(conn)
+	}
 	for k, v := range pendingCfg {
 		wireID := d.resolveConfigID(k)
 		if _, err := conn.call(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": wireID, "value": v}); err != nil {
@@ -783,9 +1043,88 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 	return conn, sid, nil
 }
 
-// interrupt sends session/cancel; a run the agent does not end within the grace period ends here.
+// acpConnListAvailableModels queries Cursor ACP's parameterized model catalog via cursor/list_available_models.
+func acpConnListAvailableModels(ctx context.Context, conn *codexConn) ([]acpAvailableModel, error) {
+	if conn == nil || !conn.alive() {
+		return nil, errors.New("acp process is not running")
+	}
+	res, err := conn.call(ctx, "cursor/list_available_models", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var wrap struct {
+		Models []acpAvailableModel `json:"models"`
+	}
+	if json.Unmarshal(res, &wrap) == nil && len(wrap.Models) > 0 {
+		return wrap.Models, nil
+	}
+	var direct []acpAvailableModel
+	if json.Unmarshal(res, &direct) == nil && len(direct) > 0 {
+		return direct, nil
+	}
+	return wrap.Models, nil
+}
+
+func (d *acpDriver) acpListAvailableModels(ctx context.Context) ([]acpAvailableModel, error) {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = d.ctx()
+		defer cancel()
+	}
+	d.mu.Lock()
+	conn := d.conn
+	d.mu.Unlock()
+	models, err := acpConnListAvailableModels(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	if len(models) > 0 {
+		cacheCursorACPModels(models)
+		if d.m != nil && d.m.agents != nil {
+			d.m.agents.setModels("cursor", cursorACPModelRows(models, ""))
+		}
+	}
+	return models, nil
+}
+
+// acpConnListSessions lists stored ACP sessions via session/list, optionally filtered by cwd.
+func acpConnListSessions(ctx context.Context, conn *codexConn, cwd string) ([]acpSessionInfo, error) {
+	if conn == nil || !conn.alive() {
+		return nil, errors.New("acp process is not running")
+	}
+	params := map[string]any{}
+	if strings.TrimSpace(cwd) != "" {
+		params["cwd"] = cwd
+	}
+	res, err := conn.call(ctx, "session/list", params)
+	if err != nil {
+		return nil, err
+	}
+	var wrap struct {
+		Sessions []acpSessionInfo `json:"sessions"`
+	}
+	if err := json.Unmarshal(res, &wrap); err != nil {
+		return nil, err
+	}
+	return wrap.Sessions, nil
+}
+
+func (d *acpDriver) acpListSessions(ctx context.Context, cwd string) ([]acpSessionInfo, error) {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = d.ctx()
+		defer cancel()
+	}
+	d.mu.Lock()
+	conn := d.conn
+	d.mu.Unlock()
+	return acpConnListSessions(ctx, conn, cwd)
+}
+
+// interrupt sends session/cancel and clears queued turns; a non-responsive run ends after the grace period.
 func (d *acpDriver) interrupt() error {
 	d.mu.Lock()
+	d.pendingTurns = nil
 	conn, sid, runID := d.conn, d.sessionID, d.runID
 	if conn == nil || runID == "" || sid == "" {
 		d.mu.Unlock()
@@ -824,9 +1163,17 @@ func (m *OrchManager) acpCancelGraceOr() time.Duration {
 	return 10 * time.Second
 }
 
+func (m *OrchManager) acpSteerCancelWait() time.Duration {
+	if m != nil && m.acpCancelGrace > 0 && m.acpCancelGrace < 5*time.Second {
+		return m.acpCancelGrace
+	}
+	return 5 * time.Second
+}
+
 func (d *acpDriver) close() {
 	d.mu.Lock()
 	d.closing = true
+	d.pendingTurns = nil
 	conn, runID := d.conn, d.runID
 	d.runID = ""
 	if d.cancelTimer != nil {
@@ -877,6 +1224,7 @@ func (d *acpDriver) onExit(c *codexConn) {
 	}
 	defer d.m.noteProcEnd(d.id)
 	d.conn = nil
+	d.pendingTurns = nil
 	d.subagents = map[string]*acpSubagent{}
 	closing, runID := d.closing, d.runID
 	d.runID = ""

@@ -25,9 +25,12 @@ struct ApprovalQuestion: Hashable {
     var id: String? = nil
     var isOther: Bool? = nil
     var isSecret: Bool? = nil
+    var placeholder: String? = nil
+    var prefill: String? = nil
 
     var key: String { (id?.isEmpty == false ? id! : nil) ?? question }
     var allowOther: Bool { isOther != false }
+    var isMultiline: Bool { header?.lowercased() == "editor" }
 }
 
 /// An ACP agent's permission option (allow_once, allow_always, reject_once, reject_always).
@@ -195,7 +198,15 @@ struct Approval: Codable, Identifiable, Hashable {
     }
 
     var parsedQuestions: [ApprovalQuestion] {
-        (questions ?? []).compactMap { q in
+        let rawList: [JSONValue]
+        if let qs = questions, !qs.isEmpty {
+            rawList = qs
+        } else if case .array(let arr)? = input?["questions"] {
+            rawList = arr
+        } else {
+            rawList = []
+        }
+        return rawList.compactMap { q in
             guard case .object(let o) = q, case .string(let text)? = o["question"] else { return nil }
             var header: String?
             if case .string(let h)? = o["header"] { header = h }
@@ -207,6 +218,10 @@ struct Approval: Codable, Identifiable, Hashable {
             if case .bool(let b)? = o["isOther"] { isOther = b }
             var isSecret: Bool?
             if case .bool(let b)? = o["isSecret"] { isSecret = b }
+            var placeholder: String?
+            if case .string(let s)? = o["placeholder"], !s.isEmpty { placeholder = s }
+            var prefill: String?
+            if case .string(let s)? = o["prefill"], !s.isEmpty { prefill = s }
             var opts: [ApprovalOption] = []
             if case .array(let arr)? = o["options"] {
                 for x in arr {
@@ -219,7 +234,7 @@ struct Approval: Codable, Identifiable, Hashable {
                 }
             }
             return ApprovalQuestion(question: text, header: header, multiSelect: multi, options: opts,
-                                    id: qid, isOther: isOther, isSecret: isSecret)
+                                    id: qid, isOther: isOther, isSecret: isSecret, placeholder: placeholder, prefill: prefill)
         }
     }
 
@@ -1136,6 +1151,9 @@ struct ThreadCapabilities: Decodable, Hashable {
     var canQueue: Bool? = nil
     var canSteer: Bool? = nil
     var canFork: Bool? = nil
+    var canRevert: Bool? = nil
+    var canReview: Bool? = nil
+    var canCompact: Bool? = nil
     var canContinueIn: [String]? = nil
     var controls: ThreadControlsCapability? = nil
     var context: ThreadContextCapability? = nil
@@ -1143,7 +1161,7 @@ struct ThreadCapabilities: Decodable, Hashable {
     var degraded: ThreadDegradedCapability? = nil
 
     private enum K: String, CodingKey {
-        case threadId, kind, agent, canSend, canStop, canResume, canQueue, canSteer, canFork, canContinueIn
+        case threadId, kind, agent, canSend, canStop, canResume, canQueue, canSteer, canFork, canRevert, canReview, canCompact, canContinueIn
         case controls, context, usage, degraded
     }
 
@@ -1158,6 +1176,9 @@ struct ThreadCapabilities: Decodable, Hashable {
         canQueue = try? c.decodeIfPresent(Bool.self, forKey: .canQueue)
         canSteer = try? c.decodeIfPresent(Bool.self, forKey: .canSteer)
         canFork = try? c.decodeIfPresent(Bool.self, forKey: .canFork)
+        canRevert = try? c.decodeIfPresent(Bool.self, forKey: .canRevert)
+        canReview = try? c.decodeIfPresent(Bool.self, forKey: .canReview)
+        canCompact = try? c.decodeIfPresent(Bool.self, forKey: .canCompact)
         if let arr = try? c.decodeIfPresent([String].self, forKey: .canContinueIn) {
             canContinueIn = arr
         } else if let ok = try? c.decodeIfPresent(Bool.self, forKey: .canContinueIn), ok {

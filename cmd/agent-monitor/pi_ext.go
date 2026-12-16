@@ -663,6 +663,12 @@ export default function agentMonitorExtension(pi: any): void {
 		} catch {}
 	}
 
+	// Driven RPC sessions handle steering and approvals natively; skip duplicate hooks.
+	const driven = (process.env.AGENT_MONITOR_DRIVEN || "").trim();
+	if (process.env.AGENT_MONITOR_DRIVEN === "1" || driven === "true" || driven.startsWith("ot_")) {
+		return;
+	}
+
 	let sessionId = "";
 	let cwd = "";
 	let transcriptPath = "";

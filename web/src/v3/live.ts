@@ -87,8 +87,23 @@ function notifyApproval(a: Approval) {
     /* blocked */
   }
 }
-const NAMES: Record<string, string> = { codex: "Codex", claude: "Claude Code", opencode: "OpenCode", gemini: "Gemini", cursor: "Cursor" };
-export const agentName = (a: string) => NAMES[a] || a;
+const NAMES: Record<string, string> = {
+  codex: "Codex",
+  claude: "Claude Code",
+  opencode: "OpenCode",
+  gemini: "Gemini",
+  cursor: "Cursor",
+  "cursor-agent": "Cursor",
+  pi: "Pi",
+  "codex-desktop": "Codex Desktop",
+  "claude-desktop": "Claude Desktop",
+};
+export const agentName = (a: string) => {
+  if (!a) return a;
+  if (NAMES[a]) return NAMES[a];
+  const k = a.toLowerCase().split(":")[0];
+  return NAMES[k] || a;
+};
 
 // Ids the event feed resolved, with the time; a REST read started before then is older.
 const resolvedAt = new Map<string, number>();

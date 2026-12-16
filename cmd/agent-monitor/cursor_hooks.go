@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -226,8 +227,11 @@ func cursorDupFinish(key string, e *dupEntry, w *dupWriter) {
 }
 
 // The Cursor hooks agent-monitor wires. Shell and MCP calls use their own hooks, so preToolUse matches the other tools.
-var cursorHookEventList = []string{"beforeShellExecution", "beforeMCPExecution", "preToolUse", "stop",
-	"sessionStart", "sessionEnd", "beforeSubmitPrompt", "subagentStart", "subagentStop"}
+var cursorHookEventList = []string{
+	"beforeShellExecution", "beforeMCPExecution", "preToolUse", "stop",
+	"sessionStart", "sessionEnd", "beforeSubmitPrompt", "subagentStart", "subagentStop",
+	"postToolUse", "postToolUseFailure", "afterFileEdit", "afterAgentResponse", "preCompact",
+}
 
 const cursorPreToolMatcher = "Write|Edit|StrReplace|SearchReplace|Delete|Read|WebFetch|WebSearch|Task|EditNotebook|ApplyPatch|AskQuestion|SwitchMode|CreatePlan|ComputerUse|GenerateImage|CallMcpTool"
 
@@ -235,18 +239,322 @@ const cursorPreToolMatcher = "Write|Edit|StrReplace|SearchReplace|Delete|Read|We
 var cursorEvents = map[string]string{"sessionStart": "SessionStart", "sessionEnd": "SessionEnd",
 	"beforeSubmitPrompt": "UserPromptSubmit", "stop": "Stop", "subagentStart": "PreToolUse", "subagentStop": "SubagentStop"}
 
-// handleCursorEvent records a Cursor lifecycle hook at once; the hook script prints the reply Cursor needs.
+type cursorEventPayload struct {
+	hookPayload
+	ComposerID          string   `json:"composer_id"`
+	ComposerIDCamel     string   `json:"composerId"`
+	ModelID             string   `json:"model_id"`
+	ContextUsagePercent *float64 `json:"context_usage_percent"`
+	ContextTokens       int      `json:"context_tokens"`
+	ContextWindowSize   int      `json:"context_window_size"`
+	Text                string   `json:"text"`
+	Response            string   `json:"response"`
+	Message             string   `json:"message"`
+	FilePath            string   `json:"file_path"`
+	Path                string   `json:"path"`
+	Error               string   `json:"error"`
+	ErrorMessage        string   `json:"error_message"`
+	Usage               *struct {
+		InputTokens      int64 `json:"input_tokens"`
+		OutputTokens     int64 `json:"output_tokens"`
+		CacheReadTokens  int64 `json:"cache_read_tokens"`
+		CacheWriteTokens int64 `json:"cache_write_tokens"`
+	} `json:"usage"`
+}
+
+type cursorHookContext struct {
+	ContextPct    float64
+	ContextTokens int
+	ContextWindow int
+	Model         string
+	UpdatedAt     int64
+}
+
+type cursorHookActivity struct {
+	Event    string
+	Tool     string
+	FilePath string
+	Text     string
+	At       int64
+}
+
+var cursorContextCache = struct {
+	sync.Mutex
+	m map[string]cursorHookContext
+}{m: map[string]cursorHookContext{}}
+
+var cursorLiveActivity = struct {
+	sync.Mutex
+	m map[string]cursorHookActivity
+}{m: map[string]cursorHookActivity{}}
+
+func recordCursorContextStats(raw string, pct *float64, tokens, window int, model string) {
+	if raw == "" || claudeOwnsID(raw) || (pct == nil && tokens <= 0 && window <= 0) {
+		return
+	}
+	pctVal := 0.0
+	hasPct := false
+	if pct != nil {
+		pctVal = *pct
+		hasPct = true
+	} else if tokens > 0 && window > 0 {
+		pctVal = float64(tokens) * 100 / float64(window)
+		hasPct = true
+	}
+	now := time.Now().UnixMilli()
+	rec := cursorHookContext{
+		ContextPct:    pctVal,
+		ContextTokens: max(0, tokens),
+		ContextWindow: max(0, window),
+		Model:         strings.TrimSpace(model),
+		UpdatedAt:     now,
+	}
+	cursorContextCache.Lock()
+	if len(cursorContextCache.m) >= 512 {
+		var oldestK string
+		var oldestAt int64
+		for k, v := range cursorContextCache.m {
+			if oldestK == "" || v.UpdatedAt < oldestAt {
+				oldestK, oldestAt = k, v.UpdatedAt
+			}
+		}
+		if oldestK != "" {
+			delete(cursorContextCache.m, oldestK)
+		}
+	}
+	cursorContextCache.m[raw] = rec
+	cursorContextCache.Unlock()
+	if hasPct || rec.Model != "" {
+		in := slSaved{SessionID: raw, Model: rec.Model, UpdatedAt: float64(now) / 1000}
+		if hasPct {
+			v := pctVal
+			in.ContextUsed = &v
+		}
+		recordStatuslineSession(stateDir(), in)
+	}
+}
+
+func lookupCursorContextStats(raw string) (cursorHookContext, bool) {
+	if raw == "" {
+		return cursorHookContext{}, false
+	}
+	cursorContextCache.Lock()
+	rec, ok := cursorContextCache.m[raw]
+	cursorContextCache.Unlock()
+	return rec, ok
+}
+
+func recordCursorLiveActivity(raw string, act cursorHookActivity) {
+	if raw == "" || claudeOwnsID(raw) {
+		return
+	}
+	if act.At == 0 {
+		act.At = time.Now().UnixMilli()
+	}
+	cursorLiveActivity.Lock()
+	if len(cursorLiveActivity.m) >= 512 {
+		var oldestK string
+		var oldestAt int64
+		for k, v := range cursorLiveActivity.m {
+			if oldestK == "" || v.At < oldestAt {
+				oldestK, oldestAt = k, v.At
+			}
+		}
+		if oldestK != "" {
+			delete(cursorLiveActivity.m, oldestK)
+		}
+	}
+	cursorLiveActivity.m[raw] = act
+	cursorLiveActivity.Unlock()
+}
+
+func lookupCursorLiveActivity(raw string) (cursorHookActivity, bool) {
+	if raw == "" {
+		return cursorHookActivity{}, false
+	}
+	cursorLiveActivity.Lock()
+	act, ok := cursorLiveActivity.m[raw]
+	cursorLiveActivity.Unlock()
+	return act, ok
+}
+
+func cursorEventTokens(p cursorEventPayload) (inTok, outTok, cacheRead, cacheWrite int64) {
+	inTok, outTok, cacheRead, cacheWrite = p.InputTokens, p.OutputTokens, p.CacheReadTokens, p.CacheWriteTokens
+	if p.Usage != nil {
+		if inTok == 0 {
+			inTok = p.Usage.InputTokens
+		}
+		if outTok == 0 {
+			outTok = p.Usage.OutputTokens
+		}
+		if cacheRead == 0 {
+			cacheRead = p.Usage.CacheReadTokens
+		}
+		if cacheWrite == 0 {
+			cacheWrite = p.Usage.CacheWriteTokens
+		}
+	}
+	return inTok, outTok, cacheRead, cacheWrite
+}
+
+// handleCursorEvent records a Cursor lifecycle or observation hook at once; subagentStop may return a follow-up message.
 func (s *ApprovalStore) handleCursorEvent(w http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
-	var p hookPayload
-	if json.Unmarshal(b, &p) == nil {
-		if ev, ok := cursorEvents[p.HookEventName]; ok && store != nil {
-			p = cursorBase(p)
-			noteCursorHookPid(p.SessionID, r.URL.Query().Get("ppid"))
-			cursorLifecycle(store, ev, p)
+	var p cursorEventPayload
+	if json.Unmarshal(b, &p) != nil {
+		writeJSON(w, map[string]any{})
+		return
+	}
+	p.hookPayload = cursorBase(p.hookPayload)
+	raw := firstOf(p.SessionID, p.ComposerID, p.ComposerIDCamel)
+	if raw != "" {
+		p.SessionID = raw
+		noteCursorHookPid(raw, r.URL.Query().Get("ppid"))
+	}
+
+	if ev, ok := cursorEvents[p.HookEventName]; ok {
+		if store != nil {
+			cursorLifecycle(store, ev, p.hookPayload)
+		}
+		if p.HookEventName == "subagentStop" {
+			subID := p.SubagentID
+			if subID == "" {
+				subID = firstOf(p.ComposerID, p.ComposerIDCamel, p.ConversationID, p.SessionID)
+			}
+			if subID != "" && !claudeOwnsID(subID) {
+				if msg := cursorTake(subID); msg != "" {
+					cursorClearStopped(subID)
+					publishCursorChat(subID)
+					if p.ParentAgentID != "" {
+						publishCursorChat(p.ParentAgentID)
+					}
+					writeJSON(w, map[string]any{"followup_message": msg})
+					return
+				}
+			}
+		}
+		writeJSON(w, map[string]any{})
+		return
+	}
+
+	if raw != "" && !claudeOwnsID(raw) {
+		switch p.HookEventName {
+		case "preCompact":
+			handleCursorPreCompact(store, raw, p)
+		case "afterAgentResponse":
+			handleCursorAfterAgentResponse(store, raw, p)
+		case "postToolUse", "postToolUseFailure", "afterFileEdit":
+			handleCursorObservationEvent(store, raw, p)
 		}
 	}
 	writeJSON(w, map[string]any{})
+}
+
+func handleCursorPreCompact(st *Store, raw string, p cursorEventPayload) {
+	if p.ContextUsagePercent == nil && p.ContextTokens <= 0 && p.ContextWindowSize <= 0 {
+		return
+	}
+	model := firstOf(p.Model, p.ModelID)
+	recordCursorContextStats(raw, p.ContextUsagePercent, p.ContextTokens, p.ContextWindowSize, model)
+	pct := 0.0
+	if p.ContextUsagePercent != nil {
+		pct = *p.ContextUsagePercent
+	} else if p.ContextTokens > 0 && p.ContextWindowSize > 0 {
+		pct = float64(p.ContextTokens) * 100 / float64(p.ContextWindowSize)
+	}
+	summary := fmt.Sprintf("%.1f%% (%d/%d)", pct, p.ContextTokens, p.ContextWindowSize)
+	recordCursorLiveActivity(raw, cursorHookActivity{Event: "preCompact", Text: summary})
+	if st != nil && st.Get(sid(ToolCursor, raw)) != nil {
+		in := UpsertInput{
+			Tool:      ToolCursor,
+			SessionID: raw,
+			EventKind: "PreCompact",
+			EventText: summary,
+		}
+		if model != "" {
+			in.Model, in.HasModel = model, true
+		}
+		st.Upsert(in)
+	}
+	publishCursorChat(raw)
+}
+
+func handleCursorAfterAgentResponse(st *Store, raw string, p cursorEventPayload) {
+	text := strings.TrimSpace(firstOf(p.Text, p.Response, p.Message))
+	model := firstOf(p.Model, p.ModelID)
+	inTok, outTok, cacheRead, cacheWrite := cursorEventTokens(p)
+	recordCursorLiveActivity(raw, cursorHookActivity{Event: "afterAgentResponse", Text: clipString(text, 400)})
+	if st != nil {
+		upsertCursorUsage(st, raw, model, inTok, outTok, cacheRead, cacheWrite)
+		in := UpsertInput{
+			Tool:      ToolCursor,
+			SessionID: raw,
+			Cwd:       p.Cwd,
+			HasCwd:    p.Cwd != "",
+			EventKind: "AfterAgentResponse",
+			EventText: clipString(text, 400),
+		}
+		if text != "" {
+			in.Message, in.HasMessage = clipString(text, 400), true
+		}
+		if model != "" {
+			in.Model, in.HasModel = model, true
+		}
+		st.Upsert(in)
+		st.Touch(sid(ToolCursor, raw))
+	}
+	publishCursorChat(raw)
+}
+
+func handleCursorObservationEvent(st *Store, raw string, p cursorEventPayload) {
+	toolName, toolIn := cursorToolOf(p.ToolName, p.ToolInput)
+	filePath := firstOf(p.FilePath, p.Path, str(toolIn["file_path"]), str(toolIn["path"]))
+	kind := "PostToolUse"
+	detail := firstOf(toolName, filePath)
+	var toolDelta map[string]int
+	switch p.HookEventName {
+	case "postToolUseFailure":
+		kind = "PostToolUseFailure"
+		errTxt := strings.TrimSpace(firstOf(p.Error, p.ErrorMessage))
+		if toolName != "" && errTxt != "" {
+			detail = toolName + ": " + errTxt
+		} else {
+			detail = firstOf(errTxt, toolName, filePath)
+		}
+	case "afterFileEdit":
+		kind = "AfterFileEdit"
+		detail = firstOf(filePath, toolName)
+		if toolName == "" {
+			toolName = "Edit"
+		}
+	default:
+		if toolName != "" && filePath != "" {
+			detail = toolName + " " + filePath
+		}
+		if toolName != "" {
+			toolDelta = map[string]int{toolName: 1}
+		}
+	}
+	detail = clipString(strings.TrimSpace(detail), 400)
+	recordCursorLiveActivity(raw, cursorHookActivity{
+		Event:    p.HookEventName,
+		Tool:     toolName,
+		FilePath: filePath,
+		Text:     detail,
+	})
+	if st != nil {
+		in := UpsertInput{
+			Tool:           ToolCursor,
+			SessionID:      raw,
+			Cwd:            p.Cwd,
+			HasCwd:         p.Cwd != "",
+			EventKind:      kind,
+			EventText:      detail,
+			ToolUsageDelta: toolDelta,
+		}
+		st.Upsert(in)
+	}
+	publishCursorChat(raw)
 }
 
 func cursorLifecycle(st *Store, ev string, p hookPayload) {

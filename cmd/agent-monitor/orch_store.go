@@ -29,6 +29,7 @@ type OThread struct {
 	Sandbox        string `json:"sandbox"`
 	Status         string `json:"status"`
 	NativeID       string `json:"nativeId"`
+	PendingFork    bool   `json:"pendingFork,omitempty"`
 	ParentID       string `json:"parentId,omitempty"`
 	CreatedAt      int64  `json:"createdAt"`
 	UpdatedAt      int64  `json:"updatedAt"`
@@ -61,6 +62,12 @@ type OThread struct {
 	TemplateID string   `json:"templateId,omitempty"`
 	ScheduleID string   `json:"scheduleId,omitempty"`
 	CatchUp    bool     `json:"catchUp,omitempty"`
+
+	// Cursor ACP launch options passed to cursor-agent acp.
+	CursorWorktree   string   `json:"cursorWorktree,omitempty"`
+	WorktreeBase     string   `json:"worktreeBase,omitempty"`
+	AddDirs          []string `json:"addDirs,omitempty"`
+	CursorAutoReview bool     `json:"cursorAutoReview,omitempty"`
 }
 
 // OReview is the outcome of a review child, stored on the reviewed thread.

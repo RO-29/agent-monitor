@@ -16,16 +16,17 @@ import (
 
 // orchWatched is the watched session that Continue here takes over.
 type orchWatched struct {
-	Agent      string
-	NativeID   string
-	Cwd        string
-	Title      string
-	Model      string
-	Live       bool
-	Transcript string
-	SessionID  string
-	Desktop    bool
-	FromDriven bool
+	Agent        string
+	NativeID     string
+	CLISessionID string
+	Cwd          string
+	Title        string
+	Model        string
+	Live         bool
+	Transcript   string
+	SessionID    string
+	Desktop      bool
+	FromDriven   bool
 }
 
 // lookupWatched resolves a watched v3 thread or session id to its newest session.
@@ -44,6 +45,10 @@ func lookupWatched(id string) (*orchWatched, error) {
 			w.Cwd = firstOf(w.Cwd, m.Cwd)
 			w.Title = firstOf(w.Title, m.Title)
 			w.Model = firstOf(w.Model, m.Model)
+			w.CLISessionID = strings.TrimSpace(m.CLISessionID)
+		}
+		if claudeDeskSessionRunning(raw) {
+			w.Live = true
 		}
 		if w.Cwd == "" && w.Title == "" && w.Model == "" && claudeDesktopMeta(raw) == nil {
 			return nil, errOrchNotFound
@@ -95,6 +100,17 @@ func lookupWatched(id string) (*orchWatched, error) {
 		w.Cwd = firstOf(s.Cwd, w.Cwd)
 		w.Title = firstOf(tTitle, s.Title, firstLine(s.FirstMessage))
 		w.Transcript = s.TranscriptPath
+	}
+	if Tool(agent) == ToolClaude && desktop {
+		if m := claudeDesktopMeta(native); m != nil {
+			w.CLISessionID = strings.TrimSpace(m.CLISessionID)
+			w.Cwd = firstOf(w.Cwd, m.Cwd)
+			w.Title = firstOf(w.Title, m.Title)
+			w.Model = firstOf(w.Model, m.Model)
+		}
+		if claudeDeskSessionRunning(native) {
+			w.Live = true
+		}
 	}
 	for _, id2 := range sessions {
 		if sessionLive(v.byID[id2], id2) {
@@ -202,6 +218,9 @@ func (m *OrchManager) handoffSourceItems(w *orchWatched) []*OItem {
 		return items
 	case w.Agent == string(ToolOpencode) && w.Transcript != "":
 		items, _, _ := opencodeItemsFor(firstOf(w.SessionID, sid(ToolOpencode, w.NativeID)), w.Transcript)
+		return items
+	case w.Agent == string(ToolPi) && w.Transcript != "":
+		items, _, _ := piItemsFor(firstOf(w.SessionID, sid(ToolPi, w.NativeID)), w.Transcript)
 		return items
 	default:
 		ref := watchedRef{
@@ -345,6 +364,7 @@ type resolvedContinue struct {
 	w              *orchWatched
 	destAgent      string
 	nativeResume   bool
+	resumeNativeID string
 	permMode       string
 	approvalPolicy string
 	sandbox        string
@@ -359,8 +379,10 @@ func continueBypassParams(rawMode string) (policy, mode, sandbox string) {
 		return "never", "auto", ""
 	case "never":
 		return "never", m, ""
-	case "bypasspermissions":
+	case "bypasspermissions", "yolo":
 		return "", "bypassPermissions", ""
+	case "dontask":
+		return "", "dontAsk", ""
 	case "danger-full-access":
 		return "", m, "danger-full-access"
 	default:
@@ -400,16 +422,24 @@ func (m *OrchManager) resolveContinue(in orchContinue) (*resolvedContinue, error
 	}
 
 	destAgent := firstOf(target, w.Agent)
-	nativeResume := (target == "" || target == w.Agent) && !w.Desktop && !w.FromDriven &&
-		(w.Agent == string(ToolClaude) || w.Agent == string(ToolCodex) || w.Agent == string(ToolCursor))
+	claudeDeskNative := w.Agent == string(ToolClaude) && w.Desktop && !w.FromDriven && !w.Live && w.CLISessionID != "" &&
+		(target == "" || target == string(ToolClaude))
+	nativeResume := claudeDeskNative || ((target == "" || target == w.Agent) && !w.Desktop && !w.FromDriven &&
+		(w.Agent == string(ToolClaude) || w.Agent == string(ToolCodex) || w.Agent == string(ToolCursor) ||
+			w.Agent == string(ToolOpencode) || w.Agent == string(ToolPi)))
+	resumeNativeID := w.NativeID
+	if claudeDeskNative {
+		resumeNativeID = w.CLISessionID
+	}
 
 	res := &resolvedContinue{
-		in:           in,
-		w:            w,
-		destAgent:    destAgent,
-		nativeResume: nativeResume,
-		permMode:     permMode,
-		userPrompt:   userPrompt,
+		in:             in,
+		w:              w,
+		destAgent:      destAgent,
+		nativeResume:   nativeResume,
+		resumeNativeID: resumeNativeID,
+		permMode:       permMode,
+		userPrompt:     userPrompt,
 	}
 	if destAgent == "codex" && permMode != "" {
 		ap, sb, _, pm, cerr := codexModeSettings(permMode)
@@ -470,7 +500,8 @@ func (m *OrchManager) continueResolved(res *resolvedContinue) (*OThread, bool, e
 		return nil, false, orchConflict("live")
 	}
 	created := false
-	id := m.DrivenID(w.NativeID)
+	nativeID := firstOf(res.resumeNativeID, w.NativeID)
+	id := m.DrivenID(nativeID)
 	if id == "" {
 		if w.Live {
 			return nil, false, orchConflict("live")
@@ -479,7 +510,7 @@ func (m *OrchManager) continueResolved(res *resolvedContinue) (*OThread, bool, e
 			return nil, false, errContinueInTerminal // Cursor chats resume only with cursor-agent --resume in a terminal
 		}
 		model := firstOf(in.Model, transcriptModel(w.Agent, w.Transcript))
-		if model == "" && w.Agent == "codex" {
+		if model == "" && (w.Agent == "codex" || w.Agent == "claude") {
 			model = w.Model
 		}
 		profile := ""
@@ -494,7 +525,7 @@ func (m *OrchManager) continueResolved(res *resolvedContinue) (*OThread, bool, e
 			ApprovalPolicy: res.approvalPolicy,
 			Sandbox:        res.sandbox,
 			Profile:        profile,
-		}, w.NativeID)
+		}, nativeID)
 		if err != nil {
 			return nil, false, err
 		}

@@ -552,6 +552,78 @@ type orchForkIn struct {
 	Checkpoint string `json:"checkpoint"`
 	Strategy   string `json:"strategy"`
 	Name       string `json:"name"`
+	Native     bool   `json:"native,omitempty"`
+	MessageID  string `json:"messageId,omitempty"`
+	EntryID    string `json:"entryId,omitempty"`
+}
+
+func supportsNativeFork(agent string) bool {
+	switch agent {
+	case "claude", "codex", "opencode", "pi":
+		return true
+	}
+	return false
+}
+
+// forkNativeSession invokes the driver's native session fork and returns the child's native session id.
+func (m *OrchManager) forkNativeSession(ctx context.Context, parent *OThread, in orchForkIn) (nativeID string, claudeFork bool, err error) {
+	switch parent.Agent {
+	case "claude":
+		if strings.TrimSpace(parent.NativeID) == "" {
+			return "", false, orchConflict("parent thread has no Claude session id to fork")
+		}
+		return parent.NativeID, true, nil
+	case "codex", "":
+		d, derr := m.driver(parent.ID)
+		if derr != nil {
+			return "", false, derr
+		}
+		cd, ok := d.(*codexDriver)
+		if !ok {
+			return "", false, orchBadRequest("codex driver unavailable")
+		}
+		res, ferr := cd.Fork(ctx)
+		if ferr != nil {
+			return "", false, ferr
+		}
+		if res == nil || strings.TrimSpace(res.ThreadID) == "" {
+			return "", false, errors.New("codex fork returned empty thread id")
+		}
+		return strings.TrimSpace(res.ThreadID), false, nil
+	case "opencode":
+		d, derr := m.driver(parent.ID)
+		if derr != nil {
+			return "", false, derr
+		}
+		ocd, ok := d.(*opencodeHTTPDriver)
+		if !ok {
+			return "", false, orchBadRequest("opencode driver unavailable")
+		}
+		info, ferr := ocd.Fork(ctx, in.MessageID)
+		if ferr != nil {
+			return "", false, ferr
+		}
+		if info == nil || strings.TrimSpace(info.ID) == "" {
+			return "", false, errors.New("opencode fork returned empty session id")
+		}
+		return strings.TrimSpace(info.ID), false, nil
+	case "pi":
+		d, derr := m.driver(parent.ID)
+		if derr != nil {
+			return "", false, derr
+		}
+		pd, ok := d.(*piDriver)
+		if !ok {
+			return "", false, orchBadRequest("pi driver unavailable")
+		}
+		forkedNative, ferr := pd.forkForChild(ctx, parent, in.EntryID)
+		if ferr != nil {
+			return "", false, ferr
+		}
+		return forkedNative, false, nil
+	default:
+		return "", false, orchBadRequest("native fork is not supported for agent " + parent.Agent)
+	}
 }
 
 func resolveForkCommit(ctx context.Context, root, threadID, checkpoint string) (string, error) {
@@ -588,15 +660,76 @@ func forkBranchName(ctx context.Context, root, name, parentTitle, childID string
 	return "am/fork-" + orchSlug(parentTitle) + "-" + suffix
 }
 
-// Fork creates a new driven thread on a new worktree or branch from a checkpoint or HEAD.
+// Fork creates a new driven thread via native session fork, git worktree, or git branch.
 func (m *OrchManager) Fork(id string, in orchForkIn) (*OThread, string, string, error) {
 	strategy := strings.TrimSpace(in.Strategy)
 	if strategy == "" {
-		strategy = "worktree"
+		if in.Native {
+			strategy = "native"
+		} else {
+			strategy = "worktree"
+		}
 	}
-	if strategy != "worktree" && strategy != "branch" {
-		return nil, "", "", orchBadRequest("strategy must be worktree or branch")
+	if strategy != "worktree" && strategy != "branch" && strategy != "native" {
+		return nil, "", "", orchBadRequest("strategy must be worktree, branch or native")
 	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), orchGitLongTimeout)
+	defer cancel()
+
+	if strategy == "native" {
+		parent, err := m.store.Thread(id)
+		if err != nil {
+			return nil, "", "", err
+		}
+		nativeID, claudeFork, err := m.forkNativeSession(ctx, parent, in)
+		if err != nil {
+			return nil, "", "", err
+		}
+		now := time.Now().UnixMilli()
+		childID := orchID("ot_")
+		title := orchTitle(firstOf(strings.TrimSpace(in.Name), "Fork: "+parent.Title))
+		child := &OThread{
+			ID:               childID,
+			ParentID:         parent.ID,
+			Depth:            parent.Depth + 1,
+			Title:            title,
+			Agent:            parent.Agent,
+			Cwd:              parent.Cwd,
+			Repo:             parent.Repo,
+			Branch:           parent.Branch,
+			Workspace:        parent.Workspace,
+			Model:            parent.Model,
+			Sandbox:          parent.Sandbox,
+			ApprovalPolicy:   parent.ApprovalPolicy,
+			PermissionMode:   parent.PermissionMode,
+			Profile:          parent.Profile,
+			NativeID:         nativeID,
+			PendingFork:      claudeFork,
+			CursorWorktree:   parent.CursorWorktree,
+			WorktreeBase:     parent.WorktreeBase,
+			AddDirs:          append([]string(nil), parent.AddDirs...),
+			CursorAutoReview: parent.CursorAutoReview,
+			Status:           "idle",
+			CreatedAt:        now,
+			UpdatedAt:        now,
+		}
+		if err := m.insertOrDrop(child); err != nil {
+			return nil, "", "", err
+		}
+		if claudeFork {
+			if !parent.PendingFork && parent.NativeID != "" {
+				m.setNative(parent.ID, parent.NativeID)
+			}
+			if d, derr := m.driver(child.ID); derr == nil {
+				if cd, ok := d.(*claudeDriver); ok {
+					cd.SetForkSession(true)
+				}
+			}
+		}
+		return child, child.Cwd, child.Branch, nil
+	}
+
 	parent, root, err := m.gitThread(id, false)
 	if err != nil {
 		return nil, "", "", err
@@ -604,11 +737,17 @@ func (m *OrchManager) Fork(id string, in orchForkIn) (*OThread, string, string, 
 	unlock := m.git.lockRepo(root)
 	defer unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), orchGitLongTimeout)
-	defer cancel()
 	commitSha, err := resolveForkCommit(ctx, root, parent.ID, in.Checkpoint)
 	if err != nil {
 		return nil, "", "", err
+	}
+	var nativeID string
+	var claudeFork bool
+	if in.Native && supportsNativeFork(parent.Agent) {
+		nativeID, claudeFork, err = m.forkNativeSession(ctx, parent, in)
+		if err != nil {
+			return nil, "", "", err
+		}
 	}
 	childID := orchID("ot_")
 	branch := forkBranchName(ctx, root, in.Name, parent.Title, childID)
@@ -667,27 +806,43 @@ func (m *OrchManager) Fork(id string, in orchForkIn) (*OThread, string, string, 
 		br = branch
 	}
 	child := &OThread{
-		ID:             childID,
-		ParentID:       parent.ID,
-		Depth:          parent.Depth + 1,
-		Title:          title,
-		Agent:          parent.Agent,
-		Cwd:            dir,
-		Repo:           repo,
-		Branch:         br,
-		Workspace:      workspace,
-		Worktree:       wt,
-		Model:          parent.Model,
-		Sandbox:        parent.Sandbox,
-		ApprovalPolicy: parent.ApprovalPolicy,
-		PermissionMode: parent.PermissionMode,
-		Profile:        parent.Profile,
-		Status:         "idle",
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:               childID,
+		ParentID:         parent.ID,
+		Depth:            parent.Depth + 1,
+		Title:            title,
+		Agent:            parent.Agent,
+		Cwd:              dir,
+		Repo:             repo,
+		Branch:           br,
+		Workspace:        workspace,
+		Worktree:         wt,
+		Model:            parent.Model,
+		Sandbox:          parent.Sandbox,
+		ApprovalPolicy:   parent.ApprovalPolicy,
+		PermissionMode:   parent.PermissionMode,
+		Profile:          parent.Profile,
+		NativeID:         nativeID,
+		PendingFork:      claudeFork,
+		CursorWorktree:   parent.CursorWorktree,
+		WorktreeBase:     parent.WorktreeBase,
+		AddDirs:          append([]string(nil), parent.AddDirs...),
+		CursorAutoReview: parent.CursorAutoReview,
+		Status:           "idle",
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 	if err := m.insertOrDrop(child); err != nil {
 		return nil, "", "", err
+	}
+	if claudeFork {
+		if !parent.PendingFork && parent.NativeID != "" {
+			m.setNative(parent.ID, parent.NativeID)
+		}
+		if d, derr := m.driver(child.ID); derr == nil {
+			if cd, ok := d.(*claudeDriver); ok {
+				cd.SetForkSession(true)
+			}
+		}
 	}
 	return child, dir, branch, nil
 }

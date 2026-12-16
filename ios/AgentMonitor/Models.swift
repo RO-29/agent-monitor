@@ -102,6 +102,10 @@ struct Session: Codable, Identifiable, Hashable {
         switch tool {
         case "claude": resume = "claude --resume \(sessionId)"
         case "codex":  resume = "codex resume \(sessionId)"
+        case "cursor-agent": resume = "cursor-agent --resume \(sessionId)"
+        case "cursor":
+            guard let p = transcriptPath, !p.isEmpty, !p.hasPrefix("cursordb:"), !p.contains("/subagents/") else { return nil }
+            resume = "cursor-agent --resume \(sessionId)"
         default: return nil
         }
         guard !cwd.isEmpty else { return resume }
@@ -233,7 +237,7 @@ struct PaneRegistration: Codable, Identifiable, Hashable {
 extension Session {
     /// Where it runs, in a word or two; a session that moved shows its path, for example "Desktop → Terminal".
     var placeText: String {
-        let word: (String) -> String = { ["claude-desktop": "Desktop", "cli": "Terminal", "sdk-cli": "SDK", "sdk-ts": "SDK", "sdk-py": "SDK"][$0] ?? $0 }
+        let word: (String) -> String = { ["claude-desktop": "Desktop", "codex-desktop": "Desktop", "local-agent": "Desktop", "cli": "Terminal", "sdk-cli": "SDK", "sdk-ts": "SDK", "sdk-py": "SDK"][$0] ?? $0 }
         let steps = (places ?? []).map(word)
         if steps.count > 1 { return steps.suffix(3).joined(separator: " → ") }
         return entrypoint.map(word) ?? ""

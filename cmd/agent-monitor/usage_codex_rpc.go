@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"math"
+	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,35 +58,54 @@ type codexRPCState struct {
 	logged bool
 }
 
-// codexRateRead asks a short-lived Codex app-server for the account rate limits; Codex uses its own login.
+// codexRateRead queries Codex app-server via the preferred 0.178.0 binary or shared control socket.
 func codexRateRead(ctx context.Context) (json.RawMessage, error) {
-	cmd := newCodexAppServerCmd()
+	cmds := codexAppServerCommands()
+	var lastErr error
+	for i, cmd := range cmds {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		raw, canFallback, err := codexRateReadCmd(ctx, cmd)
+		if err == nil {
+			return raw, nil
+		}
+		lastErr = err
+		if i+1 < len(cmds) && ctx.Err() == nil && canFallback {
+			continue
+		}
+		return nil, err
+	}
+	return nil, lastErr
+}
+
+func codexRateReadCmd(ctx context.Context, cmd *exec.Cmd) (json.RawMessage, bool, error) {
 	conn, err := startCodexConn(cmd, codexHandlers{request: func(c *codexConn, id json.RawMessage, _ string, _ json.RawMessage) {
 		_ = c.respondError(id, -32601, "not supported")
 	}})
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	defer conn.reap(codexReapCap)
 	if _, err := conn.call(ctx, "initialize", map[string]any{
 		"clientInfo":   map[string]any{"name": "agent-monitor", "title": "agent-monitor", "version": "0.1.0"},
 		"capabilities": map[string]any{"experimentalApi": false},
 	}); err != nil {
-		return nil, err
+		return nil, errors.Is(err, errCodexExited), err
 	}
 	if err := conn.notify("initialized", nil); err != nil {
-		return nil, err
+		return nil, errors.Is(err, errCodexExited), err
 	}
 	raw, err := conn.call(ctx, "account/rateLimits/read", map[string]any{})
 	if err != nil {
-		return nil, err
+		return nil, errors.Is(err, errCodexExited), err
 	}
 	actx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if acct, err := conn.call(actx, "account/read", map[string]any{"refreshToken": false}); err == nil {
 		raw = withCodexAccount(raw, acct)
 	}
-	return raw, nil
+	return raw, false, nil
 }
 
 // withCodexAccount adds the account/read answer to the rate-limit answer under "agentMonitorAccount".

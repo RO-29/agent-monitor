@@ -41,6 +41,9 @@ export interface ThreadCapabilities {
   canQueue: boolean;
   canSteer: boolean;
   canFork: boolean;
+  canRevert?: boolean;
+  canReview?: boolean;
+  canCompact?: boolean;
   canContinueIn: string[];
   controls: {
     model: CapabilityControl;
@@ -136,7 +139,7 @@ export function useThreadCapabilities(id: string | undefined, enabled = true, se
         if (!ev.sessionId || targets.has(ev.sessionId)) schedule();
         return;
       }
-      if (kind === "cursor" || kind === "claude-desk") {
+      if (kind === "cursor" || kind === "claude-desk" || kind === "codex-desk") {
         if (!ev.key || targets.has(ev.key)) schedule();
       }
     });

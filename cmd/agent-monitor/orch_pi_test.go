@@ -62,6 +62,10 @@ func runFakePi() {
 			if os.Getenv("FAKE_PI_DEAF") != "1" {
 				end("aborted")
 			}
+		case "steer":
+			emit(map[string]any{"type": "response", "id": c.ID, "command": "steer", "success": true})
+		case "follow_up":
+			emit(map[string]any{"type": "response", "id": c.ID, "command": "follow_up", "success": true})
 		case "prompt":
 			if c.Message == "reject" {
 				emit(map[string]any{"type": "response", "id": c.ID, "command": "prompt", "success": false, "error": "no model"})
@@ -189,8 +193,12 @@ func TestOrchPiAbort(t *testing.T) {
 	e.piSetup(e.m, "FAKE_PI_SETTLE=1")
 	th := e.createPi("hang")
 	e.wait("item.started", func(d map[string]any) bool { return field(d, "item", "kind") == "agent" })
-	if _, err := e.m.Send(th.ID, "busy"); err == nil {
-		t.Fatal("send during a turn should be refused")
+	mode, err := e.m.Send(th.ID, "steer mid-turn")
+	if err != nil || mode != "steer" {
+		t.Fatalf("mid-turn send should steer natively: mode=%q err=%v", mode, err)
+	}
+	if !strings.Contains(e.fakeLog(), `"type":"steer"`) {
+		t.Fatalf("expected steer command in fake log:\n%s", e.fakeLog())
 	}
 	if err := e.m.Interrupt(th.ID); err != nil {
 		t.Fatal(err)

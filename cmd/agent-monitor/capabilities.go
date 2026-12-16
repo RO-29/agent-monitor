@@ -17,6 +17,9 @@ type ThreadCapabilities struct {
 	CanQueue      bool                 `json:"canQueue"`
 	CanSteer      bool                 `json:"canSteer"`
 	CanFork       bool                 `json:"canFork"`
+	CanRevert     bool                 `json:"canRevert,omitempty"`
+	CanReview     bool                 `json:"canReview,omitempty"`
+	CanCompact    bool                 `json:"canCompact,omitempty"`
 	CanContinueIn []string             `json:"canContinueIn"`
 	Controls      ThreadControlsCap    `json:"controls"`
 	Context       ThreadContextCap     `json:"context"`
@@ -390,11 +393,70 @@ func computeThreadCapabilities(id string) (ThreadCapabilities, bool) {
 	return watchedCapabilities(id)
 }
 
+// cursorParameterizedEffort reads cached cursor/list_available_models effort choices for model.
+func cursorParameterizedEffort(model string) (string, []string) {
+	cursorACPModelCache.mu.Lock()
+	models := append([]acpAvailableModel(nil), cursorACPModelCache.models...)
+	cursorACPModelCache.mu.Unlock()
+	if len(models) == 0 {
+		return "", nil
+	}
+	baseModel := strings.TrimSpace(model)
+	if idx := strings.IndexByte(baseModel, '['); idx > 0 {
+		baseModel = baseModel[:idx]
+	}
+	var fallbackCur string
+	var fallbackOpts []string
+	for _, m := range models {
+		id := strings.TrimSpace(firstOf(m.Value, m.ID, m.ModelID))
+		var cur string
+		var opts []string
+		for _, opt := range m.ConfigOptions {
+			if cursorACPParamKey(opt) != "effort" {
+				continue
+			}
+			cur = strings.TrimSpace(opt.CurrentValue)
+			for _, v := range opt.Options {
+				if val := strings.TrimSpace(v.Value); val != "" {
+					opts = append(opts, val)
+				}
+			}
+			break
+		}
+		if len(opts) == 0 {
+			continue
+		}
+		if baseModel != "" && (id == baseModel || id == model) {
+			return cur, opts
+		}
+		if len(fallbackOpts) == 0 {
+			fallbackCur, fallbackOpts = cur, opts
+		}
+	}
+	return fallbackCur, fallbackOpts
+}
+
+func cursorParameterizedModelIDs() []string {
+	cursorACPModelCache.mu.Lock()
+	models := append([]acpAvailableModel(nil), cursorACPModelCache.models...)
+	cursorACPModelCache.mu.Unlock()
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range models {
+		if id := strings.TrimSpace(firstOf(m.Value, m.ID, m.ModelID)); id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 	agent := firstOf(th.Agent, "codex")
 	open := th.Status != "closed"
 	running := activeStatus(th.Status)
 	canFork := th.Cwd != "" && gitTop(th.Cwd) != ""
+	var canRevert, canReview, canCompact bool
 
 	m.mu.Lock()
 	drv := m.drivers[th.ID]
@@ -407,7 +469,9 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 		curEffort := getStoredThreadEffort(th.ID)
 		if cd, ok := drv.(*claudeDriver); ok && curEffort == "" {
 			cd.mu.Lock()
-			if cd.wantThinkingTokens != nil {
+			if cd.wantEffort != "" {
+				curEffort = cd.wantEffort
+			} else if cd.wantThinkingTokens != nil {
 				curEffort = claudeEffortFromTokens(*cd.wantThinkingTokens)
 			}
 			cd.mu.Unlock()
@@ -415,6 +479,8 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 		controls.Model = ControlCap{Supported: true, Editable: open, Current: th.Model, Options: modelOpts}
 		controls.Mode = ControlCap{Supported: true, Editable: open, Current: firstOf(th.PermissionMode, "manual"), Options: []string{"manual", "acceptEdits", "plan", "auto"}}
 		controls.Effort = ControlCap{Supported: true, Editable: open, Current: curEffort, Options: []string{"off", "low", "medium", "high", "xhigh", "max"}}
+		canRevert = open
+		canFork = canFork || (open && th.NativeID != "")
 	case "codex":
 		curEffort := getStoredThreadEffort(th.ID)
 		if cd, ok := drv.(*codexDriver); ok && curEffort == "" {
@@ -426,10 +492,44 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 		controls.Model = ControlCap{Supported: true, Editable: open, Current: th.Model, Options: modelOpts}
 		controls.Mode = ControlCap{Supported: true, Editable: open, Current: curMode, Options: []string{"manual", "acceptEdits", "plan", "auto"}}
 		controls.Effort = ControlCap{Supported: true, Editable: open, Current: curEffort, Options: []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}}
+		canRevert, canReview = open, open
+		canFork = canFork || (open && th.NativeID != "")
 	case "pi":
-		controls.Model = ControlCap{Supported: true, Editable: false, Current: th.Model, Options: modelOpts}
+		curEffort := getStoredThreadEffort(th.ID)
+		effOpts := append([]string(nil), piThinkingLevels...)
+		if pd, ok := drv.(*piDriver); ok {
+			pd.mu.Lock()
+			if curEffort == "" && pd.thinkingLevel != "" {
+				curEffort = pd.thinkingLevel
+			}
+			if len(pd.availThinking) > 0 {
+				effOpts = append([]string(nil), pd.availThinking...)
+			}
+			pd.mu.Unlock()
+		}
+		controls.Model = ControlCap{Supported: true, Editable: open, Current: th.Model, Options: modelOpts}
 		controls.Mode = ControlCap{Supported: false, Editable: false, Current: th.PermissionMode, Options: []string{}}
-		controls.Effort = ControlCap{Supported: false, Editable: false, Current: "", Options: []string{}}
+		controls.Effort = ControlCap{Supported: true, Editable: open, Current: curEffort, Options: nonNilStrings(effOpts)}
+		canCompact = open
+		canFork = canFork || (open && th.NativeID != "")
+	case "opencode":
+		curEffort := getStoredThreadEffort(th.ID)
+		curMode := firstOf(th.PermissionMode, "build")
+		if ocd, ok := drv.(*opencodeHTTPDriver); ok {
+			ocd.mu.Lock()
+			if curEffort == "" && ocd.variant != "" {
+				curEffort = ocd.variant
+			}
+			if ocd.agent != "" {
+				curMode = ocd.agent
+			}
+			ocd.mu.Unlock()
+		}
+		controls.Model = ControlCap{Supported: true, Editable: open, Current: th.Model, Options: modelOpts}
+		controls.Mode = ControlCap{Supported: true, Editable: open, Current: curMode, Options: []string{"build", "plan"}}
+		controls.Effort = ControlCap{Supported: true, Editable: open, Current: curEffort, Options: []string{"low", "medium", "high", "max"}}
+		canRevert, canCompact = open, open
+		canFork = canFork || (open && th.NativeID != "")
 	default:
 		modeOpts := []string{"manual", "acceptEdits", "plan", "ask", "auto"}
 		effCur := getStoredThreadEffort(th.ID)
@@ -451,10 +551,23 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 				}
 			}
 		}
+		if agent == "cursor" {
+			if len(modelOpts) == 0 {
+				modelOpts = cursorParameterizedModelIDs()
+			}
+			if len(effOpts) == 0 {
+				if pCur, pOpts := cursorParameterizedEffort(th.Model); len(pOpts) > 0 {
+					effOpts = pOpts
+					if effCur == "" {
+						effCur = pCur
+					}
+				}
+			}
+		}
 		if effSup && len(effOpts) == 0 {
 			effOpts = []string{"low", "medium", "high"}
 		}
-		controls.Model = ControlCap{Supported: true, Editable: open, Current: th.Model, Options: modelOpts}
+		controls.Model = ControlCap{Supported: true, Editable: open, Current: th.Model, Options: nonNilStrings(modelOpts)}
 		controls.Mode = ControlCap{Supported: true, Editable: open, Current: firstOf(th.PermissionMode, "manual"), Options: nonNilStrings(modeOpts)}
 		controls.Effort = ControlCap{Supported: effSup, Editable: open && effSup, Current: effCur, Options: nonNilStrings(effOpts)}
 	}
@@ -463,7 +576,15 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 	if store != nil && th.NativeID != "" {
 		sess = store.Get(sid(Tool(agent), th.NativeID))
 	}
-	ctxCap, _ := contextForSession(sess, th.NativeID, nil)
+	var ctxCap ThreadContextCap
+	if cp, ok := drv.(orchContextCapProvider); ok {
+		if cc, ok := cp.ContextCap(); ok {
+			ctxCap = cc
+		}
+	}
+	if ctxCap.Source == "" {
+		ctxCap, _ = contextForSession(sess, th.NativeID, nil)
+	}
 
 	var degraded *ThreadDegradedState
 	if th.Status == "error" && strings.TrimSpace(th.Error) != "" {
@@ -475,6 +596,7 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 		}
 	}
 
+	canSteer := open && (agent == "codex" || agent == "claude" || agent == "pi" || agent == "opencode" || agent == "cursor")
 	return ThreadCapabilities{
 		ThreadID:      th.ID,
 		Kind:          "driven",
@@ -482,9 +604,12 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 		CanSend:       open,
 		CanStop:       running,
 		CanResume:     false,
-		CanQueue:      open && agent != "codex",
-		CanSteer:      open && (agent == "codex" || agent == "claude"),
+		CanQueue:      open,
+		CanSteer:      canSteer,
 		CanFork:       canFork,
+		CanRevert:     canRevert,
+		CanReview:     canReview,
+		CanCompact:    canCompact,
 		CanContinueIn: continueTargets(),
 		Controls:      controls,
 		Context:       ctxCap,
@@ -604,16 +729,18 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 	case "cursor-desktop":
 		st := cursorChatState(rawID)
 		cm := cursorDesktopComposerMeta(rawID)
-		canSend := capBool(st, "canSend")
 		deskAx := capBool(st, "deskAx")
 		bridge := capBool(st, "bridge")
+		official := capBool(st, "officialBridge") || len(cursorDesktopBridgeDescriptors()) > 0
+		unsendable := capBool(st, "isSubagent") || capBool(st, "archived") || capBool(st, "draft")
+		canSend := capBool(st, "canSend") || (official && !unsendable)
 		running := (sess != nil && sess.State == StateRunning) || cursorActiveWakelock(rawID)
 		isSub := capBool(st, "isSubagent")
 		cap.CanSend = canSend
-		cap.CanStop = running && (deskAx || (bridge && !isSub))
-		cap.CanResume = capBool(st, "canResume")
+		cap.CanStop = running && (deskAx || (official && !isSub) || (bridge && !isSub))
+		cap.CanResume = capBool(st, "canResume") || (!running && official && !unsendable)
 		cap.CanQueue = canSend
-		cap.CanSteer = canSend && (deskAx || bridge)
+		cap.CanSteer = canSend && (deskAx || official || bridge)
 		curModel := firstOf(cm.Model, model)
 		curMode := firstOf(cm.Mode, mode)
 		cap.Controls.Model = ControlCap{Supported: curModel != "", Editable: false, Current: curModel, Options: []string{}}
@@ -625,12 +752,17 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 		}
 	case "claude-desktop":
 		st := claudeDeskChatState(rawID)
+		meta := claudeDesktopMeta(rawID)
+		cliSessionID := ""
+		if meta != nil {
+			cliSessionID = strings.TrimSpace(meta.CLISessionID)
+		}
 		ready := capBool(st, "bridgeReady")
 		canSend := capBool(st, "canSend")
 		running := capBool(st, "running")
 		cap.CanSend = canSend
 		cap.CanStop = running && ready
-		cap.CanResume = false
+		cap.CanResume = !running && cliSessionID != ""
 		cap.CanQueue = canSend
 		cap.CanSteer = false
 		curModel := firstOf(capStr(st, "model"), model)
@@ -650,20 +782,42 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 		}
 	default:
 		wp := watchedPane(sessID)
-		live := wp.Live || sessionLive(sess, sessID)
+		ocLive := tool == ToolOpencode && opencodeWatchedActive(sessID)
+		piLive := tool == ToolPi && piExt.Active(sessID)
+		codexDesk := tool == ToolCodex && codexDesktopAppInstalled() && rawID != ""
+		if tool == ToolCodex && !wp.Live && !wp.Sendable && (codexDesk || (sess != nil && sess.Entrypoint == "codex-desktop")) {
+			cap.Kind = "codex-desktop"
+		}
+		live := wp.Live || ocLive || piLive || sessionLive(sess, sessID)
 		running := sess != nil && sess.State == StateRunning
-		cap.CanSend = wp.Sendable
-		cap.CanStop = wp.Sendable && running
-		cap.CanResume = !live && (transcript != "" || kind == "cursor-cli")
-		cap.CanQueue = wp.Sendable
-		cap.CanSteer = false
+		switch {
+		case ocLive:
+			cap.CanSend = true
+			cap.CanStop = running
+			cap.CanResume = false
+			cap.CanQueue = true
+			cap.CanSteer = true
+		case piLive:
+			cap.CanSend = true
+			cap.CanStop = wp.Sendable && running
+			cap.CanResume = false
+			cap.CanQueue = true
+			cap.CanSteer = false
+		default:
+			canDeskQueue := codexDesk && !wp.Sendable
+			cap.CanSend = wp.Sendable || canDeskQueue
+			cap.CanStop = wp.Sendable && running
+			cap.CanResume = !live && (transcript != "" || kind == "cursor-cli" || tool == ToolOpencode || tool == ToolPi || (tool == ToolCodex && rawID != ""))
+			cap.CanQueue = wp.Sendable || canDeskQueue
+			cap.CanSteer = false
+		}
 		ctxCap, slModel := contextForSession(sess, rawID, nil)
 		cap.Context = ctxCap
 		curModel := firstOf(model, slModel)
 		cap.Controls.Model = ControlCap{Supported: curModel != "", Editable: false, Current: curModel, Options: []string{}}
 		cap.Controls.Mode = ControlCap{Supported: mode != "", Editable: false, Current: mode, Options: []string{}}
 		cap.Controls.Effort = ControlCap{Supported: false, Editable: false, Current: "", Options: []string{}}
-		if live && !wp.Sendable {
+		if live && !cap.CanSend {
 			cap.Degraded = &ThreadDegradedState{
 				Code:        "no-pane",
 				Message:     "This session has no controllable terminal pane.",

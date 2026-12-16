@@ -349,8 +349,171 @@ func codexPrompts(dir string) []orchSkill {
 	return out
 }
 
-// Skills lists what the composer's $ picker offers for an agent ("" = claude and codex).
+func piLocalSkills() []orchSkill {
+	root := filepath.Dir(piSessionsRoot())
+	out := skillDirs(filepath.Join(root, "skills"), "pi-skill", "")
+	for i := range out {
+		out[i].Agent = "pi"
+	}
+	ents, err := os.ReadDir(filepath.Join(root, "prompts"))
+	if err != nil {
+		return out
+	}
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		p := filepath.Join(root, "prompts", e.Name())
+		name := strings.TrimSuffix(e.Name(), ".md")
+		out = append(out, orchSkill{Name: name, Description: clipString(frontmatter(p)["description"], orchSkillsDesc),
+			Source: "pi-prompt", Agent: "pi", Insert: "/" + name, Path: p})
+	}
+	return out
+}
+
+func (m *OrchManager) piCommands(threadID string) []orchSkill {
+	var out []orchSkill
+	seen := map[string]bool{}
+	add := func(s orchSkill) {
+		if s.Name == "" || seen[s.Name] {
+			return
+		}
+		seen[s.Name] = true
+		out = append(out, s)
+	}
+	var pd *piDriver
+	if m != nil {
+		m.mu.Lock()
+		if threadID != "" {
+			if d, ok := m.drivers[threadID].(*piDriver); ok && d.procAlive() {
+				pd = d
+			}
+		}
+		if pd == nil {
+			for _, d := range m.drivers {
+				if p, ok := d.(*piDriver); ok && p.procAlive() {
+					pd = p
+					break
+				}
+			}
+		}
+		m.mu.Unlock()
+	}
+	if pd != nil {
+		if cmds, err := pd.GetCommands(); err == nil {
+			for _, c := range cmds {
+				src := "pi-command"
+				if s := strings.TrimSpace(c.Source); s != "" {
+					src = "pi-" + s
+				}
+				add(orchSkill{
+					Name:        c.Name,
+					Description: clipString(c.Description, orchSkillsDesc),
+					Source:      src,
+					Agent:       "pi",
+					Insert:      "/" + c.Name,
+				})
+			}
+		}
+	}
+	for _, s := range piLocalSkills() {
+		add(s)
+	}
+	return out
+}
+
+func (m *OrchManager) opencodeSkills(threadID string) []orchSkill {
+	var cl *opencodeHTTPClient
+	if m != nil {
+		m.mu.Lock()
+		pick := func(d orchDriver) *opencodeHTTPClient {
+			ocd, ok := d.(*opencodeHTTPDriver)
+			if !ok {
+				return nil
+			}
+			ocd.mu.Lock()
+			c := ocd.client
+			extURL, extUser, extPass := ocd.externalURL, ocd.externalUser, ocd.externalPass
+			ocd.mu.Unlock()
+			if c != nil {
+				return c
+			}
+			if extURL != "" {
+				return newOpencodeHTTPClient(extURL, nil).WithBasicAuth(extUser, extPass)
+			}
+			return nil
+		}
+		if threadID != "" {
+			cl = pick(m.drivers[threadID])
+		}
+		if cl == nil {
+			for _, d := range m.drivers {
+				if c := pick(d); c != nil {
+					cl = c
+					break
+				}
+			}
+		}
+		m.mu.Unlock()
+	}
+	if cl == nil && opencodeHTTP != nil {
+		opencodeHTTP.mu.Lock()
+		for _, srv := range opencodeHTTP.servers {
+			if srv != nil && srv.Client != nil {
+				cl = srv.Client
+				break
+			}
+		}
+		opencodeHTTP.mu.Unlock()
+	}
+	if cl == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var out []orchSkill
+	if cmds, err := cl.ListCommands(ctx); err == nil {
+		for _, c := range cmds {
+			if strings.TrimSpace(c.Name) == "" {
+				continue
+			}
+			src := "opencode-command"
+			if s := strings.TrimSpace(c.Source); s != "" {
+				src = "opencode-" + s
+			}
+			out = append(out, orchSkill{
+				Name:        c.Name,
+				Description: clipString(c.Description, orchSkillsDesc),
+				Source:      src,
+				Agent:       "opencode",
+				Insert:      "/" + c.Name,
+			})
+		}
+	}
+	if agents, err := cl.ListAgents(ctx); err == nil {
+		for _, a := range agents {
+			if a.Hidden || strings.TrimSpace(a.Name) == "" {
+				continue
+			}
+			out = append(out, orchSkill{
+				Name:        a.Name,
+				Description: clipString(a.Description, orchSkillsDesc),
+				Source:      "opencode-agent",
+				Agent:       "opencode",
+				Insert:      "@" + a.Name,
+			})
+		}
+	}
+	return out
+}
+
+// Skills lists what the composer's $ picker offers for an agent ("" = all supported agents).
 func (m *OrchManager) Skills(agent, cwd string) []orchSkill {
+	return m.SkillsFor(agent, cwd, "")
+}
+
+// SkillsFor lists composer skills, commands, and agents, using threadID for live Pi/OpenCode discovery.
+func (m *OrchManager) SkillsFor(agent, cwd, threadID string) []orchSkill {
 	out := []orchSkill{}
 	if agent == "" || agent == "claude" {
 		cfg := claudeConfigDir()
@@ -369,6 +532,12 @@ func (m *OrchManager) Skills(agent, cwd string) []orchSkill {
 	}
 	if agent == "" || agent == "codex" {
 		out = append(out, codexPrompts(filepath.Join(codexHome(), "prompts"))...)
+	}
+	if agent == "" || agent == "pi" {
+		out = append(out, m.piCommands(threadID)...)
+	}
+	if agent == "" || agent == "opencode" {
+		out = append(out, m.opencodeSkills(threadID)...)
 	}
 	return out
 }
@@ -403,10 +572,10 @@ func (m *OrchManager) composerRoutes(mux *http.ServeMux) {
 			cwd = ""
 		}
 		agent := q.Get("agent")
-		if agent != "" && agent != "claude" && agent != "codex" {
+		if agent != "" && agent != "claude" && agent != "codex" && agent != "pi" && agent != "opencode" {
 			writeJSON(w, []orchSkill{})
 			return
 		}
-		writeJSON(w, m.Skills(agent, cwd))
+		writeJSON(w, m.SkillsFor(agent, cwd, q.Get("threadId")))
 	})
 }

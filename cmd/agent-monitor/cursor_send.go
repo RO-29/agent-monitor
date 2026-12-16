@@ -910,18 +910,18 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 		}
 	}
 
-	// Explicit steer tries desk AX first so Cursor can interrupt or steer a running turn.
+	// Tier 1: Cursor's direct desktopBridge Unix socket (zero focus steal for send, queue, and steer).
+	if cursorOfficialBridge() {
+		if st, err := cursorBridgeSend(raw, text, deliveryMode == "steer"); err == nil {
+			clearOnSend()
+			return st, http.StatusOK, nil
+		}
+	}
+	// Explicit steer fallback via desk AX when desktopBridge is absent or declined the thread.
 	if deliveryMode == "steer" && deskAXReady(now) {
 		if err := deskAXRunOp(deskAXOp{Op: "send", ComposerID: raw, TargetTabID: raw, Title: title, Text: text, DeliveryMode: "steer"}, 15*time.Second); err == nil {
 			clearOnSend()
 			return "sent", http.StatusOK, nil
-		}
-	}
-	// Tier 1: Cursor's own desktopBridge when enabled.
-	if deliveryMode != "queue" && cursorOfficialBridge() {
-		if st, err := cursorBridgeSend(raw, text); err == nil {
-			clearOnSend()
-			return st, http.StatusOK, nil
 		}
 	}
 	// Tier 2: live stop-hook hold or running turn queue (atomic under cursorMsgs.Lock).
@@ -1217,34 +1217,28 @@ func cursorNativeQueueAction(raw, action string, index *int, text string) (int, 
 	return http.StatusBadGateway, errCursorBridgeOff
 }
 
-// cursorBridgeSend uses Cursor's own `cursor desktop send`, which reads its bridge token itself.
-func cursorBridgeSend(raw, text string) (string, error) {
-	bin := "/Applications/Cursor.app/Contents/Resources/app/bin/cursor"
-	if _, err := os.Stat(bin); err != nil {
-		if bin, err = exec.LookPath("cursor"); err != nil {
-			return "", err
-		}
-	}
+// cursorBridgeSend posts sendMessage directly to Cursor's desktopBridge Unix socket.
+func cursorBridgeSend(raw, text string, force bool) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "desktop", "send", raw, "--stdin", "--json")
-	cmd.Stdin = strings.NewReader(text)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
+	res, err := cursorDesktopBridgeSend(ctx, raw, text, force)
+	if err != nil {
 		return "", err
 	}
-	var res struct {
-		Status string `json:"status"`
-	}
-	_ = json.Unmarshal(out.Bytes(), &res)
 	switch res.Status {
 	case "submitted":
 		return "sent", nil
 	case "queued":
 		return "queued", nil
+	case "not-sendable":
+		return "", errors.New("desktopBridge not-sendable: " + firstOf(res.Reason, "thread cannot accept messages"))
+	case "unknown-thread":
+		return "", errors.New("desktopBridge unknown-thread")
+	case "error":
+		return "", errors.New("desktopBridge error: " + firstOf(res.Message, "send failed"))
+	default:
+		return "", errors.New("desktopBridge: " + firstOf(res.Status, "no answer"))
 	}
-	return "", errors.New("cursor desktop send: " + firstOf(res.Status, "no answer"))
 }
 
 // cursorContinueACP hands a Cursor chat off to a headless driven Cursor ACP thread, using session/load for CLI sessions.
@@ -1448,6 +1442,11 @@ var cursorOpenPlain = func(text string) error {
 		cp.Stdin = strings.NewReader(text)
 		if err := cp.Run(); err != nil {
 			return errors.New("the text was not copied on the Mac: " + err.Error())
+		}
+	}
+	if bundle := cursorDesktopAppBundlePath(); bundle != "" {
+		if err := exec.CommandContext(ctx, "/usr/bin/open", "-a", bundle).Run(); err == nil {
+			return nil
 		}
 	}
 	if err := exec.CommandContext(ctx, "/usr/bin/open", "-b", cursorDesktopBundle).Run(); err != nil {

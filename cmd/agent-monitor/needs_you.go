@@ -16,26 +16,26 @@ type NeedsYouItem struct {
 	// Kind: "approval" (a hook request agent-monitor holds), "mcp" (an MCP permission prompt),
 	// "question" (a question or plan form open in a terminal), "prompt" (a terminal permission prompt with no hook request),
 	// "error" (a driven thread that stopped with an error; Dismiss settles it).
-	Kind       string             `json:"kind"`
-	Key        string             `json:"key"`
-	SessionID  string             `json:"sessionId,omitempty"`
-	ThreadID   string             `json:"threadId,omitempty"` // a driven thread for "error" items; the resumed thread for a Resume start menu
-	Agent      string             `json:"agent,omitempty"`
-	Cwd        string             `json:"cwd,omitempty"`
+	Kind              string             `json:"kind"`
+	Key               string             `json:"key"`
+	SessionID         string             `json:"sessionId,omitempty"`
+	ThreadID          string             `json:"threadId,omitempty"` // a driven thread for "error" items; the resumed thread for a Resume start menu
+	Agent             string             `json:"agent,omitempty"`
+	Cwd               string             `json:"cwd,omitempty"`
 	Title             string             `json:"title,omitempty"`
 	Subagent          string             `json:"subagent,omitempty"`
 	SubagentSessionID string             `json:"subagentSessionId,omitempty"`
 	QueueIndex        int                `json:"queueIndex,omitempty"`
-	QueueTotal int                `json:"queueTotal,omitempty"`
-	At         int64              `json:"at"`
-	Answerable bool               `json:"answerable"`
-	Why        string             `json:"why,omitempty"`
-	Approval   *Approval          `json:"approval,omitempty"`
-	MCP        *PermissionRequest `json:"mcp,omitempty"`
-	Question   *TermQuestion      `json:"question,omitempty"`
-	Message    string             `json:"message,omitempty"`   // a "prompt" item's text from the agent
-	PromptKey  string             `json:"promptKey,omitempty"` // the open prompt's fingerprint; POST /api/session/prompt/{id} checks it
-	Menu       *hostPrompt        `json:"menu,omitempty"`      // a "prompt" item's menu choices, answered with answer "option"
+	QueueTotal        int                `json:"queueTotal,omitempty"`
+	At                int64              `json:"at"`
+	Answerable        bool               `json:"answerable"`
+	Why               string             `json:"why,omitempty"`
+	Approval          *Approval          `json:"approval,omitempty"`
+	MCP               *PermissionRequest `json:"mcp,omitempty"`
+	Question          *TermQuestion      `json:"question,omitempty"`
+	Message           string             `json:"message,omitempty"`   // a "prompt" item's text from the agent
+	PromptKey         string             `json:"promptKey,omitempty"` // the open prompt's fingerprint; POST /api/session/prompt/{id} checks it
+	Menu              *hostPrompt        `json:"menu,omitempty"`      // a "prompt" item's menu choices, answered with answer "option"
 }
 
 // needsYou builds the list: held approvals, MCP prompts, then waiting sessions with an open form or a terminal prompt.
@@ -81,6 +81,7 @@ func needsYou() []NeedsYouItem {
 	out = append(out, needsYouCursorWithWaits(held, cursorWaits)...)
 	out = append(out, needsYouCursorStopped()...)
 	out = append(out, needsYouClaudeDesktop(held)...)
+	out = append(out, needsYouOpencodeWatched(held)...)
 	out = append(out, needsYouHosts()...)
 	out = append(out, needsYouDrift()...)
 	if orchMgr != nil && orchMgr.store != nil {
@@ -378,4 +379,111 @@ func hostMenuStale(h *HostInfo) bool {
 		return err != nil || strings.TrimSpace(s) == ""
 	}
 	return h.RegisteredAt > 0 && time.Since(time.UnixMilli(h.RegisteredAt)) > 24*time.Hour
+}
+
+func opencodeQuestionToTermQuestion(q opencodeHTTPQuestion) *TermQuestion {
+	tq := &TermQuestion{
+		Pending:   true,
+		Tool:      "AskUserQuestion",
+		ToolUseID: q.ID,
+		Sendable:  true,
+		OnScreen:  true,
+	}
+	for i, qi := range q.Questions {
+		opts := make([]tqOption, 0, len(qi.Options))
+		for _, o := range qi.Options {
+			opts = append(opts, tqOption{Label: o.Label, Description: o.Description})
+		}
+		tq.Questions = append(tq.Questions, tqQuestion{
+			ID:          fmt.Sprintf("q%d", i+1),
+			Question:    qi.Question,
+			Header:      qi.Header,
+			MultiSelect: qi.Multiple,
+			IsOther:     qi.Custom,
+			Options:     opts,
+		})
+	}
+	return tq
+}
+
+// needsYouOpencodeWatched exposes live OpenCode HTTP permissions and questions in needs-you.
+func needsYouOpencodeWatched(held map[string]bool) []NeedsYouItem {
+	var out []NeedsYouItem
+	now := time.Now().UnixMilli()
+	meta := func(rawSID string) (sessID, cwd, title string, at int64) {
+		sessID = sid(ToolOpencode, rawSID)
+		at = now
+		if store != nil {
+			if s := store.Get(sessID); s != nil {
+				cwd = s.Cwd
+				title = firstOf(s.Title, firstLine(s.FirstMessage))
+				if s.LastActivityAt > 0 {
+					at = s.LastActivityAt
+				}
+			}
+		}
+		return sessID, cwd, title, at
+	}
+	for _, p := range opencodeWatchedPendingPermissions("") {
+		if p.ID == "" || p.SessionID == "" {
+			continue
+		}
+		sessID, cwd, title, at := meta(p.SessionID)
+		if held[sessID] || held[p.SessionID] {
+			continue
+		}
+		msg := firstOf(strings.TrimSpace(p.Title), strings.TrimSpace(p.Permission), "OpenCode permission")
+		if len(p.Patterns) > 0 {
+			msg += ": " + strings.Join(p.Patterns, ", ")
+		} else if p.Pattern != "" {
+			msg += ": " + p.Pattern
+		}
+		key := "oc-perm:" + p.SessionID + ":" + p.ID
+		out = append(out, NeedsYouItem{
+			Kind:       "prompt",
+			Key:        key,
+			PromptKey:  key,
+			SessionID:  sessID,
+			Agent:      string(ToolOpencode),
+			Cwd:        cwd,
+			Title:      title,
+			At:         at,
+			Answerable: true,
+			Message:    msg,
+			Menu: &hostPrompt{
+				Kind:  "permission",
+				Agent: string(ToolOpencode),
+				Title: firstOf(p.Permission, "Permission"),
+				Text:  msg,
+				Options: []hostPromptOption{
+					{ID: "once", Label: "Allow once"},
+					{ID: "always", Label: "Always allow"},
+					{ID: "reject", Label: "Reject"},
+				},
+			},
+		})
+	}
+	for _, q := range opencodeWatchedPendingQuestions("") {
+		if q.ID == "" || q.SessionID == "" {
+			continue
+		}
+		sessID, cwd, title, at := meta(q.SessionID)
+		if held[sessID] || held[q.SessionID] {
+			continue
+		}
+		key := "oc-q:" + q.SessionID + ":" + q.ID
+		out = append(out, NeedsYouItem{
+			Kind:       "question",
+			Key:        key,
+			PromptKey:  key,
+			SessionID:  sessID,
+			Agent:      string(ToolOpencode),
+			Cwd:        cwd,
+			Title:      title,
+			At:         at,
+			Answerable: true,
+			Question:   opencodeQuestionToTermQuestion(q),
+		})
+	}
+	return out
 }

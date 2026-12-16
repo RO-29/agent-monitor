@@ -7,10 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -229,13 +226,15 @@ func registerCursorExtRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/cursor/status", func(w http.ResponseWriter, r *http.Request) {
 		conn, ax, running, ready := deskAXStatus(time.Now())
 		writeJSON(w, map[string]any{
-			"windows":        cursorExtWindows(time.Now()),
-			"officialBridge": cursorOfficialBridge(),
-			"fullAuto":       cursorDesktopFullAuto(),
-			"deskAx":         ready,
-			"deskConnected":  conn,
-			"deskAxTrusted":  ax,
-			"cursorRunning":  running,
+			"windows":         cursorExtWindows(time.Now()),
+			"officialBridge":  cursorOfficialBridge(),
+			"agentHostDaemon": cursorAgentHostDaemonAvailable(),
+			"appBundles":      cursorInstalledAppBundles(),
+			"fullAuto":        cursorDesktopFullAuto(),
+			"deskAx":          ready,
+			"deskConnected":   conn,
+			"deskAxTrusted":   ax,
+			"cursorRunning":   running,
 		})
 	})
 }
@@ -2992,67 +2991,12 @@ func cursorAfterDecision(hook string, a *Approval, d approvalDecision) {
 	}()
 }
 
-// cursorOfficialBridge is true when a desktop-bridge discovery file points to a live PID or port.
+// cursorOfficialBridge is true when a desktop-bridge descriptor points to a live Cursor or Grok Build instance.
 func cursorOfficialBridge() bool {
-	matches, _ := filepath.Glob(filepath.Join(homeDir(), ".cursor", "desktop-bridge", "*.json"))
-	for _, p := range matches {
-		if cursorBridgeFileLive(p) {
-			return true
-		}
-	}
-	return false
+	return len(cursorDesktopBridgeDescriptors()) > 0
 }
 
 func cursorBridgeFileLive(path string) bool {
-	raw, err := os.ReadFile(path)
-	if err != nil || len(raw) == 0 {
-		return false
-	}
-	var d struct {
-		PID        int    `json:"pid"`
-		Port       int    `json:"port"`
-		URL        string `json:"url"`
-		Address    string `json:"address"`
-		SocketPath string `json:"socketPath"`
-		Socket     string `json:"socket"`
-	}
-	if json.Unmarshal(raw, &d) != nil {
-		return false
-	}
-	checked := false
-	if d.PID > 0 {
-		checked = true
-		if !pidAlive(d.PID) {
-			return false
-		}
-	}
-	addr := ""
-	if d.Port > 0 {
-		addr = fmt.Sprintf("127.0.0.1:%d", d.Port)
-	} else if u, err := url.Parse(firstOf(d.URL, d.Address)); err == nil && u.Host != "" {
-		addr = u.Host
-	} else if strings.Contains(d.Address, ":") {
-		addr = d.Address
-	}
-	if addr != "" {
-		checked = true
-		conn, err := net.DialTimeout("tcp", addr, 150*time.Millisecond)
-		if err != nil {
-			return false
-		}
-		_ = conn.Close()
-	}
-	if sock := firstOf(d.SocketPath, d.Socket); sock != "" {
-		checked = true
-		conn, err := net.DialTimeout("unix", sock, 150*time.Millisecond)
-		if err != nil {
-			return false
-		}
-		_ = conn.Close()
-	}
-	if checked {
-		return true
-	}
-	st, err := os.Stat(path)
-	return err == nil && time.Since(st.ModTime()) < 24*time.Hour
+	_, ok := readCursorBridgeDescriptor(path)
+	return ok
 }

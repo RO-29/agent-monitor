@@ -123,10 +123,11 @@ func cursorAgentApply(s *Store, procs []cursorProc, ppids map[int]int, chatsRoot
 	}
 }
 
-// cursorAgentMatches is true only for a cursor-agent CLI run: not a shell, a wrapper script,
-// the node worker it starts, Cursor desktop's background worker, or a one-shot command.
+// cursorAgentMatches is true only for a cursor-agent CLI run, excluding workers and helper subcommands.
 func cursorAgentMatches(cmd string) bool {
-	if strings.Contains(cmd, "anysphere.cursor-agent-worker") || strings.Contains(cmd, "Cursor.app") {
+	if strings.Contains(cmd, "anysphere.cursor-agent-worker") ||
+		strings.Contains(cmd, "Cursor.app") ||
+		strings.Contains(cmd, "Grok Build.app") {
 		return false
 	}
 	f := strings.Fields(cmd)
@@ -134,24 +135,46 @@ func cursorAgentMatches(cmd string) bool {
 		return false
 	}
 	var pos []string
+	printMode := false
+	skipNext := false
 	for _, a := range f[1:] {
+		if skipNext {
+			skipNext = false
+			continue
+		}
 		switch a {
 		case "--version", "-v", "-V", "--help", "-h":
 			return false
+		case "-p", "--print":
+			printMode = true
+			continue
+		case "--mode", "--model", "--api-key", "--resume", "--workspace", "--output-format", "-C", "--cwd":
+			skipNext = true
+			continue
 		}
 		if !strings.HasPrefix(a, "-") && !strings.HasSuffix(a, ".js") {
 			pos = append(pos, a)
 		}
 	}
-	// ps drops quotes, so a prompt like "update the README" also starts with a command word: only a lone word is a command.
-	sub := ""
-	if len(pos) == 1 {
-		sub = pos[0]
+	if len(pos) == 0 {
+		return true
 	}
-	switch sub {
-	case "acp", "worker-server", "status", "whoami", "login", "logout", "update", "upgrade", "ls", "mcp", "about", "models",
-		"install-shell-integration", "uninstall-shell-integration", "create-chat":
-		return false
+	// Helper subcommands take extra args, so filter them whenever not running a -p prompt.
+	if !printMode {
+		switch pos[0] {
+		case "acp", "worker-server", "mcp", "install-shell-integration", "uninstall-shell-integration", "create-chat",
+			"persist", "cloud", "automations", "env", "plugin", "team", "bedrock", "worker", "sandbox", "repo", "local-worker", "dev":
+			return false
+		}
+	}
+	// ps drops quotes, so a prompt like "update the README" also starts with a word: only a lone word is a command.
+	if len(pos) == 1 {
+		switch pos[0] {
+		case "acp", "worker-server", "status", "whoami", "login", "logout", "update", "upgrade", "ls", "mcp", "about", "models",
+			"install-shell-integration", "uninstall-shell-integration", "create-chat",
+			"persist", "cloud", "automations", "env", "plugin", "team", "bedrock", "worker", "sandbox", "repo", "local-worker", "dev":
+			return false
+		}
 	}
 	return true
 }

@@ -42,6 +42,8 @@ var watchStartMenuFn = watchStartMenu
 
 var terminalResumePattern = regexp.MustCompile(`^[0-9a-fA-F-]{36}$`)
 
+var terminalGenericResumePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+
 var terminalModelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}$`)
 
 // terminalFlags maps the allow-listed options to CLI flags; any value outside the lists fails.
@@ -112,8 +114,35 @@ func terminalFlags(in terminalStart) ([]string, error) {
 			}
 			out = append(out, "--resume", in.Resume)
 		}
+	case "opencode":
+		if in.Sandbox != "" || in.ApprovalPolicy != "" {
+			return nil, errors.New("sandbox and approvalPolicy are Codex options")
+		}
+		switch in.PermissionMode {
+		case "", "manual":
+		case "build", "plan":
+			out = append(out, "--agent", in.PermissionMode)
+		default:
+			return nil, errors.New("permissionMode must be manual, build or plan for OpenCode")
+		}
+		if in.Resume != "" {
+			if !terminalGenericResumePattern.MatchString(in.Resume) {
+				return nil, errors.New("resume must be a session id")
+			}
+			out = append(out, "--session", in.Resume)
+		}
+	case "pi":
+		if in.Sandbox != "" || in.ApprovalPolicy != "" || in.PermissionMode != "" {
+			return nil, errors.New("sandbox, approvalPolicy and permissionMode are not supported for Pi")
+		}
+		if in.Resume != "" {
+			if !terminalGenericResumePattern.MatchString(in.Resume) {
+				return nil, errors.New("resume must be a session id")
+			}
+			out = append(out, "--session", piSessionArg(in.Resume))
+		}
 	default:
-		return nil, errors.New("agent must be claude, codex or cursor")
+		return nil, errors.New("agent must be claude, codex, cursor, opencode or pi")
 	}
 	if in.Agent == "codex" && in.Resume != "" { // codex resume [OPTIONS] <id>
 		out = append(append([]string{"resume"}, out...), in.Resume)

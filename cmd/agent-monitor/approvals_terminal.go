@@ -995,20 +995,93 @@ func matchPlanModeLabel(label, mode string) bool {
 	return m != "" && strings.Contains(l, m)
 }
 
+func terminalOptionNeedsAdmin(label, key string) bool {
+	if key == "p" {
+		return true
+	}
+	l := strings.ToLower(strings.ReplaceAll(label, "’", "'"))
+	for _, tok := range []string{
+		"auto mode", "bypass", "dontask", "don't ask", "dont ask",
+		"always allow", "full-auto", "full auto", "yolo",
+		"danger-full-access", "for this session",
+	} {
+		if strings.Contains(l, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func terminalOptionRequestsWrite(label string, isPlan bool) bool {
+	l := strings.ToLower(strings.ReplaceAll(label, "’", "'"))
+	if isPlan {
+		return !strings.Contains(l, "read-only") && !strings.Contains(l, "read only") && !strings.Contains(l, "stay in plan")
+	}
+	for _, tok := range []string{
+		"auto mode", "auto-accept", "accept edits", "bypass", "clear context",
+		"manually approve", "full-auto", "full auto", "yolo", "danger-full-access",
+	} {
+		if strings.Contains(l, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func checkTerminalOption(label, key string, d approvalDecision, isPlan bool) (int, error) {
+	if d.limited && terminalOptionNeedsAdmin(label, key) {
+		return http.StatusForbidden, fmt.Errorf("option %q needs admin access", label)
+	}
+	if d.readOnly && terminalOptionRequestsWrite(label, isPlan) {
+		return http.StatusForbidden, fmt.Errorf("option %q is not allowed on a read-only thread", label)
+	}
+	return 0, nil
+}
+
+func checkTerminalDecisionModes(d approvalDecision) (int, error) {
+	if d.PlanMode != "" {
+		if d.limited && noApprovalsRequested("", d.PlanMode, "") {
+			return http.StatusForbidden, fmt.Errorf("planMode %q disables approvals and needs admin access", d.PlanMode)
+		}
+		if d.readOnly && planModeRequestsWrite(d.PlanMode) {
+			return http.StatusForbidden, fmt.Errorf("planMode %q is not allowed on a read-only thread", d.PlanMode)
+		}
+	}
+	if d.OptionID != "" {
+		if _, err := strconv.Atoi(d.OptionID); err != nil {
+			if d.limited && noApprovalsRequested("", d.OptionID, "") {
+				return http.StatusForbidden, fmt.Errorf("option %q disables approvals and needs admin access", d.OptionID)
+			}
+			if d.readOnly && planModeRequestsWrite(d.OptionID) {
+				return http.StatusForbidden, fmt.Errorf("option %q is not allowed on a read-only thread", d.OptionID)
+			}
+		}
+	}
+	return 0, nil
+}
+
 // claudePermSteps picks a numbered choice; inline feedback options take digit+text+Enter, Tab-to-amend moves cursor then Tab.
 func claudePermSteps(opts []promptOption, d approvalDecision, msg string) ([]keyStep, int, error) {
-	digit := func(o promptOption) []keyStep { return []keyStep{{Keys: []string{strconv.Itoa(o.N)}}} }
+	if code, err := checkTerminalDecisionModes(d); err != nil {
+		return nil, code, err
+	}
+	digit := func(o promptOption) ([]keyStep, int, error) {
+		if code, err := checkTerminalOption(o.Label, o.Key, d, false); err != nil {
+			return nil, code, err
+		}
+		return []keyStep{{Keys: []string{strconv.Itoa(o.N)}}}, 0, nil
+	}
 	if d.OptionID != "" {
 		if n, err := strconv.Atoi(d.OptionID); err == nil {
 			for _, o := range opts {
 				if o.N == n {
-					return digit(o), 0, nil
+					return digit(o)
 				}
 			}
 		}
 		for _, o := range opts {
 			if matchPlanModeLabel(o.Label, d.OptionID) {
-				return digit(o), 0, nil
+				return digit(o)
 			}
 		}
 	}
@@ -1016,7 +1089,7 @@ func claudePermSteps(opts []promptOption, d approvalDecision, msg string) ([]key
 		if d.PlanMode != "" {
 			for _, o := range opts {
 				if matchPlanModeLabel(o.Label, d.PlanMode) {
-					return digit(o), 0, nil
+					return digit(o)
 				}
 			}
 		}
@@ -1024,12 +1097,12 @@ func claudePermSteps(opts []promptOption, d approvalDecision, msg string) ([]key
 			for _, o := range opts {
 				l := strings.ToLower(strings.ReplaceAll(o.Label, "’", "'"))
 				if strings.HasPrefix(l, "yes, and") && (strings.Contains(l, "don't ask again") || strings.Contains(l, "always allow") || strings.Contains(l, "accept edits")) {
-					return digit(o), 0, nil
+					return digit(o)
 				}
 			}
 			return nil, http.StatusConflict, errors.New("the terminal offers no \"don't ask again\" choice for this request")
 		}
-		return digit(opts[0]), 0, nil
+		return digit(opts[0])
 	}
 	var no *promptOption
 	for i := range opts {
@@ -1041,7 +1114,7 @@ func claudePermSteps(opts []promptOption, d approvalDecision, msg string) ([]key
 		return nil, http.StatusConflict, errors.New("the terminal shows no \"No\" choice")
 	}
 	if msg == "" || d.Interrupt {
-		return digit(*no), 0, nil
+		return []keyStep{{Keys: []string{strconv.Itoa(no.N)}}}, 0, nil
 	}
 	low := strings.ToLower(no.Label)
 	inline := no.InlineFeedback || strings.Contains(low, "tell claude") || strings.Contains(low, "what to do differently") || strings.Contains(low, "provide feedback")
@@ -1066,8 +1139,14 @@ func claudePermSteps(opts []promptOption, d approvalDecision, msg string) ([]key
 
 // claudePlanSteps picks a plan choice by OptionID/PlanMode, approves with BTab feedback when msg is set, or sends deny feedback.
 func claudePlanSteps(opts []tqPlanOption, d approvalDecision, msg string) ([]keyStep, int, error) {
+	if code, err := checkTerminalDecisionModes(d); err != nil {
+		return nil, code, err
+	}
 	if d.Behavior == "allow" {
 		if msg != "" {
+			if d.readOnly {
+				return nil, http.StatusForbidden, errors.New("approving a plan into a writable mode is not allowed on a read-only thread")
+			}
 			for _, o := range opts {
 				if o.Feedback {
 					steps, err := planKeyStepsWith(opts, o.N, msg, true)
@@ -1078,52 +1157,58 @@ func claudePlanSteps(opts []tqPlanOption, d approvalDecision, msg string) ([]key
 				}
 			}
 		}
-		pick := 0
+		var picked *tqPlanOption
 		if d.OptionID != "" {
 			if n, err := strconv.Atoi(d.OptionID); err == nil {
-				for _, o := range opts {
-					if o.N == n {
-						pick = o.N
+				for i := range opts {
+					if opts[i].N == n {
+						picked = &opts[i]
 						break
 					}
 				}
 			}
-			if pick == 0 {
-				for _, o := range opts {
-					if matchPlanModeLabel(o.Label, d.OptionID) {
-						pick = o.N
+			if picked == nil {
+				for i := range opts {
+					if matchPlanModeLabel(opts[i].Label, d.OptionID) {
+						picked = &opts[i]
 						break
 					}
 				}
 			}
 		}
-		if pick == 0 && d.PlanMode != "" {
-			for _, o := range opts {
-				if matchPlanModeLabel(o.Label, d.PlanMode) {
-					pick = o.N
+		if picked == nil && d.PlanMode != "" {
+			for i := range opts {
+				if matchPlanModeLabel(opts[i].Label, d.PlanMode) {
+					picked = &opts[i]
 					break
 				}
 			}
 		}
-		if pick == 0 {
-			for _, o := range opts {
-				l := strings.ToLower(o.Label)
-				if strings.HasPrefix(l, "yes") && pick == 0 {
-					pick = o.N
+		if picked == nil {
+			for i := range opts {
+				l := strings.ToLower(opts[i].Label)
+				if d.limited && terminalOptionNeedsAdmin(opts[i].Label, "") {
+					continue
+				}
+				if strings.HasPrefix(l, "yes") && picked == nil {
+					picked = &opts[i]
 				}
 				if strings.HasPrefix(l, "yes") && strings.Contains(l, "manually approve") {
-					pick = o.N
+					picked = &opts[i]
 					break
 				}
 			}
 		}
-		if pick == 0 && len(opts) > 0 {
-			pick = opts[0].N
+		if picked == nil && len(opts) > 0 {
+			picked = &opts[0]
 		}
-		if pick == 0 {
+		if picked == nil {
 			return nil, http.StatusConflict, errors.New("the terminal shows no choice that approves the plan")
 		}
-		steps, err := planKeySteps(opts, pick, "")
+		if code, err := checkTerminalOption(picked.Label, "", d, true); err != nil {
+			return nil, code, err
+		}
+		steps, err := planKeySteps(opts, picked.N, "")
 		if err != nil {
 			return nil, http.StatusBadRequest, err
 		}
@@ -1145,24 +1230,30 @@ func claudePlanSteps(opts []tqPlanOption, d approvalDecision, msg string) ([]key
 
 // codexKeySteps picks the shortcut letter or numbered choice, preferring option 2 (p) for Always and verifying dismissal before deny text.
 func codexKeySteps(opts []promptOption, d approvalDecision, msg string) ([]keyStep, int, error) {
-	pickOpt := func(o promptOption) []keyStep {
-		if o.Key != "" && o.Key != "esc" {
-			return []keyStep{{Keys: []string{o.Key}}}
+	if code, err := checkTerminalDecisionModes(d); err != nil {
+		return nil, code, err
+	}
+	pickOpt := func(o promptOption) ([]keyStep, int, error) {
+		if code, err := checkTerminalOption(o.Label, o.Key, d, false); err != nil {
+			return nil, code, err
 		}
-		return []keyStep{{Keys: []string{strconv.Itoa(o.N)}}, {Keys: []string{"Enter"}}}
+		if o.Key != "" && o.Key != "esc" {
+			return []keyStep{{Keys: []string{o.Key}}}, 0, nil
+		}
+		return []keyStep{{Keys: []string{strconv.Itoa(o.N)}}, {Keys: []string{"Enter"}}}, 0, nil
 	}
 	if d.Behavior == "allow" {
 		if d.OptionID != "" {
 			if n, err := strconv.Atoi(d.OptionID); err == nil {
 				for _, o := range opts {
 					if o.N == n {
-						return pickOpt(o), 0, nil
+						return pickOpt(o)
 					}
 				}
 			}
 			for _, o := range opts {
 				if matchPlanModeLabel(o.Label, d.OptionID) {
-					return pickOpt(o), 0, nil
+					return pickOpt(o)
 				}
 			}
 		}
@@ -1170,9 +1261,12 @@ func codexKeySteps(opts []promptOption, d approvalDecision, msg string) ([]keySt
 			for _, o := range opts {
 				l := strings.ToLower(strings.ReplaceAll(o.Label, "’", "'"))
 				if o.Key == "p" || strings.Contains(l, "don't ask again") || strings.Contains(l, "always allow") || strings.Contains(l, "for this session") {
-					return pickOpt(o), 0, nil
+					return pickOpt(o)
 				}
 			}
+		}
+		if code, err := checkTerminalOption(opts[0].Label, opts[0].Key, d, false); err != nil {
+			return nil, code, err
 		}
 		if opts[0].Key != "" && opts[0].Key != "esc" {
 			return []keyStep{{Keys: []string{opts[0].Key}}}, 0, nil
@@ -1180,7 +1274,7 @@ func codexKeySteps(opts []promptOption, d approvalDecision, msg string) ([]keySt
 		if strings.HasPrefix(strings.ToLower(opts[0].Label), "yes") {
 			return []keyStep{{Keys: []string{"y"}}}, 0, nil
 		}
-		return pickOpt(opts[0]), 0, nil
+		return pickOpt(opts[0])
 	}
 	steps := []keyStep{{Keys: []string{"Escape"}}}
 	if msg != "" && !d.Interrupt {

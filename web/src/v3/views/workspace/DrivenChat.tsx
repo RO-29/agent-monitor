@@ -23,6 +23,7 @@ import { CostBadge } from "../../components/SpendBits";
 import { useShell } from "../../ctx";
 import { agentName, useV3 } from "../../live";
 import { DetailsBtn, ListShowBtn, TopBarItem, TopReveal } from "./barToggles";
+import { agentCommands } from "./agentCommands";
 import { blocksOf, ChatAgentCtx, FoldItem, isReviewItem, kidState, RunBlock, SubagentCard, useTick } from "./ChatBlocks";
 import { Composer, useAttachments, type PickCommand } from "./Composer";
 import { DiffDrawer } from "./DiffDrawer";
@@ -110,7 +111,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
   useEffect(() => setLiveRefused(false), [t.id]);
   const termLive = ho.live || liveRefused;
   const termTo = `/w/${encodeURIComponent(terminalTarget(ho.sid, v.threads))}`;
-  const past = useWatchedFeed(t.agent === "claude" || t.agent === "codex" || t.agent === "cursor" ? ho.sid : "", t.id, false, false);
+  const past = useWatchedFeed(t.agent === "claude" || t.agent === "codex" || t.agent === "cursor" || t.agent === "opencode" || t.agent === "pi" ? ho.sid : "", t.id, false, false);
   const regAgents = useAgents();
   const claudeLogins = useClaudeProfiles();
   const [pickBusy, setPickBusy] = useState(false);
@@ -129,24 +130,40 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
     if (curModel && !list.some((m) => m.id === curModel)) list.unshift({ id: curModel, name: curModel });
     return list;
   }, [t.agent, t.model, agentRow, claudeModels, caps.data]);
+  const modeLabel = (id: string) =>
+    PERM_MODES.find((p) => p.key === id)?.label ||
+    ({ "read-only": "Read only", "workspace-write": "Workspace write", build: "Build", plan: "Plan", ask: "Ask", agent: "Agent" } as Record<string, string>)[id] ||
+    id;
   const modeChoices = useMemo(() => {
+    if (caps.data && !caps.data.controls.mode.supported) return [];
     const capOpts = caps.data?.controls.mode.options;
-    if (capOpts?.length) {
-      return capOpts.map((id) => ({
-        id,
-        label: PERM_MODES.find((p) => p.key === id)?.label || (id === "read-only" ? "Read only" : id === "workspace-write" ? "Workspace write" : id),
-      }));
-    }
+    if (capOpts?.length) return capOpts.map((id) => ({ id, label: modeLabel(id) }));
+    if (t.agent === "pi") return [];
+    if (t.agent === "opencode") return [{ id: "build", label: "Build" }, { id: "plan", label: "Plan" }];
     if (t.agent === "codex") return [{ id: "read-only", label: "Read only" }, { id: "workspace-write", label: "Workspace write" }];
     if (t.agent === "cursor" || t.agent === "cursor-agent") return [{ id: "agent", label: "Agent" }, { id: "plan", label: "Plan" }, { id: "ask", label: "Ask" }];
     return PERM_MODES.map((m) => ({ id: m.key, label: m.label }));
   }, [t.agent, caps.data]);
-  const currentMode = caps.data?.controls.mode.current || (t.agent === "codex" ? t.sandbox || "read-only" : t.agent === "cursor" || t.agent === "cursor-agent" ? (t.permissionMode === "plan" ? "plan" : t.permissionMode === "manual" ? "ask" : "agent") : t.permissionMode || "manual");
+  const currentMode =
+    caps.data?.controls.mode.current ||
+    (t.agent === "pi"
+      ? ""
+      : t.agent === "opencode"
+        ? t.permissionMode || "build"
+        : t.agent === "codex"
+          ? t.sandbox || "read-only"
+          : t.agent === "cursor" || t.agent === "cursor-agent"
+            ? (t.permissionMode === "plan" ? "plan" : t.permissionMode === "manual" ? "ask" : "agent")
+            : t.permissionMode || "manual");
   const currentModel = caps.data?.controls.model.current || t.model || "";
   const effortCtrl = caps.data?.controls.effort;
   const effortOptions = useMemo(() => {
+    if (effortCtrl && !effortCtrl.supported) return [];
     if (effortCtrl?.options?.length) return effortCtrl.options;
-    if (t.agent === "codex" || t.agent === "claude") return ["low", "medium", "high", "max"];
+    if (t.agent === "claude") return ["off", "low", "medium", "high", "xhigh", "max"];
+    if (t.agent === "codex") return ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    if (t.agent === "opencode") return ["low", "medium", "high", "max"];
+    if (t.agent === "pi") return ["off", "minimal", "low", "medium", "high", "xhigh"];
     return [];
   }, [effortCtrl, t.agent]);
   const currentEffort = effortCtrl?.current || t.effort || (effortOptions.includes("medium") ? "medium" : effortOptions[0] || "");
@@ -261,14 +278,19 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
 
   const closed = t.status === "closed";
   const wtGone = !!t.worktree?.removed;
+  const canSend = caps.data ? caps.data.canSend : !closed;
+  const canStop = caps.data ? caps.data.canStop : running || t.status === "waiting";
+  const canQueue = caps.data ? caps.data.canQueue : true;
+  const canSteer = caps.data ? caps.data.canSteer : t.agent === "codex" || t.agent === "claude";
+  const canFork = caps.data ? caps.data.canFork : !noGit;
   const att = useAttachments(t.id);
   const q = useQueue(t.id);
   const qref = useRef<QueueListHandle>(null);
-  // While the agent works (or a terminal holds the session) a message waits in the queue; it never jumps the line.
-  const queueing = q.status !== "missing" && !closed && (running || t.status === "waiting" || termLive || q.items.some((i) => i.state === "queued" || i.state === "sending"));
+  // Queue while working when supported; if canQueue is false and canSteer is true, send steers live.
+  const queueing = canQueue && q.status !== "missing" && !closed && (running || t.status === "waiting" || termLive || q.items.some((i) => i.state === "queued" || i.state === "sending"));
   const send = async () => {
     const body = text.trim();
-    if ((!body && !att.ids.length) || busy || closed || wtGone || att.uploading) return;
+    if ((!body && !att.ids.length) || busy || closed || wtGone || !canSend || att.uploading) return;
     if (att.failed) return void showToast("A file did not upload", "Retry it or remove it, then send.", { kind: "alert" });
     setBusy(true);
     try {
@@ -354,7 +376,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
   };
   const pane = useContext(PaneCtx);
   const canReview = !closed && !noGit && t.review?.state !== "running";
-  const commands: PickCommand[] = [
+  const baseCommands: PickCommand[] = [
     ...(canReview ? [{ key: "review", label: "Review the changes", run: () => setReviewing(true) }] : []),
     ...(noGit ? [] : [{ key: "diff", label: "Show the thread diff", run: () => dnav.open({ from: "base", to: "worktree", label: "Thread" }) }]),
     ...(running || bashRun ? [{ key: "stop", label: bashRun ? "Stop the running ! command" : "Stop the running turn", run: () => void stop() }] : []),
@@ -366,6 +388,13 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
     ...(closed ? [] : [{ key: "close", label: "Close this thread", run: () => setConfirmClose(true) }]),
     { key: "new", label: "Start a new thread", run: () => nav("/w/new") },
     { key: "template", label: "Templates", run: () => nav("/settings/automations") },
+  ];
+  const baseKeys = new Set(baseCommands.map((c) => c.key));
+  const commands: PickCommand[] = [
+    ...baseCommands,
+    ...agentCommands(t.agent)
+      .filter(([k]) => !baseKeys.has(k))
+      .map(([key, label]) => ({ key, label, run: () => setText(`/${key} `) })),
   ];
   const openDesc = desc.filter((d) => d.status !== "closed");
   const close = async () => {
@@ -505,7 +534,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
             <button role="menuitem" onClick={() => setHandoff("continue")}>
               Continue in...
             </button>
-            {!noGit && (
+            {canFork && (
               <button role="menuitem" onClick={() => setHandoff("fork")}>
                 Fork thread...
               </button>
@@ -648,7 +677,8 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
         ref={qref}
         threadId={t.id}
         q={q}
-        sendLabel={running ? "Steer now" : "Send now"}
+        sendLabel={running && canSteer ? "Steer now" : "Send now"}
+        steer={running && canSteer}
         pausedNote={q.paused === "terminal" && q.items.length ? "Paused: a terminal uses this session. Queued messages wait until you send one now." : undefined}
         onEdit={(body) => setText((cur) => (cur.trim() ? `${cur}\n${body}` : body))}
       />
@@ -697,13 +727,13 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
         onChange={setText}
         onSubmit={send}
         onEmptyUp={() => qref.current?.selectNewest() ?? false}
-        disabled={closed || wtGone}
-        autoFocus={!closed && !wtGone && detail.runs.length === 0 && !ho.terminal}
-        placeholder={closed ? "This thread is closed." : wtGone ? `The worktree was removed. The branch ${t.worktree?.branch || ""} stays.` : queueing ? (narrowScreen() ? "Queue a message. /side asks now" : "Queue a message. /side asks now, ! runs a command") : `Ask a follow-up. @ files${t.agent === "claude" || t.agent === "codex" || t.agent === "cursor" ? ", $ skills" : ""}, / commands`}
+        disabled={closed || wtGone || !canSend}
+        autoFocus={!closed && !wtGone && canSend && detail.runs.length === 0 && !ho.terminal}
+        placeholder={closed ? "This thread is closed." : wtGone ? `The worktree was removed. The branch ${t.worktree?.branch || ""} stays.` : !canSend ? "This thread cannot accept messages right now." : queueing ? (narrowScreen() ? "Queue a message. /side asks now" : "Queue a message. /side asks now, ! runs a command") : running && canSteer ? "Steer the current turn. /side asks separately" : `Ask a follow-up. @ files${t.agent === "claude" || t.agent === "codex" || t.agent === "cursor" || t.agent === "opencode" || t.agent === "pi" ? ", $ skills" : ""}, / commands`}
         cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd}
         agent={t.agent}
         files
-        skills={t.agent === "claude" || t.agent === "codex" || t.agent === "cursor"}
+        skills={t.agent === "claude" || t.agent === "codex" || t.agent === "cursor" || t.agent === "opencode" || t.agent === "pi"}
         commands={commands}
         bash
         attach={att}
@@ -755,12 +785,18 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
             onEffort={(v) => void pickEffort(v)}
           />
           <span className="sp" />
-          {(running || bashRun || t.status === "waiting") && (
+          {(running || bashRun || t.status === "waiting") && (canStop || bashRun) && (
             <button className="btn sm" onClick={() => stop(t.status === "waiting")} title={bashRun ? "Stop the running ! command" : t.status === "waiting" ? "Stop this thread and waiting subagents" : "Interrupt the running turn"}>
               ■ Stop
             </button>
           )}
-          <button className="wsend" onClick={send} disabled={busy || closed || wtGone || !!block || att.uploading || (!text.trim() && !att.ids.length)} aria-label={queueing ? "Queue" : "Send"} title={att.uploading ? "Wait for the files to upload" : queueing ? "Queue (⌘↵). Select it and press ctrl+s to steer now" : "Send (⌘↵)"}>
+          <button
+            className="wsend"
+            onClick={send}
+            disabled={busy || closed || wtGone || !canSend || !!block || att.uploading || (!text.trim() && !att.ids.length)}
+            aria-label={queueing ? "Queue" : running && canSteer ? "Steer" : "Send"}
+            title={att.uploading ? "Wait for the files to upload" : queueing ? (canSteer ? "Queue (⌘↵). Select it and press ctrl+s to steer now" : "Queue (⌘↵). Select it and press ctrl+s to send now") : running && canSteer ? "Steer now (⌘↵)" : "Send (⌘↵)"}
+          >
             ↑
           </button>
       </Composer>

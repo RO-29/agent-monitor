@@ -81,12 +81,32 @@ func nvmDefaultBin(home string) string {
 	return filepath.Join(home, ".nvm", "versions", "node", pick, "bin")
 }
 
-// agentBinDirs is base plus the nvm default bin dir, where npm-installed agents such as pi live.
+// nvmBinDirs returns all installed nvm node bin dirs, default alias first then semver descending.
+func nvmBinDirs(home string) []string {
+	inst := nvmInstalled(home)
+	if len(inst) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(inst))
+	seen := make(map[string]bool, len(inst))
+	if def := nvmDefaultBin(home); def != "" {
+		out = append(out, def)
+		seen[def] = true
+	}
+	for _, v := range inst {
+		d := filepath.Join(home, ".nvm", "versions", "node", v, "bin")
+		if !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// agentBinDirs is base plus all nvm node bin dirs, where npm-installed agents such as pi live.
 func agentBinDirs(home string, base ...string) []string {
 	out := append([]string{}, base...)
-	if d := nvmDefaultBin(home); d != "" {
-		out = append(out, d)
-	}
+	out = append(out, nvmBinDirs(home)...)
 	return out
 }
 

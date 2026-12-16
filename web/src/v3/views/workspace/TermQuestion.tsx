@@ -65,6 +65,8 @@ const agentDotCls = (agent: string) => {
   const k = agent.toLowerCase();
   if (k.includes("codex")) return "cx";
   if (k.includes("cursor")) return "cu";
+  if (k.includes("opencode")) return "oc";
+  if (k === "pi" || k.startsWith("pi-")) return "pi";
   return "cl";
 };
 

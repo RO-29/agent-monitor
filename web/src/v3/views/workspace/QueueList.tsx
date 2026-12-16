@@ -25,6 +25,7 @@ interface Props {
   /** Puts a message back into the composer. */
   onEdit: (text: string) => void;
   sendLabel: string;
+  steer?: boolean;
   pausedNote?: string;
   cli?: CliQueueProps;
 }
@@ -35,7 +36,7 @@ const focusComposer = (el: HTMLElement | null) => el?.closest(".wchat")?.querySe
 
 const cliSendTitle = (name: string) => `Interrupts the current turn; ${name} then sends every queued message as the next turn (ctrl+s)`;
 
-export const QueueList = forwardRef<QueueListHandle, Props>(function QueueList({ threadId, q, onEdit, sendLabel, pausedNote, cli }, ref) {
+export const QueueList = forwardRef<QueueListHandle, Props>(function QueueList({ threadId, q, onEdit, sendLabel, steer, pausedNote, cli }, ref) {
   const items = q.items;
   const cv: CliView | undefined = cli && (q.cli?.supported || !!q.cli?.items?.length) ? q.cli : undefined;
   const cliItems = cv?.items || [];
@@ -70,7 +71,7 @@ export const QueueList = forwardRef<QueueListHandle, Props>(function QueueList({
     const hadFocus = !!list.current?.contains(document.activeElement);
     setBusyId(it.id);
     try {
-      if (what === "send") await queueApi.sendNow(threadId, it.id);
+      if (what === "send") await queueApi.sendNow(threadId, it.id, !!steer);
       else await queueApi.remove(threadId, it.id);
     } catch (e) {
       showToast(what === "send" ? "Could not send it now" : "Could not remove it", (e as Error).message, { kind: "alert" });

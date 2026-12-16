@@ -360,34 +360,77 @@ func claudeProfileRoutes(mux *http.ServeMux) {
 	})
 }
 
+type claudeProfileWatchHandle struct {
+	stop chan struct{}
+	wg   sync.WaitGroup
+}
+
+var (
+	claudeProfileWatchMu sync.Mutex
+	claudeProfileWatch   *claudeProfileWatchHandle
+)
+
+func stopClaudeProfileWatch() {
+	claudeProfileWatchMu.Lock()
+	h := claudeProfileWatch
+	claudeProfileWatch = nil
+	claudeProfileWatchMu.Unlock()
+	if h != nil {
+		close(h.stop)
+		h.wg.Wait()
+	}
+}
+
 // startClaudeProfileWatch finds new transcripts in every profile; a profile without hooks reports nothing by itself.
 func startClaudeProfileWatch(s *Store, every time.Duration) {
+	stopClaudeProfileWatch()
+	h := &claudeProfileWatchHandle{stop: make(chan struct{})}
+	h.wg.Add(2)
+	claudeProfileWatchMu.Lock()
+	claudeProfileWatch = h
+	claudeProfileWatchMu.Unlock()
+
 	go func() {
+		defer h.wg.Done()
+		syncClaudeSessionPanes()
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
 		for {
-			syncClaudeSessionPanes()
-			time.Sleep(5 * time.Second)
+			select {
+			case <-h.stop:
+				return
+			case <-t.C:
+				syncClaudeSessionPanes()
+			}
 		}
 	}()
 	go func() {
+		defer h.wg.Done()
 		dirMod := map[string]time.Time{}
+		t := time.NewTicker(every)
+		defer t.Stop()
 		for {
-			time.Sleep(every)
-			for _, root := range claudeProjectRoots() {
-				entries, err := os.ReadDir(root)
-				if err != nil {
-					continue
-				}
-				for _, e := range entries {
-					if !e.IsDir() {
+			select {
+			case <-h.stop:
+				return
+			case <-t.C:
+				for _, root := range claudeProjectRoots() {
+					entries, err := os.ReadDir(root)
+					if err != nil {
 						continue
 					}
-					dir := filepath.Join(root, e.Name())
-					info, err := e.Info()
-					if err != nil || info.ModTime().Equal(dirMod[dir]) {
-						continue
+					for _, e := range entries {
+						if !e.IsDir() {
+							continue
+						}
+						dir := filepath.Join(root, e.Name())
+						info, err := e.Info()
+						if err != nil || info.ModTime().Equal(dirMod[dir]) {
+							continue
+						}
+						dirMod[dir] = info.ModTime()
+						scanClaudeProject(s, dir, e.Name(), time.Now().Add(-48*time.Hour).UnixMilli(), true)
 					}
-					dirMod[dir] = info.ModTime()
-					scanClaudeProject(s, dir, e.Name(), time.Now().Add(-48*time.Hour).UnixMilli(), true)
 				}
 			}
 		}
@@ -405,7 +448,8 @@ type claudeSessionFile struct {
 
 // syncClaudeSessionPanes registers the tmux pane of each running Claude session that no hook or wrapper registered.
 func syncClaudeSessionPanes() {
-	if paneRegistry == nil {
+	regStore := paneRegistry
+	if regStore == nil {
 		return
 	}
 	for _, p := range claudeProfiles() {
@@ -416,12 +460,12 @@ func syncClaudeSessionPanes() {
 				continue
 			}
 			if reg := claudePaneOfSessionFile(sf); reg != nil && hostForSession(reg.AgentID) == nil {
-				old := paneRegistry.Get(reg.AgentID)
+				old := regStore.Get(reg.AgentID)
 				switch {
 				case old == nil || (old.Source == reg.Source && (old.PaneID != reg.PaneID || old.Pid != reg.Pid)):
-					paneRegistry.Register(reg)
+					regStore.Register(reg)
 				case old.AgentID == reg.AgentID && old.PaneID == reg.PaneID && old.Pid == 0:
-					paneRegistry.SetPid(reg.AgentID, reg.Pid) // a hook gives no pid, and the pane command can read as a shell
+					regStore.SetPid(reg.AgentID, reg.Pid) // a hook gives no pid, and the pane command can read as a shell
 				}
 			}
 		}

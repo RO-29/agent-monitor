@@ -47,6 +47,11 @@ func workspaceRoots(th *OThread) []string {
 	if th.Worktree != nil && !th.Worktree.Removed && th.Worktree.Path != "" {
 		roots = append(roots, th.Worktree.Path)
 	}
+	for _, dir := range th.AddDirs {
+		if dir = strings.TrimSpace(dir); dir != "" {
+			roots = append(roots, dir)
+		}
+	}
 	var out []string
 	for _, r := range roots {
 		out = append(out, filepath.Clean(r))

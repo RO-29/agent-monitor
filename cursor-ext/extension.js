@@ -69,17 +69,30 @@ async function runFirstAvailable(candidates) {
   throw lastErr || new Error('no matching Cursor command available');
 }
 
+async function runIfAvailable(name, args) {
+  const all = new Set(await vscode.commands.getCommands(true));
+  if (!all.has(name)) {
+    return { unsupported: true, status: 'unsupported', error: name + ' is not available in this Cursor build' };
+  }
+  return vscode.commands.executeCommand(name, ...args);
+}
+
 async function runOp(op) {
   const cmd = (name, ...args) => vscode.commands.executeCommand(name, ...args);
   const queueArgs = op.index != null ? [op.composerId, op.index] : [op.composerId];
   switch (op.op) {
     case 'accept': return cmd('composer.acceptPendingFromNotification', op.composerId);
     case 'reject': return cmd('composer.rejectPendingFromNotification', op.composerId);
+    case 'approveShell': return runIfAvailable('composer.approvePendingShellToolDecision', [op.composerId]);
     case 'allowlist': return cmd('composer.approvePendingShellToolDecisionAllowlist', op.composerId);
     case 'skip': return cmd('composer.skipPendingShellToolDecision', op.composerId);
-    case 'acceptPlan': return cmd('composer.acceptPlan', op.composerId);
+    case 'acceptPlan': return runIfAvailable('composer.acceptPlan', [op.composerId]);
     case 'acceptAll': return cmd('composer.accept_all', op.composerId);
     case 'rejectAll': return cmd('composer.reject_all', op.composerId);
+    case 'acceptDiff': return runIfAvailable('composer.accept_diff', [op.composerId]);
+    case 'acceptDiffFile':
+      return runIfAvailable('composer.accept_diff_file', op.text ? [op.composerId, op.text] : [op.composerId]);
+    case 'diffSummary': return runIfAvailable('composer.diff_summary', [op.composerId]);
     case 'stop':
       return runFirstAvailable([
         ['composer.cancelChat', [op.composerId]],
@@ -91,34 +104,46 @@ async function runOp(op) {
       return runFirstAvailable([
         ['composer.resumeCurrentChat', []],
       ]);
-    case 'send': {
-      const text = String(op.text == null ? '' : op.text);
-      if (!text) throw new Error('empty send text');
-      if (op.composerId) await cmd('composer.openComposer', op.composerId);
-      return runFirstAvailable([
-        ['composer.submitChat', [op.composerId, text]],
-        ['composer.sendChat', [op.composerId, text]],
-        ['composer.submitComposer', [op.composerId, text]],
-        ['workbench.action.chat.submit', [{ inputValue: text }]],
-      ]);
-    }
+    case 'send':
+      return { unsupported: true, status: 'unsupported', error: 'direct chat send commands are unavailable; use desktopBridge' };
     case 'queueSteer': return cmd('composer.queue.steer', ...queueArgs);
     case 'queueInterrupt': return cmd('composer.queue.interrupt', ...queueArgs);
     case 'queueMoveToNewChat': return cmd('composer.queue.moveToNewChat', ...queueArgs);
     case 'open': return cmd('composer.openComposer', op.composerId);
     case 'clipboard': return vscode.env.clipboard.writeText(String(op.text == null ? '' : op.text));
-    case 'newChat': return cmd('workbench.action.chat.open', { query: op.text });
+    case 'createComposer':
+      return runFirstAvailable([
+        ['composer.createComposer', op.text ? [{ text: op.text }] : []],
+        ['composer.newAgentChat', op.text ? [{ text: op.text }] : []],
+      ]);
+    case 'newChat':
+      return runFirstAvailable([
+        ['composer.newAgentChat', op.text ? [{ query: op.text }] : []],
+        ['composer.createComposer', op.text ? [{ query: op.text }] : []],
+        ['workbench.action.chat.open', [{ query: op.text }]],
+      ]);
     case 'ping': return undefined;
     default: throw new Error('unknown op');
   }
 }
 
 async function handle(op, windowId, sig) {
-  let ok = true, error = '';
-  try { await runOp(op); } catch (e) { ok = false; error = e && e.message ? e.message : String(e); }
-  out.appendLine(`op ${clip(op.id)} ${clip(op.op)} ${ok ? 'ok' : 'fail: ' + clip(error)}`);
+  let ok = true, error = '', status = 'ok';
   try {
-    await post('/api/cursor/ext/result', { window: windowId, id: op.id, ok, error }, sig);
+    const res = await runOp(op);
+    if (res && res.unsupported) {
+      ok = false;
+      status = res.status || 'unsupported';
+      error = res.error || 'unsupported command';
+    }
+  } catch (e) {
+    ok = false;
+    status = 'error';
+    error = e && e.message ? e.message : String(e);
+  }
+  out.appendLine(`op ${clip(op.id)} ${clip(op.op)} ${ok ? 'ok' : status + ': ' + clip(error)}`);
+  try {
+    await post('/api/cursor/ext/result', { window: windowId, id: op.id, ok, status, error }, sig);
   } catch (e) {
     if (!sig.aborted) out.appendLine('result post error: ' + clip(e.message));
   }

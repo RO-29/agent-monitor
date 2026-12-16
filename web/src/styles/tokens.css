@@ -33,6 +33,7 @@
   --tool-opencode: #a78bfa;
   --tool-cursor: #38bdf8;
   --tool-cursor-agent: #06b6d4;
+  --tool-pi: #deb853;
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.2);
   --shadow-md: 0 6px 16px rgba(0, 0, 0, 0.4);
   --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.55);
@@ -87,6 +88,7 @@
   --tool-opencode: #7c3aed;
   --tool-cursor: #0284c7;
   --tool-cursor-agent: #0891b2;
+  --tool-pi: #946800;
   --shadow-sm: 0 1px 2px rgba(15, 18, 25, 0.05);
   --shadow-md: 0 4px 12px rgba(15, 18, 25, 0.08);
   --shadow-lg: 0 16px 40px rgba(15, 18, 25, 0.12);

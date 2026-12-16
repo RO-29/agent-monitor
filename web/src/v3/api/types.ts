@@ -13,6 +13,8 @@ export interface Question {
   multiSelect?: boolean;
   isOther?: boolean;
   isSecret?: boolean;
+  placeholder?: string;
+  prefill?: string;
   options: { label: string; description?: string; preview?: string }[];
 }
 export interface Approval {

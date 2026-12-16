@@ -33,6 +33,7 @@ enum Tok {
     static let opencode = Color(light: 0xb3447a, dark: 0xe57aa8)
     static let gemini = Color(light: 0x5d7f1c, dark: 0xa9cc5c)
     static let cursor = Color(light: 0x4b5260, dark: 0xb9bfca)
+    static let pi = Color(light: 0x946800, dark: 0xdeb853)
     static let idle = Color(light: 0xcdcdd3, dark: 0x46464c)
     static let read = Color(light: 0x4f7fd6, dark: 0x86a3ff)
     static let onOk = Color(light: 0xffffff, dark: 0x0d2316)
@@ -47,6 +48,7 @@ enum Tok {
         case "opencode": return opencode
         case "gemini": return gemini
         case "cursor": return cursor
+        case "pi": return pi
         default: return muted
         }
     }
@@ -160,6 +162,9 @@ func agentKey(_ agent: String) -> String {
 }
 
 func agentName(_ agent: String) -> String {
+    let raw = agent.lowercased().split(separator: ":").first.map(String.init) ?? ""
+    if raw == "codex-desktop" { return "Codex Desktop" }
+    if raw == "claude-desktop" { return "Claude Desktop" }
     switch agentKey(agent) {
     case "claude": return "Claude Code"
     case "codex": return "Codex"
@@ -199,6 +204,7 @@ enum Theme {
         case "codex": return "chevron.left.forwardslash.chevron.right"
         case "opencode": return "curlybraces"
         case "cursor": return "cursorarrow.rays"
+        case "pi": return "function"
         default: return "terminal"
         }
     }

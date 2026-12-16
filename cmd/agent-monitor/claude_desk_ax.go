@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,6 +81,102 @@ var claudeDeskDismissed = struct {
 
 var openClaudeDesktopApp = func() error {
 	return exec.Command("open", "-b", claudeDesktopBundle).Run()
+}
+
+var openClaudeDesktopExec = func(args ...string) error {
+	return exec.Command("open", args...).Run()
+}
+
+var openClaudeDesktopURL = func(rawURL string) error {
+	rawURL = strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(rawURL, "claude://") || len(rawURL) == len("claude://") || strings.ContainsAny(rawURL, "\r\n\x00") {
+		return errors.New("claude deep-link url must use claude:// scheme")
+	}
+	return openClaudeDesktopExec("-b", claudeDesktopBundle, "--", rawURL)
+}
+
+func claudeDeepLinkEscape(s string) string {
+	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
+}
+
+// claudeDesktopDeepLinkContinue builds a deep link that opens a Claude Desktop Code session.
+func claudeDesktopDeepLinkContinue(sessionID string) string {
+	id := claudeDesktopRawID(sessionID)
+	if id == "" {
+		return ""
+	}
+	return "claude://code/continue?session=" + claudeDeepLinkEscape(id) + "&source=agent-monitor"
+}
+
+// claudeDesktopDeepLinkNeedsInput builds a deep link focused on a waiting Desktop session.
+func claudeDesktopDeepLinkNeedsInput(sessionID string) string {
+	id := claudeDesktopRawID(sessionID)
+	if id == "" {
+		return ""
+	}
+	return "claude://code/needs-input?session=" + claudeDeepLinkEscape(id)
+}
+
+// claudeDesktopDeepLinkNew builds a deep link to start a new Claude Desktop Code session.
+func claudeDesktopDeepLinkNew(folder, prompt string) string {
+	var parts []string
+	if dir := strings.TrimSpace(folder); dir != "" {
+		parts = append(parts, "folder="+claudeDeepLinkEscape(dir))
+	}
+	if text := strings.TrimSpace(prompt); text != "" {
+		parts = append(parts, "prompt="+claudeDeepLinkEscape(text))
+	}
+	parts = append(parts, "source=agent-monitor")
+	return "claude://code/new?" + strings.Join(parts, "&")
+}
+
+// claudeDesktopDeepLinkResumeCLI builds a deep link to hand a Claude CLI session to Desktop.
+func claudeDesktopDeepLinkResumeCLI(cliSessionID string) string {
+	id := claudeDesktopRawID(cliSessionID)
+	if id == "" {
+		return ""
+	}
+	return "claude://resume?session=" + claudeDeepLinkEscape(id)
+}
+
+func claudeDesktopDeepLinkForSession(rawID string) string {
+	m := claudeDesktopMeta(rawID)
+	if m == nil {
+		return ""
+	}
+	targetID := firstOf(m.LocalID, m.CLISessionID, claudeDesktopRawID(rawID))
+	if m.WaitingInput || m.InterruptedAtPermissionsCard || m.needsUserInput() {
+		return claudeDesktopDeepLinkNeedsInput(targetID)
+	}
+	return claudeDesktopDeepLinkContinue(targetID)
+}
+
+func openClaudeDesktopContinue(sessionID string) error {
+	u := claudeDesktopDeepLinkContinue(sessionID)
+	if u == "" {
+		return errors.New("session id required")
+	}
+	return openClaudeDesktopURL(u)
+}
+
+func openClaudeDesktopNeedsInput(sessionID string) error {
+	u := claudeDesktopDeepLinkNeedsInput(sessionID)
+	if u == "" {
+		return errors.New("session id required")
+	}
+	return openClaudeDesktopURL(u)
+}
+
+func openClaudeDesktopNew(folder, prompt string) error {
+	return openClaudeDesktopURL(claudeDesktopDeepLinkNew(folder, prompt))
+}
+
+func openClaudeDesktopResumeCLI(cliSessionID string) error {
+	u := claudeDesktopDeepLinkResumeCLI(cliSessionID)
+	if u == "" {
+		return errors.New("cli session id required")
+	}
+	return openClaudeDesktopURL(u)
 }
 
 func claudeDeskAXStatus(now time.Time) (connected, axTrusted, appRunning, ready bool) {
@@ -264,7 +361,7 @@ func claudeDeskSessionRunning(rawID string) bool {
 		}
 	}
 	if m := claudeDesktopMeta(rawID); m != nil {
-		if m.WaitingInput || m.InterruptedAtPermissionsCard || m.InterruptedAwaitingPerson {
+		if m.WaitingInput || m.InterruptedAtPermissionsCard || m.InterruptedAwaitingPerson || m.StoppedUntilPersonSends {
 			return false
 		}
 		if m.TurnOpenAt > 0 && m.TurnOpenAt >= m.LastActivityAt && time.Since(time.UnixMilli(m.TurnOpenAt)) < idleAfter {
@@ -532,7 +629,7 @@ func needsYouClaudeDesktop(held map[string]bool) []NeedsYouItem {
 		}
 
 		waitingPerm := m.InterruptedAtPermissionsCard || m.WaitingInput
-		blocked := strings.EqualFold(m.PostTurnSummary.StatusCategory, "blocked") || m.PostTurnSummary.NeedsAction || m.InterruptedAwaitingPerson
+		blocked := m.needsUserInput()
 		hitCard := card != nil && cardMatchesTitle(card.WindowTitle, m.Title)
 		if hitCard {
 			cardMatched = true
@@ -552,6 +649,12 @@ func needsYouClaudeDesktop(held map[string]bool) []NeedsYouItem {
 			reason = "waiting"
 		case m.InterruptedAtPermissionsCard:
 			reason = "perm"
+		case m.StandingAsk.Text != "":
+			reason = "standing_ask"
+		case strings.EqualFold(m.PostTurnSummary.StatusCategory, "need_input"), strings.EqualFold(m.PostTurnSummary.StatusCategory, "needs_input"):
+			reason = "need_input"
+		case strings.EqualFold(m.PostTurnSummary.StatusCategory, "failed"):
+			reason = "failed"
 		case hitCard:
 			reason = "card"
 		}
@@ -560,7 +663,7 @@ func needsYouClaudeDesktop(held map[string]bool) []NeedsYouItem {
 			continue
 		}
 
-		msg := firstOf(m.WaitingMessage, m.PostTurnSummary.Headline, m.PostTurnSummary.StatusDetail, m.PostTurnSummary.Summary)
+		msg := m.summaryMessage()
 		if hitCard && card.Summary != "" {
 			msg = firstOf(msg, card.Summary)
 		}
@@ -924,6 +1027,28 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 		}
 		text := strings.TrimSpace(in.Text)
 		_, _, _, ready := claudeDeskAXStatus(time.Now())
+		// Prefer a verified claude:// deep link over AX sidebar clicking when focusing a Desktop session.
+		if deepURL := claudeDesktopDeepLinkForSession(rawID); deepURL != "" {
+			if err := openClaudeDesktopURL(deepURL); err == nil {
+				if text != "" {
+					if ready && !claudeDeskSessionRunning(rawID) {
+						if _, sendErr := claudeDeskAXCallOp(claudeDeskAXOp{
+							Op:        "send",
+							SessionID: rawID,
+							Title:     claudeDeskSessionTitle(rawID),
+							Text:      text,
+						}, 15*time.Second); sendErr != nil {
+							writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": sendErr.Error()})
+							return
+						}
+					} else {
+						claudeDeskEnqueue(rawID, text)
+					}
+				}
+				writeJSON(w, map[string]any{"ok": true, "deepLink": deepURL})
+				return
+			}
+		}
 		if ready {
 			if _, err := claudeDeskAXCallOp(claudeDeskAXOp{
 				Op:        "open",

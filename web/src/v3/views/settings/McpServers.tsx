@@ -24,7 +24,7 @@ interface McpGroup {
   error?: string;
 }
 
-const AGENT: Record<string, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor Agent", opencode: "opencode" };
+const AGENT: Record<string, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor Agent", opencode: "OpenCode", pi: "Pi" };
 const STATE: Record<string, [string, string]> = { ok: ["ok", "Connected"], "needs-auth": ["need", "Needs sign-in"], failed: ["er", "Failed"], unknown: ["t", "Unknown"] };
 
 const msgOf = (e: unknown) =>

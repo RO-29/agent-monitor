@@ -28,7 +28,20 @@ import (
 const cursorDeskPrefix = "cursordb:"
 
 func cursorDesktopDir() string {
-	return filepath.Join(homeDir(), "Library", "Application Support", "Cursor", "User")
+	base := filepath.Join(homeDir(), "Library", "Application Support")
+	primary := filepath.Join(base, "Cursor", "User")
+	if _, err := os.Stat(filepath.Join(primary, "globalStorage", "state.vscdb")); err == nil {
+		return primary
+	}
+	grokDir := filepath.Join(base, "Grok Build", "User")
+	if _, err := os.Stat(filepath.Join(grokDir, "globalStorage", "state.vscdb")); err == nil {
+		return grokDir
+	}
+	return primary
+}
+
+func cursorDesktopAppInstalled() bool {
+	return len(cursorInstalledAppBundles()) > 0
 }
 
 func openCursorDesktop() (*sql.DB, error) {
@@ -1232,19 +1245,33 @@ func parseCursorComposerMeta(data []byte) cursorComposerMeta {
 	return m
 }
 
-// cursorDesktopComposerMeta reads composerData:<raw> from Cursor's state.vscdb with safe empty fallback.
+// cursorDesktopComposerMeta reads composerData:<raw> from state.vscdb and merges cached preCompact stats.
 func cursorDesktopComposerMeta(raw string) cursorComposerMeta {
 	if strings.TrimSpace(raw) == "" {
 		return cursorComposerMeta{}
 	}
-	db, err := openCursorDesktop()
-	if err != nil {
-		return cursorComposerMeta{}
+	var m cursorComposerMeta
+	if db, err := openCursorDesktop(); err == nil {
+		defer db.Close()
+		var val []byte
+		if db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key=? LIMIT 1`, "composerData:"+raw).Scan(&val) == nil {
+			m = parseCursorComposerMeta(val)
+		}
 	}
-	defer db.Close()
-	var val []byte
-	if err := db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key=? LIMIT 1`, "composerData:"+raw).Scan(&val); err != nil {
-		return cursorComposerMeta{}
+	if cached, ok := lookupCursorContextStats(raw); ok {
+		if m.Model == "" && cached.Model != "" {
+			m.Model = cached.Model
+		}
+		if cached.ContextTokens > 0 {
+			m.ContextUsed = cached.ContextTokens
+		}
+		if cached.ContextWindow > 0 {
+			m.ContextWindow = cached.ContextWindow
+		}
+		if cached.ContextPct > 0 || cached.ContextTokens > 0 || cached.ContextWindow > 0 {
+			m.ContextPct = cached.ContextPct
+			m.HasContext = true
+		}
 	}
-	return parseCursorComposerMeta(val)
+	return m
 }
