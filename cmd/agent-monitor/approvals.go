@@ -393,6 +393,14 @@ func cursorPayload(p hookPayload) hookPayload {
 	case "beforeMCPExecution":
 		p.ToolName = "mcp__" + p.MCPServer + "__" + p.ToolName
 		_, p.ToolInput = cursorToolOf("", p.ToolInput)
+	case "beforeReadFile":
+		p.ToolName = "Read"
+		fp := firstOf(str(p.raw["file_path"]), str(p.raw["path"]))
+		_, in := cursorToolOf("Read", p.ToolInput)
+		if fp != "" && str(in["file_path"]) == "" {
+			in["file_path"] = fp
+		}
+		p.ToolInput = in
 	case "preToolUse":
 		p.ToolName, p.ToolInput = cursorToolOf(p.ToolName, p.ToolInput)
 	default:
@@ -703,6 +711,15 @@ func (s *ApprovalStore) denyDecision(a *Approval) *approvalDecision {
 func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.Request) {
 	var p hookPayload
 	body, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+	if hook == hookCursor {
+		// Wrap preToolUse/beforeReadFile before full decode so decode errors cannot emit "ask".
+		var ev struct {
+			HookEventName string `json:"hook_event_name"`
+		}
+		if json.Unmarshal(body, &ev) == nil && (ev.HookEventName == "preToolUse" || ev.HookEventName == "beforeReadFile") {
+			w = cursorOutWriter{w}
+		}
+	}
 	if err := json.Unmarshal(body, &p); err != nil {
 		passHook(w, hook)
 		return
@@ -720,8 +737,10 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 			publishCursorChat(p.SessionID)
 			publishV3("needs-you", "", nil)
 		}
-		if p.HookEventName == "preToolUse" {
-			w = cursorOutWriter{w}
+		if p.HookEventName == "preToolUse" || p.HookEventName == "beforeReadFile" {
+			if _, wrapped := w.(cursorOutWriter); !wrapped {
+				w = cursorOutWriter{w}
+			}
 		}
 		// preToolUse and the older before* hooks can report one call: one card answers both.
 		if key := cursorDupKey(p); key != "" {
@@ -1427,6 +1446,14 @@ func (s *ApprovalStore) routes(mux *http.ServeMux) {
 			}
 			d.limited = callerLevel(r) < LevelAdmin
 			d.device, d.proof = callerDevice(r), requestProof(r)
+			if handled, out, code, err := resolveWave5Approval(r.Context(), parts[0], d); handled {
+				if err != nil {
+					bad(code, err.Error())
+					return
+				}
+				writeJSON(w, out)
+				return
+			}
 			a, code, err := s.decide(parts[0], d)
 			if err != nil {
 				bad(code, err.Error())

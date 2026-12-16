@@ -39,6 +39,7 @@ function inline(raw: string): string {
 const isTableSep = (l: string) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l) && l.includes("-");
 const cells = (l: string) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
 const LIST_RE = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+const HR_RE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 
 function list(lines: string[], i: number): [string, number] {
   const base = LIST_RE.exec(lines[i])!;
@@ -50,6 +51,7 @@ function list(lines: string[], i: number): [string, number] {
   let sub = "";
   while (i < lines.length) {
     const l = lines[i];
+    if (HR_RE.test(l)) break;
     const m = LIST_RE.exec(l);
     if (m && m[1].length === indent && /\d/.test(m[2]) === ordered) {
       if (cur) items.push(inline(cur.join(" ")) + sub);
@@ -63,6 +65,14 @@ function list(lines: string[], i: number): [string, number] {
     } else if (cur && l.trim() && /^\s{2,}/.test(l) && !m) {
       cur.push(l.trim());
       i++;
+    } else if (!l.trim() && cur) {
+      // Keep loose lists and indented sub-lists together across blank lines.
+      let k = i + 1;
+      while (k < lines.length && !lines[k].trim()) k++;
+      const nm = k < lines.length && !HR_RE.test(lines[k]) ? LIST_RE.exec(lines[k]) : null;
+      if (nm && (nm[1].length > indent || (nm[1].length === indent && /\d/.test(nm[2]) === ordered))) {
+        i = k;
+      } else break;
     } else break;
   }
   if (cur) items.push(inline(cur.join(" ")) + sub);
@@ -101,12 +111,13 @@ export function mdToHtml(src: string): string {
     const h = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(l);
     if (h) {
       flush();
-      const n = Math.min(h[1].length + 2, 6);
-      out.push(`<h${n} class="mdh">${inline(h[2])}</h${n}>`);
+      const lvl = h[1].length;
+      const n = Math.min(lvl + 2, 6);
+      out.push(`<h${n} class="mdh mdh-${lvl}">${inline(h[2])}</h${n}>`);
       i++;
       continue;
     }
-    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(l)) {
+    if (HR_RE.test(l)) {
       flush();
       out.push("<hr>");
       i++;

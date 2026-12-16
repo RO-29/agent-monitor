@@ -169,14 +169,17 @@ type opencodeMessageTime struct {
 }
 
 type opencodeMessageInfo struct {
-	ID        string                 `json:"id"`
-	SessionID string                 `json:"sessionID,omitempty"`
-	Role      string                 `json:"role"`
-	ParentID  string                 `json:"parentID,omitempty"`
-	Error     any                    `json:"error,omitempty"`
-	Tokens    *opencodeMessageTokens `json:"tokens,omitempty"`
-	Cost      float64                `json:"cost,omitempty"`
-	Time      opencodeMessageTime    `json:"time,omitempty"`
+	ID         string                 `json:"id"`
+	SessionID  string                 `json:"sessionID,omitempty"`
+	Role       string                 `json:"role"`
+	ParentID   string                 `json:"parentID,omitempty"`
+	ProviderID string                 `json:"providerID,omitempty"`
+	ModelID    string                 `json:"modelID,omitempty"`
+	Model      *opencodeModelRef      `json:"model,omitempty"`
+	Error      any                    `json:"error,omitempty"`
+	Tokens     *opencodeMessageTokens `json:"tokens,omitempty"`
+	Cost       float64                `json:"cost,omitempty"`
+	Time       opencodeMessageTime    `json:"time,omitempty"`
 }
 
 type opencodePartTime struct {
@@ -238,14 +241,99 @@ type opencodeHTTPQuestion struct {
 	ToolCallID    string                 `json:"toolCallID,omitempty"`
 }
 
+type opencodeModelLimit struct {
+	Context int `json:"context,omitempty"`
+	Input   int `json:"input,omitempty"`
+	Output  int `json:"output,omitempty"`
+}
+
+type opencodeModelCapabilities struct {
+	Temperature bool `json:"temperature,omitempty"`
+	Reasoning   bool `json:"reasoning,omitempty"`
+	Attachment  bool `json:"attachment,omitempty"`
+	ToolCall    bool `json:"toolcall,omitempty"`
+}
+
 type opencodeProviderModel struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Reasoning   bool           `json:"reasoning,omitempty"`
-	Attachment  bool           `json:"attachment,omitempty"`
-	ToolCall    bool           `json:"tool_call,omitempty"`
-	Variants    map[string]any `json:"variants,omitempty"`
-	ContextSize int            `json:"context,omitempty"`
+	ID           string                     `json:"id"`
+	Name         string                     `json:"name"`
+	Temperature  bool                       `json:"temperature,omitempty"`
+	Reasoning    bool                       `json:"reasoning,omitempty"`
+	Attachment   bool                       `json:"attachment,omitempty"`
+	ToolCall     bool                       `json:"tool_call,omitempty"`
+	Variants     map[string]any             `json:"variants,omitempty"`
+	ContextSize  int                        `json:"context,omitempty"`
+	InputLimit   int                        `json:"input,omitempty"`
+	OutputLimit  int                        `json:"output,omitempty"`
+	Limit        *opencodeModelLimit        `json:"limit,omitempty"`
+	Capabilities *opencodeModelCapabilities `json:"capabilities,omitempty"`
+}
+
+// UnmarshalJSON decodes both OpenCode 1.x nested limit/capabilities and flat legacy fields.
+func (m *opencodeProviderModel) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ID           string                     `json:"id"`
+		Name         string                     `json:"name"`
+		Temperature  *bool                      `json:"temperature,omitempty"`
+		Reasoning    *bool                      `json:"reasoning,omitempty"`
+		Attachment   *bool                      `json:"attachment,omitempty"`
+		ToolCall     *bool                      `json:"tool_call,omitempty"`
+		ToolCallAlt  *bool                      `json:"toolcall,omitempty"`
+		Variants     map[string]any             `json:"variants,omitempty"`
+		ContextSize  int                        `json:"context,omitempty"`
+		InputLimit   int                        `json:"input,omitempty"`
+		OutputLimit  int                        `json:"output,omitempty"`
+		Limit        *opencodeModelLimit        `json:"limit,omitempty"`
+		Capabilities *opencodeModelCapabilities `json:"capabilities,omitempty"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	m.ID = raw.ID
+	m.Name = raw.Name
+	m.Variants = raw.Variants
+	m.Limit = raw.Limit
+	m.Capabilities = raw.Capabilities
+	m.ContextSize = raw.ContextSize
+	m.InputLimit = raw.InputLimit
+	m.OutputLimit = raw.OutputLimit
+	if raw.Limit != nil {
+		if raw.Limit.Context > 0 {
+			m.ContextSize = raw.Limit.Context
+		}
+		if raw.Limit.Input > 0 {
+			m.InputLimit = raw.Limit.Input
+		}
+		if raw.Limit.Output > 0 {
+			m.OutputLimit = raw.Limit.Output
+		}
+	}
+	if raw.Temperature != nil {
+		m.Temperature = *raw.Temperature
+	}
+	if raw.Reasoning != nil {
+		m.Reasoning = *raw.Reasoning
+	}
+	if raw.Attachment != nil {
+		m.Attachment = *raw.Attachment
+	}
+	if raw.ToolCall != nil {
+		m.ToolCall = *raw.ToolCall
+	} else if raw.ToolCallAlt != nil {
+		m.ToolCall = *raw.ToolCallAlt
+	}
+	if raw.Capabilities != nil {
+		m.Temperature = raw.Capabilities.Temperature || m.Temperature
+		m.Reasoning = raw.Capabilities.Reasoning || m.Reasoning
+		m.Attachment = raw.Capabilities.Attachment || m.Attachment
+		m.ToolCall = raw.Capabilities.ToolCall || m.ToolCall
+	}
+	return nil
+}
+
+type opencodeConfigProviders struct {
+	Providers []opencodeProviderInfo `json:"providers"`
+	Default   map[string]string      `json:"default"`
 }
 
 type opencodeProviderInfo struct {
@@ -722,6 +810,60 @@ func (c *opencodeHTTPClient) ListProviders(ctx context.Context) (*opencodeProvid
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (c *opencodeHTTPClient) ConfigProviders(ctx context.Context) (*opencodeConfigProviders, error) {
+	var out opencodeConfigProviders
+	if _, _, err := c.doJSON(ctx, http.MethodGet, "/config/providers", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *opencodeHTTPClient) DeleteSession(ctx context.Context, sessionID string) error {
+	_, _, err := c.doJSON(ctx, http.MethodDelete, "/session/"+url.PathEscape(sessionID), nil, nil, nil)
+	return err
+}
+
+func (c *opencodeHTTPClient) UpdateSession(ctx context.Context, sessionID, title string) (*opencodeHTTPSessionInfo, error) {
+	var out opencodeHTTPSessionInfo
+	if _, _, err := c.doJSON(ctx, http.MethodPatch, "/session/"+url.PathEscape(sessionID), nil, map[string]any{"title": title}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *opencodeHTTPClient) GlobalHealth(ctx context.Context) (json.RawMessage, error) {
+	_, body, err := c.doJSON(ctx, http.MethodGet, "/global/health", nil, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(body), nil
+}
+
+func (c *opencodeHTTPClient) TUIPublish(ctx context.Context, eventType string, properties map[string]any) error {
+	payload := map[string]any{"type": eventType}
+	if properties != nil {
+		payload["properties"] = properties
+	}
+	_, _, err := c.doJSON(ctx, http.MethodPost, "/tui/publish", nil, payload, nil)
+	return err
+}
+
+func (c *opencodeHTTPClient) VCS(ctx context.Context) (json.RawMessage, error) {
+	_, body, err := c.doJSON(ctx, http.MethodGet, "/vcs", nil, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(body), nil
+}
+
+func (c *opencodeHTTPClient) FileStatus(ctx context.Context) (json.RawMessage, error) {
+	_, body, err := c.doJSON(ctx, http.MethodGet, "/file/status", nil, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(body), nil
 }
 
 func (c *opencodeHTTPClient) ListAgents(ctx context.Context) ([]opencodeAgentInfo, error) {
@@ -1421,6 +1563,12 @@ func (m *opencodeHTTPManager) HandleEvent(srv *opencodeHTTPServer, ev opencodeSS
 		if st != nil {
 			st.SetState(ToolOpencode, sessionID, StateRunning, "")
 		}
+	case "todo.updated", "session.compacted", "vcs.branch.updated":
+		publishV3("opencode", sid(ToolOpencode, sessionID), map[string]any{
+			"event":      ev.Type,
+			"sessionId":  sessionID,
+			"properties": ev.Properties,
+		})
 	}
 }
 
@@ -1511,6 +1659,10 @@ func parseOpencodeProcLine(line string) (opencodeHTTPProc, bool) {
 	for i, a := range args {
 		switch {
 		case a == "serve" || a == "web":
+			hasHTTPFlag = true
+		case a == "--hostname" || strings.HasPrefix(a, "--hostname="):
+			hasHTTPFlag = true
+		case a == "--mdns" || strings.HasPrefix(a, "--mdns="):
 			hasHTTPFlag = true
 		case a == "--port" && i+1 < len(args):
 			hasHTTPFlag = true

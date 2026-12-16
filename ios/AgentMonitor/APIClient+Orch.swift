@@ -107,6 +107,10 @@ extension APIClient {
         try await post("/api/orch/threads/\(enc(id))/effort", body: ["effort": effort])
     }
 
+    func drivenCompact(_ id: String) async throws {
+        try await post("/api/orch/threads/\(enc(id))/compact", body: [:])
+    }
+
     func drivenClose(_ id: String) async throws {
         try await post("/api/orch/threads/\(enc(id))/close", body: [:])
     }
@@ -192,16 +196,16 @@ extension APIClient {
         try await cliSendFull(sessionID, text: text, attachments: attachments).queued
     }
 
-    struct CLISent { var queued: Bool; var panel: String; var menu: Bool }
+    struct CLISent { var queued: Bool; var panel: String; var menu: Bool; var transport: String? = nil }
 
     /// As cliSend, plus the panel a Claude slash command drew (/usage); menu means it waits in the terminal.
     func cliSendFull(_ sessionID: String, text: String, attachments: [String]) async throws -> CLISent {
-        struct R: Decodable { var queued: Bool?; var panel: String?; var menu: Bool? }
+        struct R: Decodable { var queued: Bool?; var panel: String?; var menu: Bool?; var transport: String? }
         var body: [String: Any] = ["text": text]
         if !attachments.isEmpty { body["attachments"] = attachments }
         let data = try await post("/api/session/\(enc(sessionID))/cli-queue/send", body: body)
         let r = try? JSONDecoder().decode(R.self, from: data)
-        return CLISent(queued: r?.queued ?? false, panel: r?.panel ?? "", menu: r?.menu ?? false)
+        return CLISent(queued: r?.queued ?? false, panel: r?.panel ?? "", menu: r?.menu ?? false, transport: r?.transport)
     }
 
     func subagentItems(_ sessionID: String, agentID: String, after: Int64?) async throws -> WatchedItems {

@@ -65,12 +65,17 @@ struct Composer: View {
     @State private var pickedModel: String? = nil
     @State private var pickedMode: String? = nil
     @State private var pickedEffort: String? = nil
+    @State private var pickedConfig: [String: String] = [:]
     @State private var capabilities: ThreadCapabilities? = nil
     @State private var stopHaptic = 0
     @State private var resumeHaptic = 0
     @State private var queueExpanded = false
 
     private var capabilityID: String? { draftID ?? drivenID ?? sessionID }
+    private var activeTransport: Wave5Transport? {
+        let uds = session?.claudeUdsReady == true || draftID.flatMap { store.thread($0)?.claudeUdsReady } == true
+        return Wave5Transport.active(agent: agent, caps: capabilities, driven: drivenID != nil, claudeUdsReady: uds, paneSendable: pane?.sendable == true)
+    }
 
     private var sessionID: String? { if case .watched(let s) = target { return s } else { return nil } }
     private var drivenID: String? { if case .driven(let d) = target { return d } else { return nil } }
@@ -322,8 +327,7 @@ struct Composer: View {
             } else if isCursorDesktopSession || cursorDesktop || capabilities?.kind == "cursor-desktop" {
                 await openInCursor()
             } else if session?.entrypoint == "codex-desktop" || capabilities?.kind == "codex-desktop" {
-                status = "Open this thread in Codex Desktop on your Mac."
-                ToastCenter.shared.show("Open in Codex Desktop on your Mac", icon: "macwindow")
+                await wakeCodexDesktop()
             } else {
                 store.tab = .settings
             }
@@ -373,6 +377,18 @@ struct Composer: View {
             drivenPickerBar(d)
         } else if let sid = sessionID, !isCursorDesktopSession, !isClaudeDesktopSession, reachable {
             watchedControlBar(sid)
+        } else if agentKey(agent) == "codex", capabilities?.wave5?.codexWakeEligible == true {
+            HStack(spacing: 8) {
+                if let tr = activeTransport { transportBadgeView(tr) }
+                Button {
+                    Task { await wakeCodexDesktop() }
+                } label: {
+                    Label("Wake Codex Desktop", systemImage: "bell.badge")
+                }
+                .buttonStyle(.am(.ghost)).disabled(acting)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 6)
         }
         if let error {
             Text(error).font(.footnote).foregroundStyle(Tok.err).lineLimit(4).padding(.horizontal, 6)
@@ -620,6 +636,7 @@ struct Composer: View {
         pickedModel = nil
         pickedMode = nil
         pickedEffort = nil
+        pickedConfig = [:]
         capabilities = nil
         tray.threadID = drivenID
         #if DEBUG
@@ -1370,14 +1387,66 @@ struct Composer: View {
         let hasModel = modelSup && (!drivenModelChoices.isEmpty || !(pickedModel ?? capabilities?.controls?.model?.current ?? model ?? "").isEmpty)
         let hasMode = modeSup && (!drivenModeChoices.isEmpty || !(pickedMode ?? capabilities?.controls?.mode?.current ?? drivenMode ?? "").isEmpty)
         let hasEffort = effortSup && (!drivenEffortChoices.isEmpty || !(pickedEffort ?? capabilities?.controls?.effort?.current ?? drivenEffort ?? "").isEmpty)
+        let extraConfigs = capabilities?.wave5?.extraModelConfig ?? []
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
+                if let tr = activeTransport { transportBadgeView(tr) }
                 if hasModel { modelMenuChip(d) }
                 if hasMode { modeMenuChip(d) }
                 if hasEffort { effortMenuChip(d) }
+                ForEach(extraConfigs) { opt in configMenuChip(d, opt: opt) }
                 if let pct = contextPercent { contextBadgeView(pct) }
             }
             .padding(.horizontal, 6)
+        }
+    }
+
+    private func transportBadgeView(_ tr: Wave5Transport) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: tr.icon).font(.caption2)
+            Text(tr.label).lineLimit(1)
+        }
+        .font(Typo.xs.weight(.medium))
+        .foregroundStyle(tr.native ? Tok.accent : Tok.muted)
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(tr.native ? Tok.accent.opacity(0.11) : Tok.panel2, in: Capsule())
+        .overlay(Capsule().stroke(tr.native ? Tok.accent.opacity(0.28) : Tok.lineHair, lineWidth: 0.75))
+    }
+
+    @ViewBuilder
+    private func configMenuChip(_ d: String, opt: AcpConfigOption) -> some View {
+        let pending = pickedConfig[opt.id]
+        let validPending = pending.flatMap { v in opt.choices.contains(where: { $0.value == v }) ? v : nil }
+        let cur = validPending ?? opt.current
+        let curLabel = opt.choices.first(where: { $0.value == cur })?.label ?? cur
+        Menu {
+            ForEach(opt.choices) { ch in
+                Button {
+                    Task { await setDrivenConfig(d, opt: opt, value: ch.value) }
+                } label: {
+                    if ch.value == cur { Label(ch.label, systemImage: "checkmark") } else { Text(ch.label) }
+                }
+            }
+        } label: {
+            pickerChipLabel("\(opt.displayName): \(curLabel)")
+        }
+        .disabled(acting)
+    }
+
+    private func setDrivenConfig(_ d: String, opt: AcpConfigOption, value: String) async {
+        acting = true
+        defer { acting = false }
+        let prev = pickedConfig[opt.id]
+        pickedConfig[opt.id] = value
+        do {
+            try await api.drivenConfig(d, configId: opt.id, value: value)
+            error = nil
+            status = "\(opt.displayName) set to \(value)."
+            await loadCapabilities()
+            pickedConfig.removeValue(forKey: opt.id)
+        } catch {
+            pickedConfig[opt.id] = prev
+            self.error = error.localizedDescription
         }
     }
 
@@ -1517,9 +1586,11 @@ struct Composer: View {
         let capModel = capabilities?.controls?.model?.supported == true ? (capabilities?.controls?.model?.current ?? "") : ""
         let capMode = mode.isEmpty && capabilities?.controls?.mode?.supported == true ? (capabilities?.controls?.mode?.current ?? "") : ""
         let capEffort = capabilities?.controls?.effort?.supported == true ? (capabilities?.controls?.effort?.current ?? "") : ""
-        if !mode.isEmpty || !capModel.isEmpty || !capMode.isEmpty || !capEffort.isEmpty || (busyCLI && pane?.sendable == true) || contextPercent != nil {
+        let tr = activeTransport
+        if tr != nil || !mode.isEmpty || !capModel.isEmpty || !capMode.isEmpty || !capEffort.isEmpty || (busyCLI && pane?.sendable == true) || contextPercent != nil {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
+                    if let tr { transportBadgeView(tr) }
                     if !mode.isEmpty, pane?.sendable == true {
                         Button {
                             Task {
@@ -1935,7 +2006,14 @@ struct Composer: View {
                 return
             } else if let sid = sessionID {
                 let sent = try await api.cliSendFull(sid, text: body, attachments: ids)
-                status = sent.queued ? "\(cliName) is busy and queued the message." : nil
+                let viaLabel = Wave5Transport.info(for: sent.transport)?.label
+                if sent.queued {
+                    status = viaLabel.map { "\(cliName) queued the message via \($0)." } ?? "\(cliName) is busy and queued the message."
+                } else if let viaLabel, Wave5Transport.info(for: sent.transport)?.native == true {
+                    status = "Sent via \(viaLabel)."
+                } else {
+                    status = nil
+                }
                 if !body.isEmpty, !body.hasPrefix("/"), !body.hasPrefix("!") {
                     NotificationCenter.default.post(name: .chatSent, object: nil,
                                                     userInfo: ["sid": sid, "text": body, "queued": sent.queued || busyCLI])
@@ -1979,6 +2057,32 @@ struct Composer: View {
             // 409: a prompt is open in the terminal, or the terminal cannot be reached.
             self.error = error.localizedDescription
             status = nil
+        }
+    }
+
+    private func wakeCodexDesktop() async {
+        let raw = nativeID.isEmpty ? ((sessionID ?? "").split(separator: ":", maxSplits: 1).last.map(String.init) ?? "") : nativeID
+        guard !raw.isEmpty else {
+            status = "Open this thread in Codex Desktop on your Mac."
+            ToastCenter.shared.show("Open in Codex Desktop on your Mac", icon: "macwindow")
+            return
+        }
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        acting = true
+        defer { acting = false }
+        do {
+            let res = try await api.codexDesktopWake(threadId: raw, message: body.isEmpty ? "Continue." : body)
+            if !body.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines) == body {
+                text = ""
+                DraftStore.shared.clear(draftKey)
+            }
+            let via = Wave5Transport.info(for: res.transport)?.label ?? "Codex Wake"
+            error = nil
+            status = "Woke Codex Desktop via \(via)."
+            ToastCenter.shared.show("Woke Codex Desktop", icon: "bell.badge.fill")
+            await loadCapabilities()
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 

@@ -437,6 +437,22 @@ func registerPromptAnswerRoute(mux *http.ServeMux) {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
 			return
 		}
+		if strings.HasPrefix(in.Key, "codex-hook:") || strings.HasPrefix(in.Key, "codex-bridge:") || strings.HasPrefix(in.Key, "cursor-daemon:") {
+			ans := strings.ToLower(strings.TrimSpace(in.Answer))
+			beh := "deny"
+			if ans == "yes" || ans == "allow" || ans == "approve" || (ans == "option" && (in.Option == "allow" || in.Option == "approve")) {
+				beh = "allow"
+			}
+			dec := approvalDecision{Behavior: beh, OptionID: in.Option}
+			if handled, out, code, err := resolveWave5Approval(r.Context(), in.Key, dec); handled {
+				if err != nil {
+					writeJSONStatus(w, code, map[string]any{"error": err.Error()})
+					return
+				}
+				writeJSON(w, out)
+				return
+			}
+		}
 		if id := r.PathValue("id"); strings.HasPrefix(in.Key, "oc-perm:") {
 			idx := strings.LastIndexByte(in.Key, ':')
 			permID := ""

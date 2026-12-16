@@ -111,7 +111,11 @@ export const api = {
   forgetPane: (sessionId: string) => send<{ ok: boolean }>("DELETE", `/api/pane/registration/${enc(sessionId)}`),
   namePane: (sessionId: string, alias: string) => send<{ ok: boolean }>("POST", `/api/pane/name/${enc(sessionId)}`, { alias }),
   sendText: (sessionId: string, text: string, enter: boolean) =>
-    send<{ ok: boolean; pane: string; session: string }>("POST", `/api/session/send/${enc(sessionId)}`, { text, enter }),
+    send<{ ok: boolean; pane?: string; session?: string; via?: string; transport?: string; host?: string }>(
+      "POST",
+      `/api/session/send/${enc(sessionId)}`,
+      { text, enter },
+    ),
   /** Answers the open terminal prompt; the daemon reads the screen and refuses a changed prompt. */
   answerPrompt: (sessionId: string, answer: "yes" | "no" | "option" | "dismiss", key?: string, option?: string) =>
     send<{ ok: boolean }>("POST", `/api/session/prompt/${enc(sessionId)}`, { answer, key, option }),

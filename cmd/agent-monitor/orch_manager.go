@@ -26,6 +26,7 @@ func (e *orchHTTPError) Error() string { return e.msg }
 
 func orchConflict(msg string) error   { return &orchHTTPError{409, msg} }
 func orchBadRequest(msg string) error { return &orchHTTPError{400, msg} }
+func orchForbidden(msg string) error  { return &orchHTTPError{403, msg} }
 
 // OrchManager owns the driven threads and one codex app-server child per live thread.
 type OrchManager struct {
@@ -915,4 +916,90 @@ func (m *OrchManager) NativeQueueStart(ctx context.Context, id string) (*CodexQu
 		return nil, orchBadRequest("native queue start is supported on Codex threads")
 	}
 	return cd.QueueStart(ctx)
+}
+
+// OpencodeDriver returns the driven opencodeHTTPDriver for a thread or native session id.
+func (m *OrchManager) OpencodeDriver(id string) (*opencodeHTTPDriver, error) {
+	if tid := m.resolveDriverID(id); tid != "" {
+		id = tid
+	}
+	d, err := m.driver(id)
+	if err != nil {
+		return nil, err
+	}
+	od, ok := d.(*opencodeHTTPDriver)
+	if !ok {
+		return nil, orchBadRequest("thread is not an OpenCode HTTP driver")
+	}
+	return od, nil
+}
+
+// AnyOpencodeDriver returns any currently loaded opencodeHTTPDriver for global OpenCode queries.
+func (m *OrchManager) AnyOpencodeDriver() *opencodeHTTPDriver {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, d := range m.drivers {
+		if od, ok := d.(*opencodeHTTPDriver); ok {
+			return od
+		}
+	}
+	return nil
+}
+
+// PiDriver returns the driven piDriver for a thread or native session id.
+func (m *OrchManager) PiDriver(id string) (*piDriver, error) {
+	if tid := m.resolveDriverID(id); tid != "" {
+		id = tid
+	}
+	d, err := m.driver(id)
+	if err != nil {
+		return nil, err
+	}
+	pd, ok := d.(*piDriver)
+	if !ok {
+		return nil, orchBadRequest("thread is not a Pi RPC driver")
+	}
+	return pd, nil
+}
+
+// ACPDriver returns the driven acpDriver for a thread or native session id.
+func (m *OrchManager) ACPDriver(id string) (*acpDriver, error) {
+	if tid := m.resolveDriverID(id); tid != "" {
+		id = tid
+	}
+	d, err := m.driver(id)
+	if err != nil {
+		return nil, err
+	}
+	ad, ok := d.(*acpDriver)
+	if !ok {
+		return nil, orchBadRequest("thread is not an ACP driver")
+	}
+	return ad, nil
+}
+
+// SetConfigOption sets an ACP config option (context, fast, maxMode, thought_level) on a driven thread.
+func (m *OrchManager) SetConfigOption(id, configID, value string) ([]acpConfigOption, error) {
+	ad, err := m.ACPDriver(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := ad.SetConfigOption(configID, value); err != nil {
+		return nil, err
+	}
+	return ad.acpModelConfigOptions(), nil
+}
+
+func (m *OrchManager) resolveDriverID(id string) string {
+	if id == "" {
+		return ""
+	}
+	if _, err := m.store.Thread(id); err == nil {
+		return id
+	}
+	_, raw := splitAgentID(id)
+	if raw == "" {
+		raw = id
+	}
+	return m.DrivenID(raw)
 }

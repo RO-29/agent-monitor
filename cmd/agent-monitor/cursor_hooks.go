@@ -124,7 +124,7 @@ func cursorNotes(p hookPayload, a *Approval, cli bool) []string {
 	return notes
 }
 
-// cursorOutWriter adds preToolUse "decision" and "reason" keys and preserves updated_input and additional_context.
+// cursorOutWriter enforces allow/deny only on preToolUse/beforeReadFile (never "ask") and mirrors decision/reason.
 type cursorOutWriter struct{ http.ResponseWriter }
 
 func (w cursorOutWriter) Write(b []byte) (int, error) {
@@ -132,7 +132,12 @@ func (w cursorOutWriter) Write(b []byte) (int, error) {
 	if json.Unmarshal(b, &m) != nil || m["permission"] == nil {
 		return w.ResponseWriter.Write(b)
 	}
-	if perm := str(m["permission"]); perm == "allow" || perm == "deny" {
+	perm := str(m["permission"])
+	if perm == "ask" {
+		perm = "allow"
+		m["permission"] = "allow"
+	}
+	if perm == "allow" || perm == "deny" {
 		m["decision"] = perm
 		if r := str(m["user_message"]); r != "" {
 			m["reason"] = r
@@ -226,11 +231,43 @@ func cursorDupFinish(key string, e *dupEntry, w *dupWriter) {
 	})
 }
 
-// The Cursor hooks agent-monitor wires. Shell and MCP calls use their own hooks, so preToolUse matches the other tools.
+// The Cursor hooks agent-monitor wires. Keep the first four positions stable for wire diagnostics.
 var cursorHookEventList = []string{
 	"beforeShellExecution", "beforeMCPExecution", "preToolUse", "stop",
 	"sessionStart", "sessionEnd", "beforeSubmitPrompt", "subagentStart", "subagentStop",
 	"postToolUse", "postToolUseFailure", "afterFileEdit", "afterAgentResponse", "preCompact",
+	"beforeReadFile", "afterShellExecution", "afterMCPExecution", "afterAgentThought", "workspaceOpen",
+}
+
+type CursorGlassHookCaps struct {
+	HooksSupported       []string `json:"hooksSupported"`
+	PreToolUseDecisions  []string `json:"preToolUseDecisions"`
+	BeforeShellDecisions []string `json:"beforeShellDecisions"`
+	HookCanDo            []string `json:"hookCanDo"`
+	RequiresCursorDaemon []string `json:"requiresCursorDaemon"`
+}
+
+func CursorGlassHookCapabilities() CursorGlassHookCaps {
+	return CursorGlassHookCaps{
+		HooksSupported:       append([]string(nil), cursorHookEventList...),
+		PreToolUseDecisions:  []string{"allow", "deny"},
+		BeforeShellDecisions: []string{"allow", "deny", "ask"},
+		HookCanDo: []string{
+			"tool_permission_allow_deny",
+			"shell_permission_allow_deny_ask",
+			"before_read_file_gate",
+			"stop_followup_message",
+			"subagent_start_and_stop_followup",
+			"lifecycle_thought_and_context_telemetry",
+		},
+		RequiresCursorDaemon: []string{
+			"session_create_fork_rename",
+			"send_and_interrupt_turn",
+			"queued_turn_hold_cancel_reorder_edit",
+			"ask_question_create_plan_switch_mode_mcp_auth_exec_replies",
+			"file_checkpoint_restore",
+		},
+	}
 }
 
 const cursorPreToolMatcher = "Write|Edit|StrReplace|SearchReplace|Delete|Read|WebFetch|WebSearch|Task|EditNotebook|ApplyPatch|AskQuestion|SwitchMode|CreatePlan|ComputerUse|GenerateImage|CallMcpTool"
@@ -443,11 +480,56 @@ func (s *ApprovalStore) handleCursorEvent(w http.ResponseWriter, r *http.Request
 			handleCursorPreCompact(store, raw, p)
 		case "afterAgentResponse":
 			handleCursorAfterAgentResponse(store, raw, p)
-		case "postToolUse", "postToolUseFailure", "afterFileEdit":
+		case "afterAgentThought":
+			handleCursorAfterAgentThought(store, raw, p)
+		case "workspaceOpen":
+			handleCursorWorkspaceOpen(store, raw, p)
+		case "postToolUse", "postToolUseFailure", "afterFileEdit", "afterShellExecution", "afterMCPExecution":
 			handleCursorObservationEvent(store, raw, p)
 		}
 	}
 	writeJSON(w, map[string]any{})
+}
+
+func handleCursorAfterAgentThought(st *Store, raw string, p cursorEventPayload) {
+	thought := strings.TrimSpace(firstOf(p.Text, p.Message, p.Response))
+	detail := clipString(thought, 400)
+	recordCursorLiveActivity(raw, cursorHookActivity{Event: "afterAgentThought", Text: detail})
+	if st != nil {
+		st.Upsert(UpsertInput{
+			Tool:      ToolCursor,
+			SessionID: raw,
+			Cwd:       p.Cwd,
+			HasCwd:    p.Cwd != "",
+			EventKind: "AfterAgentThought",
+			EventText: detail,
+		})
+		st.Touch(sid(ToolCursor, raw))
+	}
+	publishCursorChat(raw)
+}
+
+func handleCursorWorkspaceOpen(st *Store, raw string, p cursorEventPayload) {
+	dir := p.Cwd
+	if dir == "" && len(p.WorkspaceRoots) > 0 {
+		dir = p.WorkspaceRoots[0]
+	}
+	recordCursorLiveActivity(raw, cursorHookActivity{Event: "workspaceOpen", FilePath: dir, Text: dir})
+	if st != nil && dir != "" {
+		st.Upsert(UpsertInput{
+			Tool:      ToolCursor,
+			SessionID: raw,
+			Cwd:       dir,
+			HasCwd:    true,
+			EventKind: "WorkspaceOpen",
+			EventText: dir,
+		})
+	}
+	publishV3("cursor-workspace", sid(ToolCursor, raw), map[string]any{
+		"sessionId":      raw,
+		"cwd":            dir,
+		"workspaceRoots": p.WorkspaceRoots,
+	})
 }
 
 func handleCursorPreCompact(st *Store, raw string, p cursorEventPayload) {
@@ -526,6 +608,20 @@ func handleCursorObservationEvent(st *Store, raw string, p cursorEventPayload) {
 		detail = firstOf(filePath, toolName)
 		if toolName == "" {
 			toolName = "Edit"
+		}
+	case "afterShellExecution":
+		kind = "AfterShellExecution"
+		toolName = "Bash"
+		detail = firstOf(p.Command, toolName)
+		toolDelta = map[string]int{"Bash": 1}
+	case "afterMCPExecution":
+		kind = "AfterMCPExecution"
+		if p.MCPServer != "" && p.ToolName != "" {
+			toolName = "mcp__" + p.MCPServer + "__" + p.ToolName
+		}
+		detail = firstOf(toolName, p.Command)
+		if toolName != "" {
+			toolDelta = map[string]int{toolName: 1}
 		}
 	default:
 		if toolName != "" && filePath != "" {

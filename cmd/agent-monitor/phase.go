@@ -100,6 +100,11 @@ func withPhase(in []*Session) []*Session {
 			for _, e := range takeBgEnded(s.TranscriptPath) {
 				notifyBgEnd(s, e)
 			}
+			if live, ok := lookupClaudeLiveCached(s.SessionID, ""); ok {
+				cp.LiveStatus = live.Status
+				cp.LiveName = live.Name
+				cp.ClaudeUDSReady = live.MessagingReady
+			}
 		}
 		out[i] = &cp
 	}

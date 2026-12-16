@@ -402,6 +402,9 @@ export const orchApi = {
   setMode: (id: string, mode: string) => req<{ ok?: boolean; thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/mode`, { mode, value: mode }),
   setModel: (id: string, model: string) => req<{ ok?: boolean; thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/model`, { model, value: model }),
   setEffort: (id: string, effort: string) => req<{ ok: boolean; effort: string; thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/effort`, { effort }),
+  setConfig: (id: string, configId: string, value: string) =>
+    req<{ configOptions?: unknown[]; thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/config`, { configId, value }),
+  compact: (id: string) => req<unknown>("POST", `/api/orch/threads/${enc(id)}/compact`),
   fork: (id: string, b?: { checkpoint?: string; strategy?: "worktree" | "branch"; name?: string }) => req<{ thread: OThread; path: string; branch: string }>("POST", `/api/orch/threads/${enc(id)}/fork`, b || {}),
   children: (id: string) => req<OThreadDetail>("GET", `/api/orch/threads/${enc(id)}`).then((r) => r.children || []),
   close: (id: string) => req<unknown>("POST", `/api/orch/threads/${enc(id)}/close`),
@@ -1218,6 +1221,13 @@ export async function setEffort(id: string, effort: string): Promise<{ ok: boole
     if (prev) patchThread(id, { effort: prev.effort });
     throw e;
   }
+}
+
+export async function setThreadConfig(id: string, configId: string, value: string): Promise<{ configOptions?: unknown[]; thread?: OThread }> {
+  if (s.mock) return {};
+  const r = await orchApi.setConfig(id, configId, value);
+  if (r.thread?.id === id) rememberThread(r.thread);
+  return r;
 }
 
 export async function forkThread(id: string, body?: ForkThreadBody): Promise<{ thread: OThread; path: string; branch: string }> {

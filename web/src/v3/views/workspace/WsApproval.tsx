@@ -2,10 +2,13 @@
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 import "../../styles/workspace.css"; // the card carries its own styles wherever it shows
+import "../../styles/wave5.css";
 import { showToast } from "../../../app/toast";
 import { ApiError, v3 } from "../../api/client";
+import { dropNeedsYou, refreshNeedsYou } from "../../api/needsYou";
 import { agentCls, agentLabel, mockHooks, useOrch, type OItem, type ORequest } from "../../api/orch";
 import type { Approval, DecideBody, PermOption, Question } from "../../api/types";
+import { approvalProviderLabel, extractPlanMeta, isWave5ApprovalId, resolveWave5Approval, type CursorDaemonAskAnswer } from "../../api/wave5";
 import { AllowGroup, canAlways, DenyTarget, diffLines, DiffView, type Line } from "../../components/ApprovalCard";
 import { sentToTerminal, TermShownNote } from "../../components/TermShown";
 import { approvalKeyOk, useApproveKeys } from "../../keys";
@@ -113,12 +116,42 @@ const MH = (window as unknown as { webkit?: { messageHandlers?: Record<string, u
 const SURFACE: DecideBody["surface"] = MH?.approvals || MH?.layout ? "mac" : "web";
 
 /** true when the daemon took the decision, else "elsewhere" (409, answered first) or the daemon's reason. */
-export async function decideAskBody(ask: AskInfo, b: DecideBody, mock: boolean, silent = false): Promise<true | string> {
+export async function decideAskBody(
+  ask: AskInfo,
+  b: DecideBody,
+  mock: boolean,
+  silent = false,
+  wave5Opts?: { cursorAnswers?: CursorDaemonAskAnswer[]; planUri?: string },
+): Promise<true | string> {
   if (mock && mockHooks) {
     mockHooks.decide(ask.approvalId, b.behavior === "allow", b);
     return true;
   }
   const a = ask.approval;
+  if (isWave5ApprovalId(ask.approvalId)) {
+    try {
+      const res = await resolveWave5Approval(ask.approvalId, b, wave5Opts);
+      if (res === "elsewhere") {
+        dropNeedsYou(ask.approvalId);
+        void refreshNeedsYou();
+        if (!silent) showToast("Already answered", "Another surface answered first.");
+        return "elsewhere";
+      }
+      if (a) applyDecision({ ...a, state: b.behavior === "deny" ? "denied" : "allowed" });
+      dropNeedsYou(ask.approvalId);
+      void refreshNeedsYou();
+      return true;
+    } catch (e) {
+      const elsewhere = e instanceof ApiError && e.status === 409;
+      if (!silent) {
+        if (elsewhere) showToast("Already answered", "Another surface answered first.");
+        else showToast("Decision failed", (e as Error).message, { kind: "alert" });
+      }
+      void loadApprovals();
+      void refreshNeedsYou();
+      return elsewhere ? "elsewhere" : (e as Error).message;
+    }
+  }
   try {
     const r = await v3.decide(ask.approvalId, { surface: SURFACE, ...b });
     if (r && r.id) applyDecision(r);
@@ -281,6 +314,7 @@ function useDecide() {
 
 function Head({ ask }: { ask: AskInfo }) {
   const riskCls = ask.risk === "high" ? "p-err" : ask.risk === "low" ? "p-ok" : "p-need";
+  const prov = approvalProviderLabel(ask.approval);
   return (
     <div className="hd">
       <span className="st need">● Needs you</span>
@@ -290,6 +324,7 @@ function Head({ ask }: { ask: AskInfo }) {
         </Link>
       )}
       <span className={`wag ${agentCls(ask.agent)}`}>{agentLabel(ask.agent)}</span>
+      {prov && <span className="w5-prov-tag">{prov}</span>}
       <span>{ask.verb}</span>
       {ask.risk && <span className={`pill ${riskCls}`}>{ask.risk} risk</span>}
     </div>
@@ -479,6 +514,8 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
   const d = useDecide();
   const single = qs.length === 1 && !qs[0].multiSelect && qs[0].options.length > 0;
 
+  const optKey = (o: { id?: string; label: string }, idx: number) => (o.id ? `id:${o.id}` : `idx:${idx}:${o.label}`);
+
   // Answer keys prefer q.id when present, falling back to the question text.
   const submit = (over?: Record<string, string[]>, clearIdx?: number) => {
     const src = over || picked;
@@ -486,18 +523,32 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
     const missing = qs.filter((q, i) => !(src[qKey(q)] || []).length && !otherVal(q, i)).length;
     if (missing) return showToast("Answer every question", `${missing} of ${qs.length} still need an answer.`);
     const out: Record<string, string> = {};
+    const daemonAnswers: CursorDaemonAskAnswer[] = [];
     qs.forEach((q, i) => {
       const k = qKey(q);
       const ov = otherVal(q, i);
-      const p = q.multiSelect ? [...(src[k] || [])] : ov ? [] : [...(src[k] || [])];
+      const selKeys = q.multiSelect ? [...(src[k] || [])] : ov ? [] : [...(src[k] || [])];
+      const matched = selKeys
+        .map((sk) => q.options.find((o, optIdx) => optKey(o, optIdx) === sk))
+        .filter((o): o is Question["options"][number] => Boolean(o));
+      const p = matched.map((o) => o.label);
       if (ov) p.push(ov);
       if (p.length) out[k] = p.join(", ");
+      const selIds = matched.map((o) => o.id || o.label);
+      if (selIds.length || ov) {
+        daemonAnswers.push({
+          questionId: k,
+          selectedOptionIds: selIds.length ? selIds : undefined,
+          freeformText: ov || undefined,
+        });
+      }
     });
     if (!Object.keys(out).length) return;
     clearOther();
     setSecretOther({});
     const masked = qs.some((q) => q.isSecret);
-    void d.run(() => decideAskBody(ask, { behavior: "allow", answers: out }, mock, d.hasHook), masked ? "Answered" : "Answered: " + Object.values(out).join(", "), "allow");
+    const fire = () => decideAskBody(ask, { behavior: "allow", answers: out }, mock, d.hasHook, { cursorAnswers: daemonAnswers });
+    void d.run(fire, masked ? "Answered" : "Answered: " + Object.values(out).join(", "), "allow");
   };
   const decline = () => void d.run(() => decideAskBody(ask, { behavior: "deny", message: "The user declined to answer." }, mock, d.hasHook), "Declined", "deny");
   const { ref, isCur } = useAskSlot(ask.approvalId, (k) => {
@@ -520,18 +571,19 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
             </div>
             {q.options.length > 0 && (
               <div className="wq-opts" role={q.multiSelect ? "group" : "radiogroup"}>
-                {q.options.map((o) => {
-                  const on = (picked[k] || []).includes(o.label);
+                {q.options.map((o, optIdx) => {
+                  const ok = optKey(o, optIdx);
+                  const on = (picked[k] || []).includes(ok);
                   return (
                     <button
-                      key={o.label}
+                      key={ok}
                       className={`wq-o ${on ? "on" : ""}`}
                       role={q.multiSelect ? "checkbox" : "radio"}
                       aria-checked={on}
                       disabled={d.busy}
                       onClick={() => {
                         const cur = picked[k] || [];
-                        const next = q.multiSelect ? (on ? cur.filter((x) => x !== o.label) : [...cur, o.label]) : [o.label];
+                        const next = q.multiSelect ? (on ? cur.filter((x) => x !== ok) : [...cur, ok]) : [ok];
                         const all = { ...picked, [k]: next };
                         setPicked(all);
                         if (!q.multiSelect) setOtherVal(q, idx, "");
@@ -652,16 +704,28 @@ function PlanAsk({ ask }: { ask: AskInfo }) {
   useEffect(() => {
     setPickedMode(modeChoices[0]?.id || "manual");
   }, [ask.approvalId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const planMeta = extractPlanMeta(ask.approval?.input);
   const approve = () => {
     const sel = modeChoices.find((m) => m.id === pickedMode);
+    const updatedInput =
+      ask.agent === "claude"
+        ? ask.approval?.input
+        : planMeta.planUri
+          ? { ...(ask.approval?.input || {}), planUri: planMeta.planUri }
+          : undefined;
     const body: DecideBody = {
       behavior: "allow",
-      updatedInput: ask.agent === "claude" ? ask.approval?.input : undefined,
+      updatedInput,
       ...(sel?.isOptionId ? { optionId: sel.id } : pickedMode ? { planMode: pickedMode } : {}),
     };
-    void d.run(() => decideAskBody(ask, body, mock, d.hasHook), "Plan approved", "allow");
+    const fire = () => decideAskBody(ask, body, mock, d.hasHook, { planUri: planMeta.planUri || undefined });
+    void d.run(fire, "Plan approved", "allow");
   };
-  const keepPlanning = (m?: string) => void d.run(() => decideAskBody(ask, { behavior: "deny", message: (m ?? msg).trim() || "Keep planning. Do not start yet." }, mock, d.hasHook), "Keep planning", "deny");
+  const keepPlanning = (m?: string) => {
+    const reason = (m ?? msg).trim() || "Keep planning. Do not start yet.";
+    const fire = () => decideAskBody(ask, { behavior: "deny", message: reason }, mock, d.hasHook);
+    void d.run(fire, "Keep planning", "deny");
+  };
   const { ref, isCur } = useAskSlot(ask.approvalId, (k) => {
     if (d.flight.current) return;
     if (k === "a") {
@@ -671,9 +735,37 @@ function PlanAsk({ ask }: { ask: AskInfo }) {
   });
   return (
     <Card ask={ask} label="Plan approval" isCur={isCur} slotRef={ref}>
+      {(planMeta.isProject || planMeta.planUri) && (
+        <div className="w5-plan-badges">
+          {planMeta.isProject && <span className="w5-project-tag">Project plan</span>}
+          {planMeta.planUri && <span className="w5-uri-tag mono" title={planMeta.planUri}>{planMeta.planUri}</span>}
+        </div>
+      )}
       <div className="wplan">
         <Markdown text={ask.plan || ask.body} collapseAt={40} />
       </div>
+      {planMeta.phases.length > 0 && (
+        <div className="w5-plan-meta">
+          <div className="w5-phases">
+            <div className="w5-phases-h">Phases ({planMeta.phases.length})</div>
+            {planMeta.phases.map((ph, idx) => (
+              <div key={`${ph.name}-${idx}`} className="w5-phase-card">
+                <div className="w5-phase-name">{idx + 1}. {ph.name}</div>
+                {ph.todos.length > 0 && (
+                  <ul className="w5-phase-todos">
+                    {ph.todos.map((td, j) => (
+                      <li key={j}>
+                        <span>{td.content}</span>
+                        {td.status && <span className="w5-phase-status">({td.status})</span>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {allowedPrompts.length > 0 && (
         <div className="wa-prompts">
           <div className="wa-prompts-h">Pre-authorized prompts</div>

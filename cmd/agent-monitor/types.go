@@ -79,6 +79,9 @@ type Session struct {
 	Profile           string         `json:"profile,omitempty"`           // Claude config dir name when it is not the default one, such as "work"
 	Account           string         `json:"account,omitempty"`           // masked login of that config dir; set when this machine has several
 	CLIQueued         int            `json:"cliQueued,omitempty"`         // user messages in the CLI's own queue
+	LiveStatus        string         `json:"liveStatus,omitempty"`        // Claude ~/.claude/sessions busy/idle status
+	LiveName          string         `json:"liveName,omitempty"`          // Claude ~/.claude/sessions live name
+	ClaudeUDSReady    bool           `json:"claudeUdsReady,omitempty"`    // true when Claude messagingSocketPath + key are ready
 	RecentEvents      []RecentEvent  `json:"recentEvents"`
 }
 

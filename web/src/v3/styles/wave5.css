@@ -1,0 +1,345 @@
+/* Scoped Wave 5 native transport indicators, plan phase cards, and provider drawers. */
+
+.w5-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.12));
+  background: var(--panel-2, rgba(255, 255, 255, 0.04));
+  color: var(--fg-2, inherit);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.w5-pill.is-native {
+  border-color: color-mix(in srgb, var(--accent, #60a5fa) 36%, var(--line-2, transparent));
+  color: var(--fg, inherit);
+}
+.w5-pill.is-sent {
+  border-color: color-mix(in srgb, var(--ok, #34d399) 42%, var(--line-2, transparent));
+  color: var(--ok, #34d399);
+}
+.w5-pill.is-warn {
+  border-color: color-mix(in srgb, var(--need, #fbbf24) 42%, var(--line-2, transparent));
+  color: var(--need, #fbbf24);
+}
+.w5-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.12));
+  background: var(--panel-2, rgba(255, 255, 255, 0.04));
+  color: var(--fg-2, inherit);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.w5-pill-btn:hover {
+  border-color: color-mix(in srgb, var(--fg, #fff) 24%, transparent);
+  color: var(--fg, inherit);
+}
+.w5-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted, #888);
+  flex-shrink: 0;
+}
+.w5-dot.is-ok {
+  background: var(--ok, #34d399);
+}
+.w5-dot.is-accent {
+  background: var(--accent, #60a5fa);
+}
+.w5-dot.is-warn {
+  background: var(--need, #fbbf24);
+}
+
+/* Approval provider badge and CreatePlan phases */
+.w5-prov-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  border: 1px solid color-mix(in srgb, var(--accent, #60a5fa) 35%, var(--line-2, transparent));
+  background: color-mix(in srgb, var(--accent, #60a5fa) 10%, transparent);
+  color: var(--fg-2, inherit);
+  white-space: nowrap;
+}
+.w5-plan-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.w5-plan-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.w5-project-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent, #60a5fa) 14%, transparent);
+  color: var(--accent, #60a5fa);
+}
+.w5-uri-tag {
+  font-size: 11px;
+  color: var(--muted, #888);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.w5-phases {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  background: var(--panel-2, rgba(255, 255, 255, 0.03));
+}
+.w5-phases-h {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-2, inherit);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.w5-phase-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.w5-phase-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg, inherit);
+}
+.w5-phase-todos {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--fg-2, inherit);
+}
+.w5-phase-status {
+  margin-left: 6px;
+  font-size: 10.5px;
+  color: var(--muted, #888);
+}
+
+/* Inline contextual bar above composer (only rendered when active state warrants it) */
+.w5-inline-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  background: var(--panel-2, rgba(255, 255, 255, 0.03));
+  font-size: 12px;
+  color: var(--fg-2, inherit);
+}
+.w5-inline-spacer {
+  flex: 1 1 auto;
+}
+
+/* Popover / modal drawer for contextual Wave 5 controls */
+.w5-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 48px 16px 16px;
+}
+.w5-modal {
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100vh - 72px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.14));
+  background: var(--panel, #18181b);
+  color: var(--fg, inherit);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+.w5-modal-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+}
+.w5-modal-title {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.w5-modal-body {
+  padding: 12px 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.w5-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.09));
+  background: var(--panel-2, rgba(255, 255, 255, 0.025));
+}
+.w5-sec-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg, inherit);
+}
+.w5-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.w5-row-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.w5-sub {
+  font-size: 11px;
+  color: var(--muted, #888);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.w5-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.w5-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.w5-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.14));
+  background: var(--bg, rgba(0, 0, 0, 0.2));
+  color: var(--fg, inherit);
+  font-size: 12px;
+}
+.w5-code-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg, rgba(0, 0, 0, 0.25));
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  font-family: var(--f-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  color: var(--fg-2, inherit);
+  word-break: break-all;
+}
+.w5-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.w5-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.07));
+  background: var(--bg, rgba(0, 0, 0, 0.14));
+  font-size: 12px;
+}
+.w5-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--need, #fbbf24) 45%, var(--line, transparent));
+  background: color-mix(in srgb, var(--need, #fbbf24) 8%, var(--panel-2, transparent));
+  font-size: 12px;
+}
+@media (max-width: 760px) {
+  .w5-modal {
+    padding: 8px;
+  }
+  .w5-panel {
+    max-height: 92vh;
+  }
+  .w5-input-row {
+    flex-wrap: wrap;
+  }
+}
+.w5-err {
+  font-size: 11.5px;
+  color: var(--err, #f87171);
+}
+.w5-select {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.14));
+  background: var(--bg, rgba(0, 0, 0, 0.2));
+  color: var(--fg, inherit);
+  font-size: 11.5px;
+}
+.w5-side-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  padding: 2px 0;
+}

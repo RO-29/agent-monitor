@@ -82,6 +82,9 @@ func needsYou() []NeedsYouItem {
 	out = append(out, needsYouCursorStopped()...)
 	out = append(out, needsYouClaudeDesktop(held)...)
 	out = append(out, needsYouOpencodeWatched(held)...)
+	out = append(out, needsYouCodexHooks()...)
+	out = append(out, needsYouCodexBridge()...)
+	out = append(out, needsYouCursorDaemon()...)
 	out = append(out, needsYouHosts()...)
 	out = append(out, needsYouDrift()...)
 	if orchMgr != nil && orchMgr.store != nil {

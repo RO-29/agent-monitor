@@ -216,7 +216,13 @@ struct APIClient {
     // MARK: Pane bridge
 
     func send(_ id: String, text: String, enter: Bool) async throws {
-        try await post("/api/session/send/\(enc(id))", body: ["text": text, "enter": enter])
+        _ = try await sendReturningTransport(id, text: text, enter: enter)
+    }
+
+    func sendReturningTransport(_ id: String, text: String, enter: Bool) async throws -> String? {
+        struct R: Decodable { var transport: String? }
+        let data = try await post("/api/session/send/\(enc(id))", body: ["text": text, "enter": enter])
+        return (try? JSONDecoder().decode(R.self, from: data))?.transport
     }
     /// Answers the open terminal or desktop prompt; the daemon checks the prompt key first.
     func answerPrompt(_ id: String, answer: String, key: String?) async throws {
@@ -322,7 +328,14 @@ struct APIClient {
         try await get("/api/session/\(enc(sessionID))/place", as: SessionPlace.self)
     }
 
+    private static let pathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#%"))
+    private static let queryValueAllowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
     func enc(_ s: String) -> String {
-        s.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? s
+        s.addingPercentEncoding(withAllowedCharacters: Self.pathSegmentAllowed) ?? s
+    }
+
+    func encQuery(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: Self.queryValueAllowed) ?? s
     }
 }

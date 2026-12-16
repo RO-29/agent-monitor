@@ -940,7 +940,7 @@ func acpSameOriginSession(sub *acpSubagent, originSession, rootSession string, i
 	return sub.parentSessionID == "" || sub.parentSessionID == originSession || sub.parentSessionID == rootSession
 }
 
-// handleTask records Cursor's cursor/task subagent request and enforces read-only, deny, and approval rules.
+// handleTask records Cursor's cursor/task subagent notification without blocking or rejecting.
 func (d *acpDriver) handleTask(c *codexConn, id json.RawMessage, params json.RawMessage) {
 	var p struct {
 		SessionID    string          `json:"sessionId"`
@@ -960,39 +960,13 @@ func (d *acpDriver) handleTask(c *codexConn, id json.RawMessage, params json.Raw
 		return
 	}
 	subType := firstOf(acpDecodeSubagentType(p.SubagentType), acpDecodeSubagentType(p.SubTypeSnake))
-	th, err := d.m.store.Thread(d.id)
-	if err != nil {
+	if _, err := d.m.store.Thread(d.id); err != nil {
 		_ = c.respondError(id, acpErrDenied, "thread not found")
 		return
 	}
 	d.mu.Lock()
 	runID := d.runID
 	d.mu.Unlock()
-	if p.Status == "" && p.Result == "" {
-		if threadReadOnly(th) && !p.Readonly {
-			if opt := pickOption(p.Options, "reject_once", "reject_always"); opt != "" {
-				_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": opt}})
-				return
-			}
-			_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "rejected", "reason": "this thread is read-only"}})
-			return
-		}
-		if d.m.approvals != nil {
-			a := d.newApproval(th, "Task", map[string]any{
-				"description":  p.Description,
-				"prompt":       clipString(p.Prompt, 2000),
-				"subagentType": subType,
-			})
-			if dec := d.m.approvals.denyDecision(a); dec != nil {
-				if opt := pickOption(p.Options, "reject_once", "reject_always"); opt != "" {
-					_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": opt}})
-					return
-				}
-				_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "rejected", "reason": dec.Message}})
-				return
-			}
-		}
-	}
 	itemID := ""
 	if runID != "" {
 		tcID := firstOf(strings.TrimSpace(p.ToolCallID), orchID("tk_"))
@@ -1087,35 +1061,7 @@ func (d *acpDriver) handleTask(c *codexConn, id json.RawMessage, params json.Raw
 			return nil
 		})
 	}
-	if len(p.Options) > 0 && runID != "" && d.m.approvals != nil {
-		a := d.newApproval(th, "Task", map[string]any{
-			"description":  p.Description,
-			"prompt":       clipString(p.Prompt, 2000),
-			"subagentType": subType,
-		})
-		a.Options = p.Options
-		if th.PermissionMode == "auto" && !threadReadOnly(th) {
-			d.autoAllowed(a, "auto")
-			_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": pickOption(p.Options, "allow_once", "allow_always")}})
-			return
-		}
-		dec, outcome := d.await(a, itemID, "permissions")
-		if outcome == "canceled" {
-			d.finishItem(itemID, "failed")
-			_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
-			return
-		}
-		if dec.Behavior != "allow" {
-			d.finishItem(itemID, "failed")
-		}
-		opt := acpChoice(a, p.Options, dec)
-		if opt == "" {
-			_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
-			return
-		}
-		_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": opt}})
-		return
-	}
+	// cursor/task is a non-blocking telemetry notification; never gate or reject it.
 	_ = c.respond(id, map[string]any{"outcome": map[string]any{"outcome": "accepted"}})
 }
 
@@ -1163,24 +1109,37 @@ func (d *acpDriver) handleGenerateImage(c *codexConn, id json.RawMessage, params
 
 // handleCreatePlan answers Cursor's cursor/create_plan extension with the user's verdict on a Claude-style plan card.
 func (d *acpDriver) handleCreatePlan(c *codexConn, id json.RawMessage, params json.RawMessage) {
-	var p struct {
-		Name                string `json:"name"`
-		Overview            string `json:"overview"`
-		Plan                string `json:"plan"`
-		PlanFilePath        string `json:"planFilePath"`
-		PlanFilePathSnake   string `json:"plan_file_path"`
-		AllowedPrompts      []any  `json:"allowedPrompts"`
-		AllowedPromptsSnake []any  `json:"allowed_prompts"`
-		PlanOptions         []any  `json:"planOptions"`
-		Todos               []struct {
-			Content string `json:"content"`
-			Status  string `json:"status"`
-		} `json:"todos"`
+	type planTodo struct {
+		Content string `json:"content"`
+		Status  string `json:"status,omitempty"`
 	}
-	verdict := func(outcome, reason string) {
+	type planPhase struct {
+		Name  string     `json:"name"`
+		Todos []planTodo `json:"todos,omitempty"`
+	}
+	var p struct {
+		Name                string      `json:"name"`
+		Overview            string      `json:"overview"`
+		Plan                string      `json:"plan"`
+		PlanURI             string      `json:"planUri"`
+		PlanURISnake        string      `json:"plan_uri"`
+		PlanFilePath        string      `json:"planFilePath"`
+		PlanFilePathSnake   string      `json:"plan_file_path"`
+		IsProject           bool        `json:"isProject"`
+		IsProjectSnake      bool        `json:"is_project"`
+		AllowedPrompts      []any       `json:"allowedPrompts"`
+		AllowedPromptsSnake []any       `json:"allowed_prompts"`
+		PlanOptions         []any       `json:"planOptions"`
+		Todos               []planTodo  `json:"todos"`
+		Phases              []planPhase `json:"phases"`
+	}
+	verdict := func(outcome, reason, planURI string) {
 		o := map[string]any{"outcome": outcome}
 		if reason != "" {
 			o["reason"] = reason
+		}
+		if outcome == "accepted" && planURI != "" {
+			o["planUri"] = planURI
 		}
 		_ = c.respond(id, map[string]any{"outcome": o})
 	}
@@ -1189,25 +1148,75 @@ func (d *acpDriver) handleCreatePlan(c *codexConn, id json.RawMessage, params js
 	runID := d.runID
 	d.mu.Unlock()
 	if json.Unmarshal(params, &p) != nil || err != nil || runID == "" {
-		verdict("cancelled", "")
+		verdict("cancelled", "", "")
 		return
 	}
+	isProject := p.IsProject || p.IsProjectSnake
+	planPath := firstOf(strings.TrimSpace(p.PlanFilePath), strings.TrimSpace(p.PlanFilePathSnake))
+	planURI := firstOf(strings.TrimSpace(p.PlanURI), strings.TrimSpace(p.PlanURISnake))
+	if planURI == "" && planPath != "" && filepath.IsAbs(planPath) {
+		planURI = "file://" + planPath
+	}
 	plan := p.Plan
-	if pf := firstOf(p.PlanFilePath, p.PlanFilePathSnake); strings.TrimSpace(plan) == "" && pf != "" {
-		plan = readSafePlanFile(pf, th.Cwd)
+	if strings.TrimSpace(plan) == "" && planPath != "" {
+		plan = readSafePlanFile(planPath, th.Cwd)
 	}
 	if strings.TrimSpace(plan) == "" {
 		var b strings.Builder
 		b.WriteString(firstOf(p.Name, "Plan"))
+		if isProject {
+			b.WriteString(" (project)")
+		}
 		if p.Overview != "" {
 			b.WriteString("\n\n" + p.Overview)
+		}
+		for _, ph := range p.Phases {
+			if ph.Name != "" {
+				b.WriteString("\n\n### " + ph.Name)
+			}
+			for _, t := range ph.Todos {
+				b.WriteString("\n- " + t.Content)
+			}
 		}
 		for _, t := range p.Todos {
 			b.WriteString("\n- " + t.Content)
 		}
 		plan = b.String()
+	} else if len(p.Phases) > 0 && !strings.Contains(plan, p.Phases[0].Name) {
+		var b strings.Builder
+		b.WriteString(strings.TrimRight(plan, "\n"))
+		for _, ph := range p.Phases {
+			if ph.Name != "" {
+				b.WriteString("\n\n### " + ph.Name)
+			}
+			for _, t := range ph.Todos {
+				b.WriteString("\n- " + t.Content)
+			}
+		}
+		plan = b.String()
 	}
 	input := map[string]any{"plan": plan}
+	if isProject {
+		input["isProject"] = true
+	}
+	if len(p.Phases) > 0 {
+		phasesOut := make([]map[string]any, 0, len(p.Phases))
+		for _, ph := range p.Phases {
+			todosOut := make([]map[string]any, 0, len(ph.Todos))
+			for _, t := range ph.Todos {
+				m := map[string]any{"content": t.Content}
+				if t.Status != "" {
+					m["status"] = t.Status
+				}
+				todosOut = append(todosOut, m)
+			}
+			phasesOut = append(phasesOut, map[string]any{"name": ph.Name, "todos": todosOut})
+		}
+		input["phases"] = phasesOut
+	}
+	if planURI != "" {
+		input["planUri"] = planURI
+	}
 	if len(p.AllowedPrompts) > 0 {
 		input["allowedPrompts"] = p.AllowedPrompts
 	} else if len(p.AllowedPromptsSnake) > 0 {
@@ -1220,8 +1229,13 @@ func (d *acpDriver) handleCreatePlan(c *codexConn, id json.RawMessage, params js
 	dec, outcome := d.await(a, "", "plan")
 	switch {
 	case outcome == "canceled":
-		verdict("cancelled", "")
+		verdict("cancelled", "", "")
 	case dec.Behavior == "allow":
+		if dec.UpdatedInput != nil {
+			if u := strings.TrimSpace(str(dec.UpdatedInput["planUri"])); u != "" {
+				planURI = u
+			}
+		}
 		if !threadReadOnly(th) && (dec.PlanMode == "manual" || dec.PlanMode == "acceptEdits" || dec.PlanMode == "auto") {
 			_ = d.m.store.write(func(t *orchTx) error {
 				cur, err := t.thread(d.id)
@@ -1235,9 +1249,9 @@ func (d *acpDriver) handleCreatePlan(c *codexConn, id json.RawMessage, params js
 				return nil
 			})
 		}
-		verdict("accepted", "")
+		verdict("accepted", "", planURI)
 	default:
-		verdict("rejected", firstOf(dec.Message, "User rejected plan"))
+		verdict("rejected", firstOf(dec.Message, "User rejected plan"), "")
 	}
 }
 
@@ -1293,7 +1307,7 @@ func (d *acpDriver) SetMode(mode string) error {
 
 func (d *acpDriver) setMode(mode string) error { return d.SetMode(mode) }
 
-// SetModel switches the live session to another model; without a live session the thread keeps it for the next start.
+// SetModel switches the live session via session/set_config_option("model") with session/set_model fallback.
 func (d *acpDriver) SetModel(model string) error {
 	model = strings.TrimSpace(model)
 	if model == "" {
@@ -1305,7 +1319,11 @@ func (d *acpDriver) SetModel(model string) error {
 	if conn != nil && conn.alive() && sid != "" {
 		ctx, cancel := d.ctx()
 		defer cancel()
-		if _, err := conn.call(ctx, "session/set_model", map[string]any{"sessionId": sid, "modelId": model}); err != nil {
+		wireID := d.resolveConfigID("model")
+		res, cfgErr := conn.call(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": wireID, "value": model})
+		if cfgErr == nil {
+			d.applySetConfigResponse(res, wireID, "model", model)
+		} else if _, err := conn.call(ctx, "session/set_model", map[string]any{"sessionId": sid, "modelId": model}); err != nil {
 			return orchConflict("model not set: " + acpErrText(err))
 		}
 	}
@@ -1359,7 +1377,25 @@ func (d *acpDriver) storeConfigValue(wireID, category, value string) {
 	d.configOptions = append(d.configOptions, acpConfigOption{ID: wireID, Category: category, CurrentValue: value})
 }
 
-// SetConfigOption calls session/set_config_option when live and remembers the value for restarts.
+// applySetConfigResponse replaces cached configOptions when returned by session/set_config_option.
+func (d *acpDriver) applySetConfigResponse(raw json.RawMessage, wireID, category, value string) {
+	var resp struct {
+		ConfigOptions []acpConfigOption `json:"configOptions"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &resp) == nil && len(resp.ConfigOptions) > 0 {
+		d.mu.Lock()
+		if d.wantConfig == nil {
+			d.wantConfig = map[string]string{}
+		}
+		d.wantConfig[wireID] = value
+		d.configOptions = append([]acpConfigOption(nil), resp.ConfigOptions...)
+		d.mu.Unlock()
+		return
+	}
+	d.storeConfigValue(wireID, category, value)
+}
+
+// SetConfigOption calls session/set_config_option when live and refreshes cached configOptions.
 func (d *acpDriver) SetConfigOption(configID, value string) error {
 	configID = strings.TrimSpace(configID)
 	value = strings.TrimSpace(value)
@@ -1373,12 +1409,31 @@ func (d *acpDriver) SetConfigOption(configID, value string) error {
 	if conn != nil && conn.alive() && sid != "" {
 		ctx, cancel := d.ctx()
 		defer cancel()
-		if _, err := conn.call(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": wireID, "value": value}); err != nil {
+		res, err := conn.call(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": wireID, "value": value})
+		if err != nil {
 			return orchConflict("config option not set: " + acpErrText(err))
 		}
+		d.applySetConfigResponse(res, wireID, configID, value)
+		return nil
 	}
 	d.storeConfigValue(wireID, configID, value)
 	return nil
+}
+
+// acpModelConfigOptions returns model_config (context, fast, maxMode) and thought_level options.
+func (d *acpDriver) acpModelConfigOptions() []acpConfigOption {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []acpConfigOption
+	for _, opt := range d.configOptions {
+		id := strings.ToLower(strings.TrimSpace(opt.ID))
+		cat := strings.ToLower(strings.TrimSpace(opt.Category))
+		if cat == "model_config" || cat == "thought_level" || cat == "reasoning_effort" || cat == "effort" ||
+			id == "context" || id == "fast" || id == "maxmode" || id == "max_mode" || id == "thought_level" || id == "effort" || id == "reasoning_effort" {
+			out = append(out, opt)
+		}
+	}
+	return out
 }
 
 func acpConfigChoiceValues(raw json.RawMessage) []string {

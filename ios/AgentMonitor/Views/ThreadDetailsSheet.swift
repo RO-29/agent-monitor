@@ -160,6 +160,12 @@ struct ThreadDetailsSheet: View {
         if let r = thread?.repoName, !r.isEmpty { LabeledContent("Repo", value: r) }
         if git?.branch?.isEmpty ?? true, let b = session?.branch ?? thread?.ref, !b.isEmpty { mono("Branch", b) }
         if let m = session?.model ?? thread?.model, !m.isEmpty { mono("Model", m) }
+        if session?.claudeUdsReady == true || thread?.claudeUdsReady == true {
+            LabeledContent("Transport", value: "UDS Direct")
+        }
+        if let live = session?.liveStatus ?? thread?.liveStatus, !live.isEmpty {
+            LabeledContent("Live status", value: live)
+        }
         if let t = thread { LabeledContent("Started", value: relativeTime(t.startedAt) + " ago") }
         if let n = thread?.turns { LabeledContent("Turns", value: "\(n)") }
         if let s = session {

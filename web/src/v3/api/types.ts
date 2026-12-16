@@ -15,7 +15,7 @@ export interface Question {
   isSecret?: boolean;
   placeholder?: string;
   prefill?: string;
-  options: { label: string; description?: string; preview?: string }[];
+  options: { id?: string; label: string; description?: string; preview?: string }[];
 }
 export interface Approval {
   id: string;
@@ -242,6 +242,9 @@ export interface V3Thread extends Thread {
   kind?: "driven" | "watched"; // phase 6: driven threads are first-class rows
   status?: string; // driven: the orchestrator status
   spendUsd?: number;
+  liveStatus?: string;
+  liveName?: string;
+  claudeUdsReady?: boolean;
 }
 export interface Stack {
   id: string;

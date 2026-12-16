@@ -226,6 +226,7 @@ func TestCursorCLIHookCanGoToTerminal(t *testing.T) {
 	cursorHome(t, "")
 	e := newApprovalEnv(t)
 	e.s.reachable = func(string) bool { return true }
+	// preToolUse never returns "ask"; terminal passthrough rewrites to "allow".
 	ch := e.startHook("cursor", cursorPre("Write", map[string]any{"path": "/w/a", "contents": "x"}, nil))
 	a := e.waitPending()
 	if !a.Passable {
@@ -234,8 +235,20 @@ func TestCursorCLIHookCanGoToTerminal(t *testing.T) {
 	if code, body := e.decide(a.ID, map[string]any{"behavior": "terminal"}); code != 200 {
 		t.Fatalf("decide %d %s", code, body)
 	}
+	if r := <-ch; r.body["permission"] != "allow" || r.body["decision"] != "allow" {
+		t.Fatalf("preToolUse hook answered %+v, want allow (never ask)", r.body)
+	}
+	// beforeShellExecution accepts "ask" when handed back to the CLI terminal.
+	ch = e.startHook("cursor", map[string]any{"hook_event_name": "beforeShellExecution", "conversation_id": "cli1", "command": "make", "cwd": "/w", "cursor_version": "2026.11.22-e9042b2"})
+	a = e.waitPending()
+	if !a.Passable {
+		t.Fatal("a CLI beforeShellExecution hook with a terminal must be passable")
+	}
+	if code, body := e.decide(a.ID, map[string]any{"behavior": "terminal"}); code != 200 {
+		t.Fatalf("decide %d %s", code, body)
+	}
 	if r := <-ch; r.body["permission"] != "ask" {
-		t.Fatalf("hook answered %+v, want ask", r.body)
+		t.Fatalf("beforeShellExecution hook answered %+v, want ask", r.body)
 	}
 	ch = e.startHook("cursor", map[string]any{"hook_event_name": "beforeShellExecution", "conversation_id": "d2", "command": "make", "cwd": "/w", "cursor_version": "3.32.10"})
 	a = e.waitPending()

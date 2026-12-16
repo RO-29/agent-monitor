@@ -63,6 +63,8 @@ var accessRules = []accessRule{
 	// Inputs that only processes on this Mac send: hooks, agent and host registration, permission servers.
 	{"", "/events/", "", levelLocal},
 	{"", "/api/approvals/hook/", "", levelLocal},
+	{"POST", "/api/codex-hook$", "", levelLocal},
+	{"", "/api/pi/ext/", "", levelLocal},
 	{"", "/api/cursor/ext/", "", levelLocal},          // the agent-monitor extension inside Cursor
 	{"POST", "/api/secrets/request$", "", levelLocal}, // only the MCP helper on this Mac opens a card
 	{"POST", "/api/runs$", "", levelLocal},            // run_interactive from the MCP helper on this Mac
@@ -111,6 +113,15 @@ var accessRules = []accessRule{
 	{"POST", "/api/orch/threads/", "/fork", LevelAdmin},
 	{"POST", "/api/orch/threads/", "/open", LevelAdmin}, // opens an editor or a terminal on this machine
 	{"", "/api/orch/files$", "", LevelAdmin},
+	// Wave 5 admin-only controls (daemon process lifecycle, macOS URL open, file restore, shell exec).
+	{"POST", "/api/claude/deeplink$", "", LevelAdmin},
+	{"POST", "/api/cursor-daemon/start$", "", LevelAdmin},
+	{"POST", "/api/cursor-daemon/stop$", "", LevelAdmin},
+	{"POST", "/api/cursor-daemon/checkpoints/restore$", "", LevelAdmin},
+	{"POST", "/api/opencode/session/", "/shell", LevelAdmin},
+	{"POST", "/api/opencode/session/", "/shell/", LevelAdmin},
+	{"POST", "/api/pi/session/", "/bash", LevelAdmin},
+	{"POST", "/api/pi/session/", "/bash/", LevelAdmin},
 
 	// Driving the agents.
 	{"POST", "/api/approvals/", "/decide", LevelControl},
@@ -137,6 +148,29 @@ var accessRules = []accessRule{
 	{"PATCH DELETE", "/api/orch/threads/", "/queue/", LevelControl},
 	{"POST", "/api/orch/threads", "", LevelControl},
 	{"POST", "/api/session-title$", "", LevelControl},
+	// Wave 5 operator controls and status reads.
+	{"POST", "/api/codex-hooks/resolve$", "", LevelControl},
+	{"POST DELETE", "/api/codex-hooks/followup$", "", LevelControl},
+	{"POST", "/api/codex-desktop/wake$", "", LevelControl},
+	{"POST", "/api/codex-bridge/action$", "", LevelControl},
+	{"POST", "/api/cursor-daemon/sessions$", "", LevelControl},
+	{"POST", "/api/cursor-daemon/send$", "", LevelControl},
+	{"POST", "/api/cursor-daemon/queue$", "", LevelControl},
+	{"POST", "/api/cursor-daemon/respond$", "", LevelControl},
+	{"POST", "/api/opencode/tui/publish$", "", LevelControl},
+	{"POST PATCH DELETE", "/api/opencode/session/", "", LevelControl},
+	{"POST", "/api/pi/session/", "", LevelControl},
+	{"GET HEAD", "/api/claude/daemon-roster$", "", LevelControl},
+	{"GET HEAD", "/api/claude/cowork$", "", LevelControl},
+	{"GET HEAD", "/api/codex-hooks/status$", "", LevelControl},
+	{"GET HEAD", "/api/codex-hooks/pending$", "", LevelControl},
+	{"GET HEAD", "/api/codex-bridge/status$", "", LevelControl},
+	{"GET HEAD", "/api/cursor-daemon/interactions$", "", LevelControl},
+	{"GET HEAD", "/api/cursor-daemon/queue$", "", LevelControl},
+	{"GET HEAD", "/api/cursor-daemon/status$", "", LevelView},
+	{"GET HEAD", "/api/cursor-daemon/sessions$", "", LevelView},
+	{"GET HEAD", "/api/opencode/", "", LevelControl},
+	{"GET HEAD", "/api/wave5/capabilities$", "", LevelView},
 	{"POST DELETE", "/api/devices/me/bio-key$", "", LevelView}, // a device sets its own Face ID key; a replacement needs the old one
 	{"POST DELETE", "/api/devices/me/passkey$", "", LevelView},
 	{"POST", "/api/ios/renew$", "", LevelView}, // starts ios/resign.sh at most once per 30 min; view lets a peer pass the phone's ask on

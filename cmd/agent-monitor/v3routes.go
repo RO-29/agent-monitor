@@ -36,4 +36,5 @@ func registerV3Routes(mux *http.ServeMux) {
 	claudeProfileRoutes(mux)   // claude_profiles.go: the Claude config dirs (logins) on this machine
 	registerVoiceRoutes(mux)   // voice.go: dictation cleanup through ~/voice-dictation/clean.sh
 	registerCapabilityRoutes(mux)
+	registerWave5Routes(mux) // wave5_api.go: Claude UDS/Cowork, Codex hooks/bridge, Cursor daemon, P1 controls
 }

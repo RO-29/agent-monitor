@@ -173,6 +173,8 @@ type piDriver struct {
 	steeringMode    string
 	followUpMode    string
 	compacting      bool
+	autoCompaction  *bool
+	autoRetry       *bool
 	stats           *piSessionStats
 	piCommands      []piCommandInfo
 	uiPending       map[string]piUIPending
@@ -181,6 +183,8 @@ type piDriver struct {
 	uiNotifications []piNotification
 	uiEditorText    string
 	uiTitle         string
+	bashBuf         strings.Builder
+	watchCancel     context.CancelFunc
 }
 
 func newPiDriver(base orchBase, th *OThread) *piDriver {
@@ -300,18 +304,36 @@ func (d *piDriver) QueuedMessages() (steering []string, followUp []string) {
 func (d *piDriver) runTurn(runID, text string, imgs []orchImage) {
 	conn, err := d.ensurePi(runID)
 	if err == nil {
+		watchCtx, watchCancel := context.WithCancel(context.Background())
 		d.mu.Lock()
+		if d.watchCancel != nil {
+			d.watchCancel()
+		}
+		d.watchCancel = watchCancel
 		d.lastActive = time.Now()
 		d.mu.Unlock()
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		go d.watchPi(runID, ctx)
+		go d.watchPi(runID, watchCtx)
 		var cmd map[string]any
 		if cmd, err = piPromptCmd(text, imgs); err == nil {
-			cmd["id"] = "p." + runID
-			err = conn.write(cmd)
-			if errors.Is(err, errCodexExited) {
-				return // the exit handler ends the run
+			// Assign an RPC id and inspect disposition so handled slash commands finish immediately.
+			r, reqErr := d.requestWithContext(context.Background(), conn, cmd, d.m.rpcTimeout)
+			if reqErr != nil {
+				if errors.Is(reqErr, errCodexExited) {
+					return // the exit handler ends the run
+				}
+				err = reqErr
+			} else {
+				var ack struct {
+					Disposition string `json:"disposition"`
+				}
+				_ = json.Unmarshal(r.Data, &ack)
+				if strings.EqualFold(strings.TrimSpace(ack.Disposition), "handled") {
+					d.mu.Lock()
+					d.sawOutput = true
+					d.mu.Unlock()
+					d.finish(runID, "completed", "")
+					return
+				}
 			}
 		}
 	}
@@ -322,6 +344,10 @@ func (d *piDriver) runTurn(runID, text string, imgs []orchImage) {
 	mine := d.runID == runID
 	if mine {
 		d.runID = ""
+		if d.watchCancel != nil {
+			d.watchCancel()
+			d.watchCancel = nil
+		}
 	}
 	d.mu.Unlock()
 	if mine {
@@ -1293,6 +1319,10 @@ func (d *piDriver) finish(runID, status, errText string) {
 		d.mu.Unlock()
 		return
 	}
+	if d.watchCancel != nil {
+		d.watchCancel()
+		d.watchCancel = nil
+	}
 	if status == "" {
 		status = "completed"
 		switch {
@@ -1345,40 +1375,51 @@ func (d *piDriver) finish(runID, status, errText string) {
 // onLine handles one stdout line: a response to a command or a session event.
 func (d *piDriver) onLine(c *codexConn, line []byte) {
 	var ev struct {
-		Type    string `json:"type"`
-		ID      string `json:"id"`
-		Command string `json:"command"`
-		Method  string `json:"method"`
-		piResp
-		ToolCallID      string          `json:"toolCallId"`
-		ToolName        string          `json:"toolName"`
-		Args            map[string]any  `json:"args"`
-		Result          json.RawMessage `json:"result"`
-		Partial         json.RawMessage `json:"partialResult"`
-		IsError         bool            `json:"isError"`
-		Messages        []piEndMessage  `json:"messages"`
-		WillRetry       bool            `json:"willRetry"`
-		Aborted         bool            `json:"aborted"`
-		FinalError      string          `json:"finalError"`
-		ErrorMessage    string          `json:"errorMessage"`
-		Steering        []string        `json:"steering"`
-		FollowUp        []string        `json:"followUp"`
-		Level           string          `json:"level"`
-		Name            string          `json:"name"`
-		Title           string          `json:"title"`
-		Message         string          `json:"message"`
-		Options         []string        `json:"options"`
-		Placeholder     string          `json:"placeholder"`
-		Prefill         string          `json:"prefill"`
-		Timeout         int             `json:"timeout"`
-		NotifyType      string          `json:"notifyType"`
-		StatusKey       string          `json:"statusKey"`
-		StatusText      string          `json:"statusText"`
-		WidgetKey       string          `json:"widgetKey"`
-		WidgetLines     []string        `json:"widgetLines"`
-		WidgetPlacement string          `json:"widgetPlacement"`
-		Text            string          `json:"text"`
-		AME             struct {
+		Type             string          `json:"type"`
+		ID               string          `json:"id"`
+		Command          string          `json:"command"`
+		Method           string          `json:"method"`
+		Success          *bool           `json:"success"`
+		Error            string          `json:"error"`
+		Data             json.RawMessage `json:"data"`
+		ToolCallID       string          `json:"toolCallId"`
+		ParentToolCallID string          `json:"parentToolCallId"`
+		ToolName         string          `json:"toolName"`
+		Args             map[string]any  `json:"args"`
+		Result           json.RawMessage `json:"result"`
+		Partial          json.RawMessage `json:"partialResult"`
+		IsError          bool            `json:"isError"`
+		Messages         []piEndMessage  `json:"messages"`
+		WillRetry        bool            `json:"willRetry"`
+		Aborted          bool            `json:"aborted"`
+		FinalError       string          `json:"finalError"`
+		ErrorMessage     string          `json:"errorMessage"`
+		ExtensionPath    string          `json:"extensionPath"`
+		Event            string          `json:"event"`
+		Chunk            string          `json:"chunk"`
+		Output           string          `json:"output"`
+		Stdout           string          `json:"stdout"`
+		Stderr           string          `json:"stderr"`
+		EntryID          string          `json:"entryId"`
+		Entry            json.RawMessage `json:"entry"`
+		Steering         []string        `json:"steering"`
+		FollowUp         []string        `json:"followUp"`
+		Level            string          `json:"level"`
+		Name             string          `json:"name"`
+		Title            string          `json:"title"`
+		Message          string          `json:"message"`
+		Options          []string        `json:"options"`
+		Placeholder      string          `json:"placeholder"`
+		Prefill          string          `json:"prefill"`
+		Timeout          int             `json:"timeout"`
+		NotifyType       string          `json:"notifyType"`
+		StatusKey        string          `json:"statusKey"`
+		StatusText       string          `json:"statusText"`
+		WidgetKey        string          `json:"widgetKey"`
+		WidgetLines      []string        `json:"widgetLines"`
+		WidgetPlacement  string          `json:"widgetPlacement"`
+		Text             string          `json:"text"`
+		AME              struct {
 			Type  string `json:"type"`
 			Delta string `json:"delta"`
 		} `json:"assistantMessageEvent"`
@@ -1392,13 +1433,31 @@ func (d *piDriver) onLine(c *codexConn, line []byte) {
 	d.mu.Unlock()
 	switch ev.Type {
 	case "response":
+		resp := piResp{
+			Success: ev.Success != nil && *ev.Success,
+			Error:   ev.Error,
+			Data:    ev.Data,
+		}
 		d.rmu.Lock()
 		ch := d.resp[ev.ID]
 		d.rmu.Unlock()
 		if ch != nil {
-			ch <- ev.piResp
-		} else if ev.Command == "prompt" && !ev.Success && runID != "" {
-			d.finish(runID, "failed", "pi rejected the prompt: "+ev.Error)
+			ch <- resp
+		} else if ev.Command == "prompt" && runID != "" {
+			if !resp.Success {
+				d.finish(runID, "failed", "pi rejected the prompt: "+resp.Error)
+			} else {
+				var ack struct {
+					Disposition string `json:"disposition"`
+				}
+				_ = json.Unmarshal(resp.Data, &ack)
+				if strings.EqualFold(strings.TrimSpace(ack.Disposition), "handled") {
+					d.mu.Lock()
+					d.sawOutput = true
+					d.mu.Unlock()
+					d.finish(runID, "completed", "")
+				}
+			}
 		}
 	case "extension_ui_request":
 		req := piExtensionUIReq{
@@ -1409,6 +1468,35 @@ func (d *piDriver) onLine(c *codexConn, line []byte) {
 			WidgetPlacement: ev.WidgetPlacement, Text: ev.Text,
 		}
 		d.dispatchExtensionUI(c, runID, req)
+	case "extension_error":
+		msg := firstOf(strings.TrimSpace(ev.Error), strings.TrimSpace(ev.ErrorMessage), strings.TrimSpace(ev.Message), "Pi extension error")
+		src := strings.Trim(strings.Join([]string{strings.TrimSpace(ev.ExtensionPath), strings.TrimSpace(ev.Event)}, ":"), ":")
+		noteText := msg
+		if src != "" {
+			noteText = fmt.Sprintf("Extension error (%s): %s", src, msg)
+		}
+		if runID != "" {
+			d.note(runID, noteText)
+		}
+		_ = d.m.store.write(func(t *orchTx) error {
+			t.emit(d.id, "pi.extension_error", map[string]any{
+				"extensionPath": ev.ExtensionPath,
+				"event":         ev.Event,
+				"error":         msg,
+			})
+			return nil
+		})
+	case "bash_execution_update":
+		chunk := firstOf(ev.Chunk, ev.Output, ev.Stdout, ev.Stderr)
+		d.onBashExecutionUpdate(runID, ev.ToolCallID, ev.Command, chunk)
+	case "entry_appended":
+		_ = d.m.store.write(func(t *orchTx) error {
+			t.emit(d.id, "pi.entry_appended", map[string]any{
+				"entryId": ev.EntryID,
+				"entry":   ev.Entry,
+			})
+			return nil
+		})
 	case "queue_update":
 		d.onQueueUpdate(ev.Steering, ev.FollowUp)
 	case "thinking_level_changed":
@@ -1436,9 +1524,14 @@ func (d *piDriver) onLine(c *codexConn, line []byte) {
 		d.mu.Lock()
 		d.compacting = false
 		d.mu.Unlock()
+		if ev.WillRetry {
+			d.stopEndTimer()
+		}
 		if runID != "" {
 			if ev.ErrorMessage != "" {
 				d.note(runID, "Compaction failed: "+ev.ErrorMessage)
+			} else if ev.WillRetry {
+				d.note(runID, "Context compacted; retrying turn.")
 			} else if !ev.Aborted {
 				d.note(runID, "Context compacted.")
 			}
@@ -1455,7 +1548,7 @@ func (d *piDriver) onLine(c *codexConn, line []byte) {
 		}
 	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
 		if runID != "" {
-			d.toolEvent(runID, ev.Type, ev.ToolCallID, ev.ToolName, ev.Args, firstRaw(ev.Result, ev.Partial), ev.IsError)
+			d.toolEvent(runID, ev.Type, ev.ToolCallID, ev.ParentToolCallID, ev.ToolName, ev.Args, firstRaw(ev.Result, ev.Partial), ev.IsError)
 		}
 	case "agent_end":
 		d.onAgentEnd(runID, ev.Messages, ev.WillRetry)
@@ -1467,13 +1560,58 @@ func (d *piDriver) onLine(c *codexConn, line []byte) {
 		}
 		d.finish(runID, "", "")
 	case "auto_retry_end":
-		if ev.FinalError != "" {
+		failed := (ev.Success != nil && !*ev.Success) || strings.TrimSpace(ev.FinalError) != ""
+		if failed {
+			errMsg := firstOf(strings.TrimSpace(ev.FinalError), "Auto-retry failed.")
 			d.mu.Lock()
-			d.errText = ev.FinalError
+			d.errText = errMsg
 			d.mu.Unlock()
-			d.finish(runID, "", "")
+			d.finish(runID, "failed", errMsg)
 		}
 	}
+}
+
+func (d *piDriver) onBashExecutionUpdate(runID, callID, command, chunk string) {
+	if chunk == "" {
+		return
+	}
+	d.mu.Lock()
+	if d.bashBuf.Len()+len(chunk) <= orchOutputCap {
+		d.bashBuf.WriteString(chunk)
+	}
+	d.mu.Unlock()
+	if runID != "" && callID != "" {
+		d.mu.Lock()
+		it := d.items[callID]
+		if it == nil {
+			it = &OItem{ID: runID + ".t." + callID, ThreadID: d.id, RunID: runID, Kind: "command", Command: command, Text: command, Status: "started"}
+			d.items[callID] = it
+		}
+		next := it.Output + chunk
+		if len(next) > orchOutputCap {
+			next = next[len(next)-orchOutputCap:]
+		}
+		it.Output = next
+		d.sawOutput = true
+		snap := *it
+		d.mu.Unlock()
+		_ = d.m.store.write(func(t *orchTx) error {
+			prev, err := t.item(snap.ID)
+			snap.StartedAt = t.now
+			if err == nil {
+				snap.StartedAt = prev.StartedAt
+			}
+			return t.putItem(&snap)
+		})
+	}
+	_ = d.m.store.write(func(t *orchTx) error {
+		t.emit(d.id, "pi.bash_update", map[string]any{
+			"toolCallId": callID,
+			"command":    command,
+			"chunk":      chunk,
+		})
+		return nil
+	})
 }
 
 func (d *piDriver) onQueueUpdate(steering, followUp []string) {
@@ -1834,13 +1972,16 @@ func (d *piDriver) onAgentEnd(runID string, msgs []piEndMessage, willRetry bool)
 }
 
 // toolEvent writes the item of one pi tool call in the shapes the UI renders.
-func (d *piDriver) toolEvent(runID, typ, callID, name string, args map[string]any, result json.RawMessage, isErr bool) {
+func (d *piDriver) toolEvent(runID, typ, callID, parentCallID, name string, args map[string]any, result json.RawMessage, isErr bool) {
 	d.closeChunk()
 	d.mu.Lock()
 	it := d.items[callID]
 	if it == nil {
 		it = &OItem{ID: runID + ".t." + callID, ThreadID: d.id, RunID: runID, Status: "started"}
 		d.items[callID] = it
+	}
+	if parentCallID != "" && it.ParentID == "" {
+		it.ParentID = runID + ".t." + parentCallID
 	}
 	d.sawOutput = true
 	d.mu.Unlock()
@@ -1958,4 +2099,158 @@ func parsePiModels(b []byte, def string) []any {
 		return nil
 	}
 	return withDefaultFirst(rows, def)
+}
+
+// Clone duplicates the current Pi session via `clone` and refreshes state.
+func (d *piDriver) Clone(ctx context.Context) (json.RawMessage, error) {
+	conn, err := d.ensurePi("")
+	if err != nil {
+		return nil, err
+	}
+	r, err := d.requestWithContext(ctx, conn, map[string]any{"type": "clone"}, d.m.rpcTimeout)
+	if err != nil {
+		return nil, err
+	}
+	d.syncAfterSessionSwitch()
+	return r.Data, nil
+}
+
+// NewSession starts a new Pi session via `new_session` and returns whether it was cancelled.
+func (d *piDriver) NewSession(ctx context.Context, parentSession string) (bool, error) {
+	conn, err := d.ensurePi("")
+	if err != nil {
+		return false, err
+	}
+	cmd := map[string]any{"type": "new_session"}
+	if strings.TrimSpace(parentSession) != "" {
+		cmd["parentSession"] = strings.TrimSpace(parentSession)
+	}
+	r, err := d.requestWithContext(ctx, conn, cmd, d.m.rpcTimeout)
+	if err != nil {
+		return false, err
+	}
+	var res struct {
+		Cancelled bool `json:"cancelled"`
+	}
+	_ = json.Unmarshal(r.Data, &res)
+	if !res.Cancelled {
+		d.syncAfterSessionSwitch()
+	}
+	return res.Cancelled, nil
+}
+
+// SetSessionName renames the live Pi session via `set_session_name`.
+func (d *piDriver) SetSessionName(ctx context.Context, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return orchBadRequest("name is required")
+	}
+	conn, err := d.ensurePi("")
+	if err != nil {
+		return err
+	}
+	if _, err := d.requestWithContext(ctx, conn, map[string]any{"type": "set_session_name", "name": name}, d.m.rpcTimeout); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.sessionName = name
+	d.mu.Unlock()
+	d.updateTitle(name)
+	return nil
+}
+
+// Bash executes a shell command through Pi's `bash` RPC while collecting streaming updates.
+func (d *piDriver) Bash(ctx context.Context, command string) (json.RawMessage, string, error) {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return nil, "", orchBadRequest("command is required")
+	}
+	if th, err := d.m.store.Thread(d.id); err == nil && threadReadOnly(th) {
+		return nil, "", orchForbidden("cannot run bash on a read-only thread")
+	}
+	conn, err := d.ensurePi("")
+	if err != nil {
+		return nil, "", err
+	}
+	d.mu.Lock()
+	d.bashBuf.Reset()
+	d.mu.Unlock()
+	r, err := d.requestWithContext(ctx, conn, map[string]any{"type": "bash", "command": command}, max(d.m.rpcTimeout, 60*time.Second))
+	d.mu.Lock()
+	streamed := d.bashBuf.String()
+	d.mu.Unlock()
+	if err != nil {
+		return nil, streamed, err
+	}
+	return r.Data, streamed, nil
+}
+
+// SetSteeringMode sets Pi's steering delivery mode (`all` or `one-at-a-time`).
+func (d *piDriver) SetSteeringMode(ctx context.Context, mode string) error {
+	mode = strings.TrimSpace(mode)
+	if mode != "all" && mode != "one-at-a-time" {
+		return orchBadRequest("mode must be all or one-at-a-time")
+	}
+	conn, err := d.ensurePi("")
+	if err != nil {
+		return err
+	}
+	if _, err := d.requestWithContext(ctx, conn, map[string]any{"type": "set_steering_mode", "mode": mode}, d.m.rpcTimeout); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.steeringMode = mode
+	d.mu.Unlock()
+	return nil
+}
+
+// SetFollowUpMode sets Pi's follow-up delivery mode (`all` or `one-at-a-time`).
+func (d *piDriver) SetFollowUpMode(ctx context.Context, mode string) error {
+	mode = strings.TrimSpace(mode)
+	if mode != "all" && mode != "one-at-a-time" {
+		return orchBadRequest("mode must be all or one-at-a-time")
+	}
+	conn, err := d.ensurePi("")
+	if err != nil {
+		return err
+	}
+	if _, err := d.requestWithContext(ctx, conn, map[string]any{"type": "set_follow_up_mode", "mode": mode}, d.m.rpcTimeout); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.followUpMode = mode
+	d.mu.Unlock()
+	return nil
+}
+
+// SetAutoCompaction toggles automatic context compaction via `set_auto_compaction`.
+func (d *piDriver) SetAutoCompaction(ctx context.Context, enabled bool) error {
+	conn, err := d.ensurePi("")
+	if err != nil {
+		return err
+	}
+	if _, err := d.requestWithContext(ctx, conn, map[string]any{"type": "set_auto_compaction", "enabled": enabled}, d.m.rpcTimeout); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	v := enabled
+	d.autoCompaction = &v
+	d.mu.Unlock()
+	return nil
+}
+
+// SetAutoRetry toggles automatic retries via `set_auto_retry`.
+func (d *piDriver) SetAutoRetry(ctx context.Context, enabled bool) error {
+	conn, err := d.ensurePi("")
+	if err != nil {
+		return err
+	}
+	if _, err := d.requestWithContext(ctx, conn, map[string]any{"type": "set_auto_retry", "enabled": enabled}, d.m.rpcTimeout); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	v := enabled
+	d.autoRetry = &v
+	d.mu.Unlock()
+	return nil
 }

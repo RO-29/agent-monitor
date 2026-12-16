@@ -77,6 +77,9 @@ struct Session: Codable, Identifiable, Hashable {
     var filesTouched: Int?
     var bgTasksCount: Int?
     var bgRunning: [BgRun]?
+    var liveStatus: String? = nil
+    var liveName: String? = nil
+    var claudeUdsReady: Bool? = nil
     var transcriptPath: String?
     var recentEvents: [RecentEvent]?
 

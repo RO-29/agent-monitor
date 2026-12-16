@@ -18,9 +18,21 @@ const (
 )
 
 type piExtMsg struct {
-	ID   string `json:"id"`
-	Text string `json:"text"`
-	At   int64  `json:"at"`
+	ID       string `json:"id"`
+	Kind     string `json:"kind,omitempty"` // steer | follow_up | abort | compact | set_model | set_thinking_level | set_session_name
+	Text     string `json:"text,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	ModelID  string `json:"modelId,omitempty"`
+	Level    string `json:"level,omitempty"`
+	Name     string `json:"name,omitempty"`
+	At       int64  `json:"at"`
+}
+
+type piExtEventReq struct {
+	SessionID string         `json:"sessionId"`
+	Event     string         `json:"event"`
+	Cwd       string         `json:"cwd,omitempty"`
+	Data      map[string]any `json:"data,omitempty"`
 }
 
 type piExtSession struct {
@@ -31,6 +43,10 @@ type piExtSession struct {
 	Pid            int
 	PaneID         string
 	HostID         string
+	Model          string
+	ThinkingLevel  string
+	SessionName    string
+	LastEvent      string
 	RegisteredAt   int64
 	LastSeenAt     time.Time
 	queue          []piExtMsg
@@ -184,13 +200,26 @@ func (h *piExtHub) Touch(sessionID string) {
 }
 
 func (h *piExtHub) Enqueue(id, text string) bool {
+	return h.EnqueueCommand(id, piExtMsg{Kind: "steer", Text: text})
+}
+
+func (h *piExtHub) EnqueueCommand(id string, msg piExtMsg) bool {
 	h.mu.Lock()
 	sess := h.resolveLocked(id)
 	if sess == nil {
 		h.mu.Unlock()
 		return false
 	}
-	sess.queue = append(sess.queue, piExtMsg{ID: newApprovalID(), Text: text, At: time.Now().UnixMilli()})
+	if msg.ID == "" {
+		msg.ID = newApprovalID()
+	}
+	if msg.Kind == "" {
+		msg.Kind = "steer"
+	}
+	if msg.At == 0 {
+		msg.At = time.Now().UnixMilli()
+	}
+	sess.queue = append(sess.queue, msg)
 	notify := sess.notify
 	h.mu.Unlock()
 	select {
@@ -198,6 +227,56 @@ func (h *piExtHub) Enqueue(id, text string) bool {
 	default:
 	}
 	return true
+}
+
+func (h *piExtHub) RecordEvent(req piExtEventReq) {
+	sidRaw := strings.TrimSpace(req.SessionID)
+	evName := strings.TrimSpace(req.Event)
+	if sidRaw == "" || evName == "" {
+		return
+	}
+	h.mu.Lock()
+	sess := h.sessions[sidRaw]
+	if sess != nil {
+		sess.LastSeenAt = time.Now()
+		sess.LastEvent = evName
+		if m := strings.TrimSpace(str(req.Data["model"])); m != "" {
+			sess.Model = m
+		}
+		if lvl := strings.TrimSpace(str(req.Data["level"])); lvl != "" {
+			sess.ThinkingLevel = lvl
+		}
+		if name := strings.TrimSpace(str(req.Data["name"])); name != "" {
+			sess.SessionName = name
+		}
+	}
+	h.mu.Unlock()
+
+	if store != nil {
+		switch evName {
+		case "agent_start", "user_bash":
+			store.SetState(ToolPi, sidRaw, StateRunning, "")
+		case "agent_end", "agent_settled":
+			store.SetState(ToolPi, sidRaw, StateAwaitingInput, "")
+		case "session_info_changed":
+			if name := strings.TrimSpace(str(req.Data["name"])); name != "" {
+				store.Upsert(UpsertInput{
+					Tool: ToolPi, SessionID: sidRaw,
+					Title: name, HasTitle: true,
+					EventKind: "pi-ext-event",
+				})
+			}
+		case "thinking_level_select":
+			if lvl := strings.TrimSpace(str(req.Data["level"])); lvl != "" {
+				setStoredThreadEffort(sid(ToolPi, sidRaw), lvl)
+			}
+		}
+	}
+	publishV3("pi-ext", sid(ToolPi, sidRaw), map[string]any{
+		"event":     evName,
+		"sessionId": sidRaw,
+		"data":      req.Data,
+	})
 }
 
 func (h *piExtHub) Poll(ctx context.Context, sessionID string, timeout time.Duration) ([]piExtMsg, bool) {
@@ -559,6 +638,27 @@ func registerPiExtRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, map[string]any{"messages": msgs})
 	})
+
+	mux.HandleFunc("/api/pi/ext/event", func(w http.ResponseWriter, r *http.Request) {
+		if !piExtRequireLocal(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req piExtEventReq
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10)).Decode(&req); err != nil {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if strings.TrimSpace(req.SessionID) == "" || strings.TrimSpace(req.Event) == "" {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "sessionId and event required"})
+			return
+		}
+		piExt.RecordEvent(req)
+		writeJSON(w, map[string]any{"ok": true})
+	})
 }
 
 const piExtensionTemplate = `// Managed by agent-monitor. Do not edit if you want automatic updates and clean unwire.
@@ -654,6 +754,12 @@ async function postJSON(path: string, body: unknown, timeoutMs: number): Promise
 }
 
 export default function agentMonitorExtension(pi: any): void {
+	// Driven RPC sessions handle steering and approvals natively; skip watched-mode MCP and hooks.
+	const driven = (process.env.AGENT_MONITOR_DRIVEN || "").trim();
+	if (process.env.AGENT_MONITOR_DRIVEN === "1" || driven === "true" || driven.startsWith("ot_")) {
+		return;
+	}
+
 	if (typeof pi?.registerMcpServer === "function") {
 		try {
 			pi.registerMcpServer("agent-monitor", {
@@ -663,16 +769,11 @@ export default function agentMonitorExtension(pi: any): void {
 		} catch {}
 	}
 
-	// Driven RPC sessions handle steering and approvals natively; skip duplicate hooks.
-	const driven = (process.env.AGENT_MONITOR_DRIVEN || "").trim();
-	if (process.env.AGENT_MONITOR_DRIVEN === "1" || driven === "true" || driven.startsWith("ot_")) {
-		return;
-	}
-
 	let sessionId = "";
 	let cwd = "";
 	let transcriptPath = "";
 	let active = false;
+	let latestCtx: any = null;
 	let pollAbort: AbortController | null = null;
 
 	async function register(): Promise<void> {
@@ -687,6 +788,73 @@ export default function agentMonitorExtension(pi: any): void {
 				hostId: process.env.AM_HOST_ID || "",
 			}, 3000);
 		} catch {}
+	}
+
+	async function emitEvent(eventName: string, data: Record<string, unknown> = {}): Promise<void> {
+		if (!sessionId) return;
+		try {
+			await postJSON("/api/pi/ext/event", {
+				sessionId,
+				event: eventName,
+				cwd,
+				data,
+			}, 2500);
+		} catch {}
+	}
+
+	function dispatchPollCommand(m: any): void {
+		const kind = typeof m?.kind === "string" && m.kind ? m.kind : "steer";
+		switch (kind) {
+			case "steer":
+				if (typeof m?.text === "string" && m.text.length > 0 && typeof pi?.sendUserMessage === "function") {
+					pi.sendUserMessage(m.text, { deliverAs: "steer" });
+				}
+				break;
+			case "follow_up":
+				if (typeof m?.text === "string" && m.text.length > 0 && typeof pi?.sendUserMessage === "function") {
+					pi.sendUserMessage(m.text, { deliverAs: "followUp" });
+				}
+				break;
+			case "abort":
+				if (typeof latestCtx?.abort === "function") {
+					void latestCtx.abort();
+				} else if (typeof pi?.abort === "function") {
+					void pi.abort();
+				}
+				break;
+			case "compact":
+				if (typeof latestCtx?.compact === "function") {
+					void latestCtx.compact(m?.text ? { customInstructions: m.text } : undefined);
+				} else if (typeof pi?.compact === "function") {
+					void pi.compact(m?.text ? { customInstructions: m.text } : undefined);
+				}
+				break;
+			case "set_model":
+				if (typeof pi?.setModel === "function") {
+					const prov = typeof m?.provider === "string" ? m.provider : "";
+					const mod = typeof m?.modelId === "string" ? m.modelId : (typeof m?.text === "string" ? m.text : "");
+					if (prov && mod) {
+						void pi.setModel({ provider: prov, id: mod });
+					} else if (mod) {
+						void pi.setModel(mod);
+					}
+				}
+				break;
+			case "set_thinking_level": {
+				const lvl = typeof m?.level === "string" && m.level ? m.level : (typeof m?.text === "string" ? m.text : "");
+				if (lvl && typeof pi?.setThinkingLevel === "function") {
+					void pi.setThinkingLevel(lvl);
+				}
+				break;
+			}
+			case "set_session_name": {
+				const nm = typeof m?.name === "string" && m.name ? m.name : (typeof m?.text === "string" ? m.text : "");
+				if (nm && typeof pi?.setSessionName === "function") {
+					void pi.setSessionName(nm);
+				}
+				break;
+			}
+		}
 	}
 
 	async function pollLoop(): Promise<void> {
@@ -704,9 +872,7 @@ export default function agentMonitorExtension(pi: any): void {
 				backoffMs = 2000;
 				const data: any = await resp.json();
 				for (const m of data?.messages ?? []) {
-					if (typeof m?.text === "string" && m.text.length > 0 && typeof pi?.sendUserMessage === "function") {
-						pi.sendUserMessage(m.text, { deliverAs: "steer" });
-					}
+					dispatchPollCommand(m);
 				}
 			} catch {
 				if (!active) break;
@@ -717,6 +883,7 @@ export default function agentMonitorExtension(pi: any): void {
 	}
 
 	pi.on("session_start", async (_event: any, ctx: any) => {
+		latestCtx = ctx;
 		const sm = ctx?.sessionManager;
 		sessionId = sm?.getSessionId?.() || sessionId || ("pi-" + process.pid);
 		transcriptPath = sm?.getSessionFile?.() || "";
@@ -727,6 +894,34 @@ export default function agentMonitorExtension(pi: any): void {
 			void pollLoop();
 		}
 	});
+
+	for (const evName of [
+		"session_tree",
+		"model_select",
+		"thinking_level_select",
+		"session_info_changed",
+		"agent_start",
+		"agent_end",
+		"agent_settled",
+		"session_compact",
+		"user_bash",
+	]) {
+		pi.on(evName, async (event: any, ctx: any) => {
+			if (ctx) latestCtx = ctx;
+			const payload: Record<string, unknown> = {};
+			if (event?.model) {
+				payload.model = typeof event.model === "string"
+					? event.model
+					: [event.model.provider, event.model.id].filter(Boolean).join("/");
+			}
+			if (typeof event?.level === "string") payload.level = event.level;
+			if (typeof event?.thinkingLevel === "string") payload.level = event.thinkingLevel;
+			if (typeof event?.name === "string") payload.name = event.name;
+			if (typeof event?.leafId === "string") payload.leafId = event.leafId;
+			if (typeof event?.command === "string") payload.command = event.command;
+			void emitEvent(evName, payload);
+		});
+	}
 
 	pi.on("session_shutdown", async () => {
 		active = false;

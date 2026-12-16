@@ -57,7 +57,7 @@ sys.stdout.write(ev)
   exit 0
 }
 case "$EVENT_NAME" in
-sessionStart|sessionEnd|postToolUse|postToolUseFailure|afterFileEdit|afterAgentResponse|preCompact)
+sessionStart|sessionEnd|postToolUse|postToolUseFailure|afterFileEdit|afterAgentResponse|afterShellExecution|afterMCPExecution|afterAgentThought|workspaceOpen|preCompact)
   report
   printf '%s\n' '{}'
   exit 0
@@ -108,7 +108,7 @@ print(json.dumps({"followup_message": m} if isinstance(m, str) and m else {}, se
   ;;
 esac
 PRE_TOOL=False
-if [ "$EVENT_NAME" = "preToolUse" ]; then
+if [ "$EVENT_NAME" = "preToolUse" ] || [ "$EVENT_NAME" = "beforeReadFile" ]; then
   PRE_TOOL=True
 fi
 resp=$(curl -q --noproxy '*' -s -g --max-time 170 -X POST -H 'Content-Type: application/json' -H @"$AM_LOCAL_HDR" \

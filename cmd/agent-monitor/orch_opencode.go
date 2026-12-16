@@ -109,6 +109,8 @@ type opencodeHTTPDriver struct {
 	subagents         map[string]*ocSubagentState
 	pendingPerms      map[string]*ocPendingWait
 	pendingQuests     map[string]*ocPendingWait
+	todos             []opencodeTodoItem
+	vcsBranch         string
 	sawOutput         bool
 	errText           string
 	aborted           bool
@@ -1375,7 +1377,75 @@ func (d *opencodeHTTPDriver) handleSSEEvent(ev opencodeSSEEvent) {
 		if runID != "" {
 			d.finishRun(runID, "failed", msg)
 		}
+	case "todo.updated":
+		d.handleTodoUpdated(ev.Properties)
+	case "session.compacted":
+		d.handleSessionCompacted(runID, ev.Properties)
+	case "vcs.branch.updated":
+		d.handleVCSBranchUpdated(ev.Properties)
 	}
+}
+
+func (d *opencodeHTTPDriver) handleTodoUpdated(props map[string]any) {
+	raw, err := json.Marshal(props["todos"])
+	if err == nil {
+		var todos []opencodeTodoItem
+		if json.Unmarshal(raw, &todos) == nil {
+			d.mu.Lock()
+			d.todos = todos
+			d.mu.Unlock()
+		}
+	}
+	publishV3("opencode", d.id, map[string]any{
+		"event": "todo.updated",
+		"todos": props["todos"],
+	})
+}
+
+func (d *opencodeHTTPDriver) handleSessionCompacted(runID string, props map[string]any) {
+	if runID != "" && d.m != nil && d.m.store != nil {
+		now := time.Now().UnixMilli()
+		it := &OItem{
+			ID:        runID + ".compacted." + strconv.FormatInt(time.Now().UnixNano(), 36),
+			ThreadID:  d.id,
+			RunID:     runID,
+			Kind:      "status",
+			Status:    "completed",
+			Text:      "Session compacted",
+			StartedAt: now,
+			EndedAt:   now,
+		}
+		_ = d.m.store.write(func(t *orchTx) error { return d.emitItem(t, it) })
+	}
+	publishV3("opencode", d.id, map[string]any{
+		"event":      "session.compacted",
+		"properties": props,
+	})
+}
+
+func (d *opencodeHTTPDriver) handleVCSBranchUpdated(props map[string]any) {
+	branch := strings.TrimSpace(ocPropStr(props, "branch"))
+	if branch != "" {
+		d.mu.Lock()
+		d.vcsBranch = branch
+		d.mu.Unlock()
+	}
+	publishV3("opencode", d.id, map[string]any{
+		"event":  "vcs.branch.updated",
+		"branch": branch,
+	})
+}
+
+func (d *opencodeHTTPDriver) CachedTodos() []opencodeTodoItem {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]opencodeTodoItem(nil), d.todos...)
+}
+
+func (d *opencodeHTTPDriver) VCSBranch() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.vcsBranch
 }
 
 func (d *opencodeHTTPDriver) handleMainSessionUpdated(props map[string]any) {
@@ -2846,25 +2916,131 @@ func (d *opencodeHTTPDriver) Unrevert(ctx context.Context) (*opencodeHTTPSession
 	return cl.Unrevert(ctx, sid)
 }
 
+func resolveOpencodeSummarizeModel(ctx context.Context, cl *opencodeHTTPClient, sid, driverModel, providerID, modelID string) (string, string, error) {
+	wantProvider := strings.TrimSpace(providerID)
+	wantModel := strings.TrimSpace(modelID)
+	if wantProvider != "" && wantModel != "" {
+		return wantProvider, wantModel, nil
+	}
+	matches := func(p, m string) bool {
+		if p == "" || m == "" {
+			return false
+		}
+		if wantProvider != "" && p != wantProvider {
+			return false
+		}
+		if wantModel != "" && m != wantModel {
+			return false
+		}
+		return true
+	}
+	if ref := parseOpencodeModel(driverModel); ref != nil {
+		if matches(ref.ProviderID, ref.ModelID) {
+			return ref.ProviderID, ref.ModelID, nil
+		}
+	}
+	// Infer from the latest matching session message before querying provider defaults.
+	if msgs, err := cl.ListMessages(ctx, sid); err == nil {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			info := msgs[i].Info
+			p := strings.TrimSpace(info.ProviderID)
+			m := strings.TrimSpace(info.ModelID)
+			if info.Model != nil {
+				if p == "" {
+					p = strings.TrimSpace(info.Model.ProviderID)
+				}
+				if m == "" {
+					m = strings.TrimSpace(info.Model.ModelID)
+				}
+			}
+			if matches(p, m) {
+				return p, m, nil
+			}
+		}
+	}
+	pickDefault := func(defaults map[string]string, providers []opencodeProviderInfo, connected []string) (string, string) {
+		connSet := map[string]bool{}
+		for _, c := range connected {
+			connSet[c] = true
+		}
+		if wantProvider != "" {
+			if m := strings.TrimSpace(defaults[wantProvider]); matches(wantProvider, m) {
+				return wantProvider, m
+			}
+		}
+		var keys []string
+		for k := range defaults {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, p := range keys {
+			if len(connSet) > 0 && !connSet[p] {
+				continue
+			}
+			if m := strings.TrimSpace(defaults[p]); matches(p, m) {
+				return p, m
+			}
+		}
+		for _, p := range keys {
+			if m := strings.TrimSpace(defaults[p]); matches(p, m) {
+				return p, m
+			}
+		}
+		for _, requireConn := range []bool{true, false} {
+			if requireConn && len(connSet) == 0 {
+				continue
+			}
+			for _, prov := range providers {
+				if wantProvider != "" && prov.ID != wantProvider {
+					continue
+				}
+				if requireConn && !connSet[prov.ID] {
+					continue
+				}
+				if wantModel != "" {
+					if _, ok := prov.Models[wantModel]; ok && matches(prov.ID, wantModel) {
+						return prov.ID, wantModel
+					}
+					continue
+				}
+				var mids []string
+				for mid := range prov.Models {
+					mids = append(mids, mid)
+				}
+				sort.Strings(mids)
+				if len(mids) > 0 && matches(prov.ID, mids[0]) {
+					return prov.ID, mids[0]
+				}
+			}
+		}
+		return "", ""
+	}
+	if cfg, err := cl.ConfigProviders(ctx); err == nil && cfg != nil {
+		if p, m := pickDefault(cfg.Default, cfg.Providers, nil); matches(p, m) {
+			return p, m, nil
+		}
+	}
+	if plist, err := cl.ListProviders(ctx); err == nil && plist != nil {
+		if p, m := pickDefault(plist.Default, plist.All, plist.Connected); matches(p, m) {
+			return p, m, nil
+		}
+	}
+	return "", "", orchBadRequest("opencode summarize requires providerID and modelID; none resolved from session or providers")
+}
+
 func (d *opencodeHTTPDriver) Summarize(ctx context.Context, providerID, modelID string, auto bool) error {
 	cl, sid, err := d.ensureServer(ctx)
 	if err != nil {
 		return err
 	}
-	if providerID == "" || modelID == "" {
-		d.mu.Lock()
-		ref := parseOpencodeModel(d.model)
-		d.mu.Unlock()
-		if ref != nil {
-			if providerID == "" {
-				providerID = ref.ProviderID
-			}
-			if modelID == "" {
-				modelID = ref.ModelID
-			}
-		}
+	d.mu.Lock()
+	driverModel := d.model
+	d.mu.Unlock()
+	pID, mID, err := resolveOpencodeSummarizeModel(ctx, cl, sid, driverModel, providerID, modelID)
+	if err != nil {
+		return err
 	}
-	return cl.Summarize(ctx, sid, opencodeSummarizeRequest{ProviderID: providerID, ModelID: modelID, Auto: auto})
+	return cl.Summarize(ctx, sid, opencodeSummarizeRequest{ProviderID: pID, ModelID: mID, Auto: auto})
 }
 
 func (d *opencodeHTTPDriver) Shell(ctx context.Context, command string) (json.RawMessage, error) {
@@ -2884,7 +3060,13 @@ func (d *opencodeHTTPDriver) Todo(ctx context.Context) ([]opencodeTodoItem, erro
 	if err != nil {
 		return nil, err
 	}
-	return cl.Todo(ctx, sid)
+	todos, err := cl.Todo(ctx, sid)
+	if err == nil {
+		d.mu.Lock()
+		d.todos = append([]opencodeTodoItem(nil), todos...)
+		d.mu.Unlock()
+	}
+	return todos, err
 }
 
 func (d *opencodeHTTPDriver) SessionChildren(ctx context.Context) ([]opencodeHTTPSessionInfo, error) {
@@ -2911,4 +3093,52 @@ func (d *opencodeHTTPDriver) SendCommand(ctx context.Context, command, arguments
 		Model:     model,
 		Variant:   variant,
 	})
+}
+
+func (d *opencodeHTTPDriver) DeleteSession(ctx context.Context) error {
+	cl, sid, err := d.ensureServer(ctx)
+	if err != nil {
+		return err
+	}
+	return cl.DeleteSession(ctx, sid)
+}
+
+func (d *opencodeHTTPDriver) UpdateSession(ctx context.Context, title string) (*opencodeHTTPSessionInfo, error) {
+	cl, sid, err := d.ensureServer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return cl.UpdateSession(ctx, sid, title)
+}
+
+func (d *opencodeHTTPDriver) GlobalHealth(ctx context.Context) (json.RawMessage, error) {
+	cl, _, err := d.ensureServer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return cl.GlobalHealth(ctx)
+}
+
+func (d *opencodeHTTPDriver) TUIPublish(ctx context.Context, eventType string, properties map[string]any) error {
+	cl, _, err := d.ensureServer(ctx)
+	if err != nil {
+		return err
+	}
+	return cl.TUIPublish(ctx, eventType, properties)
+}
+
+func (d *opencodeHTTPDriver) VCS(ctx context.Context) (json.RawMessage, error) {
+	cl, _, err := d.ensureServer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return cl.VCS(ctx)
+}
+
+func (d *opencodeHTTPDriver) FileStatus(ctx context.Context) (json.RawMessage, error) {
+	cl, _, err := d.ensureServer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return cl.FileStatus(ctx)
 }

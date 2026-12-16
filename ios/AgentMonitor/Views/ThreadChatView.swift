@@ -37,6 +37,7 @@ struct ThreadChatView: View {
     @State private var showDetails = false
     @State private var showLinked = false
     @State private var showThreadSearch = false
+    @State private var showWave5Tools = false
     @State private var jump: SearchJump?
     @State private var kids: [SessionChild] = []
     @State private var driven: ODriven?
@@ -297,6 +298,21 @@ struct ThreadChatView: View {
                 .presentationDetents([.medium, .large])
                 .amSheet()
         }
+        .sheet(isPresented: $showWave5Tools) {
+            Wave5ToolsSheet(
+                api: api,
+                agent: agent,
+                threadID: threadID,
+                sessionID: sessionID,
+                drivenID: drivenID,
+                cwd: session?.cwd ?? thread?.cwd ?? "",
+                currentTitle: title,
+                hasPendingApproval: !asks.isEmpty,
+                onChanged: { Task { await store.loadThreads() } }
+            )
+            .presentationDetents([.medium, .large])
+            .amSheet()
+        }
         .task(id: sessionID) { await kidsLoop() }
         .modifier(ViewingReport(api: .shared, ids: [threadID, sessionID].compactMap { $0 }.map { api.pushKey($0) }, local: true))
         #if DEBUG
@@ -517,6 +533,23 @@ struct ThreadChatView: View {
             a.append(ThreadAction(title: "Command History", icon: "clock.arrow.circlepath") { showHistory = true })
             a.append(ThreadAction(title: "Terminal Screen", icon: "terminal") { showScreen = true })
         }
+        if peer == nil {
+            let ak = agentKey(agent)
+            if ak == "claude" {
+                a.append(ThreadAction(title: "Open in Claude Desktop", icon: "macwindow") {
+                    Task { await openClaudeDesktop() }
+                })
+                a.append(ThreadAction(title: "Claude Native Tools", icon: "bolt.horizontal") { showWave5Tools = true })
+            } else if ak == "codex" {
+                a.append(ThreadAction(title: "Codex Native Controls", icon: "link.circle") { showWave5Tools = true })
+            } else if ak == "cursor" {
+                a.append(ThreadAction(title: "Cursor Daemon & Controls", icon: "cpu") { showWave5Tools = true })
+            } else if ak == "opencode" {
+                a.append(ThreadAction(title: "OpenCode Tools", icon: "wrench.and.screwdriver") { showWave5Tools = true })
+            } else if ak == "pi" {
+                a.append(ThreadAction(title: "Pi Controls", icon: "slider.horizontal.3") { showWave5Tools = true })
+            }
+        }
         if peer == nil, drivenID != nil || session != nil {
             a.append(ThreadAction(title: "Rename", icon: "pencil") { renameText = title; renaming = true })
         }
@@ -550,6 +583,22 @@ struct ThreadChatView: View {
             Button("Close Thread", role: .destructive) { if let d = drivenID { Task { await closeDriven(d) } } }
         } message: {
             Text("Closing stops further messages to this driven thread.")
+        }
+    }
+
+    private func openClaudeDesktop() async {
+        let folder = session?.cwd ?? thread?.cwd ?? ""
+        let spec = buildClaudeDeepLink(sessionId: sessionID, folder: folder, needsInput: !asks.isEmpty)
+        do {
+            let r = try await api.claudeDeeplink(
+                kind: spec.kind,
+                sessionId: spec.sessionId,
+                folder: spec.folder,
+                open: true
+            )
+            ToastCenter.shared.show(r.opened == true ? "Opened in Claude Desktop" : "Prepared Claude Desktop link", icon: "macwindow")
+        } catch {
+            ToastCenter.shared.show("Claude Desktop: \(error.localizedDescription)", icon: "xmark.octagon")
         }
     }
 

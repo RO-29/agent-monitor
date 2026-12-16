@@ -636,6 +636,9 @@ type ThreadV3 struct {
 	ChildErrors    int    `json:"childErrors"`
 	Approvals      int    `json:"approvals"`
 	LiveActivity   string `json:"liveActivity,omitempty"`
+	LiveStatus     string `json:"liveStatus,omitempty"`
+	LiveName       string `json:"liveName,omitempty"`
+	ClaudeUDSReady bool   `json:"claudeUdsReady,omitempty"`
 	Profile        string `json:"profile,omitempty"` // Claude config dir name of the newest session, when not the default
 	Account        string `json:"account,omitempty"` // its masked login, when this machine has several
 	DrivenID       string `json:"drivenId,omitempty"`
@@ -710,7 +713,15 @@ func threadsV3All(v *threadView) []ThreadV3 {
 			tv.Attention = true
 		}
 		if n := len(t.Sessions); n > 0 {
-			tv.LiveActivity = liveActivity(v.byID[t.Sessions[n-1]])
+			lastSess := v.byID[t.Sessions[n-1]]
+			tv.LiveActivity = liveActivity(lastSess)
+			if lastSess != nil && lastSess.Tool == ToolClaude {
+				if live, ok := lookupClaudeLiveCached(lastSess.SessionID, ""); ok {
+					tv.LiveStatus = live.Status
+					tv.LiveName = live.Name
+					tv.ClaudeUDSReady = live.MessagingReady
+				}
+			}
 		}
 		if p, ok := par[t.ID]; ok {
 			tv.ParentThread, tv.ChildKind = p[0], p[1]

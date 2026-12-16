@@ -159,8 +159,8 @@ export const cliApi = {
   },
   /** As send, plus the panel a Claude slash command drew (/usage); menu means it waits for an answer in the terminal. */
   async sendFull(session: string, text: string, attachments?: string[]) {
-    const r = await req<{ queued?: boolean; panel?: string; menu?: boolean }>("POST", `/api/session/${enc(session)}/cli-queue/send`, attachments?.length ? { text, attachments } : { text });
-    return { queued: !!r.queued, panel: r.panel || "", menu: !!r.menu };
+    const r = await req<{ queued?: boolean; panel?: string; menu?: boolean; transport?: string }>("POST", `/api/session/${enc(session)}/cli-queue/send`, attachments?.length ? { text, attachments } : { text });
+    return { queued: !!r.queued, panel: r.panel || "", menu: !!r.menu, transport: r.transport || "" };
   },
   /** Deletes the text in the terminal's input box; refused while a prompt is open. */
   async clearDraft(threadId: string, session: string) {

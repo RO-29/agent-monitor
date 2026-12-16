@@ -253,8 +253,8 @@ struct HookApprovalCard: View {
                 VStack(alignment: .leading, spacing: 7) {
                     QuestionTitle(q: q)
                     VStack(spacing: 5) {
-                        ForEach(q.options, id: \.label) { o in
-                            optionButton(q, o, single: single)
+                        ForEach(Array(q.options.enumerated()), id: \.offset) { idx, o in
+                            optionButton(q, o, index: idx, single: single)
                         }
                     }
                     if q.allowOther || q.options.isEmpty {
@@ -309,14 +309,27 @@ struct HookApprovalCard: View {
         }
     }
 
-    private func optionButton(_ q: ApprovalQuestion, _ o: ApprovalOption, single: Bool) -> some View {
-        let on = (picked[q.key] ?? []).contains(o.label)
+    private func optionToken(_ o: ApprovalOption, index: Int) -> String {
+        if let id = o.id, !id.isEmpty { return "id:\(id)" }
+        return "idx:\(index):\(o.label)"
+    }
+
+    private func selectedOptions(_ q: ApprovalQuestion) -> [ApprovalOption] {
+        let tokens = picked[q.key] ?? []
+        return tokens.compactMap { tok in
+            q.options.enumerated().first(where: { optionToken($0.element, index: $0.offset) == tok })?.element
+        }
+    }
+
+    private func optionButton(_ q: ApprovalQuestion, _ o: ApprovalOption, index: Int, single: Bool) -> some View {
+        let tok = optionToken(o, index: index)
+        let on = (picked[q.key] ?? []).contains(tok)
         return Button {
             var cur = picked[q.key] ?? []
             if q.multiSelect {
-                if on { cur.removeAll { $0 == o.label } } else { cur.append(o.label) }
+                if on { cur.removeAll { $0 == tok } } else { cur.append(tok) }
             } else {
-                cur = [o.label]
+                cur = [tok]
                 other[q.key] = ""
                 DraftStore.shared.clear(draftKey(q.key))
             }
@@ -334,14 +347,28 @@ struct HookApprovalCard: View {
         var out: [String: String] = [:]
         for q in qs {
             let t = (other[q.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let chosen = selectedOptions(q)
             if q.multiSelect {
-                var p = picked[q.key] ?? []
+                var p = chosen.map(\.label)
                 if !t.isEmpty { p.append(t) }
                 if !p.isEmpty { out[q.key] = p.joined(separator: ", ") }
             } else if !t.isEmpty {
                 out[q.key] = t
-            } else if let first = picked[q.key]?.first {
-                out[q.key] = first
+            } else if let first = chosen.first {
+                out[q.key] = first.label
+            }
+        }
+        return out
+    }
+
+    private func structuredCursorAnswers(_ qs: [ApprovalQuestion]) -> [CursorDaemonAskAnswer] {
+        var out: [CursorDaemonAskAnswer] = []
+        for q in qs {
+            let t = (other[q.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let chosen = (!q.multiSelect && !t.isEmpty) ? [] : selectedOptions(q)
+            let ids = chosen.map(\.choiceID)
+            if !ids.isEmpty || !t.isEmpty {
+                out.append(CursorDaemonAskAnswer(questionId: q.key, selectedOptionIds: ids, freeformText: t.isEmpty ? nil : t))
             }
         }
         return out
@@ -352,6 +379,7 @@ struct HookApprovalCard: View {
         guard !out.isEmpty else { return }
         var b = DecideBody.allow()
         b.answers = out
+        b.cursorAnswers = structuredCursorAnswers(qs)
         send(b)
     }
 
@@ -370,7 +398,39 @@ struct HookApprovalCard: View {
 
     private var planBody: some View {
         VStack(alignment: .leading, spacing: 9) {
+            if a.isProjectPlan || a.planUri != nil {
+                HStack(spacing: 6) {
+                    if a.isProjectPlan { Pill(text: "Project plan") }
+                    if let uri = a.planUri {
+                        Text(uri).font(Typo.mono(11)).foregroundStyle(Tok.muted).lineLimit(1).truncationMode(.middle)
+                    }
+                }
+            }
             PlanBox(text: a.planText)
+            let phases = a.parsedPlanPhases
+            if !phases.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Phases (\(phases.count))").font(Typo.xs.weight(.semibold)).foregroundStyle(Tok.fg2)
+                    ForEach(Array(phases.enumerated()), id: \.offset) { idx, ph in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(idx + 1). \(ph.name)").font(Typo.ui(13, .semibold)).foregroundStyle(Tok.fg)
+                            ForEach(Array(ph.todos.enumerated()), id: \.offset) { _, td in
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text("•").foregroundStyle(Tok.muted)
+                                    Text(td.content).font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
+                                    if let st = td.status, !st.isEmpty {
+                                        Text("(\(st))").font(Typo.xs).foregroundStyle(Tok.muted)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))
+                .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(Tok.line, lineWidth: 1))
+            }
             let prompts = a.parsedAllowedPrompts
             if !prompts.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -428,7 +488,11 @@ struct HookApprovalCard: View {
                 ActionRow {
                     Button {
                         var b = DecideBody.allow()
-                        if a.agent == "claude" { b.updatedInput = a.input ?? [:] }
+                        if a.agent == "claude" {
+                            b.updatedInput = a.input ?? [:]
+                        } else if let uri = a.planUri {
+                            b.updatedInput = ["planUri": .string(uri)]
+                        }
                         b.planMode = activePlanMode
                         send(b)
                     } label: { Text("Approve plan") }

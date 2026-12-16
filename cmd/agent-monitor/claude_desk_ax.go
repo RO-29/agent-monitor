@@ -928,7 +928,18 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/claude-desk/bridge/status", func(w http.ResponseWriter, r *http.Request) {
 		conn, ax, appRun, ready := claudeDeskAXStatus(time.Now())
-		writeJSON(w, map[string]any{"connected": conn, "axTrusted": ax, "appRunning": appRun, "ready": ready})
+		cowork, _ := claudeCoworkSnapshotCached()
+		if cowork == nil {
+			cowork = []ClaudeCoworkSession{}
+		}
+		writeJSON(w, map[string]any{
+			"connected":      conn,
+			"axTrusted":      ax,
+			"appRunning":     appRun,
+			"ready":          ready,
+			"coworkCount":    len(cowork),
+			"coworkSessions": cowork,
+		})
 	})
 
 	mux.HandleFunc("GET /api/claude-desk/bridge/inspect", func(w http.ResponseWriter, r *http.Request) {

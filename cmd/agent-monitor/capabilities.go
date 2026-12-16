@@ -25,6 +25,7 @@ type ThreadCapabilities struct {
 	Context       ThreadContextCap     `json:"context"`
 	Usage         ThreadUsageCap       `json:"usage"`
 	Degraded      *ThreadDegradedState `json:"degraded"`
+	Wave5         *ThreadWave5Cap      `json:"wave5,omitempty"`
 }
 
 type ThreadControlsCap struct {
@@ -155,6 +156,7 @@ func claudeDesktopDegraded(st map[string]any) *ThreadDegradedState {
 
 func registerCapabilityRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/thread/{id}/capabilities", handleThreadCapabilities)
+	mux.HandleFunc("GET /api/session/{id}/capabilities", handleThreadCapabilities)
 }
 
 func handleThreadCapabilities(w http.ResponseWriter, r *http.Request) {
@@ -615,6 +617,7 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 		Context:       ctxCap,
 		Usage:         usageForAgent(agent, th.Profile),
 		Degraded:      degraded,
+		Wave5:         buildThreadWave5Cap(Tool(agent), th.NativeID, drv),
 	}
 }
 
@@ -827,5 +830,6 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 		}
 	}
 
+	cap.Wave5 = buildThreadWave5Cap(tool, rawID, nil)
 	return cap, true
 }

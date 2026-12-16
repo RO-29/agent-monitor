@@ -8,6 +8,7 @@ import { ApiError, v3 } from "../api/client";
 import { claudeDeskApi } from "../api/claudeDesk";
 import { cursorApi } from "../api/cursor";
 import { dropNeedsYou, refreshNeedsYou, useNeedsYou, type NeedsYouItem } from "../api/needsYou";
+import { isWave5ApprovalId, resolveWave5Approval } from "../api/wave5";
 import type { Approval, DecideBody } from "../api/types";
 import { agentName, applyDecision, loadApprovals, useV3 } from "../live";
 import { confirmKey } from "../keys";
@@ -183,8 +184,16 @@ export async function quickDecide(a: Approval, how: "allow" | "always") {
   const b: DecideBody = a.kind === "plan" ? { behavior: "allow", updatedInput: a.agent === "claude" ? a.input : undefined } : { behavior: "allow", always: how === "always" || undefined };
   quickBusy.add(a.id);
   try {
-    const r = await v3.decide(a.id, b);
-    applyDecision(r && r.id ? r : { ...a, state: "allowed" });
+    if (isWave5ApprovalId(a.id)) {
+      const res = await resolveWave5Approval(a.id, b);
+      dropNeedsYou(a.id);
+      void refreshNeedsYou();
+      if (res === "elsewhere") showToast("Already answered", "Another surface or the terminal answered first.");
+      else applyDecision({ ...a, state: "allowed" });
+    } else {
+      const r = await v3.decide(a.id, b);
+      applyDecision(r && r.id ? r : { ...a, state: "allowed" });
+    }
   } catch (e) {
     if (e instanceof ApiError && e.status === 409) showToast("Already answered", "Another surface or the terminal answered first.");
     else showToast("Decision failed", (e as Error).message, { kind: "alert" });
@@ -207,12 +216,20 @@ export function AllowGroup({ a }: { a: Approval }) {
     let failed = 0;
     for (const x of same) {
       try {
-        const r = await v3.decide(x.id, { behavior: "allow" });
-        applyDecision(r && r.id ? r : { ...x, state: "allowed" });
+        if (isWave5ApprovalId(x.id)) {
+          const res = await resolveWave5Approval(x.id, { behavior: "allow" });
+          dropNeedsYou(x.id);
+          if (res === "elsewhere") failed++;
+          else applyDecision({ ...x, state: "allowed" });
+        } else {
+          const r = await v3.decide(x.id, { behavior: "allow" });
+          applyDecision(r && r.id ? r : { ...x, state: "allowed" });
+        }
       } catch {
         failed++;
       }
     }
+    if (same.some((x) => isWave5ApprovalId(x.id))) void refreshNeedsYou();
     setBusy(false);
     setOpen(false);
     if (failed) showToast(`${same.length - failed} allowed, ${failed} not`, "Another surface may have answered first.", { kind: "alert" });

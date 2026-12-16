@@ -435,7 +435,7 @@ func TestOrchACPExtensionsUpdatesDiffAndFreeform(t *testing.T) {
 		t.Fatalf("cursor/update_todos merge reply: res=%s err=%+v", string(m.Result), m.Error)
 	}
 
-	// 2) cursor/task (start + completion update preserving description, plus permission-option routing).
+	// 2) cursor/task is a non-blocking subagent notification even when options are present.
 	d.onRequest(conn, json.RawMessage(`3`), "cursor/task", json.RawMessage(`{"toolCallId":"tk1","description":"Inspect auth","subagent_type":"explore"}`))
 	if m := readReply(); m.Error != nil || !strings.Contains(string(m.Result), `"accepted"`) {
 		t.Fatalf("cursor/task start reply: res=%s err=%+v", string(m.Result), m.Error)
@@ -445,14 +445,8 @@ func TestOrchACPExtensionsUpdatesDiffAndFreeform(t *testing.T) {
 		t.Fatalf("cursor/task update reply: res=%s err=%+v", string(m.Result), m.Error)
 	}
 	d.onRequest(conn, json.RawMessage(`5`), "cursor/task", json.RawMessage(`{"toolCallId":"tk2","description":"Run audit","subagentType":"generalPurpose","options":[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]}`))
-	aTask := waitAppr()
-	if aTask.ToolName != "Task" {
-		t.Fatalf("expected Task approval, got %+v", aTask)
-	}
-	e.decide(aTask.ID, approvalDecision{Behavior: "allow"})
-	e.wait("request.closed", nil)
-	if m := readReply(); m.Error != nil || !strings.Contains(string(m.Result), `"optionId":"allow_once"`) {
-		t.Fatalf("cursor/task approval reply: res=%s err=%+v", string(m.Result), m.Error)
+	if m := readReply(); m.Error != nil || !strings.Contains(string(m.Result), `"accepted"`) {
+		t.Fatalf("cursor/task with options must not block: res=%s err=%+v", string(m.Result), m.Error)
 	}
 
 	// 3) cursor/generate_image is a post-completion notification with filePath; records completed item without opening an approval.

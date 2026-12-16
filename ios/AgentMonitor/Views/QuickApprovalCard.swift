@@ -127,11 +127,12 @@ struct QuickApprovalCard: View {
             let oneTap = qs.count == 1 && !q.multiSelect
             VStack(alignment: .leading, spacing: 7) {
                 QuestionTitle(q: q)
-                ForEach(q.options.prefix(2), id: \.label) { o in
+                ForEach(Array(q.options.prefix(2).enumerated()), id: \.offset) { _, o in
                     Button {
                         if oneTap {
                             var b = DecideBody.allow()
                             b.answers = [q.key: o.label]
+                            b.cursorAnswers = [CursorDaemonAskAnswer(questionId: q.key, selectedOptionIds: [o.choiceID], freeformText: nil)]
                             send(b, label: o.label)
                         } else {
                             store.approvalSheet = a.id
@@ -168,6 +169,14 @@ struct QuickApprovalCard: View {
 
     private var plan: some View {
         VStack(alignment: .leading, spacing: Tok.s3) {
+            if a.isProjectPlan || !a.parsedPlanPhases.isEmpty {
+                HStack(spacing: 6) {
+                    if a.isProjectPlan { Pill(text: "Project plan") }
+                    if !a.parsedPlanPhases.isEmpty {
+                        Pill(text: "\(a.parsedPlanPhases.count) \(a.parsedPlanPhases.count == 1 ? "phase" : "phases")")
+                    }
+                }
+            }
             Text(planPreview)
                 .font(.subheadline).foregroundStyle(Tok.fg2)
                 .lineLimit(5)
@@ -179,7 +188,11 @@ struct QuickApprovalCard: View {
                     .buttonStyle(.am(.normal, big: true, full: true))
                 Button {
                     var b = DecideBody.allow()
-                    if a.agent == "claude" { b.updatedInput = a.input ?? [:] }
+                    if a.agent == "claude" {
+                        b.updatedInput = a.input ?? [:]
+                    } else if let uri = a.planUri {
+                        b.updatedInput = ["planUri": .string(uri)]
+                    }
                     send(b, label: "Approve plan")
                 } label: { Text("Approve") }
                     .buttonStyle(.am(.allow, big: true, full: true))
@@ -239,7 +252,7 @@ struct ApprovalSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                if let a = store.approvalsByID[id] {
+                if let a = store.approval(byID: id) {
                     HookApprovalCard(a: a, onOpen: {
                         dismiss()
                         store.openThread(store.threadID(of: a))
@@ -251,7 +264,7 @@ struct ApprovalSheet: View {
             .navigationTitle("Answer")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .onChange(of: store.approvalsByID[id] == nil) { _, gone in if gone { dismiss() } }
+            .onChange(of: store.approval(byID: id) == nil) { _, gone in if gone { dismiss() } }
         }
     }
 }
@@ -276,6 +289,13 @@ struct ApprovalHeading: View {
                 .background(Tok.panel3, in: Circle())
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline).foregroundStyle(Tok.fg).lineLimit(2).multilineTextAlignment(.leading)
+                if let prov = a.wave5ProviderLabel {
+                    Text(prov)
+                        .font(Typo.xs.weight(.semibold))
+                        .foregroundStyle(Tok.accent)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Tok.accent.opacity(0.12), in: Capsule())
+                }
                 (Text(a.headline).foregroundStyle(tint) + Text(" · " + relativeTime(a.createdAt)).foregroundStyle(Tok.muted))
                     .font(.subheadline.weight(.medium)).lineLimit(2)
             }

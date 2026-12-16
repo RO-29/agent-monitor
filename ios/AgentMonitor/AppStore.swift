@@ -322,11 +322,16 @@ final class AppStore {
         return ids
     }
 
+    func approval(byID id: String) -> Approval? {
+        if let a = approvalsByID[id] { return a }
+        return needsYouItems.first(where: { $0.kind == "approval" && ($0.approval?.id == id || $0.key == id) })?.approval
+    }
+
     func approvals(forThread t: V3Thread) -> [Approval] {
         let sids = Set(t.sessionIDs)
         let drivenRoot = t.isDriven ? ((t.drivenId?.isEmpty == false ? t.drivenId! : t.id)) : nil
         let drivenSet = drivenRoot.map { descendantDrivenIDs(of: $0) } ?? []
-        return approvals.filter { a in
+        var out = approvals.filter { a in
             if threadID(of: a) == t.id || sids.contains(a.sessionId) { return true }
             if let root = drivenRoot {
                 if a.rootId == root || a.drivenId == root { return true }
@@ -334,10 +339,33 @@ final class AppStore {
             }
             return false
         }
+        var seen = Set(out.map(\.id))
+        for it in needsYouItems where it.kind == "approval" {
+            guard let a = it.approval, a.isPending, !seen.contains(a.id) else { continue }
+            let match = threadID(of: a) == t.id
+                || sids.contains(a.sessionId)
+                || (it.sessionId.map { sids.contains($0) } ?? false)
+                || it.threadId == t.id
+                || (drivenRoot != nil && (a.drivenId == drivenRoot || a.rootId == drivenRoot))
+            if match {
+                seen.insert(a.id)
+                out.append(a)
+            }
+        }
+        return out
     }
 
     func approvals(forSession sid: String) -> [Approval] {
-        approvals.filter { $0.sessionId == sid }
+        var out = approvals.filter { $0.sessionId == sid }
+        var seen = Set(out.map(\.id))
+        for it in needsYouItems where it.kind == "approval" {
+            guard let a = it.approval, a.isPending, !seen.contains(a.id) else { continue }
+            if a.sessionId == sid || it.sessionId == sid {
+                seen.insert(a.id)
+                out.append(a)
+            }
+        }
+        return out
     }
 
     /// The live session state wins over the thread's indexed state.
@@ -840,12 +868,160 @@ final class AppStore {
         clearApprovalNotification(Self.needDropId(key: id, promptKey: nil))
     }
 
+    private enum Wave5ApprovalError: LocalizedError {
+        case answeredElsewhere
+        case daemonRejected(String)
+        case invalidID
+
+        var errorDescription: String? {
+            switch self {
+            case .answeredElsewhere: return "Answered elsewhere."
+            case .daemonRejected(let s): return "Cursor daemon did not accept response (\(s))."
+            case .invalidID: return "Invalid approval id."
+            }
+        }
+    }
+
     /// Sends a decision and applies the daemon's answer; the POST may finish after the app leaves the screen.
     func decide(_ a: Approval, _ body: DecideBody) async throws {
         let bg = BackgroundTask("decide \(a.id)")
         defer { bg.end() }
+        if a.isWave5Approval {
+            try await resolveWave5Approval(a, body)
+            dropApproval(a.id)
+            await loadNeedsYou()
+            return
+        }
         let r = try await APIClient.shared.decide(a.id, body)
         if let r { applyDecision(r) } else { dropApproval(a.id) }
+    }
+
+    // Routes Wave 5 approvals over JSON-body endpoints so slash IDs, structured answers, and receipt status stay intact.
+    private func resolveWave5Approval(_ a: Approval, _ body: DecideBody) async throws {
+        let allow = body.behavior == "allow"
+
+        if a.id.hasPrefix("codex-hook:") {
+            let permID = String(a.id.dropFirst("codex-hook:".count))
+            guard !permID.isEmpty else { throw Wave5ApprovalError.invalidID }
+            do {
+                try await APIClient.shared.codexHooksResolve(id: permID, allow: allow, message: body.message)
+                return
+            } catch let e as APIError where e.status == 404 && e.localizedDescription.localizedCaseInsensitiveContains("codex hook permission request not found") {
+                throw Wave5ApprovalError.answeredElsewhere
+            }
+        }
+
+        if a.id.hasPrefix("codex-bridge:") {
+            let rest = String(a.id.dropFirst("codex-bridge:".count))
+            guard let sep = rest.firstIndex(of: ":"),
+                  let pid = Int(String(rest[..<sep])), pid > 0 else {
+                throw Wave5ApprovalError.invalidID
+            }
+            let reqKey = String(rest[rest.index(after: sep)...])
+            guard !reqKey.isEmpty else { throw Wave5ApprovalError.invalidID }
+            let st = try await APIClient.shared.codexBridgeStatus()
+            for entry in st.bridges ?? [] {
+                guard entry.meta.pid == pid, let bs = entry.status else { continue }
+                for ap in bs.pendingApprovals ?? [] {
+                    let key = (ap.key?.isEmpty == false ? ap.key! : nil) ?? codexBridgeIDKey(ap.requestId)
+                    guard key == reqKey else { continue }
+                    try await APIClient.shared.codexBridgeAction(
+                        socketPath: entry.meta.socketPath,
+                        action: .resolveApproval,
+                        requestId: ap.requestId.anyValue,
+                        decision: allow ? "accept" : "decline"
+                    )
+                    return
+                }
+            }
+            throw Wave5ApprovalError.answeredElsewhere
+        }
+
+        if a.id.hasPrefix("cursor-daemon:") {
+            let rest = String(a.id.dropFirst("cursor-daemon:".count))
+            guard let sep = rest.firstIndex(of: ":") else { throw Wave5ApprovalError.invalidID }
+            let sessID = String(rest[..<sep])
+            let interID = String(rest[rest.index(after: sep)...])
+            guard !sessID.isEmpty, !interID.isEmpty else { throw Wave5ApprovalError.invalidID }
+
+            let list = try await APIClient.shared.cursorDaemonInteractions(sessionId: sessID)
+            let flatHit = list.pending?.first(where: { $0.sessionId == sessID && $0.interaction.interactionId == interID })
+            guard let match = flatHit?.interaction ?? list.bySession?[sessID]?.first(where: { $0.interactionId == interID }) else {
+                throw Wave5ApprovalError.answeredElsewhere
+            }
+
+            let rawKind = (flatHit?.kind?.isEmpty == false ? flatHit!.kind! : nil) ?? match.inferredKind
+            let qid = match.interactionQuery?.id
+            var payload: [String: Any] = ["sessionId": sessID, "interactionId": interID]
+            if let qid { payload["queryId"] = Int(qid) }
+
+            switch rawKind {
+            case "askQuestionInteractionQuery":
+                if allow {
+                    let items: [[String: Any]]
+                    if let structured = body.cursorAnswers, !structured.isEmpty {
+                        items = structured.map(\.dict)
+                    } else if let ans = body.answers, !ans.isEmpty {
+                        items = ans.map { ["questionId": $0.key, "freeformText": $0.value] }
+                    } else {
+                        items = []
+                    }
+                    payload["kind"] = "ask_question"
+                    payload["answers"] = items
+                } else {
+                    let reason = (body.message?.isEmpty == false ? body.message! : nil) ?? "The user declined to answer."
+                    var resp: [String: Any] = [
+                        "askQuestionInteractionResponse": [
+                            "result": ["rejected": ["reason": reason]]
+                        ]
+                    ]
+                    if let qid { resp["id"] = Int(qid) }
+                    payload["response"] = resp
+                }
+            case "createPlanRequestQuery":
+                payload["kind"] = "create_plan"
+                payload["approved"] = allow
+                if allow, let uri = a.planUri ?? match.interactionQuery?.createPlanRequestQuery?.args?.planUri, !uri.isEmpty {
+                    payload["planUri"] = uri
+                }
+                if !allow {
+                    payload["reason"] = (body.message?.isEmpty == false ? body.message! : nil) ?? "User rejected plan"
+                }
+            case "switchModeRequestQuery":
+                payload["kind"] = "switch_mode"
+                payload["approved"] = allow
+                if !allow {
+                    payload["reason"] = (body.message?.isEmpty == false ? body.message! : nil) ?? "User rejected mode switch"
+                }
+            case "mcpAuthRequestQuery":
+                payload["kind"] = "mcp_auth"
+                payload["approved"] = allow
+                if !allow {
+                    payload["reason"] = (body.message?.isEmpty == false ? body.message! : nil) ?? "User rejected MCP auth"
+                }
+            case "mcpElicitation":
+                payload["mcpElicitationResponse"] = ["action": allow ? "accept" : "decline"]
+            default:
+                payload["kind"] = "exec_approval"
+                payload["approved"] = allow
+                if let msg = body.message, !msg.isEmpty { payload["reason"] = msg }
+                if allow, body.always == true, let entries = match.execApproval?.offeredAllowlistEntries, !entries.isEmpty {
+                    payload["allowlist"] = entries
+                }
+            }
+
+            let resp = try await APIClient.shared.cursorDaemonRespond(body: payload)
+            switch classifyCursorDaemonStatus(resp.resolvedStatus) {
+            case .accepted:
+                return
+            case .elsewhere:
+                throw Wave5ApprovalError.answeredElsewhere
+            case .rejected:
+                throw Wave5ApprovalError.daemonRejected(resp.resolvedStatus ?? "unspecified")
+            }
+        }
+
+        throw Wave5ApprovalError.invalidID
     }
 
     static let undoWindow: TimeInterval = 3
@@ -889,10 +1065,18 @@ final class AppStore {
             do {
                 try await decide(p.approval, p.body)
                 finishDecision(id, ok: true, behavior: p.body.behavior)
+            } catch Wave5ApprovalError.answeredElsewhere {
+                decisionErrors[id] = "Answered elsewhere."
+                finishDecision(id, ok: false, behavior: p.body.behavior)
+                dropApproval(id)
+                await loadApprovals()
+                await loadNeedsYou()
             } catch let e as APIError where e.status == 409 {
                 decisionErrors[id] = "Answered elsewhere."
                 finishDecision(id, ok: false, behavior: p.body.behavior)
+                dropApproval(id)
                 await loadApprovals()
+                await loadNeedsYou()
             } catch {
                 decisionErrors[id] = error.localizedDescription
                 finishDecision(id, ok: false, behavior: p.body.behavior)

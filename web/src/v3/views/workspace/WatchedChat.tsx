@@ -67,6 +67,8 @@ import { BgLine, BgOutput } from "./bgtasks";
 import { useViewing } from "../../../lib/viewing";
 import { onLiveEvent } from "../../../lib/ws";
 import { pollUnlessPushed } from "../../../lib/threadPush";
+import { CodexInlineBar, launchClaudeDesktopDeeplink, TransportPill, useSentTransport, Wave5Drawer } from "./Wave5Controls";
+import { wave5Api } from "../../api/wave5";
 
 export const latestSession = (row: Row) => row.thread?.sessions[row.thread.sessions.length - 1] || row.session?.id || "";
 
@@ -306,7 +308,19 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       ),
     [ny.items, sid, row.id],
   );
-  const asks = useMemo(() => (approvalsByThread(v).get(row.id) || []).filter((a) => a.state === "pending").map(askFromApproval), [v, row.id]);
+  const asks = useMemo(() => {
+    const base = (approvalsByThread(v).get(row.id) || []).filter((a) => a.state === "pending");
+    const seen = new Set(base.map((a) => a.id));
+    const sids = new Set([sid, row.id, ...(row.thread?.sessions || [])].filter(Boolean));
+    for (const it of ny.items) {
+      if (it.kind !== "approval" || !it.approval || it.approval.state !== "pending" || seen.has(it.approval.id)) continue;
+      if (sids.has(sessionKey(it)) || sids.has(it.approval.sessionId) || it.threadId === row.id) {
+        seen.add(it.approval.id);
+        base.push(it.approval);
+      }
+    }
+    return base.map(askFromApproval);
+  }, [v, row.id, row.thread?.sessions, sid, ny.items]);
   const runningKids = useMemo(() => (kids?.children || []).some((c) => c.status === "running"), [kids]);
   const now = useTick(running || runningKids);
   const [more, setMore] = useState(false);
@@ -358,10 +372,25 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const claudeDesk = row.agent === "claude" && (session?.entrypoint === "claude-desktop" || session?.entrypoint === "local-agent") && !pane.ok;
   const codexDesk = row.agent === "codex" && (session?.entrypoint === "codex-desktop" || caps.data?.kind === "codex-desktop");
   const codexRawId = session?.sessionId || (sid.includes(":") ? sid.slice(sid.indexOf(":") + 1) : sid);
-  const openCodexDesktop = (wake = false) => {
+  const [wave5Open, setWave5Open] = useState(false);
+  const sentTransport = useSentTransport();
+  const hasWave5Controls = ["claude", "codex", "cursor", "cursor-agent", "opencode", "pi"].includes(row.agent);
+  const openCodexDesktop = async (wake = false) => {
     if (!codexRawId) return;
-    window.location.href = wake ? `codex://threads/wake/${encodeURIComponent(codexRawId)}` : `codex://threads/${encodeURIComponent(codexRawId)}`;
-    showToast(wake ? "Waking turn in Codex Desktop" : "Opening in Codex Desktop");
+    if (wake) {
+      try {
+        const msg = textRef.current.trim() || "Continue from where you left off.";
+        const r = await wave5Api.codexDesktopWake({ threadId: codexRawId, message: msg });
+        if (textRef.current.trim()) setText(clearSent(msg));
+        sentTransport.note(r.transport || "codex-desktop-wake");
+        showToast("Woke Codex Desktop thread");
+      } catch (e) {
+        showToast("Wake failed", (e as Error).message, { kind: "alert" });
+      }
+      return;
+    }
+    window.location.href = `codex://threads/${encodeURIComponent(codexRawId)}`;
+    showToast("Opening in Codex Desktop");
   };
   const capDirect = !cursorChat && !claudeDesk && !pane.ok && !!caps.data?.canSend;
   const mode: "tmux" | "continue" | "cursor" | "claude-desktop" | "off" = cursorChat ? "cursor" : claudeDesk ? "claude-desktop" : (pane.ok && pane.target) || capDirect ? "tmux" : owned ? "off" : drivable && orch.status !== "missing" ? "continue" : "off";
@@ -753,6 +782,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       if (mode === "tmux") {
         try {
           const r = await cliApi.sendFull(sid, body, ids);
+          if (r.transport) sentTransport.note(r.transport);
           if (!again) sent.add(body, busyNow);
           if (r.panel) showToast(body.split(/\s/)[0], r.menu ? "A menu is open in the terminal. Answer it there." : undefined, { output: r.panel });
         } catch (e) {
@@ -762,7 +792,10 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           // An older daemon has no direct route; a prompt on screen (409) leaves it for agent-monitor's queue.
           if (isMissing(e)) {
             if (busyNow && q.status !== "missing") await amQueue(body);
-            else await api.sendText(pane.target!, body, true);
+            else {
+              const sr = await api.sendText(pane.target!, body, true);
+              if (sr.transport) sentTransport.note(sr.transport);
+            }
           } else if (st === 409 && busyNow && q.status !== "missing") {
             await amQueue(body);
             showToast("Queued in agent-monitor", `${(e as Error).message}. It goes when the turn ends.`);
@@ -1073,20 +1106,43 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                 New thread in folder
               </button>
             )}
-            {mode === "claude-desktop" && (
-              <button role="menuitem" disabled={!!cdBusy} onClick={() => void runClaudeDeskAct("open")}>
+            {row.agent === "claude" && (
+              <button
+                role="menuitem"
+                disabled={!!cdBusy}
+                onClick={() =>
+                  mode === "claude-desktop"
+                    ? void runClaudeDeskAct("open")
+                    : void launchClaudeDesktopDeeplink({ sessionId: sid, folder: row.cwd, needsInput: hasAction }).catch((e) =>
+                        showToast("Deep link failed", (e as Error).message, { kind: "alert" }),
+                      )
+                }
+              >
                 Open in Claude Desktop
               </button>
             )}
             {codexDesk && codexRawId && (
               <>
-                <button role="menuitem" onClick={() => openCodexDesktop(false)}>
+                <button role="menuitem" onClick={() => void openCodexDesktop(false)}>
                   Open in Codex Desktop
                 </button>
-                <button role="menuitem" onClick={() => openCodexDesktop(true)}>
+                <button role="menuitem" onClick={() => void openCodexDesktop(true)}>
                   Wake queued turn
                 </button>
               </>
+            )}
+            {hasWave5Controls && (
+              <button role="menuitem" onClick={() => setWave5Open(true)}>
+                {row.agent === "claude"
+                  ? "Claude Native (Cowork / Daemon)..."
+                  : row.agent === "codex"
+                    ? "Codex Native (Hooks / Wake / Bridge)..."
+                    : row.agent === "cursor" || row.agent === "cursor-agent"
+                      ? "Cursor Daemon & Queue..."
+                      : row.agent === "opencode"
+                        ? "OpenCode (Todos / Diff / VCS)..."
+                        : "Pi Session Controls..."}
+              </button>
             )}
             {session && owned && !cursorNoPane && (
               <button role="menuitem" onClick={() => shell.openPane(session)}>
@@ -1440,6 +1496,16 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           </div>
         </div>
       )}
+      {row.agent === "codex" && (
+        <CodexInlineBar
+          codexSessionId={codexRawId}
+          codexDesk={codexDesk}
+          wakeEligible={!!caps.data?.wave5?.codexWakeEligible || (codexDesk && !running)}
+          composerText={text}
+          onClearComposer={() => setText(clearSent(text))}
+          onOpenControls={() => setWave5Open(true)}
+        />
+      )}
       <Composer
         value={text}
         onChange={setText}
@@ -1491,6 +1557,14 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             <span className="cn-foot-loc trunc" title={row.cwd}>
               This Mac{t?.repo ? ` · ${t.repo}` : ""}
             </span>
+            <TransportPill
+              agent={row.agent}
+              caps={caps.data}
+              claudeUdsReady={session?.claudeUdsReady || t?.claudeUdsReady}
+              paneOk={pane.ok}
+              sentTransport={sentTransport.sent}
+              onOpenControls={hasWave5Controls ? () => setWave5Open(true) : undefined}
+            />
             <ResumeChip tool={session?.tool || row.agent} sessionId={session?.sessionId || sid.slice(sid.indexOf(":") + 1)} cwd={session?.cwd || row.cwd} profile={session?.profile || row.thread?.profile} transcriptPath={session?.transcriptPath} />
             <span className="sp" />
             {threadSt === "working" && (
@@ -1618,6 +1692,17 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         cwd={row.cwd}
         currentAgent={row.agent}
         canContinueIn={caps.data?.canContinueIn}
+      />
+      <Wave5Drawer
+        open={wave5Open}
+        onClose={() => setWave5Open(false)}
+        agent={row.agent}
+        threadId={row.id}
+        sessionId={sid}
+        cwd={row.cwd}
+        needsInput={hasAction}
+        caps={caps.data}
+        onReloadCaps={caps.reload}
       />
     </section>
     </DiffOpenCtx.Provider>

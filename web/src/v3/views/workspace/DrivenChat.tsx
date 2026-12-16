@@ -50,6 +50,7 @@ import { MessageJumpRail } from "../../components/MessageJumpRail";
 import { ThreadTabs, type TabItem } from "./ThreadTabs";
 import { useRegisterDiffHandler, UtilityRailToggle } from "./RightUtilityRail";
 import { onTitlebarDoubleClick, onTitlebarMouseDown } from "../../macDrag";
+import { AcpConfigPills, launchClaudeDesktopDeeplink, TransportPill, Wave5Drawer } from "./Wave5Controls";
 
 export { blocksOf, ChatAgentCtx, FoldItem, isReviewItem, ItemRow, KID_DOT, kidState, MsgMeta, parseTodos, RunBlock, setFoldPref, SubagentCard, useCmdPref, useFoldPref, useTick } from "./ChatBlocks";
 
@@ -59,6 +60,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
   const dnav = useDiffNav();
   const caps = useThreadCapabilities(detail.thread.id, true);
   const [handoff, setHandoff] = useState<null | "continue" | "fork">(null);
+  const [wave5Open, setWave5Open] = useState(false);
   const local = isLoopback();
   const termOpen = useTermOpen();
   const cps = git.data?.checkpoints || [];
@@ -244,7 +246,19 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
         return { ...askFromApproval(a), from: { id: a.drivenId!, title: c?.title || "Subagent" } };
       });
   }, [v.approvals, desc, ownAsks, t.id, threads]);
-  const asks = useMemo(() => [...ownAsks, ...kidAsks], [ownAsks, kidAsks]);
+  const asks = useMemo(() => {
+    const list = [...ownAsks, ...kidAsks];
+    const seen = new Set(list.map((a) => a.approvalId));
+    for (const it of ny.items) {
+      if (it.kind !== "approval" || !it.approval || it.approval.state !== "pending" || seen.has(it.approval.id)) continue;
+      if (it.threadId === t.id || it.approval.drivenId === t.id || (findSid && (it.sessionId === findSid || it.approval.sessionId === findSid))) {
+        seen.add(it.approval.id);
+        list.push(askFromApproval(it.approval));
+      }
+    }
+    return list;
+  }, [ownAsks, kidAsks, ny.items, t.id, findSid]);
+  const hasWave5Controls = ["claude", "codex", "cursor", "cursor-agent", "opencode", "pi"].includes(t.agent);
 
   // One card per run that delegated: a child goes to the run whose time span holds its start.
   const cards = useMemo(() => {
@@ -539,6 +553,31 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
                 Fork thread...
               </button>
             )}
+            {t.agent === "claude" && (
+              <button
+                role="menuitem"
+                onClick={() =>
+                  void launchClaudeDesktopDeeplink({ sessionId: findSid || t.nativeId, folder: t.cwd, needsInput: asks.length > 0 }).catch((e) =>
+                    showToast("Deep link failed", (e as Error).message, { kind: "alert" }),
+                  )
+                }
+              >
+                Open in Claude Desktop
+              </button>
+            )}
+            {hasWave5Controls && (
+              <button role="menuitem" onClick={() => setWave5Open(true)}>
+                {t.agent === "claude"
+                  ? "Claude Native (Cowork / Daemon)..."
+                  : t.agent === "codex"
+                    ? "Codex Native (Hooks / Wake / Bridge)..."
+                    : t.agent === "cursor" || t.agent === "cursor-agent"
+                      ? "Cursor Daemon & ACP..."
+                      : t.agent === "opencode"
+                        ? "OpenCode (Todos / Diff / VCS)..."
+                        : "Pi Session Controls..."}
+              </button>
+            )}
             <button role="menuitem" onClick={toggleTerm}>
               {termOpen ? "Hide terminal" : "Terminal"}
               <kbd className="wkbd hidephone">ctrl+`</kbd>
@@ -756,6 +795,12 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
             <span className="cn-foot-loc trunc" title={t.cwd}>
               This Mac{repoLabel ? ` · ${repoLabel}` : ""}
             </span>
+            <TransportPill
+              agent={t.agent}
+              caps={caps.data}
+              driven
+              onOpenControls={hasWave5Controls ? () => setWave5Open(true) : undefined}
+            />
             <ResumeChip tool={t.agent} sessionId={t.nativeId} cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd} profile={t.profile} />
             <span className="sp" />
             {workingNow && !closed && (
@@ -783,6 +828,12 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
             onModel={(v) => void pickModel(v)}
             onMode={(v) => void pickMode(v)}
             onEffort={(v) => void pickEffort(v)}
+          />
+          <AcpConfigPills
+            threadId={t.id}
+            options={caps.data?.wave5?.modelConfig}
+            disabled={pickBusy || closed}
+            onUpdated={caps.reload}
           />
           <span className="sp" />
           {(running || bashRun || t.status === "waiting") && (canStop || bashRun) && (
@@ -813,6 +864,18 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
         cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd}
         currentAgent={t.agent}
         canContinueIn={caps.data?.canContinueIn}
+      />
+      <Wave5Drawer
+        open={wave5Open}
+        onClose={() => setWave5Open(false)}
+        agent={t.agent}
+        threadId={t.id}
+        sessionId={findSid || t.nativeId || ""}
+        cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd}
+        driven
+        needsInput={asks.length > 0}
+        caps={caps.data}
+        onReloadCaps={caps.reload}
       />
     </section>
     </DiffOpenCtx.Provider>

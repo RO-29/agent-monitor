@@ -1,5 +1,5 @@
 // Live thread capabilities from GET /api/thread/{id}/capabilities, with 404 fallback for older daemons.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { onLiveEvent } from "../../lib/ws";
 import { isMissing } from "./client";
 import { mockWanted, req } from "./orch";
@@ -31,6 +31,50 @@ export interface CapabilityDegraded {
   action: string;
 }
 
+export interface AcpConfigOption {
+  id: string;
+  name?: string;
+  category?: string;
+  currentValue?: string;
+  value?: string;
+  options?: unknown;
+}
+
+export interface CursorGlassHookCaps {
+  version?: string;
+  appPath?: string;
+  events?: string[];
+  hasPreCompact?: boolean;
+  hasSessionStart?: boolean;
+  hasPostToolUseFailure?: boolean;
+  hasBeforeSubmitPrompt?: boolean;
+}
+
+export interface CursorPersistSession {
+  socketPath: string;
+  sessionName: string;
+  chatId?: string;
+  workspaceHash?: string;
+  paneId?: string;
+  attached?: boolean;
+}
+
+export interface ThreadWave5Cap {
+  claudeUdsReady?: boolean;
+  claudeLiveStatus?: string;
+  claudeLiveName?: string;
+  codexHooksActive?: boolean;
+  codexBridgeActive?: boolean;
+  codexWakeEligible?: boolean;
+  cursorDaemonLive?: boolean;
+  cursorGlassHooks?: CursorGlassHookCaps;
+  cursorPersist?: CursorPersistSession[];
+  modelConfig?: AcpConfigOption[];
+  opencodeVcsBranch?: string;
+  opencodeTodoCount?: number;
+  transports?: string[];
+}
+
 export interface ThreadCapabilities {
   threadId: string;
   kind: string;
@@ -53,6 +97,7 @@ export interface ThreadCapabilities {
   context: CapabilityContext;
   usage: CapabilityUsage;
   degraded: CapabilityDegraded | null;
+  wave5?: ThreadWave5Cap;
 }
 
 export interface CapabilitiesState {
@@ -75,95 +120,156 @@ export async function fetchThreadCapabilities(id: string): Promise<{ data: Threa
   }
 }
 
-export function useThreadCapabilities(id: string | undefined, enabled = true, sessionId?: string): CapabilitiesState {
-  const [data, setData] = useState<ThreadCapabilities | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [missing, setMissing] = useState(false);
-  const reqIdRef = useRef(0);
-  const missingRef = useRef(false);
-  const throttleRef = useRef<number | undefined>(undefined);
+interface CapSnap {
+  data: ThreadCapabilities | null;
+  loading: boolean;
+  missing: boolean;
+}
 
-  const load = useCallback(async (force = false) => {
-    if (!id || !enabled) return;
-    if (missingRef.current && !force) return;
-    const seq = ++reqIdRef.current;
-    setLoading(true);
-    const res = await fetchThreadCapabilities(id);
-    if (reqIdRef.current !== seq) return;
-    missingRef.current = res.missing;
-    setMissing(res.missing);
-    setData(res.data);
-    setLoading(false);
-  }, [id, enabled]);
+const EMPTY_SNAP: CapSnap = { data: null, loading: false, missing: false };
 
-  useEffect(() => {
-    missingRef.current = false;
-    setMissing(false);
-    setData(null);
-    if (!id || !enabled) {
-      setLoading(false);
+interface CapEntry {
+  id: string;
+  snap: CapSnap;
+  seq: number;
+  listeners: Set<() => void>;
+  sessionIds: Map<string, number>;
+  throttle: number | undefined;
+  cleanup: (() => void) | null;
+}
+
+const capEntries = new Map<string, CapEntry>();
+
+function emitCap(e: CapEntry) {
+  for (const fn of e.listeners) fn();
+}
+
+async function loadCapEntry(e: CapEntry, force: boolean) {
+  if (e.snap.missing && !force) return;
+  const seq = ++e.seq;
+  e.snap = { ...e.snap, loading: true };
+  emitCap(e);
+  const res = await fetchThreadCapabilities(e.id);
+  if (e.seq !== seq || capEntries.get(e.id) !== e) return;
+  e.snap = { data: res.data, loading: false, missing: res.missing };
+  emitCap(e);
+}
+
+function capTargets(e: CapEntry): Set<string> {
+  const targets = new Set<string>([e.id]);
+  const bareId = e.id.includes(":") ? e.id.slice(e.id.indexOf(":") + 1) : e.id;
+  if (bareId) targets.add(bareId);
+  for (const sid of e.sessionIds.keys()) {
+    targets.add(sid);
+    const bareSess = sid.includes(":") ? sid.slice(sid.indexOf(":") + 1) : sid;
+    if (bareSess) targets.add(bareSess);
+  }
+  return targets;
+}
+
+function startCapEntry(e: CapEntry) {
+  if (e.cleanup) return;
+  const schedule = () => {
+    if (document.hidden || e.snap.missing || e.throttle !== undefined) return;
+    e.throttle = window.setTimeout(() => {
+      e.throttle = undefined;
+      void loadCapEntry(e, false);
+    }, 1500);
+  };
+  const off = onLiveEvent((evRaw) => {
+    const ev = evRaw as unknown as { kind?: string; session?: { id?: string; sessionId?: string }; sessionId?: string; key?: string };
+    const kind = ev.kind || "";
+    if (GLOBAL_EVENTS.has(kind)) {
+      schedule();
       return;
     }
-    void load(true);
-  }, [id, enabled, load]);
-
-  useEffect(() => {
-    if (!id || !enabled) return;
-    const targets = new Set<string>([id]);
-    const bareId = id.includes(":") ? id.slice(id.indexOf(":") + 1) : id;
-    if (bareId) targets.add(bareId);
-    if (sessionId) {
-      targets.add(sessionId);
-      const bareSess = sessionId.includes(":") ? sessionId.slice(sessionId.indexOf(":") + 1) : sessionId;
-      if (bareSess) targets.add(bareSess);
+    const targets = capTargets(e);
+    if (kind === "upsert") {
+      if ((ev.session?.id && targets.has(ev.session.id)) || (ev.session?.sessionId && targets.has(ev.session.sessionId))) schedule();
+      return;
     }
-    const schedule = () => {
-      if (document.hidden || missingRef.current || throttleRef.current !== undefined) return;
-      throttleRef.current = window.setTimeout(() => {
-        throttleRef.current = undefined;
-        void load(false);
-      }, 1500);
-    };
-    const off = onLiveEvent((e) => {
-      const ev = e as unknown as { kind?: string; session?: { id?: string; sessionId?: string }; sessionId?: string; key?: string };
-      const kind = ev.kind || "";
-      if (GLOBAL_EVENTS.has(kind)) {
-        schedule();
-        return;
-      }
-      if (kind === "upsert") {
-        if ((ev.session?.id && targets.has(ev.session.id)) || (ev.session?.sessionId && targets.has(ev.session.sessionId))) schedule();
-        return;
-      }
-      if (kind === "context") {
-        if (!ev.sessionId || targets.has(ev.sessionId)) schedule();
-        return;
-      }
-      if (kind === "cursor" || kind === "claude-desk" || kind === "codex-desk") {
-        if (!ev.key || targets.has(ev.key)) schedule();
-      }
-    });
-    const timer = window.setInterval(() => {
-      if (!document.hidden && !missingRef.current) void load(false);
-    }, 30_000);
-    const onVis = () => {
-      if (!document.hidden && !missingRef.current) void load(false);
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      off();
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVis);
-      if (throttleRef.current !== undefined) {
-        window.clearTimeout(throttleRef.current);
-        throttleRef.current = undefined;
-      }
-    };
-  }, [id, enabled, sessionId, load]);
+    if (kind === "context") {
+      if (!ev.sessionId || targets.has(ev.sessionId)) schedule();
+      return;
+    }
+    if (kind === "cursor" || kind === "claude-desk" || kind === "codex-desk") {
+      if (!ev.key || targets.has(ev.key)) schedule();
+    }
+  });
+  const timer = window.setInterval(() => {
+    if (!document.hidden && !e.snap.missing) void loadCapEntry(e, false);
+  }, 30_000);
+  const onVis = () => {
+    if (!document.hidden && !e.snap.missing) void loadCapEntry(e, false);
+  };
+  document.addEventListener("visibilitychange", onVis);
+  e.cleanup = () => {
+    off();
+    window.clearInterval(timer);
+    document.removeEventListener("visibilitychange", onVis);
+    if (e.throttle !== undefined) {
+      window.clearTimeout(e.throttle);
+      e.throttle = undefined;
+    }
+    e.cleanup = null;
+  };
+  void loadCapEntry(e, true);
+}
+
+function getOrCreateCapEntry(id: string): CapEntry {
+  let e = capEntries.get(id);
+  if (!e) {
+    e = { id, snap: { data: null, loading: false, missing: false }, seq: 0, listeners: new Set(), sessionIds: new Map(), throttle: undefined, cleanup: null };
+    capEntries.set(id, e);
+  }
+  return e;
+}
+
+// Shared per-thread subscription keeps chat and sidebar on one poller and cache entry.
+export function useThreadCapabilities(id: string | undefined, enabled = true, sessionId?: string): CapabilitiesState {
+  const activeId = enabled && id ? id : "";
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      if (!activeId) return () => {};
+      const e = getOrCreateCapEntry(activeId);
+      e.listeners.add(onStoreChange);
+      if (sessionId) e.sessionIds.set(sessionId, (e.sessionIds.get(sessionId) || 0) + 1);
+      startCapEntry(e);
+      return () => {
+        e.listeners.delete(onStoreChange);
+        if (sessionId) {
+          const n = (e.sessionIds.get(sessionId) || 1) - 1;
+          if (n <= 0) e.sessionIds.delete(sessionId);
+          else e.sessionIds.set(sessionId, n);
+        }
+        if (e.listeners.size === 0) {
+          e.cleanup?.();
+          if (capEntries.get(activeId) === e) capEntries.delete(activeId);
+        }
+      };
+    },
+    [activeId, sessionId],
+  );
+
+  const getSnap = useCallback(() => {
+    if (!activeId) return EMPTY_SNAP;
+    return capEntries.get(activeId)?.snap ?? EMPTY_SNAP;
+  }, [activeId]);
+
+  const snap = useSyncExternalStore(subscribe, getSnap, getSnap);
 
   const reload = useCallback(() => {
-    void load(true);
-  }, [load]);
+    if (!activeId) return;
+    const e = capEntries.get(activeId);
+    if (e) void loadCapEntry(e, true);
+  }, [activeId]);
 
-  return { data, loading, missing, reload };
+  useEffect(() => {
+    if (!activeId) return;
+    const e = capEntries.get(activeId);
+    if (e && !e.cleanup) startCapEntry(e);
+  }, [activeId]);
+
+  return { data: snap.data, loading: snap.loading, missing: snap.missing, reload };
 }

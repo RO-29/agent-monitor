@@ -974,9 +974,10 @@ func cliAction(id, action, itemID string) (*cliActionResult, error) {
 
 // cliSent: Panel holds the screen of a Claude slash command that drew a panel; Menu means it waits for an answer.
 type cliSent struct {
-	Queued bool
-	Panel  string
-	Menu   bool
+	Queued    bool
+	Panel     string
+	Menu      bool
+	Transport string
 }
 
 // cliSend types a message into the CLI as if typed: a busy CLI queues it itself.
@@ -1043,6 +1044,15 @@ func cliSendMode(id, text, mode string, attachments ...string) (cliSent, error) 
 		}
 	}
 	target := cliIO.target(sessID)
+	// Try Claude Code UDS messaging before tmux send-keys (skipping ! shell and / slash panels).
+	if tool == ToolClaude && !bang && !strings.HasPrefix(strings.TrimSpace(text), "/") {
+		if _, gerr := wave5CheckSendAllowed(sessID); gerr != nil {
+			return cliSent{}, gerr
+		}
+		if ok, _, _ := tryClaudeUDSSend(nil, sessID, target, strings.TrimRight(text, " \t\r\n")); ok {
+			return cliSent{Queued: false, Transport: "claude-uds"}, nil
+		}
+	}
 	if target == "" {
 		return cliSent{}, orchConflict("agent-monitor cannot reach this terminal")
 	}
@@ -1127,7 +1137,7 @@ func cliSendMode(id, text, mode string, attachments ...string) (cliSent, error) 
 	if queueMgr != nil && ph == "busy" {
 		queueMgr.NoteBusy(sessID)
 	}
-	out := cliSent{Queued: ph == "busy"}
+	out := cliSent{Queued: ph == "busy", Transport: "tmux"}
 	if tool == ToolClaude && !bang && strings.HasPrefix(text, "/") {
 		out.Panel, out.Menu = cliSlashPanel(target)
 	}
@@ -1666,6 +1676,9 @@ func serveCLIQueue(w http.ResponseWriter, r *http.Request, path string) bool {
 			return true
 		}
 		res := map[string]any{"ok": true, "queued": sent.Queued}
+		if sent.Transport != "" {
+			res["transport"] = sent.Transport
+		}
 		if sent.Panel != "" {
 			res["panel"], res["menu"] = sent.Panel, sent.Menu
 		}

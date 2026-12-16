@@ -10,6 +10,7 @@ enum Tok {
     static let panel3 = Color(light: 0xecedf0, dark: 0x24262d)
     static let panelFloat = Color(light: 0xffffff, dark: 0x18191d)
     static let bubbleUser = Color(light: 0xf1f2f5, dark: 0x22242a)
+    static let codeBg = Color(light: 0x000000, dark: 0xffffff, la: 0.055, da: 0.08)
     static let lineHair = Color(light: 0x0f121c, dark: 0xffffff, la: 0.08, da: 0.09)
     static let line = Color(light: 0x0f121c, dark: 0xffffff, la: 0.10, da: 0.11)
     static let line2 = Color(light: 0x0f121c, dark: 0xffffff, la: 0.16, da: 0.18)

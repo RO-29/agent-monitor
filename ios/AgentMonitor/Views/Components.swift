@@ -373,11 +373,11 @@ struct ErrorBanner: View {
 
 // MARK: - Markdown
 
-/// Inline markdown with code spans on a panel-3 tint and tappable links; bare URLs become links too.
-func markdown(_ s: String) -> AttributedString {
-    let key = s as NSString
+/// Inline markdown with soft neutral code pills and clean links; bare URLs become links too.
+func markdown(_ s: String, size: CGFloat = 17) -> AttributedString {
+    let key = "\(Int(size.rounded())):\(s)" as NSString
     if let hit = mdCache.object(forKey: key) { return hit.value }
-    let out = parseMarkdown(s)
+    let out = parseMarkdown(s, size: size)
     mdCache.setObject(MDBox(out), forKey: key)
     return out
 }
@@ -385,17 +385,21 @@ func markdown(_ s: String) -> AttributedString {
 private final class MDBox { let value: AttributedString; init(_ v: AttributedString) { value = v } }
 private let mdCache: NSCache<NSString, MDBox> = { let c = NSCache<NSString, MDBox>(); c.countLimit = 600; return c }()
 
-private func parseMarkdown(_ s: String) -> AttributedString {
+private func parseMarkdown(_ s: String, size: CGFloat) -> AttributedString {
     let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
     let src = s.contains("`") ? s : SlackFormat.sub(s, #"(?<![\(<\[])\b(https?://[^\s)<>\]]+[^\s)<>\].,;:!?])"#) { "<\($0[1])>" }
     var a = (try? AttributedString(markdown: src, options: opts)) ?? AttributedString(s)
-    for run in a.runs where run.inlinePresentationIntent?.contains(.code) == true {
-        a[run.range].backgroundColor = Tok.panel3
-        a[run.range].font = .system(.callout, design: .monospaced)
-    }
-    for run in a.runs where run.link != nil {
-        a[run.range].foregroundColor = Tok.accent
-        a[run.range].underlineStyle = .single
+    for run in a.runs {
+        let intent = run.inlinePresentationIntent ?? []
+        if intent.contains(.code) {
+            a[run.range].backgroundColor = run.link == nil ? Tok.codeBg : nil
+            a[run.range].font = Typo.mono(size * 0.87, intent.contains(.stronglyEmphasized) ? .semibold : .regular)
+        } else if intent.contains(.stronglyEmphasized), !intent.contains(.emphasized) {
+            a[run.range].font = Typo.ui(size, .semibold)
+        }
+        if run.link != nil {
+            a[run.range].foregroundColor = Tok.accent
+        }
     }
     return a
 }
@@ -422,7 +426,7 @@ struct Prose: View {
         }
     }
 
-    private struct IdentifiedBlock: Identifiable { let id: String; let block: Block }
+    private struct IdentifiedBlock: Identifiable { let id: String; let block: Block; let prev: Block? }
 
     private final class Box { let blocks: [Block]; init(_ b: [Block]) { blocks = b } }
     private static let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 300; return c }()
@@ -436,36 +440,82 @@ struct Prose: View {
         return b
     }
 
+    private func headingSize(_ level: Int) -> CGFloat {
+        switch level {
+        case 1: return size * 1.5
+        case 2: return size * 1.26
+        case 3: return size * 1.13
+        case 4: return size
+        case 5: return size * 0.87
+        default: return size * 0.8
+        }
+    }
+
+    // Matches Cursor Glass block rhythm scaled to body size.
+    private func topGap(prev: Block?, cur: Block) -> CGFloat {
+        guard let prev else { return 0 }
+        switch cur {
+        case .heading(_, let level):
+            return level == 1 ? size * 1.65 : level <= 3 ? size * 1.4 : size * 1.15
+        case .bullet(_, _, let level):
+            if case .heading(_, let hl) = prev { return hl <= 2 ? size * 0.65 : size * 0.4 }
+            if case .bullet = prev { return level > 0 ? size * 0.4 : size * 0.55 }
+            return size * 0.55
+        case .rule:
+            return size * 1.2
+        case .code, .table:
+            if case .heading(_, let hl) = prev { return hl <= 2 ? size * 0.7 : size * 0.45 }
+            return size * 0.8
+        case .quote:
+            return size * 0.8
+        case .para:
+            if case .heading(_, let hl) = prev { return hl <= 2 ? size * 0.65 : size * 0.4 }
+            if case .bullet = prev { return size * 0.9 }
+            if case .rule = prev { return size * 1.0 }
+            return size * 0.8
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: size * 0.6) {
-            ForEach(Self.cachedBlocks(text).enumerated().map { IdentifiedBlock(id: "\($0.element.kind)\($0.offset)", block: $0.element) }) { ib in
+        let list = Self.cachedBlocks(text)
+        let rows = list.enumerated().map { idx, blk in
+            IdentifiedBlock(id: "\(blk.kind)\(idx)", block: blk, prev: idx > 0 ? list[idx - 1] : nil)
+        }
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows) { ib in
                 let b = ib.block
-                switch b {
-                case .para(let s):
-                    Text(markdown(s)).font(Typo.ui(size)).lineSpacing(size * 0.3)
-                case .heading(let s, let level):
-                    Text(markdown(s))
-                        .font(Typo.ui(level == 1 ? size + 5 : level == 2 ? size + 3 : size + 1, level <= 2 ? .bold : .semibold))
-                        .padding(.top, size * 0.4)
-                        .accessibilityAddTraits(.isHeader)
-                case .bullet(let mark, let s, let level):
-                    HStack(alignment: .firstTextBaseline, spacing: Tok.s2) {
-                        Text(mark).font(Typo.ui(size, mark.count > 1 ? .medium : .regular)).foregroundStyle(Tok.muted)
-                            .frame(minWidth: 16, alignment: .trailing)
-                        Text(markdown(s)).font(Typo.ui(size)).lineSpacing(size * 0.3)
+                Group {
+                    switch b {
+                    case .para(let s):
+                        Text(markdown(s, size: size)).font(Typo.ui(size)).lineSpacing(size * 0.36)
+                    case .heading(let s, let level):
+                        let hs = headingSize(level)
+                        Text(markdown(s, size: hs))
+                            .font(Typo.ui(hs, .semibold))
+                            .foregroundStyle(level >= 5 ? Tok.fg2 : color)
+                            .lineSpacing(hs * 0.2)
+                            .accessibilityAddTraits(.isHeader)
+                    case .bullet(let mark, let s, let level):
+                        HStack(alignment: .firstTextBaseline, spacing: Tok.s2) {
+                            Text(mark).font(Typo.ui(size, mark.count > 1 ? .medium : .regular))
+                                .foregroundStyle(level == 0 ? Tok.fg2 : Tok.muted)
+                                .frame(minWidth: 16, alignment: .trailing)
+                            Text(markdown(s, size: size)).font(Typo.ui(size)).lineSpacing(size * 0.36)
+                        }
+                        .padding(.leading, CGFloat(level) * 20)
+                    case .quote(let s):
+                        Text(markdown(s, size: size)).font(Typo.ui(size)).foregroundStyle(Tok.fg2).lineSpacing(size * 0.36)
+                            .padding(.leading, 14)
+                            .overlay(alignment: .leading) { Capsule().fill(Tok.line2).frame(width: 3) }
+                    case .code(let lang, let s):
+                        CodeFence(lang: lang, code: s)
+                    case .table(let rows):
+                        MarkdownTable(rows: rows, size: size)
+                    case .rule:
+                        Rectangle().fill(Tok.line).frame(height: 1).padding(.vertical, Tok.s1)
                     }
-                    .padding(.leading, CGFloat(level) * 18)
-                case .quote(let s):
-                    Text(markdown(s)).font(Typo.ui(size)).foregroundStyle(Tok.fg2).lineSpacing(size * 0.3)
-                        .padding(.leading, Tok.s3)
-                        .overlay(alignment: .leading) { Rectangle().fill(Tok.line2).frame(width: 3) }
-                case .code(let lang, let s):
-                    CodeFence(lang: lang, code: s)
-                case .table(let rows):
-                    MarkdownTable(rows: rows, size: size)
-                case .rule:
-                    Rectangle().fill(Tok.line).frame(height: 1).padding(.vertical, Tok.s1)
                 }
+                .padding(.top, topGap(prev: ib.prev, cur: b))
             }
         }
         .foregroundStyle(color)
@@ -633,16 +683,22 @@ struct MarkdownTable: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { r, row in
                     GridRow {
                         ForEach(0..<n, id: \.self) { c in
-                            Text(markdown(c < row.count ? row[c] : ""))
-                                .font(Typo.ui(size - 2, r == 0 ? .semibold : .regular))
+                            Text(markdown(c < row.count ? row[c] : "", size: max(12, size - 2)))
+                                .font(Typo.ui(max(12, size - 2), r == 0 ? .semibold : .regular))
+                                .foregroundStyle(r == 0 ? Tok.fg2 : Tok.fg)
+                                .lineSpacing(3)
                                 .fixedSize(horizontal: false, vertical: true)
-                                .frame(width: w[c] - 20, alignment: .topLeading)
-                                .padding(.horizontal, 10).padding(.vertical, 7)
+                                .frame(width: w[c] - 22, alignment: .topLeading)
+                                .padding(.horizontal, 11).padding(.vertical, 8)
                                 .frame(maxHeight: .infinity, alignment: .topLeading)
-                                .background(r == 0 ? Tok.panel3 : r % 2 == 0 ? Tok.panel2 : Color.clear)
+                                .background(r == 0 ? Tok.panel2.opacity(0.65) : Color.clear)
                         }
                     }
-                    if r == 0 { Rectangle().fill(Tok.line2).frame(height: 1).gridCellColumns(n) }
+                    if r == 0 {
+                        Rectangle().fill(Tok.line2).frame(height: 1).gridCellColumns(n)
+                    } else if r < rows.count - 1 {
+                        Rectangle().fill(Tok.line).frame(height: 1).gridCellColumns(n)
+                    }
                 }
             }
             .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(Tok.line, lineWidth: 1))

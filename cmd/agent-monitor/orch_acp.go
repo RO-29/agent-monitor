@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1003,7 +1004,7 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 		pendingCfg[k] = v
 	}
 	d.mu.Unlock()
-	if agent.ID == "cursor" && canListSessions {
+	if agent.ID == "cursor" {
 		go func(c *codexConn) {
 			rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer rcancel()
@@ -1017,10 +1018,10 @@ func (d *acpDriver) ensureProcess(runID string) (*codexConn, string, error) {
 	}
 	for k, v := range pendingCfg {
 		wireID := d.resolveConfigID(k)
-		if _, err := conn.call(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": wireID, "value": v}); err != nil {
+		if res, err := conn.call(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": wireID, "value": v}); err != nil {
 			d.note(runID, "Config "+wireID+" not set: "+acpErrText(err))
 		} else {
-			d.storeConfigValue(wireID, k, v)
+			d.applySetConfigResponse(res, wireID, k, v)
 		}
 	}
 	d.m.setNative(d.id, sid)
@@ -1087,15 +1088,24 @@ func (d *acpDriver) acpListAvailableModels(ctx context.Context) ([]acpAvailableM
 	return models, nil
 }
 
-// acpConnListSessions lists stored ACP sessions via session/list, optionally filtered by cwd.
+// acpConnListSessions lists stored ACP sessions via session/list, always passing an absolute cwd.
 func acpConnListSessions(ctx context.Context, conn *codexConn, cwd string) ([]acpSessionInfo, error) {
 	if conn == nil || !conn.alive() {
 		return nil, errors.New("acp process is not running")
 	}
-	params := map[string]any{}
-	if strings.TrimSpace(cwd) != "" {
-		params["cwd"] = cwd
+	absCwd := strings.TrimSpace(cwd)
+	if absCwd == "" {
+		if wd, err := os.Getwd(); err == nil && wd != "" {
+			absCwd = wd
+		} else {
+			absCwd = "/"
+		}
+	} else if !filepath.IsAbs(absCwd) {
+		if resolved, err := filepath.Abs(absCwd); err == nil {
+			absCwd = resolved
+		}
 	}
+	params := map[string]any{"cwd": absCwd}
 	res, err := conn.call(ctx, "session/list", params)
 	if err != nil {
 		return nil, err

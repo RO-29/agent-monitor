@@ -288,6 +288,19 @@ func (m *OrchManager) routes(mux *http.ServeMux) {
 				return
 			}
 			_, err = m.UpdateMeta(id, func(th *OThread, now int64) { th.Title = title })
+		case "config":
+			var in struct {
+				ConfigID string `json:"configId"`
+				Value    string `json:"value"`
+			}
+			if !decodeOptional(w, r, &in) {
+				return
+			}
+			var opts []acpConfigOption
+			opts, err = m.SetConfigOption(id, in.ConfigID, in.Value)
+			if err == nil {
+				out["configOptions"] = opts
+			}
 		default:
 			http.NotFound(w, r)
 			return

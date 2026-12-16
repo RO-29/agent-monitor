@@ -64,6 +64,9 @@ export interface Session {
   account?: string;
   /** User messages waiting in the CLI's own queue (Claude Code). */
   cliQueued?: number;
+  liveStatus?: string;
+  liveName?: string;
+  claudeUdsReady?: boolean;
   transcriptMissing?: boolean;
   recentEvents: RecentEvent[];
 }

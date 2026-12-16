@@ -338,6 +338,30 @@ func bioPolicy(r *http.Request, need Level) (bool, string, string) {
 	case strings.HasPrefix(p, "/api/session/") && strings.Contains(p, "/cli-queue/"):
 		id, _, _ := strings.Cut(strings.TrimPrefix(p, "/api/session/"), "/")
 		return sessionWaitsForPermission(id), "high", ""
+	case p == "/api/codex-hooks/resolve", p == "/api/cursor-daemon/respond":
+		return true, "high", ""
+	case p == "/api/codex-bridge/action":
+		body, err := readBody(r)
+		var in struct {
+			Action string `json:"action"`
+		}
+		if err != nil || json.Unmarshal(body, &in) != nil {
+			return true, "high", ""
+		}
+		act := strings.ToLower(strings.TrimSpace(in.Action))
+		if act == "resolve_approval" || act == "rpc" {
+			return true, "high", ""
+		}
+	case p == "/api/cursor-daemon/queue":
+		body, err := readBody(r)
+		var in struct {
+			Action  string `json:"action"`
+			Command string `json:"command"`
+		}
+		if err == nil && json.Unmarshal(body, &in) == nil &&
+			strings.ToLower(strings.TrimSpace(in.Action)) == "edit" && strings.TrimSpace(in.Command) != "" {
+			return true, "high", ""
+		}
 	}
 	return false, "", ""
 }
@@ -518,6 +542,64 @@ func plainDeny(r *http.Request) bool {
 			Type string `json:"type"`
 		}
 		return err == nil && json.Unmarshal(body, &in) == nil && in.Type == "decline"
+	}
+	if p == "/api/codex-hooks/resolve" {
+		body, err := readBody(r)
+		var in struct {
+			Allow bool `json:"allow"`
+		}
+		return err == nil && json.Unmarshal(body, &in) == nil && !in.Allow
+	}
+	if p == "/api/codex-bridge/action" {
+		body, err := readBody(r)
+		var in struct {
+			Action   string          `json:"action"`
+			Decision string          `json:"decision"`
+			Allow    *bool           `json:"allow"`
+			Result   json.RawMessage `json:"result"`
+		}
+		if err != nil || json.Unmarshal(body, &in) != nil {
+			return false
+		}
+		if strings.ToLower(strings.TrimSpace(in.Action)) != "resolve_approval" {
+			return false
+		}
+		if trimmed := bytes.TrimSpace(in.Result); len(trimmed) > 0 && string(trimmed) != "null" {
+			return false
+		}
+		dec := strings.ToLower(strings.TrimSpace(in.Decision))
+		if dec == "decline" || dec == "deny" || dec == "cancel" {
+			return true
+		}
+		return dec == "" && in.Allow != nil && !*in.Allow
+	}
+	if p == "/api/cursor-daemon/respond" {
+		body, err := readBody(r)
+		var in struct {
+			Kind                   string          `json:"kind"`
+			Approved               bool            `json:"approved"`
+			Answers                json.RawMessage `json:"answers"`
+			Allowlist              json.RawMessage `json:"allowlist"`
+			Response               json.RawMessage `json:"response"`
+			ExecApprovalResult     json.RawMessage `json:"execApprovalResult"`
+			McpElicitationResponse json.RawMessage `json:"mcpElicitationResponse"`
+		}
+		if err != nil || json.Unmarshal(body, &in) != nil {
+			return false
+		}
+		isEmptyJSON := func(raw json.RawMessage) bool {
+			t := bytes.TrimSpace(raw)
+			return len(t) == 0 || string(t) == "null" || string(t) == "[]"
+		}
+		if in.Approved || !isEmptyJSON(in.Answers) || !isEmptyJSON(in.Allowlist) ||
+			!isEmptyJSON(in.Response) || !isEmptyJSON(in.ExecApprovalResult) || !isEmptyJSON(in.McpElicitationResponse) {
+			return false
+		}
+		switch strings.ToLower(strings.TrimSpace(in.Kind)) {
+		case "create_plan", "createplan", "switch_mode", "switchmode", "mcp_auth", "mcpauth", "exec_approval", "execapproval", "":
+			return true
+		}
+		return false
 	}
 	if !(strings.HasPrefix(p, "/api/approvals/") && strings.HasSuffix(p, "/decide")) && !(strings.HasPrefix(p, "/api/permission/") && strings.HasSuffix(p, "/respond")) {
 		return false

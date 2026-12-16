@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -35,6 +37,21 @@ var upgrader = websocket.Upgrader{
 }
 
 func main() {
+	// Run codex-bridge stdio proxy directly before daemon, SQLite, or HTTP setup.
+	if len(os.Args) > 1 && os.Args[1] == "codex-bridge" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := RunCodexBridgeCLI(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
+		stop()
+		if err != nil {
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				os.Exit(ee.ExitCode())
+			}
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	ensureToolEnv()
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -400,8 +417,35 @@ func runServer() {
 		if drivenSessionAction(w, id, "send", body.Text) {
 			return
 		}
+		if code, gerr := wave5CheckSendAllowed(id); gerr != nil {
+			writeJSONStatus(w, code, map[string]any{"error": gerr.Error()})
+			return
+		}
+		ref := resolveWatched(id)
+		tool := ref.Tool
+		rawID := ref.RawID
+		if tool == "" {
+			tool, rawID = splitAgentID(id)
+		}
+		isBang := strings.HasPrefix(strings.TrimSpace(body.Text), "!")
+		// Track 1: try Claude Code 2.1.348 UDS direct messaging before tmux fallback.
+		if tool == ToolClaude && body.Enter && !isBang {
+			wp := watchedPane(id)
+			tmuxHint := firstOf(wp.TmuxTarget, wp.PaneID)
+			if ok, _, _ := tryClaudeUDSSend(r.Context(), id, tmuxHint, body.Text); ok {
+				writeJSON(w, map[string]any{"ok": true, "via": "claude-uds", "transport": "claude-uds"})
+				return
+			}
+		}
+		// Track 2: Codex Desktop zero-focus 4-tier send (bridge -> hooks followup -> wake -> existing fallback).
+		if tool == ToolCodex && body.Enter && !isBang {
+			if ok, tr, _ := deliverCodexDesktopZeroFocus(r.Context(), rawID, body.Text); ok {
+				writeJSON(w, map[string]any{"ok": true, "via": tr, "transport": tr})
+				return
+			}
+		}
 		if via, ok := deliverWatchedPrompt(id, body.Text, body.Enter); ok {
-			writeJSON(w, map[string]any{"ok": true, "via": via})
+			writeJSON(w, map[string]any{"ok": true, "via": via, "transport": via})
 			return
 		}
 		if body.Enter && !watchedPane(id).Sendable && codexDesktopAppInstalled() {
@@ -410,7 +454,7 @@ func runServer() {
 					writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 					return
 				}
-				writeJSON(w, map[string]any{"ok": true, "via": "codex-desktop"})
+				writeJSON(w, map[string]any{"ok": true, "via": "codex-desktop", "transport": "codex-desktop"})
 				return
 			}
 		}
@@ -419,7 +463,7 @@ func runServer() {
 			writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(w, map[string]any{"ok": true, "pane": rt.PaneID, "session": rt.SessionName, "host": rt.HostID})
+		writeJSON(w, map[string]any{"ok": true, "transport": "tmux", "pane": rt.PaneID, "session": rt.SessionName, "host": rt.HostID})
 	})
 	// Send tmux key names to the pane, for example {keys: ["1", "Enter"]}.
 	mux.HandleFunc("/api/session/keys/", func(w http.ResponseWriter, r *http.Request) {

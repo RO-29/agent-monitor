@@ -22,6 +22,8 @@ import { SpendBar } from "../../components/Spend";
 import { FoldBox } from "../../components/fold";
 import { everyVisible } from "../../../lib/poll";
 import { IconBtn } from "../../components/ui";
+import { useThreadCapabilities } from "../../api/capabilities";
+import { Wave5SideBox } from "./Wave5Controls";
 
 function KV({ k, v, mono }: { k: string; v?: string; mono?: boolean }) {
   return (
@@ -155,6 +157,7 @@ function SpendBox({ detail, cost }: { detail: ODetail; cost: number }) {
 
 export function DrivenSide({ detail, onClose }: { detail: ODetail; onClose?: () => void }) {
   const t = detail.thread;
+  const caps = useThreadCapabilities(t.id, true);
   const git = useGit(t.id, gitKey(detail));
   const { open: openDiff } = useDiffNav();
   const hasGit = !t.worktree?.removed && (git.status === "ok" || (git.status === "error" && !!git.data));
@@ -218,6 +221,7 @@ export function DrivenSide({ detail, onClose }: { detail: ODetail; onClose?: () 
       </FoldBox>
       )}
       <SpendBox detail={detail} cost={costed.length ? cost : 0} />
+      <Wave5SideBox agent={t.agent} caps={caps.data} />
       <Lineage detail={detail} />
     </aside>
   );
@@ -285,6 +289,7 @@ function TermKV({ row }: { row: Row }) {
 
 export function WatchedSide({ row, feed, onClose, sid, kids: sessionKids, kidsMissing }: { row: Row; feed: WatchedFeed | null; onClose?: () => void; sid?: string; kids?: SessionChildren | null; kidsMissing?: boolean }) {
   const t = row.thread;
+  const caps = useThreadCapabilities(row.id, true, sid);
   const { open: openDiff } = useDiffNav();
   // An older daemon has no per-session children route; the thread lineage stands in.
   const kids = useApi(() => v3.children(row.id), [row.id, kidsMissing], { poll: 60_000, skip: !kidsMissing });
@@ -356,6 +361,12 @@ export function WatchedSide({ row, feed, onClose, sid, kids: sessionKids, kidsMi
           <KV k="Tokens" v={t.tokens?.input || t.tokens?.output ? `${fmtTok(t.tokens.input)} in · ${fmtTok(t.tokens.output)} out` : ""} mono />
         </FoldBox>
       )}
+      <Wave5SideBox
+        agent={row.agent}
+        caps={caps.data}
+        claudeUdsReady={row.session?.claudeUdsReady || t?.claudeUdsReady}
+        liveStatus={row.session?.liveStatus || t?.liveStatus}
+      />
     </aside>
   );
 }

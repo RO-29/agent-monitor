@@ -12,9 +12,22 @@ struct Lossy<T: Decodable>: Decodable {
 // MARK: - Hook approvals
 
 struct ApprovalOption: Hashable {
+    var id: String? = nil
     var label: String
     var description: String?
     var preview: String? = nil
+
+    var choiceID: String { (id?.isEmpty == false ? id! : nil) ?? label }
+}
+
+struct ApprovalPlanTodo: Hashable {
+    var content: String
+    var status: String? = nil
+}
+
+struct ApprovalPlanPhase: Hashable {
+    var name: String
+    var todos: [ApprovalPlanTodo]
 }
 
 struct ApprovalQuestion: Hashable {
@@ -96,6 +109,89 @@ struct Approval: Codable, Identifiable, Hashable {
     var terminalShown: Bool { source == "terminal-shown" }
     /// A card decision was typed into the terminal and waits for the terminal to confirm it.
     var sentToTerminal: Bool { terminalShown && (sentAt ?? 0) > 0 }
+
+    var isWave5Approval: Bool {
+        id.hasPrefix("codex-hook:") || id.hasPrefix("codex-bridge:") || id.hasPrefix("cursor-daemon:")
+    }
+
+    var wave5ProviderLabel: String? {
+        if id.hasPrefix("codex-hook:") { return "Codex Permission" }
+        if id.hasPrefix("codex-bridge:") { return "Codex Bridge" }
+        if id.hasPrefix("cursor-daemon:") {
+            let rawKind: String = {
+                if case .string(let s)? = input?["kind"] { return s }
+                return ""
+            }()
+            let sub: String = {
+                switch rawKind {
+                case "askQuestionInteractionQuery": return "AskQuestion"
+                case "createPlanRequestQuery": return "CreatePlan"
+                case "switchModeRequestQuery": return "SwitchMode"
+                case "mcpAuthRequestQuery": return "McpAuth"
+                case "execApproval": return "ExecApproval"
+                case "mcpElicitation": return "McpElicitation"
+                default: return toolName.isEmpty ? "Interaction" : toolName
+                }
+            }()
+            return "Cursor Daemon: \(sub)"
+        }
+        return nil
+    }
+
+    var isProjectPlan: Bool {
+        if case .bool(true)? = input?["isProject"] { return true }
+        if case .bool(true)? = input?["is_project"] { return true }
+        return false
+    }
+
+    var planUri: String? {
+        if case .string(let s)? = input?["planUri"], !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if case .string(let s)? = input?["plan_uri"], !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
+    var parsedPlanPhases: [ApprovalPlanPhase] {
+        guard case .array(let rawPhases)? = input?["phases"] else { return [] }
+        var out: [ApprovalPlanPhase] = []
+        for ph in rawPhases {
+            guard case .object(let obj) = ph else { continue }
+            let name: String = {
+                if case .string(let s)? = obj["name"], !s.isEmpty { return s }
+                if case .string(let s)? = obj["title"], !s.isEmpty { return s }
+                return "Phase \(out.count + 1)"
+            }()
+            var todos: [ApprovalPlanTodo] = []
+            if case .array(let rawTodos)? = obj["todos"] {
+                for td in rawTodos {
+                    switch td {
+                    case .string(let s) where !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+                        todos.append(ApprovalPlanTodo(content: s.trimmingCharacters(in: .whitespacesAndNewlines)))
+                    case .object(let to):
+                        let content: String = {
+                            if case .string(let s)? = to["content"] { return s }
+                            if case .string(let s)? = to["text"] { return s }
+                            return ""
+                        }().trimmingCharacters(in: .whitespacesAndNewlines)
+                        let status: String? = {
+                            if case .string(let s)? = to["status"], !s.isEmpty { return s }
+                            return nil
+                        }()
+                        if !content.isEmpty { todos.append(ApprovalPlanTodo(content: content, status: status)) }
+                    default:
+                        break
+                    }
+                }
+            }
+            if !name.isEmpty || !todos.isEmpty {
+                out.append(ApprovalPlanPhase(name: name, todos: todos))
+            }
+        }
+        return out
+    }
 
     /// Tool name for people: `mcp__ch-us-staging__run_query` reads "ch-us-staging: run query".
     var displayTool: String { humanToolName(toolName) }
@@ -226,11 +322,13 @@ struct Approval: Codable, Identifiable, Hashable {
             if case .array(let arr)? = o["options"] {
                 for x in arr {
                     guard case .object(let oo) = x, case .string(let label)? = oo["label"] else { continue }
+                    var oid: String?
+                    if case .string(let s)? = oo["id"], !s.isEmpty { oid = s }
                     var d: String?
                     if case .string(let s)? = oo["description"] { d = s }
                     var prev: String?
                     if case .string(let s)? = oo["preview"], !s.isEmpty { prev = s }
-                    opts.append(ApprovalOption(label: label, description: d, preview: prev))
+                    opts.append(ApprovalOption(id: oid, label: label, description: d, preview: prev))
                 }
             }
             return ApprovalQuestion(question: text, header: header, multiSelect: multi, options: opts,
@@ -268,6 +366,13 @@ struct DecideBody: Encodable {
     var applySuggestions: Bool? = nil
     var alwaysScope: String? = nil
     var planMode: String? = nil
+    // Carried locally for direct /api/cursor-daemon/respond; excluded from /decide JSON.
+    var cursorAnswers: [CursorDaemonAskAnswer]? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case behavior, message, interrupt, updatedInput, always, answers, surface, optionId
+        case forMinutes, applySuggestions, alwaysScope, planMode
+    }
 
     static func allow() -> DecideBody { DecideBody(behavior: "allow") }
     static func deny(_ msg: String? = nil, interrupt: Bool = false) -> DecideBody {
@@ -360,6 +465,9 @@ struct V3Thread: Decodable, Identifiable, Hashable {
     var pinned: Bool? = nil
     var settledAt: Int64? = nil
     var snoozedUntil: Int64? = nil
+    var liveStatus: String? = nil
+    var liveName: String? = nil
+    var claudeUdsReady: Bool? = nil
     var canAct: Bool { machine == nil || level == "control" || level == "full" }
 
     var isPinned: Bool { pinned == true || mark?.pinned == true }
@@ -1159,10 +1267,11 @@ struct ThreadCapabilities: Decodable, Hashable {
     var context: ThreadContextCapability? = nil
     var usage: ThreadUsageCapability? = nil
     var degraded: ThreadDegradedCapability? = nil
+    var wave5: ThreadWave5Cap? = nil
 
     private enum K: String, CodingKey {
         case threadId, kind, agent, canSend, canStop, canResume, canQueue, canSteer, canFork, canRevert, canReview, canCompact, canContinueIn
-        case controls, context, usage, degraded
+        case controls, context, usage, degraded, wave5
     }
 
     init(from d: Decoder) throws {
@@ -1190,6 +1299,7 @@ struct ThreadCapabilities: Decodable, Hashable {
         context = try? c.decodeIfPresent(ThreadContextCapability.self, forKey: .context)
         usage = try? c.decodeIfPresent(ThreadUsageCapability.self, forKey: .usage)
         degraded = try? c.decodeIfPresent(ThreadDegradedCapability.self, forKey: .degraded)
+        wave5 = try? c.decodeIfPresent(ThreadWave5Cap.self, forKey: .wave5)
     }
 }
 

@@ -23,9 +23,11 @@ import { agentName, startV3Live, useV3 } from "../live";
 import { useTick } from "./workspace/DrivenChat";
 import { PlanBody as TermPlanBody, QuestionsBody as TermQuestionsBody } from "./workspace/TermQuestion";
 import { AskHeadCtx, AskKeysCtx, askFromApproval, DecideHookCtx, WsApproval, type AskInfo } from "./workspace/WsApproval";
+import { approvalProviderLabel } from "../api/wave5";
 import "../styles/v3.css";
 import "../styles/workspace.css";
 import "../styles/approvals.css";
+import "../styles/wave5.css";
 
 type Handler = { postMessage: (v: unknown) => void };
 const handler = (name: string) => (window as unknown as { webkit?: { messageHandlers?: Record<string, Handler | undefined> } }).webkit?.messageHandlers?.[name];
@@ -405,7 +407,7 @@ function waited(at: number): string {
   return d >= 1 ? `Waiting ${d} ${d === 1 ? "day" : "days"}` : fmtAgo(at, " ago");
 }
 
-function Head({ agent, who, verb, title, at, pos, total, risk, plain, subagent, chatQueue }: { agent: string; who?: string; verb: string; title: string; at: number; pos: number; total: number; risk?: Approval["risk"]; plain?: boolean; subagent?: string; chatQueue?: string }) {
+function Head({ agent, who, verb, title, at, pos, total, risk, plain, subagent, chatQueue, provider }: { agent: string; who?: string; verb: string; title: string; at: number; pos: number; total: number; risk?: Approval["risk"]; plain?: boolean; subagent?: string; chatQueue?: string; provider?: string | null }) {
   const label = who || agentName(agent);
   return (
     <div className="apv-head">
@@ -425,7 +427,7 @@ function Head({ agent, who, verb, title, at, pos, total, risk, plain, subagent, 
               {subagent ? ` · ${subagent}` : ""}
             </span>
             <span className="apv-verb">
-              <b>{label}</b> {verb}
+              <b>{label}</b> {provider && <span className="w5-prov-tag">{provider}</span>} {verb}
             </span>
           </>
         )}
@@ -508,6 +510,7 @@ function ApprFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<
         pos={pos}
         total={total}
         risk={a.kind === "permission" ? a.risk : undefined}
+        provider={approvalProviderLabel(a)}
         chatQueue={req.it.queueTotal && req.it.queueTotal > 1 && req.it.queueIndex ? `#${req.it.queueIndex} of ${req.it.queueTotal}` : undefined}
       />
       {arm.armed && (

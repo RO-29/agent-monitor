@@ -171,6 +171,17 @@ func watchedSessionRoute(w http.ResponseWriter, r *http.Request, path string) bo
 		serveTermQuestion(w, strings.TrimSuffix(path, "/question"))
 	case strings.HasSuffix(path, "/answer"):
 		serveTermAnswer(w, r, strings.TrimSuffix(path, "/answer"))
+	case strings.HasSuffix(path, "/capabilities"):
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return true
+		}
+		cap, ok := computeThreadCapabilities(strings.TrimSuffix(path, "/capabilities"))
+		if !ok {
+			writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "thread not found"})
+			return true
+		}
+		writeJSON(w, cap)
 	default:
 		return false
 	}

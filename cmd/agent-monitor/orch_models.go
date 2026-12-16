@@ -287,7 +287,7 @@ func activeCursorACPModels() []acpAvailableModel {
 	for _, d := range orchMgr.drivers {
 		if ad, ok := d.(*acpDriver); ok && ad.procAlive() {
 			ad.mu.Lock()
-			match := ad.agentID == "cursor" && ad.canListSessions
+			match := ad.agentID == "cursor"
 			ad.mu.Unlock()
 			if match {
 				drv = ad

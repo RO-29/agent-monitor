@@ -12,6 +12,7 @@ import { useApi, v3 } from "../api/client";
 import { cursorApi, isCursorAlreadyResolved } from "../api/cursor";
 import { drivenNeedIds, dropNeedsYou, refreshNeedsYou, sessionKey, useNeedsYou, type NeedsYouItem } from "../api/needsYou";
 import { interruptThread, useOrch } from "../api/orch";
+import { isWave5ApprovalId, resolveWave5Approval } from "../api/wave5";
 import { fmtResetIn, usageLevel, useUsageGroups } from "../api/usage";
 import { AgentIcon } from "../components/AgentIcon";
 import { agentName, useV3 } from "../live";
@@ -76,9 +77,16 @@ export default function Now() {
     if (!item.approval || busyId) return;
     setBusyId(item.key);
     try {
-      await v3.decide(item.approval.id, { behavior });
-      dropNeedsYou(item.key, item.promptKey);
-      showToast(behavior === "allow" ? "Approved" : "Denied");
+      if (isWave5ApprovalId(item.approval.id)) {
+        const res = await resolveWave5Approval(item.approval.id, { behavior });
+        dropNeedsYou(item.key, item.promptKey);
+        void refreshNeedsYou();
+        showToast(res === "elsewhere" ? "Already answered" : behavior === "allow" ? "Approved" : "Denied");
+      } else {
+        await v3.decide(item.approval.id, { behavior });
+        dropNeedsYou(item.key, item.promptKey);
+        showToast(behavior === "allow" ? "Approved" : "Denied");
+      }
     } catch (e) {
       showToast("Decision failed", (e as Error).message, { kind: "alert" });
     } finally {
