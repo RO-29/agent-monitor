@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -330,7 +332,6 @@ func registerTraceRoutes(mux *http.ServeMux) {
 	// GET|POST /api/settings
 	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
-			cur := getSettings()
 			var body struct {
 				EnrichEnabled *bool    `json:"enrichEnabled"`
 				EnrichModel   *string  `json:"enrichModel"`
@@ -356,8 +357,17 @@ func registerTraceRoutes(mux *http.ServeMux) {
 					RemindMin           *int    `json:"remindMin"`
 					PhoneWhenAway       *bool   `json:"phoneWhenAway"`
 				} `json:"notify"`
+				Resume *struct {
+					AutoResumeOnReboot *bool `json:"autoResumeOnReboot"`
+					MaxSessions        *int  `json:"maxSessions"`
+					DelaySec           *int  `json:"delaySec"`
+					StaggerMs          *int  `json:"staggerMs"`
+				} `json:"resume"`
 			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
+			if code, err := decodeStrictJSON(w, r, &body, 1<<20, true); err != nil {
+				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
+				return
+			}
 			if (body.RequireDevice != nil || body.RemoteTerm != nil) && !localCaller(r) {
 				writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "change remote access settings on the Mac itself"})
 				return
@@ -367,75 +377,105 @@ func registerTraceRoutes(mux *http.ServeMux) {
 					writeJSONStatus(w, http.StatusConflict, map[string]any{"error": strings.TrimPrefix(err.Error(), "lockout: ")})
 					return
 				}
-				cur.RequireDeviceToken = *body.RequireDevice
 			}
-			if nb := body.Notify; nb != nil {
-				nc := cur.Notify
-				for _, f := range []struct {
-					dst **bool
-					v   *bool
-				}{{&nc.NeedsYou, nb.NeedsYou}, {&nc.Finished, nb.Finished}, {&nc.Error, nb.Error},
-					{&nc.Spend, nb.Spend}, {&nc.QuietAllowsNeedsYou, nb.QuietAllowsNeedsYou}, {&nc.PhoneWhenAway, nb.PhoneWhenAway}} {
-					if f.v != nil {
-						*f.dst = f.v
+			updated, code, err := updateSettings(func(cur *Settings) (int, error) {
+				if body.RequireDevice != nil {
+					cur.RequireDeviceToken = *body.RequireDevice
+				}
+				if nb := body.Notify; nb != nil {
+					nc := cur.Notify
+					for _, f := range []struct {
+						dst **bool
+						v   *bool
+					}{{&nc.NeedsYou, nb.NeedsYou}, {&nc.Finished, nb.Finished}, {&nc.Error, nb.Error},
+						{&nc.Spend, nb.Spend}, {&nc.QuietAllowsNeedsYou, nb.QuietAllowsNeedsYou}, {&nc.PhoneWhenAway, nb.PhoneWhenAway}} {
+						if f.v != nil {
+							*f.dst = f.v
+						}
+					}
+					if nb.QuietStart != nil {
+						nc.QuietStart = *nb.QuietStart
+					}
+					if nb.QuietEnd != nil {
+						nc.QuietEnd = *nb.QuietEnd
+					}
+					if nb.BatchSec != nil {
+						nc.BatchSec = nb.BatchSec
+					}
+					if nb.RemindMin != nil {
+						nc.RemindMin = nb.RemindMin
+					}
+					if err := validNotifySettings(nc); err != nil {
+						return http.StatusBadRequest, err
+					}
+					cur.Notify = nc
+				}
+				if sp := body.Spend; sp != nil {
+					if (sp.PerThreadUSD != nil && *sp.PerThreadUSD < 0) || (sp.PerDayUSD != nil && *sp.PerDayUSD < 0) {
+						return http.StatusBadRequest, errors.New("spend limits must be 0 (off) or more")
+					}
+					if sp.PerThreadUSD != nil {
+						cur.Spend.PerThreadUSD = *sp.PerThreadUSD
+					}
+					if sp.PerDayUSD != nil {
+						cur.Spend.PerDayUSD = *sp.PerDayUSD
+					}
+					if sp.CodexRates != nil {
+						cur.Spend.CodexRates = sp.CodexRates
 					}
 				}
-				if nb.QuietStart != nil {
-					nc.QuietStart = *nb.QuietStart
+				if body.RemoteTerm != nil {
+					cur.RemoteTerminal = *body.RemoteTerm
 				}
-				if nb.QuietEnd != nil {
-					nc.QuietEnd = *nb.QuietEnd
+				if v := body.UploadMaxAge; v != nil {
+					if *v < -1 || *v > 24*365 {
+						return http.StatusBadRequest, errors.New("uploadMaxAgeHours must be -1 (keep), 0 (30 days) or 1 to 8760")
+					}
+					cur.UploadMaxAgeHours = *v
 				}
-				if nb.BatchSec != nil {
-					nc.BatchSec = nb.BatchSec
+				if body.AcpTimeout != nil && *body.AcpTimeout >= 0 {
+					cur.AcpTurnTimeoutMin = *body.AcpTimeout
 				}
-				if nb.RemindMin != nil {
-					nc.RemindMin = nb.RemindMin
+				if body.EnrichEnabled != nil {
+					cur.EnrichEnabled = *body.EnrichEnabled
 				}
-				if err := validNotifySettings(nc); err != nil {
-					writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-					return
+				if body.EnrichModel != nil && *body.EnrichModel != "" {
+					cur.EnrichModel = *body.EnrichModel
 				}
-				cur.Notify = nc
+				if body.DailyCapUSD != nil && *body.DailyCapUSD > 0 {
+					cur.DailyCapUSD = *body.DailyCapUSD
+				}
+				if rs := body.Resume; rs != nil {
+					if rs.MaxSessions != nil && (*rs.MaxSessions < minResumeMaxSessions || *rs.MaxSessions > maxResumeMaxSessions) {
+						return http.StatusBadRequest, errors.New("resume.maxSessions must be between 1 and 50")
+					}
+					if rs.DelaySec != nil && (*rs.DelaySec < 0 || *rs.DelaySec > maxResumeDelaySec) {
+						return http.StatusBadRequest, errors.New("resume.delaySec must be between 0 and 120")
+					}
+					if rs.StaggerMs != nil && (*rs.StaggerMs < minResumeStaggerMs || *rs.StaggerMs > maxResumeStaggerMs) {
+						return http.StatusBadRequest, errors.New("resume.staggerMs must be between 250 and 10000")
+					}
+					if rs.AutoResumeOnReboot != nil {
+						v := *rs.AutoResumeOnReboot
+						cur.Resume.AutoResumeOnReboot = &v
+					}
+					if rs.MaxSessions != nil {
+						cur.Resume.MaxSessions = *rs.MaxSessions
+					}
+					if rs.DelaySec != nil {
+						v := *rs.DelaySec
+						cur.Resume.DelaySec = &v
+					}
+					if rs.StaggerMs != nil {
+						cur.Resume.StaggerMs = *rs.StaggerMs
+					}
+				}
+				return http.StatusOK, nil
+			})
+			if err != nil {
+				writeJSONStatus(w, code, map[string]any{"error": err.Error()})
+				return
 			}
-			if sp := body.Spend; sp != nil {
-				if (sp.PerThreadUSD != nil && *sp.PerThreadUSD < 0) || (sp.PerDayUSD != nil && *sp.PerDayUSD < 0) {
-					writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "spend limits must be 0 (off) or more"})
-					return
-				}
-				if sp.PerThreadUSD != nil {
-					cur.Spend.PerThreadUSD = *sp.PerThreadUSD
-				}
-				if sp.PerDayUSD != nil {
-					cur.Spend.PerDayUSD = *sp.PerDayUSD
-				}
-				if sp.CodexRates != nil {
-					cur.Spend.CodexRates = sp.CodexRates
-				}
-			}
-			if body.RemoteTerm != nil {
-				cur.RemoteTerminal = *body.RemoteTerm
-			}
-			if v := body.UploadMaxAge; v != nil {
-				if *v < -1 || *v > 24*365 {
-					writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "uploadMaxAgeHours must be -1 (keep), 0 (30 days) or 1 to 8760"})
-					return
-				}
-				cur.UploadMaxAgeHours = *v
-			}
-			if body.AcpTimeout != nil && *body.AcpTimeout >= 0 {
-				cur.AcpTurnTimeoutMin = *body.AcpTimeout
-			}
-			if body.EnrichEnabled != nil {
-				cur.EnrichEnabled = *body.EnrichEnabled
-			}
-			if body.EnrichModel != nil && *body.EnrichModel != "" {
-				cur.EnrichModel = *body.EnrichModel
-			}
-			if body.DailyCapUSD != nil && *body.DailyCapUSD > 0 {
-				cur.DailyCapUSD = *body.DailyCapUSD
-			}
-			saveSettings(cur)
 			if body.UploadMaxAge != nil && orchMgr != nil {
 				go func() {
 					orchUploadMu.Lock()
@@ -446,9 +486,44 @@ func registerTraceRoutes(mux *http.ServeMux) {
 			if body.RemoteTerm != nil && !*body.RemoteTerm {
 				liveConns.closeRemoteTerms(r)
 			}
+			updated.Resume = effectiveResumeSettings(updated.Resume)
+			writeJSON(w, updated)
+			return
 		}
-		writeJSON(w, getSettings())
+		out := getSettings()
+		out.Resume = effectiveResumeSettings(out.Resume)
+		writeJSON(w, out)
 	})
+}
+
+// decodeStrictJSON decodes a single bounded JSON value and rejects trailing bytes or oversized bodies.
+func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64, allowEmpty bool) (int, error) {
+	if r.Body == nil || r.ContentLength == 0 {
+		if allowEmpty {
+			return http.StatusOK, nil
+		}
+		return http.StatusBadRequest, errors.New("empty body")
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes))
+	if err := dec.Decode(dst); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return http.StatusRequestEntityTooLarge, errors.New("request body too large")
+		}
+		if errors.Is(err, io.EOF) && allowEmpty {
+			return http.StatusOK, nil
+		}
+		return http.StatusBadRequest, errors.New("bad json")
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return http.StatusRequestEntityTooLarge, errors.New("request body too large")
+		}
+		return http.StatusBadRequest, errors.New("unexpected trailing data")
+	}
+	return http.StatusOK, nil
 }
 
 type traceMeta struct {

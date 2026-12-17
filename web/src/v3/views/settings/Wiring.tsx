@@ -1,7 +1,11 @@
-// Settings → Agents: which agent config files agent-monitor edits, and the one card that approves a kind of edit.
+// Settings → Agents: which agent config files agent-monitor edits, and session restore settings.
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { fmtAgo } from "../../../lib/format";
 import { req } from "../../api/orch";
-import { SettingsTabs } from "./Tabs";
+import { useResumeJob } from "../../api/resume";
+import { DEFAULT_RESUME, settingsApi, type ResumeSettings } from "../../api/settings";
+import { SettingsTabs, Switch } from "./Tabs";
 import "../../styles/settings.css";
 import "../../styles/p6.css";
 
@@ -71,6 +75,127 @@ function PendingCard({ p, busy, onAnswer }: { p: { kind: string; items: WireResu
   );
 }
 
+function SessionRestoreCard() {
+  const nav = useNavigate();
+  const { lastBootRun } = useResumeJob();
+  const [cfg, setCfg] = useState<ResumeSettings>(DEFAULT_RESUME);
+  const [maxStr, setMaxStr] = useState(String(DEFAULT_RESUME.maxSessions));
+  const [delayStr, setDelayStr] = useState(String(DEFAULT_RESUME.delaySec));
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    settingsApi()
+      .get()
+      .then((r) => {
+        setCfg(r.resume);
+        setMaxStr(String(r.resume.maxSessions));
+        setDelayStr(String(r.resume.delaySec));
+      })
+      .catch(() => {});
+  }, []);
+
+  const persist = async (patch: Partial<ResumeSettings>) => {
+    const prev = cfg;
+    const next = { ...cfg, ...patch };
+    setCfg(next);
+    setSaving(true);
+    setSaved(false);
+    setErr("");
+    try {
+      const r = await settingsApi().saveResume(patch);
+      setCfg(r.resume);
+      setMaxStr(String(r.resume.maxSessions));
+      setDelayStr(String(r.resume.delaySec));
+      setSaved(true);
+      window.setTimeout(() => setSaved(false), 1600);
+    } catch (e) {
+      setCfg(prev);
+      setErr((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveLimits = () => {
+    const maxN = Math.round(Number(maxStr));
+    const delayN = Math.round(Number(delayStr));
+    if (!Number.isFinite(maxN) || maxN < 1 || maxN > 50) {
+      setErr("Max sessions must be between 1 and 50.");
+      return;
+    }
+    if (!Number.isFinite(delayN) || delayN < 0 || delayN > 120) {
+      setErr("Startup delay must be between 0 and 120 seconds.");
+      return;
+    }
+    void persist({ maxSessions: maxN, delaySec: delayN });
+  };
+
+  return (
+    <div className="ibox">
+      <h3>
+        Session restore
+        {saved && <span className="sx-saved">Saved</span>}
+      </h3>
+      <p className="sx-p">
+        Save open terminal CLI sessions (Claude Code, Codex CLI, Cursor CLI, OpenCode, Pi) and restore them in tmux panes after a Mac restart. Desktop apps are excluded.
+      </p>
+      <Switch
+        on={cfg.autoResumeOnReboot}
+        disabled={saving}
+        label="Auto-resume open sessions on Mac restart"
+        hint="Runs once per Mac boot. Normal daemon restarts do not trigger it."
+        onChange={(v) => void persist({ autoResumeOnReboot: v })}
+      />
+      <div className="hg-res-set">
+        <label className="sx-fl">
+          <span>Max sessions per batch</span>
+          <input
+            className="hg-res-num"
+            type="number"
+            min={1}
+            max={50}
+            value={maxStr}
+            onChange={(e) => setMaxStr(e.target.value)}
+            onBlur={saveLimits}
+          />
+        </label>
+        <label className="sx-fl">
+          <span>Startup delay (seconds)</span>
+          <input
+            className="hg-res-num"
+            type="number"
+            min={0}
+            max={120}
+            value={delayStr}
+            onChange={(e) => setDelayStr(e.target.value)}
+            onBlur={saveLimits}
+          />
+        </label>
+      </div>
+      {lastBootRun && (
+        <p className="sx-note">
+          Last boot restore ({fmtAgo(lastBootRun.finishedAt || lastBootRun.startedAt)}): {lastBootRun.started} started, {lastBootRun.skipped} skipped, {lastBootRun.failed} failed.
+        </p>
+      )}
+      {err && (
+        <p className="sx-note err-t" role="alert">
+          {err}
+        </p>
+      )}
+      <div className="sx-row" style={{ marginTop: 10 }}>
+        <button type="button" className="btn pri" disabled={saving} onClick={saveLimits}>
+          Save limits
+        </button>
+        <button type="button" className="btn" onClick={() => nav("/now?resumeAll=1")}>
+          Resume all now
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function Wiring() {
   const [st, setSt] = useState<WireState | null>(null);
   const [err, setErr] = useState("");
@@ -110,6 +235,7 @@ export default function Wiring() {
         </div>
       </div>
       <div className="sx-col">
+        <SessionRestoreCard />
         {err && <p className="err-t">{err}</p>}
         {st && !st.active && <p className="sx-p">Wiring is paused: {st.why}.</p>}
         {pendingN > 0 && <div className="sx-banner" role="status">{pendingN} {pendingN === 1 ? "change needs" : "changes need"} your OK</div>}

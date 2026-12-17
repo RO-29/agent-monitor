@@ -382,6 +382,308 @@ extension APIClient {
     func claudeDeskClear(_ sessionID: String) async throws {
         try await post("/api/claude-desk/chat/\(enc(sessionID))/clear", body: [:])
     }
+
+    // MARK: - Session restore and resume all
+
+    func resumeCandidates(scope: String? = nil, hours: Int? = nil) async throws -> ResumeCandidatesResponse {
+        var items: [URLQueryItem] = []
+        if let scope, !scope.isEmpty { items.append(URLQueryItem(name: "scope", value: scope)) }
+        if let hours, hours > 0 { items.append(URLQueryItem(name: "hours", value: String(hours))) }
+        var path = "/api/v3/resume/candidates"
+        if !items.isEmpty {
+            var c = URLComponents()
+            c.queryItems = items
+            if let q = c.percentEncodedQuery { path += "?" + q }
+        }
+        return try await get(path, as: ResumeCandidatesResponse.self)
+    }
+
+    func resumeAll(scope: String? = nil, sessionIDs: [String]? = nil, hours: Int? = nil, maxSessions: Int? = nil) async throws -> ResumeJob {
+        struct Body: Encodable {
+            var scope: String?
+            var sessionIds: [String]?
+            var hours: Int?
+            var maxSessions: Int?
+        }
+        let data = try await postJSON("/api/v3/resume/all", Body(scope: scope, sessionIds: sessionIDs, hours: hours, maxSessions: maxSessions))
+        return try JSONDecoder().decode(ResumeJob.self, from: data)
+    }
+
+    func resumeStatus() async throws -> ResumeStatusResponse {
+        try await get("/api/v3/resume/status", as: ResumeStatusResponse.self)
+    }
+
+    @discardableResult
+    func cancelResumeAll() async throws -> ResumeJob? {
+        let data = try await post("/api/v3/resume/cancel", body: [:])
+        if let direct = try? JSONDecoder().decode(ResumeJob.self, from: data), !direct.id.isEmpty {
+            return direct
+        }
+        struct Wrap: Decodable { var job: ResumeJob? }
+        return (try? JSONDecoder().decode(Wrap.self, from: data))?.job
+    }
+
+    func dismissResumeBanner() async throws {
+        try await post("/api/v3/resume/dismiss-banner", body: [:])
+    }
+
+    func resumeSettings() async throws -> ResumeSettings {
+        struct S: Decodable { var resume: ResumeSettings? }
+        return (try await get("/api/settings", as: S.self)).resume ?? ResumeSettings()
+    }
+
+    func saveResumeSettings(autoResumeOnReboot: Bool? = nil, maxSessions: Int? = nil, delaySec: Int? = nil) async throws -> ResumeSettings {
+        struct Patch: Encodable {
+            var autoResumeOnReboot: Bool?
+            var maxSessions: Int?
+            var delaySec: Int?
+        }
+        struct Req: Encodable { var resume: Patch }
+        struct Resp: Decodable { var resume: ResumeSettings? }
+        let data = try await postJSON("/api/settings", Req(resume: Patch(autoResumeOnReboot: autoResumeOnReboot, maxSessions: maxSessions, delaySec: delaySec)))
+        return (try? JSONDecoder().decode(Resp.self, from: data))?.resume ?? ResumeSettings()
+    }
+}
+
+struct ResumeSettings: Codable, Equatable {
+    var autoResumeOnReboot = true
+    var maxSessions = 15
+    var delaySec = 8
+    var staggerMs = 1500
+
+    init(autoResumeOnReboot: Bool = true, maxSessions: Int = 15, delaySec: Int = 8, staggerMs: Int = 1500) {
+        self.autoResumeOnReboot = autoResumeOnReboot
+        self.maxSessions = maxSessions
+        self.delaySec = delaySec
+        self.staggerMs = staggerMs
+    }
+
+    private enum K: String, CodingKey {
+        case autoResumeOnReboot, maxSessions, delaySec, staggerMs
+    }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        autoResumeOnReboot = (try? c.decode(Bool.self, forKey: .autoResumeOnReboot)) ?? true
+        maxSessions = (try? c.decode(Int.self, forKey: .maxSessions)) ?? 15
+        delaySec = (try? c.decode(Int.self, forKey: .delaySec)) ?? 8
+        staggerMs = (try? c.decode(Int.self, forKey: .staggerMs)) ?? 1500
+    }
+}
+
+struct ResumeCandidate: Decodable, Identifiable, Equatable {
+    var id: String { agentId }
+    var agentId = ""
+    var tool = ""
+    var sessionId = ""
+    var threadId = ""
+    var title = ""
+    var cwd = ""
+    var repo = ""
+    var branch = ""
+    var model = ""
+    var lastActivityAt: Int64 = 0
+    var source = ""
+    var eligible = false
+    var reason = ""
+
+    private enum K: String, CodingKey {
+        case agentId, tool, sessionId, threadId, title, cwd, repo, branch, model, lastActivityAt, source, eligible, reason
+    }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        agentId = (try? c.decode(String.self, forKey: .agentId)) ?? ""
+        tool = (try? c.decode(String.self, forKey: .tool)) ?? ""
+        sessionId = (try? c.decode(String.self, forKey: .sessionId)) ?? ""
+        threadId = (try? c.decode(String.self, forKey: .threadId)) ?? ""
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        cwd = (try? c.decode(String.self, forKey: .cwd)) ?? ""
+        repo = (try? c.decode(String.self, forKey: .repo)) ?? ""
+        branch = (try? c.decode(String.self, forKey: .branch)) ?? ""
+        model = (try? c.decode(String.self, forKey: .model)) ?? ""
+        lastActivityAt = (try? c.decode(Int64.self, forKey: .lastActivityAt)) ?? 0
+        source = (try? c.decode(String.self, forKey: .source)) ?? ""
+        eligible = (try? c.decode(Bool.self, forKey: .eligible)) ?? false
+        reason = (try? c.decode(String.self, forKey: .reason)) ?? ""
+    }
+}
+
+struct ResumeBootInfo: Decodable, Equatable {
+    var currentBootId = ""
+    var currentBootSec: Int64 = 0
+    var lastBootId = ""
+    var lastBootCapturedAt: Int64 = 0
+    var lastBootDetectedAt: Int64 = 0
+    var lastBootCount = 0
+    var unresumedLastBoot = 0
+    var hasUnresumedLastBoot = false
+    var bannerDismissed = false
+    var autoResumedThisBoot = false
+    var autoResumedAt: Int64 = 0
+
+    init() {}
+
+    private enum K: String, CodingKey {
+        case currentBootId, currentBootSec, lastBootId, lastBootCapturedAt, lastBootDetectedAt
+        case lastBootCount, unresumedLastBoot, hasUnresumedLastBoot, bannerDismissed
+        case autoResumedThisBoot, autoResumedAt
+    }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        currentBootId = (try? c.decode(String.self, forKey: .currentBootId)) ?? ""
+        currentBootSec = (try? c.decode(Int64.self, forKey: .currentBootSec)) ?? 0
+        lastBootId = (try? c.decode(String.self, forKey: .lastBootId)) ?? ""
+        lastBootCapturedAt = (try? c.decode(Int64.self, forKey: .lastBootCapturedAt)) ?? 0
+        lastBootDetectedAt = (try? c.decode(Int64.self, forKey: .lastBootDetectedAt)) ?? 0
+        lastBootCount = (try? c.decode(Int.self, forKey: .lastBootCount)) ?? 0
+        unresumedLastBoot = (try? c.decode(Int.self, forKey: .unresumedLastBoot)) ?? 0
+        hasUnresumedLastBoot = (try? c.decode(Bool.self, forKey: .hasUnresumedLastBoot)) ?? false
+        bannerDismissed = (try? c.decode(Bool.self, forKey: .bannerDismissed)) ?? false
+        autoResumedThisBoot = (try? c.decode(Bool.self, forKey: .autoResumedThisBoot)) ?? false
+        autoResumedAt = (try? c.decode(Int64.self, forKey: .autoResumedAt)) ?? 0
+    }
+}
+
+struct ResumeCounts: Decodable, Equatable {
+    var lastBootTotal = 0
+    var lastBootEligible = 0
+    var recentTotal = 0
+    var recentEligible = 0
+
+    init() {}
+
+    private enum K: String, CodingKey { case lastBootTotal, lastBootEligible, recentTotal, recentEligible }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        lastBootTotal = (try? c.decode(Int.self, forKey: .lastBootTotal)) ?? 0
+        lastBootEligible = (try? c.decode(Int.self, forKey: .lastBootEligible)) ?? 0
+        recentTotal = (try? c.decode(Int.self, forKey: .recentTotal)) ?? 0
+        recentEligible = (try? c.decode(Int.self, forKey: .recentEligible)) ?? 0
+    }
+}
+
+struct ResumeJobItem: Decodable, Identifiable, Equatable {
+    var id: String { agentId }
+    var agentId = ""
+    var tool = ""
+    var sessionId = ""
+    var threadId = ""
+    var title = ""
+    var cwd = ""
+    var status = ""
+    var reason = ""
+    var error = ""
+    var hostId = ""
+    var tmux = ""
+    var attach = ""
+    var startedAt: Int64 = 0
+    var endedAt: Int64 = 0
+
+    private enum K: String, CodingKey {
+        case agentId, tool, sessionId, threadId, title, cwd, status, reason, error, hostId, tmux, attach, startedAt, endedAt
+    }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        agentId = (try? c.decode(String.self, forKey: .agentId)) ?? ""
+        tool = (try? c.decode(String.self, forKey: .tool)) ?? ""
+        sessionId = (try? c.decode(String.self, forKey: .sessionId)) ?? ""
+        threadId = (try? c.decode(String.self, forKey: .threadId)) ?? ""
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        cwd = (try? c.decode(String.self, forKey: .cwd)) ?? ""
+        status = (try? c.decode(String.self, forKey: .status)) ?? ""
+        reason = (try? c.decode(String.self, forKey: .reason)) ?? ""
+        error = (try? c.decode(String.self, forKey: .error)) ?? ""
+        hostId = (try? c.decode(String.self, forKey: .hostId)) ?? ""
+        tmux = (try? c.decode(String.self, forKey: .tmux)) ?? ""
+        attach = (try? c.decode(String.self, forKey: .attach)) ?? ""
+        startedAt = (try? c.decode(Int64.self, forKey: .startedAt)) ?? 0
+        endedAt = (try? c.decode(Int64.self, forKey: .endedAt)) ?? 0
+    }
+}
+
+struct ResumeJob: Decodable, Identifiable, Equatable {
+    var id = ""
+    var trigger = ""
+    var scope = ""
+    var status = ""
+    var startedAt: Int64 = 0
+    var finishedAt: Int64 = 0
+    var total = 0
+    var queued = 0
+    var starting = 0
+    var started = 0
+    var skipped = 0
+    var failed = 0
+    var cancelled = 0
+    var maxSessions = 0
+    var truncated = 0
+    var items: [ResumeJobItem] = []
+
+    var processedCount: Int { started + skipped + failed + cancelled }
+    var isRunning: Bool { status == "running" }
+
+    private enum K: String, CodingKey {
+        case id, trigger, scope, status, startedAt, finishedAt
+        case total, queued, starting, started, skipped, failed, cancelled, maxSessions, truncated, items
+    }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? ""
+        trigger = (try? c.decode(String.self, forKey: .trigger)) ?? ""
+        scope = (try? c.decode(String.self, forKey: .scope)) ?? ""
+        status = (try? c.decode(String.self, forKey: .status)) ?? ""
+        startedAt = (try? c.decode(Int64.self, forKey: .startedAt)) ?? 0
+        finishedAt = (try? c.decode(Int64.self, forKey: .finishedAt)) ?? 0
+        total = (try? c.decode(Int.self, forKey: .total)) ?? 0
+        queued = (try? c.decode(Int.self, forKey: .queued)) ?? 0
+        starting = (try? c.decode(Int.self, forKey: .starting)) ?? 0
+        started = (try? c.decode(Int.self, forKey: .started)) ?? 0
+        skipped = (try? c.decode(Int.self, forKey: .skipped)) ?? 0
+        failed = (try? c.decode(Int.self, forKey: .failed)) ?? 0
+        cancelled = (try? c.decode(Int.self, forKey: .cancelled)) ?? 0
+        maxSessions = (try? c.decode(Int.self, forKey: .maxSessions)) ?? 0
+        truncated = (try? c.decode(Int.self, forKey: .truncated)) ?? 0
+        items = (try? c.decode([ResumeJobItem].self, forKey: .items)) ?? []
+    }
+}
+
+struct ResumeCandidatesResponse: Decodable, Equatable {
+    var scope = "recent"
+    var defaultScope = "recent"
+    var hours = 24
+    var boot = ResumeBootInfo()
+    var settings = ResumeSettings()
+    var counts = ResumeCounts()
+    var candidates: [ResumeCandidate] = []
+    var activeJob: ResumeJob?
+    var lastBootRun: ResumeJob?
+
+    private enum K: String, CodingKey {
+        case scope, defaultScope, hours, boot, settings, counts, candidates, activeJob, lastBootRun
+    }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        scope = (try? c.decode(String.self, forKey: .scope)) ?? "recent"
+        defaultScope = (try? c.decode(String.self, forKey: .defaultScope)) ?? "recent"
+        hours = (try? c.decode(Int.self, forKey: .hours)) ?? 24
+        boot = (try? c.decode(ResumeBootInfo.self, forKey: .boot)) ?? ResumeBootInfo()
+        settings = (try? c.decode(ResumeSettings.self, forKey: .settings)) ?? ResumeSettings()
+        counts = (try? c.decode(ResumeCounts.self, forKey: .counts)) ?? ResumeCounts()
+        candidates = (try? c.decode([ResumeCandidate].self, forKey: .candidates)) ?? []
+        activeJob = try? c.decode(ResumeJob.self, forKey: .activeJob)
+        lastBootRun = try? c.decode(ResumeJob.self, forKey: .lastBootRun)
+    }
+}
+
+struct ResumeStatusResponse: Decodable, Equatable {
+    var job: ResumeJob?
+    var lastBootRun: ResumeJob?
 }
 
 typealias ClaudeDeskChatStatus = ClaudeDeskChatState

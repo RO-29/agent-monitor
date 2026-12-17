@@ -630,6 +630,44 @@ func (s *Store) SetState(tool Tool, sessionID string, state State, msg string) {
 	s.Upsert(in)
 }
 
+// CompareAndSetState updates a session state only if state and LastActivityAt still match the snapshot.
+func (s *Store) CompareAndSetState(id string, wantState State, wantLastActivity int64, newState State, clearPid bool) bool {
+	s.mu.Lock()
+	v, ok := s.sessions[id]
+	if !ok || v.State != wantState || v.LastActivityAt != wantLastActivity {
+		s.mu.Unlock()
+		return false
+	}
+	cp := *v
+	cp.State = newState
+	if clearPid {
+		cp.Pid = 0
+	}
+	if wantState == StateAwaitingPermission {
+		cp.PermissionMessage = ""
+	}
+	s.sessions[id] = &cp
+	if s.lastThreadsAct == nil {
+		s.lastThreadsAct = map[string]int64{}
+	}
+	s.lastThreadsAct[id] = cp.LastActivityAt
+	s.seq++
+	s.threadsSeq++
+	ev := ServerEvent{Kind: "upsert", Session: &cp, Seq: s.seq}
+	ls := make([]Listener, 0, len(s.listeners))
+	for _, l := range s.listeners {
+		ls = append(ls, l)
+	}
+	s.mu.Unlock()
+	for _, l := range ls {
+		func() {
+			defer func() { _ = recover() }()
+			l(eventWithPhase(ev))
+		}()
+	}
+	return true
+}
+
 // StartDecayLoop transitions running -> idle -> completed for sessions we've
 // observed live. Awaiting/completed/abandoned are sticky terminal states.
 // Sessions seeded from old transcripts are classified once at seed time

@@ -1,6 +1,6 @@
 // /now Mission Control: needs-you hero, active agent cards, 3-hour work/wait lanes, spend & quota strip.
-import { useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { showToast } from "../../app/toast";
 import { fmtAgo, fmtUsd } from "../../lib/format";
@@ -12,9 +12,11 @@ import { useApi, v3 } from "../api/client";
 import { cursorApi, isCursorAlreadyResolved } from "../api/cursor";
 import { drivenNeedIds, dropNeedsYou, refreshNeedsYou, sessionKey, useNeedsYou, type NeedsYouItem } from "../api/needsYou";
 import { interruptThread, useOrch } from "../api/orch";
+import { resumeApi, resumeJobProcessed, useResumeJob, type ResumeScope } from "../api/resume";
 import { isWave5ApprovalId, resolveWave5Approval } from "../api/wave5";
 import { fmtResetIn, usageLevel, useUsageGroups } from "../api/usage";
 import { AgentIcon } from "../components/AgentIcon";
+import { ResumeAllModal } from "../components/ResumeAllModal";
 import { agentName, useV3 } from "../live";
 import { buildRows } from "../model";
 import { buildWRows, type WRow } from "./workspace/rows";
@@ -42,14 +44,35 @@ function itemSummary(i: NeedsYouItem): string {
 export default function Now() {
   useDocTitle("Now");
   const nav = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const v = useV3();
   const live = useLive();
   const orch = useOrch();
   const ny = useNeedsYou({ fast: true });
   const nowApi = useApi(() => v3.now(), [], { poll: 15_000 });
   const setupApi = useApi(() => v3.setup(), [], { poll: 60_000 });
+  const resumeCands = useApi(() => resumeApi.candidates(), [], { poll: 30_000, keep: true });
+  const resumeJob = useResumeJob();
   const usageApi = useUsageGroups(60_000);
   const [busyId, setBusyId] = useState("");
+  const [resumeOpen, setResumeOpen] = useState(false);
+  const [resumeScope, setResumeScope] = useState<ResumeScope | undefined>(undefined);
+
+  useEffect(() => {
+    if (searchParams.get("resumeAll") === "1") {
+      setResumeScope(undefined);
+      setResumeOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete("resumeAll");
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  useEffect(() => {
+    if (resumeJob.job && resumeJob.job.status !== "running") {
+      resumeCands.reload();
+    }
+  }, [resumeJob.job?.id, resumeJob.job?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const watchedRows = useMemo(() => buildRows(v, live, ny), [v.version, live.version, ny.version]); // eslint-disable-line react-hooks/exhaustive-deps
   const needIds = useMemo(() => drivenNeedIds(ny.items, v.approvals.values()), [ny.version, v.approvals]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -181,6 +204,55 @@ export default function Now() {
     [usageApi.data],
   );
 
+  const bootInfo = resumeCands.data?.boot;
+  const unresumedBootCount = bootInfo?.unresumedLastBoot ?? 0;
+  const showRebootBanner = Boolean(bootInfo?.hasUnresumedLastBoot && !bootInfo.bannerDismissed && unresumedBootCount > 0);
+  const activeResumeJob = resumeJob.job?.status === "running" ? resumeJob.job : null;
+  const resumeJobDone = resumeJobProcessed(activeResumeJob);
+  const resumeJobPct = activeResumeJob && activeResumeJob.total > 0 ? Math.min(100, Math.round((resumeJobDone / activeResumeJob.total) * 100)) : 0;
+
+  const quickResumeLastBoot = async () => {
+    if (busyId) return;
+    setBusyId("resume-boot");
+    try {
+      const job = await resumeApi.start({ scope: "last-boot" });
+      resumeJob.setJob(job);
+      setResumeScope("last-boot");
+      setResumeOpen(true);
+    } catch (e) {
+      showToast("Resume failed", (e as Error).message, { kind: "alert" });
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const dismissRebootBanner = async () => {
+    if (busyId) return;
+    setBusyId("resume-dismiss");
+    try {
+      await resumeApi.dismissBanner();
+      resumeCands.reload();
+    } catch (e) {
+      showToast("Could not dismiss", (e as Error).message, { kind: "alert" });
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const cancelResumeJob = async () => {
+    if (busyId) return;
+    setBusyId("resume-cancel");
+    try {
+      const res = await resumeApi.cancel();
+      if ("id" in res && res.id) resumeJob.setJob(res);
+      showToast("Cancelled remaining sessions");
+    } catch (e) {
+      showToast("Cancel failed", (e as Error).message, { kind: "alert" });
+    } finally {
+      setBusyId("");
+    }
+  };
+
   return (
     <div className="hg-now">
       <div className="hg-now-in">
@@ -200,11 +272,71 @@ export default function Now() {
               <span className={`hg-health-dot${healthDegraded ? " warn" : ""}`} aria-hidden="true" />
               <span>{healthDegraded ? `${failedChecks.length} setup ${failedChecks.length === 1 ? "issue" : "issues"}` : "Healthy"}</span>
             </Link>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setResumeScope(undefined);
+                setResumeOpen(true);
+              }}
+            >
+              Resume all
+            </button>
             <button type="button" className="btn pri" onClick={() => nav("/w/new")}>
               New thread
             </button>
           </div>
         </header>
+
+        {activeResumeJob && (
+          <section className="hg-res-strip" aria-label="Session restore in progress">
+            <div className="hg-res-strip-bar">
+              <div className="hg-res-ban-ti">
+                Resuming sessions ({resumeJobDone} of {activeResumeJob.total})
+              </div>
+              <div className="hg-bar-bg">
+                <div className="hg-bar-fg" style={{ width: `${resumeJobPct}%` }} />
+              </div>
+            </div>
+            <div className="hg-res-ban-act">
+              <button type="button" className="btn sm" onClick={() => setResumeOpen(true)}>
+                View
+              </button>
+              <button type="button" className="btn sm ghost" disabled={busyId === "resume-cancel"} onClick={() => void cancelResumeJob()}>
+                Cancel
+              </button>
+            </div>
+          </section>
+        )}
+
+        {showRebootBanner && !activeResumeJob && (
+          <section className="hg-res-ban" aria-label="Restore sessions from before restart">
+            <div className="hg-res-ban-body">
+              <div className="hg-res-ban-ti">
+                {unresumedBootCount} terminal {unresumedBootCount === 1 ? "session was" : "sessions were"} open before Mac restart
+              </div>
+              <div className="hg-res-ban-sub">Restore stopped CLI sessions in tmux panes without sending a prompt.</div>
+            </div>
+            <div className="hg-res-ban-act">
+              <button type="button" className="btn sm pri" disabled={busyId === "resume-boot"} onClick={() => void quickResumeLastBoot()}>
+                {busyId === "resume-boot" ? "Starting..." : `Resume all ${unresumedBootCount}`}
+              </button>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => {
+                  setResumeScope("last-boot");
+                  setResumeOpen(true);
+                }}
+              >
+                Review
+              </button>
+              <button type="button" className="btn sm ghost" disabled={busyId === "resume-dismiss"} onClick={() => void dismissRebootBanner()}>
+                Dismiss
+              </button>
+            </div>
+          </section>
+        )}
 
         <section className={`hg-hero${needCount === 0 ? " calm" : ""}`} aria-label="Needs you">
           <div className="hg-hero-hd">
@@ -420,6 +552,16 @@ export default function Now() {
           </div>
         </section>
       </div>
+      <ResumeAllModal
+        open={resumeOpen}
+        initialScope={resumeScope}
+        activeJob={resumeJob.job}
+        onJobUpdate={resumeJob.setJob}
+        onClose={() => {
+          setResumeOpen(false);
+          resumeCands.reload();
+        }}
+      />
     </div>
   );
 }

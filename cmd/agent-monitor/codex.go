@@ -177,6 +177,13 @@ func codexHandleLine(s *Store, fp, line string) {
 			EventKind: "session_meta", EventText: "started in " + cwd,
 			TranscriptPath: fp, HasTranscript: true,
 		}
+		if orig, _ := payload["originator"].(string); strings.Contains(strings.ToLower(orig), "desktop") {
+			in.Entrypoint = "codex-desktop"
+			in.HasEntrypoint = true
+		} else if src, _ := payload["source"].(string); strings.EqualFold(src, "desktop") {
+			in.Entrypoint = "codex-desktop"
+			in.HasEntrypoint = true
+		}
 		// Hooks report the live state; a rollout first read after Stop must not reopen the session.
 		if ex := s.Get(sid(ToolCodex, sessionID)); ex != nil && len(ex.RecentEvents) > 0 {
 			in.HasState = false

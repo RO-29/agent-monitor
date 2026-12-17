@@ -138,6 +138,9 @@ func runServer() {
 	paneRegistry = NewPaneRegistry()
 	hostRegistry = NewHostRegistry(filepath.Join(stateDir(), "hosts.json"))
 	talkStore = NewTalkStore()
+	loadSettings()
+	sessionRestore = NewSessionRestoreManager(filepath.Join(stateDir(), "session-restore.json"))
+	rebooted := sessionRestore.InitBoot()
 	// Drop registrations whose pane is gone, at startup and then on a ticker.
 	if panes, err := listTmuxPanes(); err == nil {
 		if dropped := paneRegistry.GarbageCollect(panes); len(dropped) > 0 {
@@ -196,7 +199,6 @@ func runServer() {
 			sweepStaleAgentTmux(agentTmuxMaxIdle)
 		}
 	}()
-	loadSettings()
 	// Scanning every transcript takes seconds, so the listener starts first and sessions fill in.
 	var flushMu sync.Mutex
 	var flushSessions func()
@@ -929,6 +931,11 @@ func runServer() {
 	// CLI) is always exempt, so this only affects LAN/Tailscale/public access.
 	initAuth(remoteExposed)
 	handler := hostGuard(originGuard(authMiddleware(countRequests(gzipJSON(mux)))))
+	restoreCtx, restoreCancel := context.WithCancel(context.Background())
+	serverReadyCh := make(chan struct{})
+	var serverReadyOnce sync.Once
+	markServerReady := func() { serverReadyOnce.Do(func() { close(serverReadyCh) }) }
+	sessionRestore.Start(restoreCtx, sessionsLoadedCh, serverReadyCh, rebooted)
 	// Ctrl-C / SIGTERM (agent-monitor stop): stop driven children, which run in their own
 	// process groups, then flush session history and the orchestrator store.
 	sigCh := make(chan os.Signal, 1)
@@ -936,6 +943,7 @@ func runServer() {
 	go func() {
 		<-sigCh
 		log.Printf("shutting down: stopping driven agents and flushing state")
+		restoreCancel()
 		if orchMgr != nil {
 			orchMgr.Shutdown()
 			_ = orchMgr.store.Close()
@@ -957,24 +965,39 @@ func runServer() {
 	errCh := make(chan error, len(binds))
 	for _, b := range binds {
 		addr := fmt.Sprintf("%s:%d", b, port)
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			errCh <- err
+			continue
+		}
+		if b == "127.0.0.1" {
+			markServerReady()
+		}
 		log.Printf("agent-monitor listening on http://%s", addr)
 		// No write timeout: SSE and WebSocket replies stay open.
-		go func(a string) {
-			srv := &http.Server{Addr: a, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
-			errCh <- srv.ListenAndServe()
-		}(addr)
+		go func(l net.Listener) {
+			srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
+			errCh <- srv.Serve(l)
+		}(ln)
 	}
 	log.Fatal(<-errCh)
 }
 
 // sessionsLoaded is set once the startup transcript scan and session history load finish.
 var sessionsLoaded atomic.Bool
+var sessionsLoadedCh = make(chan struct{})
+var sessionsLoadedOnce sync.Once
+
+func markSessionsLoaded() {
+	sessionsLoaded.Store(true)
+	sessionsLoadedOnce.Do(func() { close(sessionsLoadedCh) })
+}
 
 // loadSessionSources seeds the store from every agent's transcripts, then restores history; it returns the shutdown flush.
 func loadSessionSources(s *Store) (flush func()) {
 	start := time.Now()
 	defer func() {
-		sessionsLoaded.Store(true)
+		markSessionsLoaded()
 		log.Printf("sessions loaded in %v", time.Since(start).Round(time.Millisecond))
 	}()
 	seeds.begin()

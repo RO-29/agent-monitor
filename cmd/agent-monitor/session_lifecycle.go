@@ -126,6 +126,16 @@ func lifecycleAgent(s *Session) bool {
 	return s.Tool == ToolClaude || s.Tool == ToolCodex || s.Tool == ToolOpencode || s.Tool == ToolPi || cursorCLIChat(s)
 }
 
+// sanitizeResumePermissionMode keeps only Claude CLI permission modes accepted by terminalFlags.
+func sanitizeResumePermissionMode(mode string) string {
+	switch strings.TrimSpace(mode) {
+	case "acceptEdits", "plan", "auto":
+		return strings.TrimSpace(mode)
+	default:
+		return ""
+	}
+}
+
 // resumeSession starts a hosted terminal that resumes an ended CLI or idle Claude Desktop session.
 func resumeSession(id, prompt string, attachments []string, origin ...string) (*terminalStarted, int, error) {
 	s := store.Get(id)
@@ -177,7 +187,7 @@ func resumeSession(id, prompt string, attachments []string, origin ...string) (*
 	codeMode := s.Tool == ToolClaude && transcriptCodeMode(s.TranscriptPath)
 	perm := ""
 	if s.Tool == ToolClaude {
-		perm = transcriptPermissionMode(s.TranscriptPath)
+		perm = sanitizeResumePermissionMode(transcriptPermissionMode(s.TranscriptPath))
 	}
 	started, err := startTerminal(terminalStart{Agent: string(s.Tool), Cwd: s.Cwd, Prompt: prompt, Attachments: attachments, Resume: resumeID, PermissionMode: perm, CodeMode: codeMode, Origin: firstOf(origin...)})
 	if err != nil {

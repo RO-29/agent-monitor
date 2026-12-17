@@ -131,6 +131,11 @@ var accessRules = []accessRule{
 	{"POST", "/api/logins/", "", LevelControl},
 	{"POST", "/api/mcp/servers/", "", LevelControl}, // fixed sign-in or sign-out command of one listed server
 	{"POST", "/api/v3/mark$", "", LevelControl},
+	{"GET HEAD", "/api/v3/resume/candidates$", "", LevelView},
+	{"GET HEAD", "/api/v3/resume/status$", "", LevelView},
+	{"POST", "/api/v3/resume/all$", "", LevelControl},
+	{"POST", "/api/v3/resume/cancel$", "", LevelControl},
+	{"POST", "/api/v3/resume/dismiss-banner$", "", LevelControl},
 	{"POST", "/api/session/end/", "", LevelControl},
 	{"POST", "/api/session/resume/", "", LevelControl},
 	{"POST", "/api/session/send/", "", LevelControl},

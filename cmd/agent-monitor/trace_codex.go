@@ -12,10 +12,11 @@ import (
 
 // codexLinks indexes subagent rollouts (children) and plain continuations (parents) by parent_thread_id.
 var codexLinks = struct {
-	mu       sync.Mutex
-	children map[string][]codexChildRef // parent thread id → children
-	parentOf map[string]string          // child session id → parent (continuation)
-}{children: map[string][]codexChildRef{}, parentOf: map[string]string{}}
+	mu        sync.Mutex
+	children  map[string][]codexChildRef // parent thread id → children
+	parentOf  map[string]string          // child session id → parent (continuation)
+	subagents map[string]bool            // any rollout whose session_meta source is a subagent
+}{children: map[string][]codexChildRef{}, parentOf: map[string]string{}, subagents: map[string]bool{}}
 
 type codexChildRef struct {
 	SessionID string
@@ -27,14 +28,19 @@ type codexChildRef struct {
 }
 
 func codexRecordLinks(sessionID, path string, payload map[string]any, ts int64) {
+	src, _ := payload["source"].(map[string]any)
+	sub, _ := src["subagent"].(map[string]any)
 	parent, _ := payload["parent_thread_id"].(string)
-	if parent == "" {
+	if sub == nil && parent == "" {
 		return
 	}
 	codexLinks.mu.Lock()
 	defer codexLinks.mu.Unlock()
-	src, _ := payload["source"].(map[string]any)
-	if sub, _ := src["subagent"].(map[string]any); sub != nil {
+	if sub != nil {
+		codexLinks.subagents[sessionID] = true
+		if parent == "" {
+			return
+		}
 		spawn, _ := sub["thread_spawn"].(map[string]any)
 		ref := codexChildRef{SessionID: sessionID, Path: path, FirstTs: ts}
 		if spawn != nil {

@@ -145,6 +145,13 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
     onClose();
     nav(hitHref(h, markedTerms([h]), st.threadOf));
   };
+  const openResumeAll = () => {
+    onClose();
+    nav("/now?resumeAll=1");
+  };
+  const showResumeAction =
+    !thread &&
+    (!text.trim() || /\b(resume|restore|reboot|restart)\b/i.test(text));
   const runAsk = () => {
     const q = full.trim();
     if (!q) return;
@@ -180,6 +187,7 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
       e.preventDefault();
       if (e.metaKey || e.ctrlKey) runAsk();
       else if (hit) open(hit);
+      else if (showResumeAction) openResumeAll();
     } else if (e.key === "Backspace" && e.shiftKey) {
       e.preventDefault();
       if (thread) setThread(undefined);
@@ -293,7 +301,19 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
                 </div>
               </div>
             )}
-            {!missing && !err && res && hits.length === 0 && !loading && <div className="state"><b>No matches</b><div>Remove a filter or widen the scope.</div></div>}
+            {showResumeAction && (
+              <div className="hit" role="button" tabIndex={0} onClick={openResumeAll} onKeyDown={(e) => e.key === "Enter" && openResumeAll()}>
+                <div className="hh">
+                  <span className="kind" style={{ color: "var(--accent)" }}>
+                    action
+                  </span>
+                  <span className="trunc">Resume all sessions</span>
+                  <span className="ml-auto xs muted">Terminal CLI restore</span>
+                </div>
+                <div className="snip">Review and restore stopped terminal CLI sessions from before a Mac restart or recent hours.</div>
+              </div>
+            )}
+            {!missing && !err && res && hits.length === 0 && !loading && !showResumeAction && <div className="state"><b>No matches</b><div>Remove a filter or widen the scope.</div></div>}
             {hits.map((h, i) => (
               <div key={String(h.id)} className={`hit ${i === sel ? "sel" : ""}`} onMouseEnter={() => setSel(i)} onClick={() => open(h)}>
                 <div className="hh">

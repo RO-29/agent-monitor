@@ -48,6 +48,39 @@ type HostRegistry struct {
 	pending    map[string]hostLink // links that arrived before their host registered
 	path       string
 	paneLookup func(paneID string) *PaneRegistration
+	onChange   func()
+}
+
+// SetOnChange registers a callback invoked after the host lock is released on state changes.
+func (hr *HostRegistry) SetOnChange(fn func()) {
+	hr.mu.Lock()
+	hr.onChange = fn
+	hr.mu.Unlock()
+}
+
+// ClearBeforeBoot removes host entries from before the current boot so recycled PIDs cannot fake ownership.
+func (hr *HostRegistry) ClearBeforeBoot(bootMs int64, clearAll bool) int {
+	if bootMs <= 0 && !clearAll {
+		return 0
+	}
+	var removed int
+	var onCh func()
+	hr.mu.Lock()
+	for id, h := range hr.hosts {
+		if clearAll || h.RegisteredAt < bootMs {
+			delete(hr.hosts, id)
+			removed++
+		}
+	}
+	if removed > 0 {
+		onCh = hr.onChange
+		hr.persistLocked()
+	}
+	hr.mu.Unlock()
+	if onCh != nil {
+		onCh()
+	}
+	return removed
 }
 
 var hostRegistry *HostRegistry
@@ -145,13 +178,18 @@ func (hr *HostRegistry) Register(in hostRegistration) (*HostInfo, error) {
 		changed = true
 	}
 	// A heartbeat with no change does not rewrite the file.
+	var onCh func()
 	if changed {
+		onCh = hr.onChange
 		hr.persistLocked()
 	}
 	needPaneLink := h.SessionID == "" && h.TmuxPane != ""
 	tmuxPane := h.TmuxPane
 	c := *h
 	hr.mu.Unlock()
+	if onCh != nil {
+		onCh()
+	}
 	if needPaneLink {
 		if reg := hr.lookupPane(tmuxPane); reg != nil && !codexInternalCwd(reg.Tool, reg.Cwd) {
 			if hr.linkByPane(reg.PaneID, reg.Tool, reg.SessionID, reg.Cwd, nil) {
@@ -179,10 +217,18 @@ func (hr *HostRegistry) lookupPane(paneID string) *PaneRegistration {
 
 func (hr *HostRegistry) Remove(id string) {
 	hr.mu.Lock()
-	defer hr.mu.Unlock()
+	_, existed := hr.hosts[id]
 	delete(hr.hosts, id)
 	delete(hr.pending, id)
+	var onCh func()
+	if existed {
+		onCh = hr.onChange
+	}
 	hr.persistLocked()
+	hr.mu.Unlock()
+	if onCh != nil {
+		onCh()
+	}
 }
 
 // aliveLocked drops a host whose process is gone.
@@ -280,14 +326,20 @@ func (hr *HostRegistry) LinkFromHook(hostID string, tool Tool, sessionID string,
 		}
 	}
 	hr.mu.Lock()
-	defer hr.mu.Unlock()
 	if h = hr.hosts[hostID]; h == nil {
+		hr.mu.Unlock()
 		return false
 	}
 	h.LastSeenAt = time.Now().UnixMilli()
+	var onCh func()
 	if h.SessionID != sessionID || h.Tool != tool {
 		hr.linkLocked(h, tool, sessionID)
 		hr.persistLocked()
+		onCh = hr.onChange
+	}
+	hr.mu.Unlock()
+	if onCh != nil {
+		onCh()
 	}
 	return true
 }
@@ -333,7 +385,6 @@ func (hr *HostRegistry) linkByPane(paneID string, tool Tool, sessionID, cwd stri
 		}
 	}
 	hr.mu.Lock()
-	defer hr.mu.Unlock()
 	var best *HostInfo
 	for _, h := range hr.hosts {
 		if h.TmuxPane != paneID || !hr.aliveLocked(h) || !hostMatchesTool(h, tool) {
@@ -344,16 +395,19 @@ func (hr *HostRegistry) linkByPane(paneID string, tool Tool, sessionID, cwd stri
 		}
 	}
 	if best == nil {
+		hr.mu.Unlock()
 		return false
 	}
 	now := time.Now().UnixMilli()
 	if best.SessionID == sessionID && best.Tool == tool {
 		best.LastSeenAt = now
+		hr.mu.Unlock()
 		return true
 	}
 	// Never steal a session that another live host already owns.
 	for _, o := range hr.hosts {
 		if o != best && o.SessionID == sessionID && hr.aliveLocked(o) {
+			hr.mu.Unlock()
 			return false
 		}
 	}
@@ -366,12 +420,18 @@ func (hr *HostRegistry) linkByPane(paneID string, tool Tool, sessionID, cwd stri
 			}
 		}
 		if !replaced {
+			hr.mu.Unlock()
 			return false
 		}
 	}
 	best.LastSeenAt = now
 	hr.linkLocked(best, tool, sessionID)
 	hr.persistLocked()
+	onCh := hr.onChange
+	hr.mu.Unlock()
+	if onCh != nil {
+		onCh()
+	}
 	return true
 }
 

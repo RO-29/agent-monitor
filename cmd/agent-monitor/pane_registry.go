@@ -54,6 +54,14 @@ type PaneRegistry struct {
 	nextLid     int
 	path        string // ~/.agent-monitor/panes.json
 	onRegister  func(reg *PaneRegistration, evictedOnPane []string)
+	onChange    func()
+}
+
+// SetOnChange registers a callback invoked after the registry lock is released on state changes.
+func (pr *PaneRegistry) SetOnChange(fn func()) {
+	pr.mu.Lock()
+	pr.onChange = fn
+	pr.mu.Unlock()
 }
 
 type PaneEvent struct {
@@ -223,6 +231,7 @@ func (pr *PaneRegistry) Register(reg *PaneRegistration) {
 		pr.pending = kept
 	}
 	regCopy := *reg
+	onCh := pr.onChange
 	pr.persistLocked()
 	pr.mu.Unlock()
 	for _, id := range evicted {
@@ -230,6 +239,9 @@ func (pr *PaneRegistry) Register(reg *PaneRegistration) {
 	}
 	pr.broadcast(PaneEvent{Kind: "pane-register", Registration: &regCopy})
 	pr.reconcileHostLink(regCopy.PaneID)
+	if onCh != nil {
+		onCh()
+	}
 }
 
 // DedupeByPane keeps only the newest registration per pane.
@@ -286,12 +298,17 @@ func sourceRank(s string) int {
 	return 0
 }
 
-// Get returns the registration for an agent id (or nil). A miss falls back
+// Get returns a copy of the registration for an agent id (or nil). A miss falls back
 // to the raw session id, so "claude:<id>" finds an entry stored as "codex:<id>".
 func (pr *PaneRegistry) Get(agentID string) *PaneRegistration {
 	pr.mu.Lock()
 	defer pr.mu.Unlock()
-	return pr.lookupLocked(agentID)
+	r := pr.lookupLocked(agentID)
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	return &cp
 }
 
 func (pr *PaneRegistry) lookupLocked(id string) *PaneRegistration {
@@ -322,24 +339,26 @@ func splitAgentID(id string) (Tool, string) {
 	return "", id
 }
 
-// Touch bumps LastSeenAt. Call before every send/keys/view so a "stale"
-// registration can be detected by comparing LastSeen vs current time.
+// Touch bumps LastSeenAt via copy-on-write so concurrent readers never race.
 func (pr *PaneRegistry) Touch(agentID string) {
 	pr.mu.Lock()
 	if r := pr.lookupLocked(agentID); r != nil {
-		r.LastSeenAt = time.Now().UnixMilli()
+		cp := *r
+		cp.LastSeenAt = time.Now().UnixMilli()
+		pr.byAgentID[r.AgentID] = &cp
 		pr.persistLocked()
 	}
 	pr.mu.Unlock()
 }
 
-// List returns a snapshot of every registration.
+// List returns copies of every registration so callers can read fields outside pr.mu.
 func (pr *PaneRegistry) List() []*PaneRegistration {
 	pr.mu.Lock()
 	defer pr.mu.Unlock()
 	out := make([]*PaneRegistration, 0, len(pr.byAgentID))
 	for _, r := range pr.byAgentID {
-		out = append(out, r)
+		cp := *r
+		out = append(out, &cp)
 	}
 	return out
 }
@@ -367,14 +386,51 @@ func (pr *PaneRegistry) GarbageCollect(panes []TmuxPane) []string {
 			}
 		}
 	}
+	var onCh func()
 	if len(dropped) > 0 {
+		onCh = pr.onChange
 		pr.persistLocked()
 	}
 	pr.mu.Unlock()
 	for _, id := range dropped {
 		pr.broadcast(PaneEvent{Kind: "pane-forget", AgentID: id})
 	}
+	if onCh != nil {
+		onCh()
+	}
 	return dropped
+}
+
+// ClearBeforeBoot removes pane registrations from before the current boot (or all when bootMs <= 0 on a confirmed reboot).
+func (pr *PaneRegistry) ClearBeforeBoot(bootMs int64, clearAll bool) int {
+	if bootMs <= 0 && !clearAll {
+		return 0
+	}
+	var dropped []string
+	var onCh func()
+	pr.mu.Lock()
+	for id, r := range pr.byAgentID {
+		if clearAll || max(r.RegisteredAt, r.LastSeenAt) < bootMs {
+			dropped = append(dropped, id)
+			delete(pr.byAgentID, id)
+			if r.Alias != "" {
+				delete(pr.byAlias, strings.ToLower(r.Alias))
+			}
+		}
+	}
+	if len(dropped) > 0 {
+		pr.paneEvicted = map[string]map[string]bool{}
+		onCh = pr.onChange
+		pr.persistLocked()
+	}
+	pr.mu.Unlock()
+	for _, id := range dropped {
+		pr.broadcast(PaneEvent{Kind: "pane-forget", AgentID: id})
+	}
+	if onCh != nil {
+		onCh()
+	}
+	return len(dropped)
 }
 
 // SetPid records the agent's pid on a registration that has none.
@@ -412,10 +468,14 @@ func (pr *PaneRegistry) Forget(agentID string) {
 	if r != nil && r.Alias != "" {
 		delete(pr.byAlias, strings.ToLower(r.Alias))
 	}
+	onCh := pr.onChange
 	pr.persistLocked()
 	pr.mu.Unlock()
 	if r != nil {
 		pr.broadcast(PaneEvent{Kind: "pane-forget", AgentID: agentID})
+		if onCh != nil {
+			onCh()
+		}
 	}
 }
 

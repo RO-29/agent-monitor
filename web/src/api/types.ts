@@ -403,6 +403,7 @@ export type WsEvent =
   | { kind: "context"; sessionId: string }
   | { kind: "orch"; orch?: unknown }
   | { kind: "notify"; notify?: unknown }
+  | { kind: "resume-all"; resume?: unknown }
   | { kind: "pong" }
   | { kind: "wake" };
 

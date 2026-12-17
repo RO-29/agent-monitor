@@ -17,6 +17,12 @@ struct SettingsView: View {
     @State private var bioMsg: String?
     @State private var cursorHold = 30
     @State private var cursorHoldLoaded = false
+    @State private var autoResumeOnReboot = true
+    @State private var resumeMaxSessions = 15
+    @State private var resumeBusy = false
+    @State private var resumeMsg: String?
+    @State private var showResumeSheet = false
+    @State private var activeResumeJob: ResumeJob?
 
     var body: some View {
         @Bindable var store = store
@@ -110,6 +116,55 @@ struct SettingsView: View {
                     Text(Bio.available || bioOn
                          ? "With Face ID for approvals, the Mac accepts an approval or a settings change from this phone only with a Face ID signature from this phone. A copied token cannot approve. Allow and Yes on a notification open the app first."
                          : "This phone has no Face ID set up, so Face ID for approvals is not available.")
+                }
+                .listRowBackground(Tok.panel)
+
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { autoResumeOnReboot },
+                        set: { newVal in
+                            let prev = autoResumeOnReboot
+                            autoResumeOnReboot = newVal
+                            Task { await updateResumeSettings(auto: newVal, revertAuto: prev) }
+                        }
+                    )) {
+                        Label { Text("Auto-resume on Mac restart") } icon: {
+                            Image(systemName: "arrow.clockwise.circle").font(.footnote.weight(.semibold)).foregroundStyle(Tok.onAccent)
+                                .frame(width: 28, height: 28).background(Tok.accent, in: RoundedRectangle(cornerRadius: 7))
+                        }
+                    }
+                    .disabled(resumeBusy)
+                    .task {
+                        if let rs = try? await APIClient.shared.resumeSettings() {
+                            autoResumeOnReboot = rs.autoResumeOnReboot
+                            resumeMaxSessions = max(1, min(50, rs.maxSessions))
+                        }
+                    }
+                    Stepper(value: Binding(
+                        get: { resumeMaxSessions },
+                        set: { newVal in
+                            let prev = resumeMaxSessions
+                            resumeMaxSessions = newVal
+                            Task { await updateResumeSettings(maxCount: newVal, revertMax: prev) }
+                        }
+                    ), in: 1...50) {
+                        LabeledContent("Max sessions per batch") {
+                            Text("\(resumeMaxSessions)").font(.subheadline.monospacedDigit())
+                        }
+                    }
+                    .disabled(resumeBusy)
+                    Button {
+                        showResumeSheet = true
+                    } label: {
+                        Label("Resume stopped sessions", systemImage: "play.circle")
+                    }
+                    if let resumeMsg {
+                        Text(resumeMsg).font(.footnote).foregroundStyle(Tok.err)
+                    }
+                } header: {
+                    header("Session restore")
+                } footer: {
+                    Text("Restores open terminal CLI sessions (Claude Code, Codex CLI, Cursor CLI, OpenCode, Pi) in tmux panes after a Mac restart. Desktop apps are excluded.")
                 }
                 .listRowBackground(Tok.panel)
 
@@ -229,6 +284,9 @@ struct SettingsView: View {
                 }
             }
             .sensoryFeedback(.success, trigger: pairedHaptic)
+            .sheet(isPresented: $showResumeSheet) {
+                ResumeAllSheet(activeJob: $activeResumeJob)
+            }
         }
     }
 
@@ -248,6 +306,21 @@ struct SettingsView: View {
         }
         bioOn = Bio.enabled
         bioBusy = false
+    }
+
+    private func updateResumeSettings(auto: Bool? = nil, revertAuto: Bool? = nil, maxCount: Int? = nil, revertMax: Int? = nil) async {
+        resumeBusy = true
+        resumeMsg = nil
+        defer { resumeBusy = false }
+        do {
+            let saved = try await APIClient.shared.saveResumeSettings(autoResumeOnReboot: auto, maxSessions: maxCount)
+            autoResumeOnReboot = saved.autoResumeOnReboot
+            resumeMaxSessions = max(1, min(50, saved.maxSessions))
+        } catch {
+            if let revertAuto { autoResumeOnReboot = revertAuto }
+            if let revertMax { resumeMaxSessions = revertMax }
+            resumeMsg = error.localizedDescription
+        }
     }
 
     private func header(_ s: String) -> some View {

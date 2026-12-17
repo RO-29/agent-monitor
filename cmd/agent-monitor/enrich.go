@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,6 +39,72 @@ type Settings struct {
 	UploadMaxAgeHours int `json:"uploadMaxAgeHours"`
 	// InstallDir holds the agent-monitor binary and bin/ hooks that wiring writes into agent configs; empty means ~/agent-monitor.
 	InstallDir string `json:"installDir,omitempty"`
+	// Resume controls post-reboot auto-restore and manual "Resume all" batch limits.
+	Resume ResumeSettings `json:"resume,omitempty"`
+}
+
+// ResumeSettings uses pointers for defaulted booleans and zero-capable ints so omitted JSON uses defaults.
+type ResumeSettings struct {
+	AutoResumeOnReboot *bool `json:"autoResumeOnReboot,omitempty"`
+	MaxSessions        int   `json:"maxSessions,omitempty"`
+	DelaySec           *int  `json:"delaySec,omitempty"`
+	StaggerMs          int   `json:"staggerMs,omitempty"`
+}
+
+const (
+	defaultResumeMaxSessions = 15
+	minResumeMaxSessions     = 1
+	maxResumeMaxSessions     = 50
+	defaultResumeDelaySec    = 8
+	maxResumeDelaySec        = 120
+	defaultResumeStaggerMs   = 1500
+	minResumeStaggerMs       = 250
+	maxResumeStaggerMs       = 10000
+)
+
+func (r ResumeSettings) AutoResumeEnabled() bool {
+	if r.AutoResumeOnReboot == nil {
+		return true
+	}
+	return *r.AutoResumeOnReboot
+}
+
+func (r ResumeSettings) DelaySeconds() int {
+	if r.DelaySec == nil {
+		return defaultResumeDelaySec
+	}
+	if *r.DelaySec < 0 {
+		return 0
+	}
+	if *r.DelaySec > maxResumeDelaySec {
+		return maxResumeDelaySec
+	}
+	return *r.DelaySec
+}
+
+func effectiveResumeSettings(r ResumeSettings) ResumeSettings {
+	on := r.AutoResumeEnabled()
+	maxSess := r.MaxSessions
+	if maxSess <= 0 {
+		maxSess = defaultResumeMaxSessions
+	} else if maxSess > maxResumeMaxSessions {
+		maxSess = maxResumeMaxSessions
+	}
+	delay := r.DelaySeconds()
+	stagger := r.StaggerMs
+	if stagger <= 0 {
+		stagger = defaultResumeStaggerMs
+	} else if stagger < minResumeStaggerMs {
+		stagger = minResumeStaggerMs
+	} else if stagger > maxResumeStaggerMs {
+		stagger = maxResumeStaggerMs
+	}
+	return ResumeSettings{
+		AutoResumeOnReboot: &on,
+		MaxSessions:        maxSess,
+		DelaySec:           &delay,
+		StaggerMs:          stagger,
+	}
 }
 
 var settings = struct {
@@ -73,13 +140,42 @@ func getSettings() Settings {
 	return settings.v
 }
 
+func writeSettingsFileAtomic(s Settings) error {
+	raw, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	p := settingsPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
 func saveSettings(s Settings) {
 	settings.mu.Lock()
+	defer settings.mu.Unlock()
 	settings.v = s
-	raw, _ := json.MarshalIndent(s, "", "  ")
-	settings.mu.Unlock()
-	_ = os.MkdirAll(filepath.Dir(settingsPath()), 0o755)
-	_ = os.WriteFile(settingsPath(), raw, 0o600)
+	_ = writeSettingsFileAtomic(s)
+}
+
+// updateSettings mutates and persists settings atomically under settings.mu.
+func updateSettings(fn func(*Settings) (int, error)) (Settings, int, error) {
+	settings.mu.Lock()
+	defer settings.mu.Unlock()
+	next := settings.v
+	if code, err := fn(&next); err != nil {
+		return settings.v, code, err
+	}
+	if err := writeSettingsFileAtomic(next); err != nil {
+		return settings.v, http.StatusInternalServerError, err
+	}
+	settings.v = next
+	return next, http.StatusOK, nil
 }
 
 func addSpent(usd float64) {

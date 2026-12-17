@@ -200,6 +200,40 @@
 .v3 .hg-cmp-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .v3 .hg-cmp-row select{height:32px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel);color:var(--fg);padding:0 9px;font:13px var(--f-ui)}
 
+/* Resume all sessions: post-reboot banner, live progress strip, and Glass modal */
+.v3 .hg-res-ban{border:1px solid color-mix(in srgb,var(--accent) 42%,var(--line));border-radius:14px;background:color-mix(in srgb,var(--accent-soft) 72%,var(--panel));padding:12px 15px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.v3 .hg-res-ban-body{flex:1;min-width:220px;display:flex;flex-direction:column;gap:2px}
+.v3 .hg-res-ban-ti{font:600 13.5px var(--f-ui);color:var(--fg)}
+.v3 .hg-res-ban-sub{font-size:12.5px;color:var(--fg-2)}
+.v3 .hg-res-ban-act{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.v3 .hg-res-strip{border:1px solid color-mix(in srgb,var(--run) 42%,var(--line));border-radius:14px;background:var(--panel);padding:11px 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.v3 .hg-res-strip-bar{flex:1;min-width:140px;display:flex;flex-direction:column;gap:5px}
+.v3 .hg-res-modal{width:min(640px,100%);max-height:min(82vh,720px);border:1px solid var(--line-2);border-radius:18px;background:var(--panel-float);-webkit-backdrop-filter:blur(22px) saturate(160%);backdrop-filter:blur(22px) saturate(160%);box-shadow:var(--shadow-float);padding:18px 20px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.v3 .hg-res-ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.v3 .hg-res-tabs{display:inline-flex;padding:2px;border-radius:9px;background:var(--panel-2);border:1px solid var(--line);gap:2px}
+.v3 .hg-res-tab{border:0;background:none;color:var(--fg-2);font:500 12.5px var(--f-ui);padding:5px 11px;border-radius:7px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.v3 .hg-res-tab.on{background:var(--panel);color:var(--fg);box-shadow:0 0 0 1px var(--line)}
+.v3 .hg-res-sel{height:30px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel);color:var(--fg);padding:0 9px;font:12.5px var(--f-ui)}
+.v3 .hg-res-bar{display:flex;align-items:center;gap:10px;padding:6px 2px;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--fg-2)}
+.v3 .hg-res-list{flex:1;min-height:140px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:2px}
+.v3 .hg-res-row{display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--line);border-radius:11px;background:var(--panel);cursor:pointer;min-width:0}
+.v3 .hg-res-row:hover{border-color:var(--line-2)}
+.v3 .hg-res-row.dis{opacity:.62;cursor:default}
+.v3 .hg-res-row.dis:hover{border-color:var(--line)}
+.v3 .hg-res-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.v3 .hg-res-ti{font:600 13px var(--f-ui);color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v3 .hg-res-meta{font:11.5px var(--f-mono);color:var(--muted);display:flex;align-items:center;gap:6px;min-width:0}
+.v3 .hg-res-cwd{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.v3 .hg-res-pill{font:600 11px var(--f-ui);padding:2px 8px;border-radius:999px;background:var(--panel-2);color:var(--fg-2);white-space:nowrap;flex:none}
+.v3 .hg-res-pill.ok{background:var(--ok-soft);color:var(--ok)}
+.v3 .hg-res-pill.run{background:var(--run-soft);color:var(--run)}
+.v3 .hg-res-pill.err{background:var(--err-soft);color:var(--err)}
+.v3 .hg-res-pill.warn{background:var(--need-soft);color:var(--need)}
+.v3 .hg-res-err{font-size:11.5px;color:var(--err);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v3 .hg-res-ft{display:flex;align-items:center;gap:8px;padding-top:8px;border-top:1px solid var(--line);flex-wrap:wrap}
+.v3 .hg-res-set{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:10px 0 12px}
+.v3 .hg-res-num{width:100%;height:32px;padding:0 10px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel-2);color:var(--fg);font:13px var(--f-mono)}
+
 @media (max-width:860px){
   .v3 .hg-drawer{width:100vw;border-left:0}
   .v3 .hg-dr-body{grid-template-columns:minmax(0,1fr)}

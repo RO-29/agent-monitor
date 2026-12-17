@@ -6,9 +6,21 @@ struct NowTabView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var now: NowResponse?
+    @State private var resumeResp: ResumeCandidatesResponse?
+    @State private var activeResumeJob: ResumeJob?
+    @State private var showResumeSheet = false
+    @State private var resumeSheetScope: String?
     @State private var busyIDs: Set<String> = []
     @State private var stopTick = 0
     @State private var resumeTick = 0
+
+    private var unresumedBootCount: Int {
+        resumeResp?.boot.unresumedLastBoot ?? 0
+    }
+    private var showRebootBanner: Bool {
+        guard let r = resumeResp else { return false }
+        return r.boot.hasUnresumedLastBoot && !r.boot.bannerDismissed && unresumedBootCount > 0 && activeResumeJob?.isRunning != true
+    }
 
     private var workingThreads: [V3Thread] { store.threads(in: .working) }
     private var stoppedItems: [NeedsYouItem] {
@@ -25,6 +37,8 @@ struct NowTabView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     summaryStrip
+                    if let job = activeResumeJob, job.isRunning { resumeProgressBanner(job) }
+                    if showRebootBanner { rebootRestoreBanner }
                     if store.needsYouCount > 0 { needsHero }
                     if !stoppedItems.isEmpty { stoppedSection }
                     activeSection
@@ -61,6 +75,11 @@ struct NowTabView: View {
             }
             .sensoryFeedback(.impact(weight: .medium), trigger: stopTick)
             .sensoryFeedback(.success, trigger: resumeTick)
+            .sheet(isPresented: $showResumeSheet) {
+                ResumeAllSheet(initialScope: resumeSheetScope, activeJob: $activeResumeJob) {
+                    Task { await loadNow() }
+                }
+            }
         }
     }
 
@@ -281,13 +300,75 @@ struct NowTabView: View {
         }
     }
 
+    private func resumeProgressBanner(_ job: ResumeJob) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Resuming sessions (\(job.processedCount) of \(job.total))")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(Tok.fg)
+                Spacer()
+                Button("View") { showResumeSheet = true }
+                    .font(.footnote.weight(.semibold))
+            }
+            ProgressView(value: Double(job.processedCount), total: Double(max(1, job.total)))
+                .tint(Tok.run)
+        }
+        .padding(14)
+        .glassSurface(cornerRadius: Radius.card, border: Tok.run.opacity(0.4))
+    }
+
+    private var rebootRestoreBanner: some View {
+        let count = unresumedBootCount
+        let busy = busyIDs.contains("resume-boot")
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("\(count) terminal \(count == 1 ? "session was" : "sessions were") open before Mac restart")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Tok.fg)
+            Text("Restore stopped CLI sessions in tmux panes without sending a prompt.")
+                .font(.caption)
+                .foregroundStyle(Tok.fg2)
+            HStack(spacing: 8) {
+                Button {
+                    Task { await quickResumeLastBoot() }
+                } label: {
+                    Label(busy ? "Starting..." : "Resume all \(count)", systemImage: "play.fill")
+                }
+                .buttonStyle(.am(.pri, full: true))
+                .disabled(busy)
+
+                Button("Review") {
+                    resumeSheetScope = "last-boot"
+                    showResumeSheet = true
+                }
+                .buttonStyle(.am(.normal))
+
+                Button("Dismiss") {
+                    Task { await dismissRebootBanner() }
+                }
+                .buttonStyle(.am(.ghost))
+            }
+        }
+        .padding(14)
+        .glassSurface(cornerRadius: Radius.card, border: Tok.accent.opacity(0.45))
+    }
+
     private var quickLaunchSection: some View {
         let folders = store.recentFolders(6)
         return VStack(alignment: .leading, spacing: 10) {
-            Button { store.newThread() } label: {
-                Label("New Agent Thread", systemImage: "square.and.pencil")
+            HStack(spacing: 8) {
+                Button { store.newThread() } label: {
+                    Label("New Thread", systemImage: "square.and.pencil")
+                }
+                .buttonStyle(.am(.accent, big: true, full: true))
+
+                Button {
+                    resumeSheetScope = nil
+                    showResumeSheet = true
+                } label: {
+                    Label("Resume All", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.am(.normal, big: true, full: true))
             }
-            .buttonStyle(.am(.accent, big: true, full: true))
 
             if !folders.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -316,6 +397,34 @@ struct NowTabView: View {
 
     private func loadNow() async {
         if let res = try? await APIClient.shared.now() { now = res }
+        if let rc = try? await APIClient.shared.resumeCandidates() {
+            resumeResp = rc
+            if let aj = rc.activeJob { activeResumeJob = aj }
+        }
+        if let st = try? await APIClient.shared.resumeStatus() {
+            if let j = st.job { activeResumeJob = j }
+        }
+    }
+
+    private func quickResumeLastBoot() async {
+        busyIDs.insert("resume-boot"); defer { busyIDs.remove("resume-boot") }
+        do {
+            let job = try await APIClient.shared.resumeAll(scope: "last-boot")
+            activeResumeJob = job
+            resumeSheetScope = "last-boot"
+            showResumeSheet = true
+        } catch {
+            ToastCenter.shared.show("Resume failed: \(error.localizedDescription)", icon: "xmark.octagon")
+        }
+    }
+
+    private func dismissRebootBanner() async {
+        do {
+            try await APIClient.shared.dismissResumeBanner()
+            await loadNow()
+        } catch {
+            ToastCenter.shared.show("Could not dismiss: \(error.localizedDescription)", icon: "xmark.octagon")
+        }
     }
 
     private func refreshAll() async {

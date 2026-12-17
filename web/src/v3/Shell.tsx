@@ -34,12 +34,55 @@ import { sessionKey, useNeedsYou } from "./api/needsYou";
 import { useReviewCount } from "./api/board";
 import { LoginCards } from "./views/LoginCards";
 import { SecretCards } from "./views/SecretCards";
+import { DEFAULT_RESUME, settingsApi } from "./api/settings";
 
 type Menu = "more" | "phone" | null;
+
+function AutoResumeToggle() {
+  const [on, setOn] = useState(DEFAULT_RESUME.autoResumeOnReboot);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    settingsApi()
+      .get()
+      .then((r) => setOn(r.resume.autoResumeOnReboot))
+      .catch(() => {});
+  }, []);
+  const toggle = async (v: boolean) => {
+    const prev = on;
+    setOn(v);
+    setBusy(true);
+    try {
+      const r = await settingsApi().saveResume({ autoResumeOnReboot: v });
+      setOn(r.resume.autoResumeOnReboot);
+    } catch (e) {
+      setOn(prev);
+      showToast("Could not update setting", (e as Error).message, { kind: "alert" });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Switch
+      className="mi"
+      flash
+      disabled={busy}
+      on={on}
+      label="Auto-resume on restart"
+      hint="Restore open terminal CLI sessions after a Mac reboot"
+      onChange={(v) => void toggle(v)}
+    />
+  );
+}
 
 function MenuBody({ path, onTheme, theme, notifyOn, onNotify }: { path: string; onTheme: () => void; theme: string; notifyOn: boolean; onNotify: () => void }) {
   return (
     <>
+      <div className="mh">Session restore</div>
+      <Link to="/now?resumeAll=1">
+        Resume all sessions
+        <small>Restore stopped terminal CLI sessions</small>
+      </Link>
+      <AutoResumeToggle />
       <div className="mh">Settings</div>
       {inGroup("settings").filter((r) => !r.advanced).map((r) => (
         <Link key={r.path} to={r.path} className={routeOn(r, path) ? "on" : ""}>

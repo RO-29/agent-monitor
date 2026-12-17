@@ -280,6 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func goSearch() { open("/w/search") }
     @objc func findInToolbar() { front?.focusSearch() }
     @objc func goNew() { open("/w/new") }
+    @objc func goResumeAll() { open("/now?resumeAll=1") }
     @objc func goAlerts() { open("/needs") }
     @objc func goSettings() { open("/settings") }
     @objc func toggleQuickSwitcher() { quickSwitcher.toggle() }
@@ -482,6 +483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             mine("New Window", #selector(newMain), "n"),
             mine("New Tab", #selector(newTab), "t"),
             mine("New Thread", #selector(goNew), "n", [.command, .shift]),
+            mine("Resume All Sessions…", #selector(goResumeAll), ""),
             .separator(),
             mine("Attach…", #selector(attach), "a", [.command, .shift]),
             .separator(),
