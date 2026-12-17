@@ -1,0 +1,241 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" role="img" aria-labelledby="arch-t arch-d">
+<title id="arch-t">agent-monitor Wave 5.1 architecture: eight coding agents driven natively from one local daemon</title>
+<desc id="arch-d">Animated architecture diagram connecting eight coding agents (Claude Code, Claude Desktop Code and Cowork, Codex CLI, Codex Desktop, Cursor Desktop and Grok Build, Cursor CLI and ACP, OpenCode, and Pi) over native zero-AX transports to the local Go daemon and Rust am-helper, synced in real time to the Web app, macOS native app, and iOS app.</desc>
+<style>
+  text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
+  .m{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .fg{fill:#ecebe6}.f2{fill:#b0ada3}.mu{fill:#918d82}
+  .cl{fill:#e08562}.cx{fill:#5dc48a}.cu{fill:#86a3ff}.oc{fill:#4cc3d8}.pi{fill:#a88cf0}.nd{fill:#f0ae4a}
+  .card{fill:#171715;stroke:#2f2e29;stroke-width:1.2}
+  .hub{fill:#191a1e;stroke:#45537a;stroke-width:1.5}
+  .sub{fill:#121316;stroke:#2d313d;stroke-width:1}
+  .surf{fill:#17181b;stroke:#333642;stroke-width:1.2}
+  .wire{fill:none;stroke:#33343b;stroke-width:1.6}
+  .flow-in{fill:none;stroke-width:2;stroke-dasharray:6 14;stroke-linecap:round;animation:flowIn 2.8s linear infinite}
+  .flow-out{fill:none;stroke-width:2;stroke-dasharray:6 14;stroke-linecap:round;animation:flowOut 2.8s linear infinite}
+  .pulse{animation:pulse 2.2s ease-in-out infinite}
+  .pulse-fast{animation:pulse 1.5s ease-in-out infinite}
+  .halo{animation:halo 3.4s ease-in-out infinite}
+  @keyframes flowIn{from{stroke-dashoffset:40}to{stroke-dashoffset:0}}
+  @keyframes flowOut{from{stroke-dashoffset:0}to{stroke-dashoffset:40}}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+  @keyframes halo{0%,100%{stroke-opacity:.55}50%{stroke-opacity:1}}
+  @media (prefers-reduced-motion:reduce){
+    .flow-in,.flow-out,.pulse,.pulse-fast,.halo{animation:none!important}
+  }
+</style>
+
+<!-- Outer card (high contrast on GitHub light and dark themes) -->
+<rect x="1" y="1" width="1198" height="698" rx="20" fill="#0d0d0c" stroke="#282823" stroke-width="2"/>
+
+<!-- Header -->
+<text x="36" y="42" font-size="18" class="fg" font-weight="700">agent-monitor Wave 5.1 Architecture</text>
+<text x="36" y="62" font-size="12" class="mu">Local-first control plane: native zero-AX driving across eight coding agent apps, synced to Web, Mac, and iOS</text>
+<rect x="978" y="24" width="186" height="28" rx="14" fill="#17201a" stroke="#2e4d3a"/>
+<circle cx="994" cy="38" r="4" class="cx pulse-fast"/>
+<text x="1006" y="42" font-size="11" class="cx m" font-weight="600">ZERO CLOUD · LOCAL ONLY</text>
+
+<!-- Column headers -->
+<text x="36" y="96" font-size="11" class="mu m" font-weight="600" letter-spacing="1">8 CODING AGENT APPS (NATIVE TRANSPORTS)</text>
+<text x="600" y="96" font-size="11" class="cu m" font-weight="600" letter-spacing="1" text-anchor="middle">MAC DAEMON (:7777)</text>
+<text x="902" y="96" font-size="11" class="mu m" font-weight="600" letter-spacing="1">SYNCHRONIZED SURFACES</text>
+
+<!-- Animated wires: Agents -> Daemon -->
+<g>
+  <path class="wire" d="M368 139 C412 139, 412 220, 446 220"/>
+  <path class="flow-in" stroke="#e08562" d="M368 139 C412 139, 412 220, 446 220"/>
+
+  <path class="wire" d="M368 209 C412 209, 412 252, 446 252"/>
+  <path class="flow-in" stroke="#e08562" style="animation-delay:.3s" d="M368 209 C412 209, 412 252, 446 252"/>
+
+  <path class="wire" d="M368 279 C406 279, 414 290, 446 290"/>
+  <path class="flow-in" stroke="#5dc48a" style="animation-delay:.6s" d="M368 279 C406 279, 414 290, 446 290"/>
+
+  <path class="wire" d="M368 349 C406 349, 414 334, 446 334"/>
+  <path class="flow-in" stroke="#5dc48a" style="animation-delay:.9s" d="M368 349 C406 349, 414 334, 446 334"/>
+
+  <path class="wire" d="M368 419 C406 419, 414 388, 446 388"/>
+  <path class="flow-in" stroke="#86a3ff" style="animation-delay:1.2s" d="M368 419 C406 419, 414 388, 446 388"/>
+
+  <path class="wire" d="M368 489 C410 489, 414 432, 446 432"/>
+  <path class="flow-in" stroke="#86a3ff" style="animation-delay:1.5s" d="M368 489 C410 489, 414 432, 446 432"/>
+
+  <path class="wire" d="M368 559 C412 559, 414 476, 446 476"/>
+  <path class="flow-in" stroke="#4cc3d8" style="animation-delay:1.8s" d="M368 559 C412 559, 414 476, 446 476"/>
+
+  <path class="wire" d="M368 629 C418 629, 416 520, 446 520"/>
+  <path class="flow-in" stroke="#a88cf0" style="animation-delay:2.1s" d="M368 629 C418 629, 416 520, 446 520"/>
+</g>
+
+<!-- Animated wires: Daemon <-> Surfaces -->
+<g>
+  <path class="wire" d="M754 250 C818 250, 822 195, 896 195"/>
+  <path class="flow-in" stroke="#86a3ff" d="M754 250 C818 250, 822 195, 896 195"/>
+  <path class="flow-out" stroke="#5dc48a" style="animation-delay:1.4s" d="M754 264 C818 264, 822 211, 896 211"/>
+
+  <path class="wire" d="M754 374 C820 374, 824 384, 896 384"/>
+  <path class="flow-in" stroke="#86a3ff" style="animation-delay:.5s" d="M754 374 C820 374, 824 384, 896 384"/>
+  <path class="flow-out" stroke="#f0ae4a" style="animation-delay:1.9s" d="M754 388 C820 388, 824 400, 896 400"/>
+
+  <path class="wire" d="M754 504 C818 504, 822 565, 896 565"/>
+  <path class="flow-in" stroke="#4cc3d8" style="animation-delay:1.0s" d="M754 504 C818 504, 822 565, 896 565"/>
+  <path class="flow-out" stroke="#a88cf0" style="animation-delay:2.2s" d="M754 518 C818 518, 822 581, 896 581"/>
+</g>
+
+<!-- Left column: 8 Agent Cards -->
+<!-- 1. Claude Code -->
+<g transform="translate(36,110)">
+  <rect width="332" height="58" rx="10" class="card"/>
+  <rect x="0" y="10" width="4" height="38" rx="2" class="cl"/>
+  <circle cx="20" cy="23" r="4" class="cl pulse"/>
+  <text x="32" y="27" font-size="12.5" class="fg" font-weight="600">1. Claude Code 2.1.348</text>
+  <text x="32" y="45" font-size="10.5" class="mu m">UDS sessions/&lt;pid&gt;.json · stream-json · hooks</text>
+</g>
+
+<!-- 2. Claude Desktop -->
+<g transform="translate(36,180)">
+  <rect width="332" height="58" rx="10" class="card"/>
+  <rect x="0" y="10" width="4" height="38" rx="2" class="cl"/>
+  <circle cx="20" cy="23" r="4" class="cl pulse" style="animation-delay:.3s"/>
+  <text x="32" y="27" font-size="12.5" class="fg" font-weight="600">2. Claude Desktop (Code + Cowork)</text>
+  <text x="32" y="45" font-size="10.5" class="mu m">Cowork scanner · claude:// links · roster</text>
+</g>
+
+<!-- 3. Codex CLI -->
+<g transform="translate(36,250)">
+  <rect width="332" height="58" rx="10" class="card"/>
+  <rect x="0" y="10" width="4" height="38" rx="2" class="cx"/>
+  <circle cx="20" cy="23" r="4" class="cx pulse" style="animation-delay:.6s"/>
+  <text x="32" y="27" font-size="12.5" class="fg" font-weight="600">3. Codex CLI</text>
+  <text x="32" y="45" font-size="10.5" class="mu m">codex app-server JSON-RPC · hooks.json</text>
+</g>
+
+<!-- 4. Codex Desktop -->
+<g transform="translate(36,320)">
+  <rect width="332" height="58" rx="10" class="card"/>
+  <rect x="0" y="10" width="4" height="38" rx="2" class="cx"/>
+  <circle cx="20" cy="23" r="4" class="cx pulse" style="animation-delay:.9s"/>
+  <text x="32" y="27" font-size="12.5" class="fg" font-weight="600">4. Codex Desktop (ChatGPT.app)</text>
+  <text x="32" y="45" font-size="10.5" class="mu m">Hooks · codex://threads/wake · codex-bridge</text>
+</g>
+
+<!-- 5. Cursor Desktop & Grok Build -->
+<g transform="translate(36,390)">
+  <rect width="332" height="58" rx="10" class="card"/>
+  <rect x="0" y="10" width="4" height="38" rx="2" class="cu"/>
+  <circle cx="20" cy="23" r="4" class="cu pulse" style="animation-delay:1.2s"/>
+  <text x="32" y="27" font-size="12.5" class="fg" font-weight="600">5. Cursor Desktop &amp; Grok Build</text>
+  <text x="32" y="45" font-size="10.5" class="mu m">daemon.cjs Connect-RPC h2c · desktopBridge</text>
+</g>
+
+<!-- 6. Cursor CLI / ACP -->
+<g transform="translate(36,460)">
+  <rect width="332" height="58" rx="10" class="card"/>
+  <rect x="0" y="10" width="4" height="38" rx="2" class="cu"/>
+  <circle cx="20" cy="23" r="4" class="cu pulse" style="animation-delay:1.5s"/>
+  <text x="32" y="27" font-size="12.5" class="fg" font-weight="600">6. Cursor CLI &amp; ACP</text>
+  <text x="32" y="45" font-size="10.5" class="mu m">cursor-agent acp · persist sockets · hooks</text>
+</g>
+
+<!-- 7. OpenCode -->
+<g transform="translate(36,530)">
+  <rect width="332" height="58" rx="10" class="card"/>
+  <rect x="0" y="10" width="4" height="38" rx="2" class="oc"/>
+  <circle cx="20" cy="23" r="4" class="oc pulse" style="animation-delay:1.8s"/>
+  <text x="32" y="27" font-size="12.5" class="fg" font-weight="600">7. OpenCode</text>
+  <text x="32" y="45" font-size="10.5" class="mu m">HTTP + SSE /event · /diff · /todo · /shell</text>
+</g>
+
+<!-- 8. Pi -->
+<g transform="translate(36,600)">
+  <rect width="332" height="58" rx="10" class="card"/>
+  <rect x="0" y="10" width="4" height="38" rx="2" class="pi"/>
+  <circle cx="20" cy="23" r="4" class="pi pulse" style="animation-delay:2.1s"/>
+  <text x="32" y="27" font-size="12.5" class="fg" font-weight="600">8. Pi (pi-mono)</text>
+  <text x="32" y="45" font-size="10.5" class="mu m">pi --mode rpc JSONL · pi-ext long-poll</text>
+</g>
+
+<!-- Center Hub: Mac Daemon -->
+<g transform="translate(446,112)">
+  <rect width="308" height="546" rx="16" class="hub halo"/>
+  <text x="154" y="34" font-size="15" class="fg" font-weight="700" text-anchor="middle">Local Control Plane</text>
+  <text x="154" y="52" font-size="11" class="mu m" text-anchor="middle">127.0.0.1:7777 + Tailscale bind</text>
+
+  <!-- Sub-box 1: Go Daemon -->
+  <rect x="16" y="70" width="276" height="106" rx="10" class="sub"/>
+  <text x="30" y="92" font-size="12" class="cu" font-weight="600">Go Daemon (cmd/agent-monitor)</text>
+  <text x="30" y="112" font-size="10.5" class="f2 m">· /api/needs-you unified FIFO inbox</text>
+  <text x="30" y="130" font-size="10.5" class="f2 m">· /api/wave5/capabilities &amp; adapters</text>
+  <text x="30" y="148" font-size="10.5" class="f2 m">· /api/orch/* driven threads &amp; git</text>
+  <text x="30" y="166" font-size="10.5" class="f2 m">· /ws realtime mux + SSE stream</text>
+
+  <!-- Sub-box 2: Rust am-helper -->
+  <rect x="16" y="190" width="276" height="92" rx="10" class="sub"/>
+  <text x="30" y="212" font-size="12" class="cl" font-weight="600">Rust Helper (rust/am-helper)</text>
+  <text x="30" y="232" font-size="10.5" class="f2 m">· run + __pty-leader (session host)</text>
+  <text x="30" y="250" font-size="10.5" class="f2 m">· mcp-perm-server (MCP stdio child)</text>
+  <text x="30" y="268" font-size="10.5" class="f2 m">· hook claude | hook codex shims</text>
+
+  <!-- Sub-box 3: Security & Biometrics -->
+  <rect x="16" y="296" width="276" height="106" rx="10" class="sub"/>
+  <text x="30" y="318" font-size="12" class="nd" font-weight="600">Security &amp; Biometric Policy</text>
+  <text x="30" y="338" font-size="10.5" class="f2 m">· X-AM-Local token + Host/Origin guard</text>
+  <text x="30" y="356" font-size="10.5" class="f2 m">· Face ID (X-AM-Bio) &amp; Passkey verify</text>
+  <text x="30" y="374" font-size="10.5" class="f2 m">· Risk scoring + allow/deny/hold rules</text>
+  <text x="30" y="392" font-size="10.5" class="f2 m">· Paired device tokens + audit proofs</text>
+
+  <!-- Sub-box 4: Local SQLite State -->
+  <rect x="16" y="416" width="276" height="114" rx="10" class="sub"/>
+  <text x="30" y="438" font-size="12" class="cx" font-weight="600">Local State (~/.agent-monitor/)</text>
+  <text x="30" y="458" font-size="10.5" class="f2 m">· orch.db (threads, queue, events)</text>
+  <text x="30" y="476" font-size="10.5" class="f2 m">· search.db (FTS5 + trigram spans)</text>
+  <text x="30" y="494" font-size="10.5" class="f2 m">· approvals.db · sessions.db · notify.db</text>
+  <text x="30" y="512" font-size="10.5" class="f2 m">· devices.db · hosts/*.sock · wt/</text>
+</g>
+
+<!-- Right Column: 3 Surfaces -->
+<!-- Surface 1: Web UI -->
+<g transform="translate(896,112)">
+  <rect width="268" height="164" rx="14" class="surf"/>
+  <rect x="16" y="16" width="28" height="28" rx="8" fill="#212942"/>
+  <text x="30" y="35" font-size="14" class="cu" text-anchor="middle" font-weight="700">W</text>
+  <text x="54" y="29" font-size="14" class="fg" font-weight="700">Web App</text>
+  <text x="54" y="44" font-size="10.5" class="mu m">web/src/v3 (embedded in Go)</text>
+  <text x="16" y="72" font-size="11" class="f2">· Cursor Glass reading canvas</text>
+  <text x="16" y="92" font-size="11" class="f2">· WAAPI wave turn scrubber</text>
+  <text x="16" y="112" font-size="11" class="f2">· Inline diffs &amp; Review drawer</text>
+  <text x="16" y="132" font-size="11" class="f2">· WebAuthn Passkeys + Web Push</text>
+  <text x="16" y="150" font-size="10" class="cu m">Tailscale HTTPS or localhost</text>
+</g>
+
+<!-- Surface 2: macOS Native App -->
+<g transform="translate(896,298)">
+  <rect width="268" height="168" rx="14" class="surf"/>
+  <rect x="16" y="16" width="28" height="28" rx="8" fill="#2c2418"/>
+  <text x="30" y="35" font-size="14" class="nd" text-anchor="middle" font-weight="700">M</text>
+  <text x="54" y="29" font-size="14" class="fg" font-weight="700">macOS Native App</text>
+  <text x="54" y="44" font-size="10.5" class="mu m">desk/agent-monitor.app (Swift)</text>
+  <text x="16" y="72" font-size="11" class="f2">· Translucent sidebar vibrancy</text>
+  <text x="16" y="92" font-size="11" class="f2">· Menu Bar popover &amp; Quick Switcher</text>
+  <text x="16" y="112" font-size="11" class="f2">· Auto-showing Approvals window</text>
+  <text x="16" y="132" font-size="11" class="f2">· Touch ID + actionable alerts</text>
+  <text x="16" y="150" font-size="10" class="nd m">Optional AX fallback for Desktop</text>
+</g>
+
+<!-- Surface 3: iOS App -->
+<g transform="translate(896,488)">
+  <rect width="268" height="170" rx="14" class="surf"/>
+  <rect x="16" y="16" width="28" height="28" rx="8" fill="#182a2e"/>
+  <text x="30" y="35" font-size="14" class="oc" text-anchor="middle" font-weight="700">i</text>
+  <text x="54" y="29" font-size="14" class="fg" font-weight="700">iPhone &amp; iPad App</text>
+  <text x="54" y="44" font-size="10.5" class="mu m">ios/AgentMonitor (SwiftUI)</text>
+  <text x="16" y="72" font-size="11" class="f2">· Face ID Secure Enclave signing</text>
+  <text x="16" y="92" font-size="11" class="f2">· Wave 5 Tools &amp; Turn Scrubber</text>
+  <text x="16" y="112" font-size="11" class="f2">· Lock Screen Live Activities</text>
+  <text x="16" y="132" font-size="11" class="f2">· Multi-machine fleet over Tailscale</text>
+  <text x="16" y="150" font-size="10" class="oc m">Dynamic Island Approve / Resume</text>
+</g>
+
+<!-- Footer caption -->
+<text x="600" y="684" font-size="11.5" class="mu" text-anchor="middle">All transcripts, approvals, search indexes, and credentials stay on your Mac · Connect remotely over private Tailscale</text>
+</svg>

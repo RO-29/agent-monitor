@@ -8,12 +8,34 @@ that aren't obvious from the code, and the trade-offs we explicitly took.
 The intended audience is a future contributor (or future self) who wants
 to make a non-trivial change without re-discovering every constraint.
 
-**Status of this document.** Sections 1 to 8 and 10 describe the v2 design: panes as the main
-surface, the web UI as one HTML file, and Talks between agents. That design is still the base of
-the daemon, but it is history in two places. The main UI is now the Workspace (a React app in
-`web/`) with sessions, approvals, search and driven agents, and the Talk and pane views are a
-secondary part of it. The README and [V3-SPEC.md](V3-SPEC.md) describe the current product.
-Section 5 (the vanilla JS web UI) no longer matches the code.
+**Status of this document.** The top overview below describes the current **Wave 5.1 (`v5.1.0`)** architecture. Sections 1 to 8 and 10 record the foundational v2 invariants (explicit pane registry, Talk state machine, separate MCP helper process, failure recovery) that still hold inside the daemon. Section 5 remains only as a historical note on the retired v2 HTML UI. See [README.md](../README.md), [V3-SPEC.md](V3-SPEC.md), and [ROADMAP.md](ROADMAP.md) for the complete current surface.
+
+## 0. Current Architecture (Wave 5.1)
+
+agent-monitor has five runtime components:
+
+| Component | Path | Role |
+|---|---|---|
+| Go daemon | `cmd/agent-monitor/` | HTTP/WS/SSE server on `:7777`, Wave 5 native drivers, orchestrator, approvals engine, FTS5 search, git checkpoints, fleet proxy |
+| Rust helper | `rust/am-helper/` | Standalone native binary for `run`, `__pty-leader`, `mcp-perm-server`, and `hook claude\|codex` shims |
+| Web Workspace | `web/src/v3/` (`web/dist` embedded) | React 18 + Vite Cursor Glass Workspace, WAAPI wave turn scrubber, Diff/Review drawer, WebAuthn Passkeys, Web Push |
+| macOS native app | `desk/` (`agent-monitor.app`) | Translucent sidebar vibrancy, Menu Bar popover, Quick Switcher HUD, auto-showing Approvals window, Touch ID, optional AX fallback |
+| iOS app and widgets | `ios/AgentMonitor/` | SwiftUI iPhone/iPad app, Face ID Secure Enclave signing (`X-AM-Bio`), Wave 5 Tools sheet, Turn Scrubber rail, Lock Screen Live Activities |
+
+### Native zero-AX transport hierarchy
+
+Wave 5 drives eight coding agent apps through native sockets, hooks, RPC, and HTTP streams before falling back to terminal keys or Accessibility:
+
+1. **Claude Code 2.1.348**: `~/.claude/sessions/<pid>.json` UDS messaging sockets, `claude -p` `stream-json` stdio, daemon roster (`cc-daemon-<uid>/*/roster.json`), and hooks.
+2. **Claude Desktop (Code + Cowork)**: Cowork session/audit scanner, `waiting-input` / `limit-held` / worktree discovery, validated `claude://` deep links, and AX fallback.
+3. **Codex CLI**: `codex app-server` JSON-RPC plus append-only `hooks.json` (`0.178.0`).
+4. **Codex Desktop (`ChatGPT.app`)**: `PermissionRequest` / `Stop` hooks (`bin/install-codex-hooks.sh`), `codex queue` + `codex://threads/wake/<uuid>`, and opt-in stdio proxy `agent-monitor codex-bridge`.
+5. **Cursor Desktop & Grok Build**: Supervised `daemon.cjs` Connect-RPC (`h2c` over UDS) with `RespondToInteraction`, queue controls, and checkpoint restore, plus `desktopBridge` UDS and hooks.
+6. **Cursor CLI & ACP**: `cursor-agent acp` stdio JSON-RPC plus `cursor-agent-persist` sockets.
+7. **OpenCode**: Native HTTP/SSE (`/event`, `/diff`, `/todo`, `/children`, `/vcs`, `/file/status`, `/shell`, `/command`) plus SQLite `opencode.db` / 1.1 JSON readers.
+8. **Pi (`pi-mono`)**: `pi --mode rpc` JSONL for driven threads and `~/.pi/agent/extensions/agent-monitor.ts` (`pi-ext`) long-poll for watched threads.
+
+Every prompt, approval, question, plan, and stopped-session alert flows into one FIFO endpoint (`GET /api/needs-you`) and resolves through `POST /api/approvals/{id}/decide` (including `codex-hook:`, `codex-bridge:`, and `cursor-daemon:` IDs). Decisions close cards on all surfaces over `/ws`.
 
 ---
 
@@ -230,17 +252,17 @@ peers exist.
 
 ## 4. Network surface
 
-| Trust boundary  | Default       | Override                                      |
-| --------------- | ------------- | --------------------------------------------- |
-| Listen address  | `127.0.0.1`   | `AGENT_MONITOR_BIND=0.0.0.0` or specific IP   |
-| WebSocket origin | accept any   | (intentional: same-host only by default bind) |
-| MCP transport   | stdin/stdout | (no network surface)                          |
+| Trust boundary | Default | Override / Enforcement |
+|---|---|---|
+| Listen address | `127.0.0.1` | `AGENT_MONITOR_BIND=<tailscale-ip>` adds a second listener |
+| Host header | IP literal or `localhost` | `AGENT_MONITOR_ALLOWED_HOSTS` (421 otherwise; blocks DNS rebinding) |
+| Browser origin (`/api/`, `/ws`) | Same-origin enforced | Verified on reads and writes by `origin_guard.go` |
+| Local write token | `~/.agent-monitor/local-token` (`X-AM-Local`) | Required on proxied loopback writes; `AGENT_MONITOR_LOCAL_STRICT=1` enforces on all loopback hosts |
+| Remote auth & biometrics | Paired device token (`amd_...`) or password session | `X-AM-Bio` (Face ID P-256) and `X-AM-Passkey` (WebAuthn) verify approvals and admin writes |
+| MCP transport | stdin/stdout (`am-helper`) | No network surface |
 
-The default is loopback-only because exposing the daemon externally is
-a foot-gun: anyone who can reach the port can drive every registered
-tmux pane. We document `AGENT_MONITOR_BIND=100.x.y.z` (a specific
-Tailscale IP) as the recommended exposed configuration: that limits
-reachability to your tailnet rather than every network you join.
+The default is loopback-only because exposing the daemon externally lets callers drive registered
+sessions. Bind a private Tailscale IP with `AGENT_MONITOR_BIND` and pair devices with one-time codes.
 
 ---
 
@@ -293,18 +315,23 @@ so iOS Safari's collapsing URL bar doesn't clip content.
 
 ```
 agent-monitor                  daemon (default with no args)
-agent-monitor install          patches Claude/Codex configs (idempotent)
+agent-monitor install          wires hooks and MCP entries into found agent CLIs
+agent-monitor wire [--dry]     preview or apply agent adapter wiring ledger
+agent-monitor unwire           remove daemon-added wiring entries
+agent-monitor doctor           check helper, hooks, sockets, and agent binaries
+agent-monitor pair             generate or inspect device pairing links
+agent-monitor codex-bridge     opt-in stdio NDJSON JSON-RPC proxy for Codex app-server
 agent-monitor stop / restart   safe lifecycle (port-owner only)
-agent-monitor mcp-perm-server  the spawned-by-agent MCP child
-agent-monitor run <agent>      register-then-exec wrapper
+agent-monitor mcp-perm-server  execs rust/am-helper MCP stdio child
+agent-monitor run <agent>      execs rust/am-helper PTY session host
 agent-monitor send <to> "msg"  CLI counterpart of talk_to_agent
 agent-monitor list / list-agents
 agent-monitor name <id> <alias>
-agent-monitor id               which agent am I (uses $TMUX_PANE)
+agent-monitor id               which agent am I (uses $AM_HOST_ID or $TMUX_PANE)
 agent-monitor resolve <addr>   echo canonical agent id
-agent-monitor read <to> [n]    capture another pane's buffer
+agent-monitor read <to> [n]    capture another pane or host buffer
 agent-monitor type <to> "txt"  type without Enter
-agent-monitor keys <to> <key>  send tmux key names
+agent-monitor keys <to> <key>  send named keys
 agent-monitor version
 ```
 

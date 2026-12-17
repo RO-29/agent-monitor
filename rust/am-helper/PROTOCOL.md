@@ -135,7 +135,7 @@ Always exits 0.
   message `Permission required: <command|description|json(tool_input)>` (whitespace squashed, 200
   code points with `...`) or `Permission required for <tool_name|tool>`.
 - SessionStart, UserPromptSubmit, Stop, PermissionRequest with a session id: the pane is the stdout of
-  `CODEX_THREAD_ID=<sid> /bin/sh /Users/rohit/bin/tmux-pane-id.sh <ppid>` on success, else the one pane
+  `CODEX_THREAD_ID=<sid> /bin/sh $HOME/bin/tmux-pane-id.sh <ppid>` (falling back to `<installDir>/bin/tmux-pane-id.sh`) on success, else the one pane
   of `tmux list-panes -a -F '#{pane_id}'` whose `capture-pane -p -S -100` contains the session id
   (none or several: no pane). With a pane: `POST <base>/api/pane/register`
   `{"tool":"codex","sessionId","paneId","tmuxSocket","cwd","source":"hook"}`.

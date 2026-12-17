@@ -1,5 +1,7 @@
 # Plan: status line in the thread screen, clear usage, text selection
 
+**Status: Shipped.** See [docs/ROADMAP.md](../ROADMAP.md) for current Wave 5.1 status and Wave 6 plans.
+
 Branch `feat/status-usage` in worktree `~/agent-monitor-status`, base `main` at 7501283.
 Revision 2: changed after the Fable review (10 required changes applied).
 
@@ -13,7 +15,7 @@ Revision 2: changed after the Fable review (10 required changes applied).
 
 ## Rules
 
-- No build or test on this Mac; `bin/remote-build.sh <sha> --test` on rohit-mac. iOS builds on rohit-mac.
+- No build or test on this Mac; `bin/remote-build.sh <sha> --test` on build-mac. iOS builds on build-mac.
 - Commit, push, `bin/privacy-scan.sh` before each build. One or two line comments. No new dependency.
 - No credential is read by agent-monitor. No network call to Anthropic or OpenAI.
 
@@ -113,4 +115,4 @@ Revision 2: changed after the Fable review (10 required changes applied).
 
 A (status line), C (pi), B (usage), D (iOS selection). Each part: code, tests, commit, push, scan,
 `remote-build.sh --test`, then a Fable review of the diff (Codex review is blocked by the spend cap), then
-merge to `main` and the install command. iOS parts also run `ios/resign.sh` on rohit-mac.
+merge to `main` and the install command. iOS parts also run `ios/resign.sh` on build-mac.

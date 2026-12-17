@@ -1,5 +1,7 @@
 # Plan: every machine is native (one list, one workspace, usage per account)
 
+**Status: Shipped.** See [docs/ROADMAP.md](../ROADMAP.md) for current Wave 5.1 status and Wave 6 plans.
+
 Base `main` at c3f6b01. Request from the user, 2026-11-23.
 
 ## Request
@@ -14,7 +16,7 @@ Base `main` at c3f6b01. Request from the user, 2026-11-23.
 
 ## Rules
 
-- No build or test on this Mac; `bin/remote-build.sh <sha> --test` on rohit-mac. iOS builds on rohit-mac.
+- No build or test on this Mac; `bin/remote-build.sh <sha> --test` on build-mac. iOS builds on build-mac.
 - Commit, push and `bin/privacy-scan.sh` before each build. Comments of one or two lines. No new dependency.
 - No credential is read. Account identity comes from `~/.claude.json` (already read) and from the Codex
   app-server (already started for rate limits). `~/.codex/auth.json` stays unread.
@@ -59,7 +61,7 @@ Base `main` at c3f6b01. Request from the user, 2026-11-23.
    SSE updates). `WRow.machine` added. The `PeerThreads` block and the `/m/:peer` page go away; the
    peer needs-you rows join the main Needs you list with a machine label.
 3. Route `/t/<machine>/<id>` for a peer thread (local threads keep `/t/<id>`).
-4. View only: the composer is replaced by one line "View only on rohit-mac. Ask its owner for Full access."
+4. View only: the composer is replaced by one line "View only on build-mac. Ask its owner for Full access."
    Approvals and questions show without buttons. Full: the composer and the answer buttons work.
    Terminal, git and diff panels hide for a peer (admin only).
 5. Machine filter in the thread list header when there are two or more machines.
@@ -68,7 +70,7 @@ Base `main` at c3f6b01. Request from the user, 2026-11-23.
 ## Part C: usage per account
 
 - Group fleet usage by `(agent, account.key)`. A reading with no key groups by `(agent, machine)`.
-- One card per account: plan, `label` and `org`, the machines that use it ("on rohit-mbp, rohit-mac"),
+- One card per account: plan, `label` and `org`, the machines that use it ("on workstation, build-mac"),
   and the windows and credits from the newest reading among those machines (shared limits are the same
   number on each machine; the newest wins).
 - Local token counts stay per machine under the card.
@@ -87,7 +89,7 @@ Base `main` at c3f6b01. Request from the user, 2026-11-23.
 
 A (daemon, with tests: fleet merge with a fake peer, account key from fixtures, proxy routes and levels),
 then B and C (web), then D (iOS). Each part: code, tests, commit, push, scan, `remote-build.sh --test`,
-install command. iOS: the rohit-mac resign job.
+install command. iOS: the build-mac resign job.
 
 ## Not in this plan
 

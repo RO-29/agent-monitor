@@ -17,9 +17,7 @@ user guide; this file is the reference for contributors.
   The web dev server proxies to `AM_TARGET` (default `127.0.0.1:7778`).
 - Errors are JSON `{error}` with the HTTP status given in each section. Orchestrator spend refusals
   are 402 `{error, spent, limit, scope}`.
-
-Design mockups: `~/agent-monitor-redesign/directions.html`, `directions-v4.html` and
-`orchestrator-sketch.html`.
+- See [DESIGN.md](DESIGN.md) for the Wave 5.1 architecture overview and [EXAMPLES.md](EXAMPLES.md) for copy-paste API recipes.
 
 ## Existing model
 
@@ -1127,3 +1125,87 @@ CmdItem { cmd: string, at: ms, exitCode?: number, output: string /* first 2 KB, 
 `{items: [CmdItem]}` with `sessionId` and `cwd`, newest first, one item per distinct `cmd` (the newest),
 limit 1 to 500 (default 50). It reads the 40 most recently active Claude and Codex sessions of the last
 14 days.
+
+# Wave 5 Native Driving and Unified Capabilities (v5.1.0)
+
+Files: `capabilities.go`, `wave5_api.go`, `claude_uds.go`, `claude_cowork.go`, `codex_hooks.go`,
+`codex_bridge.go`, `cursor_daemon.go`, `cursor_bridge.go`, `opencode_http.go`, `orch_opencode.go`,
+`pi_ext.go`, `orch_pi.go`, `bio.go`.
+
+## Unified Capabilities
+
+- `GET /api/thread/{id}/capabilities` -> `ThreadCapabilities` (`threadId`, `kind`, `agent`, `canSend`,
+  `canStop`, `canResume`, `canQueue`, `canSteer`, `canFork`, `canRevert`, `canReview`, `canCompact`,
+  `canContinueIn`, `controls:{model, mode, effort}`, `context:{used, window, percent, source}`,
+  `usage:{fiveHourPct, sevenDayPct, profile}`, `degraded?`, `wave5?:ThreadWave5Cap`).
+- `GET /api/wave5/capabilities` -> aggregate snapshot across all five runtime families (`claude`, `codex`,
+  `cursor`, `opencode`, `pi`) reporting live UDS counts, daemon workers, Cowork sessions, Codex hook
+  status, live bridges, supervised `daemon.cjs` status and capabilities, persist sockets, Glass hook
+  capabilities, OpenCode SSE/endpoints, and Pi watched/driven commands.
+
+## Unified `/api/needs-you` and Biometric Verification
+
+- `GET /api/needs-you` merges hook approvals, MCP permission prompts, terminal questions/prompts,
+  Cursor waiting/stopped items, Claude Desktop waiting/limit-held items, OpenCode watched prompts,
+  `codex-hook:<id>`, `codex-bridge:<pid>:<req>`, `cursor-daemon:<sessionId>:<interactionId>`,
+  host menus, and driven errors in oldest-first FIFO order with per-session `queueIndex`/`queueTotal`.
+- `POST /api/approvals/{id}/decide` handles Wave 5 prefixed IDs (`codex-hook:`, `codex-bridge:`,
+  `cursor-daemon:`) directly in `resolveWave5Approval()`, then publishes `needs-you` on `/ws`.
+- Biometric headers (`bio.go`):
+  - iPhone Face ID: `X-AM-Bio: "<unix-ms>.<base64-DER>"` signing `agent-monitor-bio\n<METHOD>\n<PATH>\n<TS>\n<sha256(body)>` with a Secure Enclave P-256 key.
+  - Browser Passkey: `X-AM-Passkey` carrying a WebAuthn ES256 assertion whose challenge is `sha256(bioMessage)`.
+  - Audit verification: `GET /api/approvals/{id}/proof` re-verifies the stored signature against the recorded request hash.
+
+## Track 1: Claude UDS, Roster, Cowork, and Deep Links
+
+- `claude_uds.go` reads live `~/.claude/sessions/<pid>.json` records (validating PID liveness and
+  0600-owned non-symlink key files with `O_NOFOLLOW`) and sends authenticated UDS frames directly to
+  Claude Code 2.1.348 without terminal focus.
+- `GET /api/claude/daemon-roster` -> `{workers:[ClaudeDaemonWorker], count}` from `<tmpDir>/cc-daemon-<uid>/*/roster.json`.
+- `GET /api/claude/cowork` -> `{sessions:[ClaudeCoworkSession], count, codeTabExtras}` scanning Claude Desktop Cowork records, `waiting-input`, `limit-held`, and `git-worktrees.json`.
+- `POST /api/claude/deeplink` `{kind, sessionId?, folder?, prompt?, open?}` -> `{ok, url, opened}`.
+  Supported kinds: `resume`, `code-needs-input`, `code-continue`, `code-new`, `cowork-new` (prompt capped at 14336 chars).
+
+## Track 2: Codex Hooks, Zero-Focus Wake, and `codex-bridge`
+
+- `POST /api/codex-hook` (local caller required): ingests Codex `0.178.0` hook payloads (`PermissionRequest`, `Stop`, `SubagentStop`, `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `Interrupt`, `PreToolUse`, `PostToolUse`, `PreCompact`, `PostCompact`, `SubagentStart`).
+- `GET /api/codex-hooks/status` -> `{hooks, pendingCount, pending, sessions, bridges}`.
+- `GET /api/codex-hooks/pending` -> pending `PermissionRequest` hook waits.
+- `POST /api/codex-hooks/resolve` `{id, allow, message?}` -> resolves a waiting `PermissionRequest` hook.
+- `POST /api/codex-hooks/followup` `{sessionId, prompt}` -> queues a follow-up prompt returned via the `Stop` hook output.
+- `POST /api/codex-desktop/wake` `{threadId, message}` -> runs `codex queue` and opens `codex://threads/wake/<threadId>` with zero focus steal.
+- `agent-monitor codex-bridge [args...]` -> transparent stdio NDJSON JSON-RPC proxy exposing a mode-0700 Unix control socket under `~/.agent-monitor/codex-bridge/`.
+- `GET /api/codex-bridge/status` -> discovered live bridge sockets and status snapshots.
+- `POST /api/codex-bridge/action` `{socketPath?, action:"steer"|"interrupt"|"resolve_approval"|"rpc", threadId?, turnId?, expectedTurnId?, text?, requestId?, decision?, allow?, result?, method?, params?}`.
+
+## Track 3: Cursor and Grok Build `daemon.cjs` Connect-RPC Supervisor
+
+- Supervises bundled `daemon.cjs` over `h2c` Unix domain sockets (`agent.v1.AgentHostService`).
+- `GET /api/cursor-daemon/status` -> supervisor state, discovered runtime, static method capabilities, and persist sockets.
+- `POST /api/cursor-daemon/start` `{baseDir?, socketPath?, appPath?, authMode?:"pushed"|"api_key_env", apiKey?, apiKeyEnvVar?, accessToken?, clientInstanceId?, trustedWorkspaces?}`.
+- `POST /api/cursor-daemon/stop` -> calls `ShutdownDaemon`, closes stdin, and exits cleanly.
+- `GET|POST /api/cursor-daemon/sessions` -> lists sessions, or runs `action: "create" | "fork" | "set_title" | "delete"`.
+- `POST /api/cursor-daemon/send` -> `action: "send" | "interrupt"` with `sessionId`, `message`, `turnId`, `mode`, `model`.
+- `GET|POST /api/cursor-daemon/queue` -> lists queued turns, or runs `action: "hold" | "cancel" | "reorder" | "edit"`.
+- `GET /api/cursor-daemon/interactions` -> lists pending interactions across active sessions.
+- `POST /api/cursor-daemon/respond` -> calls `RespondToInteraction` for `exec_approval`, `ask_question`, `create_plan`, `switch_mode`, `mcp_auth`, or `mcp_elicitation`.
+- `POST /api/cursor-daemon/checkpoints/restore` `{sessionId, baseTurnCount, dryRun?}` -> calls `RestoreFileCheckpoints`.
+
+## Track 4: OpenCode Extended HTTP/SSE and Pi RPC / Extension Controls
+
+- OpenCode:
+  - `GET /api/opencode/global/health`, `GET /api/opencode/vcs?id=`, `GET /api/opencode/file/status?id=`
+  - `POST /api/opencode/tui/publish` `{id, type, properties}`
+  - `GET /api/opencode/session/{id}/diff[?messageId=]`, `/todo`, `/children`
+  - `PATCH /api/opencode/session/{id}` `{title}`, `DELETE /api/opencode/session/{id}`
+  - `POST /api/opencode/session/{id}/command` `{command, arguments?, agent?, model?, variant?}`
+  - `POST /api/opencode/session/{id}/shell` `{command, agent?}` (admin required)
+  - Live SSE tracks `todo.updated`, `session.compacted`, and `vcs.branch.updated`.
+- Pi (`POST /api/pi/session/{id}/{action}`):
+  - Watched (`pi-ext`) and driven (`pi --mode rpc`): `steer`, `follow_up`, `abort`, `compact`, `set_model`, `set_thinking_level`, `set_session_name` (`name`), `command`.
+  - Driven RPC extras: `clone`, `new-session`, `bash`, `steering-mode`, `follow-up-mode`, `auto-compaction`, `auto-retry`.
+
+## Wave 5.1 UX: Cursor Wave Turn Scrubber
+
+- Web and Mac (`web/src/v3/components/MessageJumpRail.tsx`): right-edge turn scrubber using continuous-Y pointer tracking and Web Animations API (WAAPI). Piecewise-linear widths (`16 / 12 / 9 / 7 / 6 px` across distances `0..4`), max 31 visible slots with centered sliding window, status dots (`ok`, `run`, `need`, `err`), hover turn preview, and `prefers-reduced-motion` support.
+- iOS (`ios/AgentMonitor/Views/TurnScrubberRail.swift`): native SwiftUI turn scrubber rail mirroring the same turn grouping, status model, and smooth jump behavior.

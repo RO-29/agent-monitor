@@ -1,5 +1,7 @@
 # Plan: every agent, every surface
 
+**Status: Shipped (Waves 3 to 5.1, `v5.1.0`).** See [docs/ROADMAP.md](../ROADMAP.md) for current Wave 5.1 status and Wave 6 plans.
+
 Branch `feat/agent-adapters` in worktree `~/agent-monitor-adapters`. Base: `main` at 3ba0ee0.
 Revision 3: changed after two Fable reviews (13 plus 4 required changes, all applied below).
 
@@ -19,7 +21,7 @@ is phase 8, built only after the user agrees.
 
 ## Fixed rules for the whole build
 
-- No build or test on this Mac. Every build and test runs on rohit-mac via `bin/remote-build.sh <sha> --test`.
+- No build or test on this Mac. Every build and test runs on build-mac via `bin/remote-build.sh <sha> --test`.
   Phase 1 extends that script: `--test` also runs `cargo test` in `rust/am-helper`, and prints the full
   failing output, not only the last line.
 - Commit and push before each build. Privacy scan on every staged diff, now as `bin/privacy-scan.sh`
@@ -45,7 +47,7 @@ is phase 8, built only after the user agrees.
    splices the new member in, so key order, escapes and formatting of the rest of the file stay byte for
    byte. If the scanner cannot place it, report `manual: <snippet>`. `~/.claude.json` (live sessions rewrite
    it) is written with `~/.local/bin/claude mcp add --scope user` (resolved path, never a shell function or
-   PATH lookup), else skipped. `mcp add`/`mcp remove` flags are checked against `--help` on rohit-mac first.
+   PATH lookup), else skipped. `mcp add`/`mcp remove` flags are checked against `--help` on build-mac first.
 6. **TOML and YAML append only.** Without a parser, the writer cannot detect a parse error, a quoted header
    or an inline table. Rule: append a new block only when our server name appears nowhere in the file
    (plain substring check), else `manual: <snippet>`. Codex MCP entries prefer `~/.local/bin/codex mcp add`.
@@ -66,7 +68,7 @@ is phase 8, built only after the user agrees.
     else `manual: remove <snippet>`.
 12. **Paths.** Hook and MCP commands use `installDir` (setting, default `~/agent-monitor`), never
     `os.Executable()`. Wiring runs only in the daemon whose binary sits in `installDir`, so a test daemon on
-    rohit-mac (`~/am-build`) never rewrites live entries. Old installers return errors instead of `os.Exit`.
+    build-mac (`~/am-build`) never rewrites live entries. Old installers return errors instead of `os.Exit`.
 
 ## First run
 
@@ -101,14 +103,14 @@ type agentKind struct {
 - `rust/am-helper/src/mcp.rs`: `looks_like_agent` and `guess_tool` read the registry list from the daemon
   at helper start, with a built-in fallback list including pi and hermes.
 - `place.go`: label `claude-vscode` sessions "VS Code: Claude extension".
-- Hardcoded `/Users/rohit/bin/tmux-pane-id.sh` in `bin/codex-hook.sh:25` and `rust/am-helper/src/hook.rs:11`
+- Hardcoded legacy home-dir path for `tmux-pane-id.sh` in `bin/codex-hook.sh:25` and `rust/am-helper/src/hook.rs:11`
   becomes `$HOME/bin/tmux-pane-id.sh` with a fallback to the copy in `installDir/bin`.
 
 Scope in phase 1: MCP entries for Claude, Codex, cursor-agent, pi, opencode, Hermes, and (only when the
 binary exists) Gemini, Amp, Goose, Qwen, Kiro, Crush, Grok. Hook entries: Claude and Cursor (the Python
 installer logic moves into Go with path-based dedupe), and Codex `hooks.json` (new Go owner, append only).
 
-Tests (on rohit-mac): table tests per writer with a temp HOME: absent file, empty file, identical entry,
+Tests (on build-mac): table tests per writer with a temp HOME: absent file, empty file, identical entry,
 adopted entry with extra keys, user-edited entry, tombstone, JSON with odd key order and `<>&` (bytes kept),
 TOML name present elsewhere, YAML key present, file changed during write, `unwire` restores the exact bytes.
 Fixtures copy the shapes of the real files on this Mac with values replaced.
@@ -179,14 +181,14 @@ aider (`y/n/a/s/d` then Enter), Goose, Grok, Gemini, muse. A matcher is added on
 
 The `agent-monitor.app` asks for Accessibility once. The grant is tied to the code signature: an ad-hoc
 signature changes on each build and resets it, so phase 8 starts with a stable signing identity on
-rohit-mac. Then: Cursor desktop chat (type and send; Enter runs, Escape skips a pending card), Claude desktop
+build-mac. Then: Cursor desktop chat (type and send; Enter runs, Escape skips a pending card), Claude desktop
 and the VS Code Claude extension (type and send). When Cursor turns on its `desktop_bridge` gate, use
 `cursor desktop send` instead of typing.
 
 ## Order and gates
 
 Phases run 1, 2 (pi), 3 (Codex IPC, highest risk), 4 to 7, then 8 on the user's yes. Each phase: code,
-tests, commit, push, privacy scan, `remote-build.sh --test` (Go and Rust) on rohit-mac, a Codex review of the
+tests, commit, push, privacy scan, `remote-build.sh --test` (Go and Rust) on build-mac, a Codex review of the
 phase diff, then a fast-forward merge to `main` and the install command for the user. A phase that fails a
 gate does not merge.
 

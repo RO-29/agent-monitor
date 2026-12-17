@@ -247,15 +247,15 @@ footer a { color: var(--accent); }
 <tbody>
 <tr>
 <td>Repository</td>
-<td><code>/Users/rohit/agent-monitor</code></td>
+<td><code>RO-29/agent-monitor</code></td>
 </tr>
 <tr>
-<td>Branch</td>
-<td><code>v3-live</code></td>
+<td>Status</td>
+<td><strong>Shipped (Waves 3 to 5.1, <code>v5.1.0</code>)</strong>. See <code>docs/ROADMAP.md</code> for Wave 6.</td>
 </tr>
 <tr>
 <td>Date</td>
-<td>2026-12-14</td>
+<td>2026-12-14 (updated 2026-12-17)</td>
 </tr>
 <tr>
 <td>Visual Direction</td>
@@ -264,10 +264,6 @@ footer a { color: var(--accent); }
 <tr>
 <td>Surfaces Covered</td>
 <td>Web (<code>web/src/v3/</code>), Mac Desktop (<code>desk/</code>), iPhone and iPad (<code>ios/AgentMonitor/</code> and <code>ios/AgentMonitorWidgets/</code>), Go Daemon (<code>cmd/agent-monitor/</code>)</td>
-</tr>
-<tr>
-<td>Interactive Visual Plan</td>
-<td><code>https://highlevel-agent-artifact-home.pages.dev/agent-monitor-hybrid-glass/</code></td>
 </tr>
 </tbody>
 </table>
@@ -284,7 +280,7 @@ footer a { color: var(--accent); }
 </ol>
 <hr />
 <h2 id="2-ground-truth-diagnosis">2. Ground-Truth Diagnosis</h2>
-<p>Every issue below comes from direct inspection of <code>/Users/rohit/agent-monitor</code> on 2026-12-14.</p>
+<p>Every issue below comes from direct inspection of <code>agent-monitor</code> on 2026-12-14.</p>
 <table>
 <thead>
 <tr>
@@ -602,7 +598,7 @@ footer a { color: var(--accent); }
 <li><code>web/src/v3/views/workspace/DockedTrays.tsx</code> (new): single smooth stack above the composer hosting Approval card, Stopped/Resume card, Subagent &amp; Background collapsible pill (<code>Finished 8 background tasks</code> / <code>3 subagents running</code>), Native Queue list, and live terminal question.</li>
 <li><code>web/src/v3/views/workspace/WatchedChat.tsx</code> and <code>DrivenChat.tsx</code>: slim <code>.wbar</code> down to 4 items (title, status dot, <code>+add -del</code> diff pill, inspector button), move secondary actions into <code>⌘K</code> and overflow menu, silence healthy bridge captions, add compact <code>Model</code>, <code>Effort</code>, <code>Mode</code>, and <code>Context %</code> ring pills inside the composer footer.</li>
 <li><code>web/src/v3/Shell.tsx</code>: replace permanent <code>76px</code> <code>drail</code> with a compact top-left switcher pill in workspace mode so the chat owns the viewport.</li>
-<li><strong>Verification (on <code>rohit-mac</code>)</strong>:</li>
+<li><strong>Verification (on <code>build-mac</code>)</strong>:</li>
 <li><code>python3 scripts/css-collisions.py</code></li>
 <li><code>cd web &amp;&amp; npx tsc -b &amp;&amp; npm run build</code></li>
 <li><code>go vet ./... &amp;&amp; go test -race ./cmd/agent-monitor/...</code></li>
@@ -619,8 +615,8 @@ footer a { color: var(--accent); }
 <li><code>ios/AgentMonitor/Theme.swift</code> and <code>ThreadChatItems.swift</code>: move to continuous squircle radii (<code>16pt</code> to <code>22pt</code>), subtle <code>.ultraThinMaterial</code> floating chrome, quiet pill user bubbles, folded thinking lines, inline expandable syntax-highlighted code/diff cards, and haptic feedback on send/approve/deny/resume/stop.</li>
 <li><code>ios/AgentMonitor/Views/RootView.swift</code> and <code>WorkspaceView.swift</code>: move to ergonomic bottom tab bar (<code>Now</code>, <code>Threads</code>, <code>Tasks</code>, <code>Usage</code>) and swipe row actions (<code>Swipe right</code> approve/resume, <code>Swipe left</code> pin/snooze/settle).</li>
 <li><code>ios/AgentMonitorWidgets/AgentsWidgets.swift</code> + App Intents: add <code>stopped</code> state, <code>ResumeSessionIntent</code>, <code>StopRunIntent</code>, active agent glyph, and live step text to Lock Screen and Dynamic Island.</li>
-<li><strong>Verification (on <code>rohit-mac</code>)</strong>:</li>
-<li><code>xcodebuild</code> build + unit tests for <code>AgentMonitor</code> and <code>AgentMonitorWidgets</code> targets on <code>rohit-mac</code>.</li>
+<li><strong>Verification (on <code>build-mac</code>)</strong>:</li>
+<li><code>xcodebuild</code> build + unit tests for <code>AgentMonitor</code> and <code>AgentMonitorWidgets</code> targets on <code>build-mac</code>.</li>
 <li>Simulator screenshot sweep via <code>DebugRoute</code> (<code>threads</code>, <code>approvals</code>, <code>chat:&lt;id&gt;</code>, <code>details:&lt;id&gt;</code>).</li>
 </ul>
 <h3 id="phase-3-true-native-mac-app-desk">Phase 3: True Native Mac App (<code>desk/</code>)</h3>
@@ -630,10 +626,10 @@ footer a { color: var(--accent); }
 <li><strong>Adds / Changes</strong>:</li>
 <li><code>desk/Window.swift</code>: adopt <code>.fullSizeContentView</code>, <code>titlebarAppearsTransparent = true</code>, <code>NSVisualEffectView</code> (<code>.sidebar</code>) vibrancy behind translucent sidebar, live <code>Needs you</code> badge count on toolbar, Tasks quick item, and calm bridge health dot (<code>Mac Setup</code> popover showing Accessibility, Cursor Extension, Hooks, Tailscale checks with one-click fixes).</li>
 <li><code>desk/MenuBarController.swift</code> (new): native <code>NSStatusItem</code> showing live running and waiting counts, opening an instant popover to approve, deny, resume, inspect active subagents, or fire a quick prompt without leaving the current app.</li>
-<li><code>desk/QuickSwitcher.swift</code> (new): Spotlight-style translucent floating <code>NSPanel</code> (<code>⌥Space</code> / <code>⌘⇧A</code>) to jump to any agent, send a follow-up prompt, or spawn a new agent in any repo across local Mac and <code>rohit-mac</code>.</li>
+<li><code>desk/QuickSwitcher.swift</code> (new): Spotlight-style translucent floating <code>NSPanel</code> (<code>⌥Space</code> / <code>⌘⇧A</code>) to jump to any agent, send a follow-up prompt, or spawn a new agent in any repo across local Mac and <code>build-mac</code>.</li>
 <li><code>desk/Approvals.swift</code>: evolve <code>ApprovalsPanel</code> into an ambient pill that collapses to a minimal running badge while agents work and expands smoothly for approvals or error stops.</li>
 <li><code>desk/Notify.swift</code>: add <code>AM_STOPPED</code> category (<code>Resume</code>, <code>Dismiss</code>, <code>Open</code>) and <code>AM_QUESTION</code> category (<code>UNTextInputNotificationAction</code> for inline reply from Notification Center).</li>
-<li><strong>Verification (on <code>rohit-mac</code>)</strong>:</li>
+<li><strong>Verification (on <code>build-mac</code>)</strong>:</li>
 <li><code>desk/build.sh</code> Swift build and launch smoke check.</li>
 <li>Manual test of Menu Bar popover, <code>⌥Space</code> HUD across Spaces, notification <code>Resume</code> + <code>Reply</code>, and vibrancy in Light and Dark appearances.</li>
 </ul>
@@ -652,7 +648,7 @@ footer a { color: var(--accent); }
 <ul>
 <li><strong>Reuses</strong>: <code>Now</code> view (<code>/now</code>), <code>useOrch</code>, <code>peers.tsx</code>, <code>usage_limits.go</code>, <code>mcp_servers.go</code>, <code>claude_profiles.go</code>.</li>
 <li><strong>Adds / Changes</strong>:</li>
-<li>Upgrade <code>/now</code> into an airy Mission Control board: top priority <code>Needs you</code> strip (inline <code>Allow</code>, <code>Resume</code>, <code>Reply</code>), live grid of running agents with streaming 2-line activity previews across <code>Local Mac</code> and <code>rohit-mac</code>, and quick <code>New Agent</code> launcher.</li>
+<li>Upgrade <code>/now</code> into an airy Mission Control board: top priority <code>Needs you</code> strip (inline <code>Allow</code>, <code>Resume</code>, <code>Reply</code>), live grid of running agents with streaming 2-line activity previews across <code>Local Mac</code> and <code>build-mac</code>, and quick <code>New Agent</code> launcher.</li>
 <li>Optional Split View (<code>⌘\</code>) to hold two threads side-by-side (or one thread + Review Drawer / Terminal).</li>
 <li>Parallel <code>Compare</code> launch: send one prompt to two agents or worktrees at once and review their diffs side-by-side.</li>
 <li>Compact <code>MCP / Skills / Rules</code> and <code>Quota &amp; Spend</code> popovers inside the thread inspector without navigating away to Settings.</li>
@@ -669,12 +665,12 @@ footer a { color: var(--accent); }
 <h2 id="7-verification-status-and-confidence">7. Verification Status and Confidence</h2>
 <ul>
 <li><strong>Verified from codebase on 2026-12-14</strong>:</li>
-<li>All file paths, CSS tokens, Swift types, and API gaps listed in Section 2 and Section 4 were read directly from <code>/Users/rohit/agent-monitor</code>.</li>
+<li>All file paths, CSS tokens, Swift types, and API gaps listed in Section 2 and Section 4 were read directly from <code>agent-monitor</code>.</li>
 <li>Confirmed <code>AgentsLiveActivity</code> (<code>ios/AgentMonitorWidgets/AgentsWidgets.swift</code>) and macOS <code>ALLOW</code>/<code>DENY</code> notification actions (<code>desk/Notify.swift</code>) already exist and only need <code>stopped</code>/<code>Resume</code> and <code>Question</code>/<code>Reply</code> extensions.</li>
 <li>Confirmed <code>ios/AgentMonitor</code> lacks <code>claudeDeskApi</code> and lacks Cursor <code>stop</code>, <code>resume</code>, <code>dismiss-stop</code>, and <code>native-queue</code> routes.</li>
 <li><strong>Not yet verified (to confirm during implementation)</strong>:</li>
 <li>Whether Cursor Glass exposes writable model/effort/mode controls through <code>CursorAX</code> or <code>cursor-ext</code> beyond read-only <code>composerHeaders</code> state.</li>
-<li>Exact macOS 26 SDK availability for Liquid Glass APIs on <code>rohit-mac</code> (<code>NSGlassEffectView</code> vs <code>NSVisualEffectView</code> fallback).</li>
+<li>Exact macOS 26 SDK availability for Liquid Glass APIs on <code>build-mac</code> (<code>NSGlassEffectView</code> vs <code>NSVisualEffectView</code> fallback).</li>
 </ul>
 </main>
 <footer>

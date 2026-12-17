@@ -2,7 +2,18 @@
 
 ## Release notes
 
-Latest changes:
+### v5.1.0 (Waves 4, 5, and 5.1)
+
+- **Wave 5.1 Cursor wave turn scrubber and Glass scroll flow**: Added continuous-Y WAAPI wave turn scrubber on Web and Mac (`MessageJumpRail.tsx`) and native SwiftUI turn scrubber on iOS (`TurnScrubberRail.swift`), matched Cursor Glass broadness and scroll flow, and removed duplicate session capabilities mux pattern.
+- **Wave 5 native driving across all eight apps**:
+  - **Claude Code 2.1.348 & Claude Desktop**: Added UDS session socket transport (`claude_uds.go`), daemon roster inspection (`/api/claude/daemon-roster`), Cowork session and worktree scanner (`/api/claude/cowork`), and validated `claude://` deep links (`/api/claude/deeplink`).
+  - **Codex CLI & Codex Desktop**: Added Codex `0.178.0` hooks manager (`codex_hooks.go`), idempotent `bin/install-codex-hooks.sh`, `/api/codex-hooks/*`, zero-focus `codex://threads/wake` (`/api/codex-desktop/wake`), and opt-in stdio NDJSON JSON-RPC proxy `agent-monitor codex-bridge` (`/api/codex-bridge/*`).
+  - **Cursor Desktop, Grok Build & Cursor CLI**: Added supervised `daemon.cjs` Connect-RPC (`h2c`) client (`cursor_daemon.go`, `/api/cursor-daemon/*`) with `RespondToInteraction`, queue controls (`hold`, `cancel`, `reorder`, `edit`), checkpoint restore, `desktopBridge` UDS support, and persist socket discovery.
+  - **OpenCode & Pi**: Added OpenCode `/global/health`, `/vcs`, `/file/status`, `/diff`, `/todo`, `/children`, `/command`, `/shell`, and SSE tracking (`todo.updated`, `session.compacted`, `vcs.branch.updated`), plus Pi watched (`pi-ext`) and driven RPC controls (`/api/pi/session/*`).
+  - **Unified `/api/needs-you` & `/api/wave5/capabilities`**: Merged `codex-hook:`, `codex-bridge:`, and `cursor-daemon:` approvals into the single FIFO inbox and added `Wave5Controls.tsx` (Web) and `Wave5ToolsSheet.swift` (iOS).
+- **Waves 2 to 4 reliability, Hybrid Glass UX, and native Mac/iOS upgrades**: Bounded agent-host heap and cut `/api/needs-you` latency, fixed Cursor ghost subagents and realtime WebSocket multiplexing, shipped Hybrid Glass reading canvas, inline diffs, Diff/Review drawer, cross-agent handoff, macOS sidebar vibrancy, Menu Bar popover, Quick Switcher HUD, iOS `TabView`, and Lock Screen Live Activities with Resume intents.
+
+### Earlier releases
 
 - **Safe answers.** The duplicate guard keeps the last 60 seconds on disk, so a daemon restart cannot
   let two cards answer one prompt. Each answer adds one line to the audit log `answers.jsonl`. The log
