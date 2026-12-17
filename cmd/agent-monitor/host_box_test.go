@@ -147,9 +147,11 @@ func withBoxRegistry(t *testing.T) {
 	t.Setenv("AGENT_MONITOR_HOME", t.TempDir())
 	hostRegistry = NewHostRegistry(shortTempDir(t) + "/hosts.json")
 	store = NewStore()
-	prevPoll, prevTyped := hostReadyPoll, hostTypedWithin
-	hostReadyPoll, hostTypedWithin = 20*time.Millisecond, 300*time.Millisecond
-	t.Cleanup(func() { hostRegistry, store, hostReadyPoll, hostTypedWithin = prevHR, prevStore, prevPoll, prevTyped })
+	prevPoll, prevTyped, prevCodexPause := hostReadyPoll, hostTypedWithin, cliCodexEnterPause
+	hostReadyPoll, hostTypedWithin, cliCodexEnterPause = 20*time.Millisecond, 300*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() {
+		hostRegistry, store, hostReadyPoll, hostTypedWithin, cliCodexEnterPause = prevHR, prevStore, prevPoll, prevTyped, prevCodexPause
+	})
 }
 
 func TestTypeFirstPromptWaitsForTheBox(t *testing.T) {
@@ -367,5 +369,149 @@ func TestNeedsYouHostMenuAnswered(t *testing.T) {
 	}
 	if len(needsYouHosts()) != 0 {
 		t.Fatal("an answered host card came back at once")
+	}
+}
+
+func TestTypeFirstPromptPrefersTmuxCaptureOverLossyHostScreen(t *testing.T) {
+	withBoxRegistry(t)
+	// Lossy helper screen drops the blank separator and footer; tmux capture preserves them.
+	b := &boxHost{codex: true, drawn: true, echo: true, raw: "  >_ OpenAI Codex (v0.178.0)\n› "}
+	h := serveBoxHost(t, b, os.Getpid(), "")
+	h, err := hostRegistry.Register(hostRegistration{
+		HostID: h.HostID, Pid: os.Getpid(), AgentPid: os.Getpid(), Agent: "codex", Cwd: "/tmp", Socket: h.Socket, TmuxPane: "%58",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevCap := tmuxCaptureFn
+	t.Cleanup(func() { tmuxCaptureFn = prevCap })
+	tmuxCaptures := 0
+	tmuxCaptureFn = func(pane string, lines int, plain bool) (string, error) {
+		if pane != "%58" || lines != 0 || !plain {
+			t.Fatalf("unexpected tmux capture args: pane=%q lines=%d plain=%v", pane, lines, plain)
+		}
+		tmuxCaptures++
+		b.mu.Lock()
+		txt := b.box
+		b.mu.Unlock()
+		return "  >_ OpenAI Codex (v0.178.0)\n\n› " + txt + "\n\n  gpt-5.4 · 100% left · /tmp\n", nil
+	}
+	if done, err := typeFirstPrompt(h, "fix the build"); !done || err != nil {
+		t.Fatalf("typeFirstPrompt failed: done=%v err=%v", done, err)
+	}
+	if tmuxCaptures == 0 {
+		t.Fatal("expected tmux capture to be used")
+	}
+	in, keys := b.got()
+	if len(in) != 1 || in[0] != "fix the build" || len(keys) != 1 || keys[0] != "Enter" {
+		t.Fatalf("inputs=%v keys=%v", in, keys)
+	}
+}
+
+func TestCodexEmptyComposerReadyWithoutDraft(t *testing.T) {
+	withBoxRegistry(t)
+	emptyScr := "  >_ OpenAI Codex (v0.178.0)\n     ~/repo\n\n› \n\n  gpt-5.4 · 100% left · ~/repo\n  ? for shortcuts\n"
+	text, ready := codexComposerState(emptyScr)
+	if !ready || text != "" {
+		t.Fatalf("codexComposerState(empty) = (%q, %v), want (\"\", true)", text, ready)
+	}
+	if got := codexComposer(emptyScr); got != "" {
+		t.Fatalf("codexComposer(empty) = %q, want empty", got)
+	}
+	if got := draftOfFor(ToolCodex, emptyScr); got != "" {
+		t.Fatalf("draftOfFor(empty) = %q, want empty", got)
+	}
+	if boxDraftFor(ToolCodex, emptyScr) {
+		t.Fatal("boxDraftFor treated empty Codex box as user draft")
+	}
+	if ph := watchedPhaseOf(&Session{Tool: ToolCodex}, true, emptyScr); ph != "ready" {
+		t.Fatalf("watchedPhaseOf(empty Codex box) = %q, want ready", ph)
+	}
+	_, f := setupCLITest(t)
+	f.sess = &Session{Tool: ToolCodex, State: StateAwaitingInput}
+	f.screens = []string{emptyScr}
+	if v, _, err := cliQueueView("codex:"+testCodexSID, false); err != nil || v.Draft != "" {
+		t.Fatalf("cliQueueView(empty Codex box) draft=%q err=%v", v.Draft, err)
+	}
+
+	// Scrollback prompt above assistant output without a bottom composer is not ready.
+	historyOnly := "› earlier prompt\n\n• Working on it...\n"
+	if txt, rdy := codexComposerState(historyOnly); rdy || txt != "" {
+		t.Fatalf("history-only screen read as composer: (%q, %v)", txt, rdy)
+	}
+
+	// Empty Codex box is accepted as ready by typeFirstPrompt and submits cleanly.
+	b := &boxHost{codex: true, drawn: true, echo: true}
+	h := serveBoxHost(t, b, os.Getpid(), "")
+	h, err := hostRegistry.Register(hostRegistration{
+		HostID: h.HostID, Pid: os.Getpid(), AgentPid: os.Getpid(), Agent: "codex", Cwd: "/tmp", Socket: h.Socket, TmuxPane: "%59",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevCap := tmuxCaptureFn
+	t.Cleanup(func() { tmuxCaptureFn = prevCap })
+	tmuxCaptureFn = func(string, int, bool) (string, error) {
+		b.mu.Lock()
+		txt := b.box
+		b.mu.Unlock()
+		return "  >_ OpenAI Codex (v0.178.0)\n\n› " + txt + "\n\n  gpt-5.4 · 100% left\n", nil
+	}
+	if done, err := typeFirstPrompt(h, "do"); !done || err != nil {
+		t.Fatalf("typeFirstPrompt on empty Codex box: done=%v err=%v", done, err)
+	}
+	if in, keys := b.got(); len(in) != 1 || in[0] != "do" || len(keys) != 1 || keys[0] != "Enter" {
+		t.Fatalf("inputs=%v keys=%v", in, keys)
+	}
+}
+
+func TestCodexMultilineDraftAndAskCodexPrompt(t *testing.T) {
+	withBoxRegistry(t)
+	// Multiline draft with internal blank line and indented bullets stays visible to draft guards.
+	multi := "› Review this change\n\n  • Check concurrency\n  • Check retries\n\n  gpt-5.4 · 90% left\n"
+	text, ready := codexComposerState(multi)
+	if !ready || !strings.Contains(text, "Review this change") || !strings.Contains(text, "Check retries") {
+		t.Fatalf("multiline draft lost: (%q, %v)", text, ready)
+	}
+	if got := draftOfFor(ToolCodex, multi); !strings.Contains(got, "Check concurrency") {
+		t.Fatalf("draftOfFor dropped multiline draft: %q", got)
+	}
+	// Six-line wrapped footer still detects an empty composer.
+	sixFooter := "› \n\n  line 1\n  line 2\n  line 3\n  line 4\n  line 5\n  line 6\n"
+	if txt, rdy := codexComposerState(sixFooter); !rdy || txt != "" {
+		t.Fatalf("6-line footer empty box = (%q, %v), want (\"\", true)", txt, rdy)
+	}
+	// Flush-left assistant output between earlier prompt and footer is not a composer.
+	historyFooter := "› earlier prompt\n\n• Done\n\n  footer\n"
+	if txt, rdy := codexComposerState(historyFooter); rdy || txt != "" {
+		t.Fatalf("history above assistant bullet read as composer: (%q, %v)", txt, rdy)
+	}
+
+	// Real prompt starting with "Ask Codex " must not be suppressed as placeholder text.
+	b := &boxHost{codex: true, drawn: true, echo: true}
+	h := serveBoxHost(t, b, os.Getpid(), "")
+	h, err := hostRegistry.Register(hostRegistration{
+		HostID: h.HostID, Pid: os.Getpid(), AgentPid: os.Getpid(), Agent: "codex", Cwd: "/tmp", Socket: h.Socket, TmuxPane: "%60",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevCap := tmuxCaptureFn
+	t.Cleanup(func() { tmuxCaptureFn = prevCap })
+	tmuxCaptureFn = func(string, int, bool) (string, error) {
+		b.mu.Lock()
+		txt := b.box
+		b.mu.Unlock()
+		if txt == "" {
+			txt = "Ask Codex to do anything"
+		}
+		return "  >_ OpenAI Codex (v0.178.0)\n\n› " + txt + "\n\n  gpt-5.4 · 100% left\n", nil
+	}
+	prompt := "Ask Codex to review the payment changes"
+	if done, err := typeFirstPrompt(h, prompt); !done || err != nil {
+		t.Fatalf("typeFirstPrompt(%q): done=%v err=%v", prompt, done, err)
+	}
+	if in, keys := b.got(); len(in) != 1 || in[0] != prompt || len(keys) != 1 || keys[0] != "Enter" {
+		t.Fatalf("inputs=%v keys=%v", in, keys)
 	}
 }

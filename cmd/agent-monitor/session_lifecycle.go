@@ -74,6 +74,9 @@ func endSession(id string) (bool, int, error) {
 			}
 			time.Sleep(sessionInterrupt)
 		}
+		if s.Tool == ToolCodex {
+			return sendCodexTargetText(t, "/exit")
+		}
 		return targetText(t, "/exit", true)
 	})
 	if errors.Is(err, errPromptOpen) || errors.Is(err, errBoxDraft) {

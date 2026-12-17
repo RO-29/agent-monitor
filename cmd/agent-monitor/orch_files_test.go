@@ -194,11 +194,11 @@ func TestCLISendAttachments(t *testing.T) {
 	}
 
 	// Codex gets the same plain note.
-	f.screens, f.n = []string{scrIdle}, 0
+	f.screens, f.n, f.sent = []string{scrIdle}, 0, nil
 	f.sess = &Session{Tool: ToolCodex, State: StateAwaitingInput, RecentEvents: []RecentEvent{{Kind: "Stop"}}}
 	body, _ = json.Marshal(map[string]any{"text": "hi", "attachments": []string{pdf.ID}})
-	if code, out := cliPost("codex:0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "send", string(body)); code != 200 || f.typed[len(f.typed)-1] != withFilePaths("hi", []orchImage{*pdf})+"⏎" {
-		t.Fatalf("codex attach: %d %v %q", code, out, f.typed)
+	if code, out := cliPost("codex:0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "send", string(body)); code != 200 || f.typed[len(f.typed)-1] != withFilePaths("hi", []orchImage{*pdf}) || len(f.sent) != 1 || f.sent[0][0] != "Enter" {
+		t.Fatalf("codex attach: %d %v typed=%q sent=%v", code, out, f.typed, f.sent)
 	}
 }
 

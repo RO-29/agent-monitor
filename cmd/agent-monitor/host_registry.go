@@ -43,10 +43,11 @@ type hostLink struct {
 }
 
 type HostRegistry struct {
-	mu      sync.Mutex
-	hosts   map[string]*HostInfo
-	pending map[string]hostLink // links that arrived before their host registered
-	path    string
+	mu         sync.Mutex
+	hosts      map[string]*HostInfo
+	pending    map[string]hostLink // links that arrived before their host registered
+	path       string
+	paneLookup func(paneID string) *PaneRegistration
 }
 
 var hostRegistry *HostRegistry
@@ -125,7 +126,6 @@ func (hr *HostRegistry) Register(in hostRegistration) (*HostInfo, error) {
 	}
 	now := time.Now().UnixMilli()
 	hr.mu.Lock()
-	defer hr.mu.Unlock()
 	h := hr.hosts[in.HostID]
 	changed := h == nil
 	if h == nil {
@@ -148,8 +148,33 @@ func (hr *HostRegistry) Register(in hostRegistration) (*HostInfo, error) {
 	if changed {
 		hr.persistLocked()
 	}
+	needPaneLink := h.SessionID == "" && h.TmuxPane != ""
+	tmuxPane := h.TmuxPane
 	c := *h
+	hr.mu.Unlock()
+	if needPaneLink {
+		if reg := hr.lookupPane(tmuxPane); reg != nil && !codexInternalCwd(reg.Tool, reg.Cwd) {
+			if hr.linkByPane(reg.PaneID, reg.Tool, reg.SessionID, reg.Cwd, nil) {
+				if updated := hr.Get(in.HostID); updated != nil {
+					return updated, nil
+				}
+			}
+		}
+	}
 	return &c, nil
+}
+
+func (hr *HostRegistry) lookupPane(paneID string) *PaneRegistration {
+	if paneID == "" {
+		return nil
+	}
+	if hr.paneLookup != nil {
+		return hr.paneLookup(paneID)
+	}
+	if hr == hostRegistry && paneRegistry != nil {
+		return paneRegistry.ByPane(paneID)
+	}
+	return nil
 }
 
 func (hr *HostRegistry) Remove(id string) {
@@ -267,6 +292,119 @@ func (hr *HostRegistry) LinkFromHook(hostID string, tool Tool, sessionID string,
 	return true
 }
 
+func normalizeHostTool(t Tool) Tool {
+	if t == "" {
+		return ""
+	}
+	t = toolFromAgentName(strings.ToLower(filepath.Base(string(t))))
+	if t == ToolCursorAgent {
+		return ToolCursor
+	}
+	return t
+}
+
+func hostMatchesTool(h *HostInfo, tool Tool) bool {
+	if h == nil || tool == "" {
+		return false
+	}
+	want := normalizeHostTool(tool)
+	if h.Agent != "" {
+		return normalizeHostTool(Tool(h.Agent)) == want
+	}
+	return normalizeHostTool(h.Tool) == want
+}
+
+// LinkByPane links a session to the live host in paneID when its tool matches and no live session holds it.
+func (hr *HostRegistry) LinkByPane(paneID string, tool Tool, sessionID string) bool {
+	return hr.linkByPane(paneID, tool, sessionID, "", nil)
+}
+
+func (hr *HostRegistry) linkByPane(paneID string, tool Tool, sessionID, cwd string, evictedOnPane []string) bool {
+	if hr == nil || paneID == "" || sessionID == "" || tool == "" {
+		return false
+	}
+	tool = canonicalPaneTool(tool, sessionID)
+	if codexInternalCwd(tool, cwd) {
+		return false
+	}
+	if store != nil {
+		if s := store.Get(sid(tool, sessionID)); s != nil && codexInternalCwd(tool, s.Cwd) {
+			return false
+		}
+	}
+	hr.mu.Lock()
+	defer hr.mu.Unlock()
+	var best *HostInfo
+	for _, h := range hr.hosts {
+		if h.TmuxPane != paneID || !hr.aliveLocked(h) || !hostMatchesTool(h, tool) {
+			continue
+		}
+		if best == nil || h.LastSeenAt > best.LastSeenAt || (h.LastSeenAt == best.LastSeenAt && h.RegisteredAt > best.RegisteredAt) {
+			best = h
+		}
+	}
+	if best == nil {
+		return false
+	}
+	now := time.Now().UnixMilli()
+	if best.SessionID == sessionID && best.Tool == tool {
+		best.LastSeenAt = now
+		return true
+	}
+	// Never steal a session that another live host already owns.
+	for _, o := range hr.hosts {
+		if o != best && o.SessionID == sessionID && hr.aliveLocked(o) {
+			return false
+		}
+	}
+	if best.SessionID != "" && best.SessionID != sessionID {
+		replaced := false
+		for _, old := range evictedOnPane {
+			if old == best.SessionID {
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			return false
+		}
+	}
+	best.LastSeenAt = now
+	hr.linkLocked(best, tool, sessionID)
+	hr.persistLocked()
+	return true
+}
+
+// backfillHostPaneLinks links unlinked live hosts to existing pane registrations at startup.
+func backfillHostPaneLinks(hr *HostRegistry, pr *PaneRegistry) int {
+	if hr == nil || pr == nil {
+		return 0
+	}
+	byPane := make(map[string]*PaneRegistration)
+	for _, reg := range pr.List() {
+		if reg == nil || reg.PaneID == "" || reg.SessionID == "" || codexInternalCwd(reg.Tool, reg.Cwd) {
+			continue
+		}
+		if prev := byPane[reg.PaneID]; prev == nil || reg.RegisteredAt > prev.RegisteredAt {
+			byPane[reg.PaneID] = reg
+		}
+	}
+	linked := 0
+	for _, h := range hr.List() {
+		if h.SessionID != "" || h.TmuxPane == "" {
+			continue
+		}
+		reg := byPane[h.TmuxPane]
+		if reg == nil {
+			continue
+		}
+		if hr.linkByPane(reg.PaneID, reg.Tool, reg.SessionID, reg.Cwd, nil) {
+			linked++
+		}
+	}
+	return linked
+}
+
 // hookFromAgent is true when agentPid is within four parents of ppid and no process between them runs the agent's program.
 func hookFromAgent(agentPid, ppid int) bool {
 	_, agentComm, _ := procParentComm(agentPid)
@@ -353,10 +491,15 @@ func hostSendText(h *HostInfo, text string, enter bool) error {
 		}
 	}
 	if enter {
+		isCodex := hostMatchesTool(h, ToolCodex)
 		if text != "" {
-			time.Sleep(hostEnterDelay)
+			if isCodex {
+				time.Sleep(cliCodexEnterPause)
+			} else {
+				time.Sleep(hostEnterDelay)
+			}
 		}
-		if paste {
+		if paste && !isCodex {
 			time.Sleep(pasteSettle)
 		}
 		_, err := hostCall(h, hostRequest{Op: "keys", Keys: []string{"Enter"}})
@@ -387,6 +530,8 @@ func hostScreen(h *HostInfo, lines int) (string, error) {
 // ── terminal targets: a host first, then a tmux pane ──
 
 const hostTargetPrefix = "host:"
+
+func hostTarget(id string) string { return hostTargetPrefix + id }
 
 var (
 	tmuxSendTextFn = SendToTmuxPane
@@ -422,8 +567,18 @@ func targetHost(target string) (*HostInfo, bool, error) {
 // termWrites holds one lock per terminal: a message typed in parts must not interleave with other keys.
 var termWrites sync.Map
 
+func termLockKey(target string) string {
+	if h, isHost, _ := targetHost(target); isHost && h != nil && h.TmuxPane != "" {
+		return "pane:" + h.TmuxPane
+	}
+	if strings.HasPrefix(target, "%") {
+		return "pane:" + target
+	}
+	return target
+}
+
 func termWriteLock(target string) func() {
-	m, _ := termWrites.LoadOrStore(target, &sync.Mutex{})
+	m, _ := termWrites.LoadOrStore(termLockKey(target), &sync.Mutex{})
 	mu := m.(*sync.Mutex)
 	mu.Lock()
 	return mu.Unlock
@@ -432,6 +587,10 @@ func termWriteLock(target string) func() {
 // targetText types text into a target ("host:<id>" or a tmux pane id), then Enter when asked.
 func targetText(target, text string, enter bool) error {
 	defer termWriteLock(target)()
+	return targetTextUnlocked(target, text, enter)
+}
+
+func targetTextUnlocked(target, text string, enter bool) error {
 	if h, isHost, err := targetHost(target); isHost {
 		if err != nil {
 			return err
@@ -443,6 +602,10 @@ func targetText(target, text string, enter bool) error {
 
 func targetKeys(target string, keys []string) error {
 	defer termWriteLock(target)()
+	return targetKeysUnlocked(target, keys)
+}
+
+func targetKeysUnlocked(target string, keys []string) error {
 	if h, isHost, err := targetHost(target); isHost {
 		if err != nil {
 			return err
@@ -450,6 +613,33 @@ func targetKeys(target string, keys []string) error {
 		return hostSendKeys(h, keys)
 	}
 	return tmuxSendKeysFn(target, keys)
+}
+
+// sendCodexTargetText types text, waits out Codex's paste-burst window, then presses Enter under one lock.
+func sendCodexTargetText(target, text string) error {
+	fallbackPane := ""
+	if h, isHost, _ := targetHost(target); isHost && h != nil && h.TmuxPane != "" {
+		fallbackPane = h.TmuxPane
+	}
+	defer termWriteLock(target)()
+	if err := targetTextUnlocked(target, text, false); err != nil {
+		return err
+	}
+	time.Sleep(cliCodexEnterPause)
+	err := targetKeysUnlocked(target, []string{"Enter"})
+	if err == nil {
+		return nil
+	}
+	// Text already landed: finish with Enter via tmux if available, never replay text via fallback.
+	if errors.Is(err, errHostUnreachable) {
+		if fallbackPane != "" {
+			if terr := tmuxSendKeysFn(fallbackPane, []string{"Enter"}); terr == nil {
+				return nil
+			}
+		}
+		return fmt.Errorf("text sent, Enter failed: %v", err)
+	}
+	return err
 }
 
 // targetCapture reads the screen; a host always answers plain text.
@@ -731,24 +921,37 @@ func typeWhenReady(hostID, prompt string) error {
 // typeFirstPrompt types once the agent draws its input box, and presses Enter only when the box shows the
 // prompt; false means the box is not drawn yet. It never types twice: without proof it reports an error.
 func typeFirstPrompt(h *HostInfo, prompt string) (bool, error) {
-	checked := h.Agent == "claude" || h.Agent == "codex"
-	box := func() (string, bool) {
-		scr, err := hostScreen(h, 0)
-		if h.Agent == "codex" {
-			return codexComposer(scr), err == nil
+	isCodex := hostMatchesTool(h, ToolCodex)
+	isClaude := hostMatchesTool(h, ToolClaude)
+	checked := isClaude || isCodex
+	matchesPrompt := func(b string) bool {
+		if isCodex {
+			return codexDraftMatchesPrompt(b, prompt)
 		}
-		return cliInputBox(scr), err == nil
+		return promptInBox(b, prompt)
+	}
+	box := func() (string, bool, bool) {
+		scr, err := targetCapture(hostTarget(h.HostID), 0, true)
+		if err != nil {
+			return "", false, false
+		}
+		if isCodex {
+			text, drawn := codexComposerState(scr)
+			return text, drawn, true
+		}
+		text := cliInputBox(scr)
+		return text, text != "", true
 	}
 	typed := false
 	if checked {
-		b, ok := box()
-		if !ok || b == "" {
+		b, drawn, ok := box()
+		if !ok || !drawn {
 			return false, nil
 		}
-		typed = promptInBox(b, prompt) // typed before a menu covered the box
+		typed = matchesPrompt(b) // typed before a menu covered the box
 	}
 	if !typed {
-		if asPaste(prompt) && h.Agent == "claude" {
+		if asPaste(prompt) && isClaude {
 			if err := typeAsKeys(prompt, func(t string) error { _, err := hostCall(h, hostRequest{Op: "input", Data: t}); return err },
 				func(k []string) error { return hostSendKeys(h, k) }); err != nil {
 				return false, err
@@ -767,30 +970,44 @@ func typeFirstPrompt(h *HostInfo, prompt string) (bool, error) {
 		landed, covered := typed, false
 		for end := time.Now().Add(hostTypedWithin); !landed && time.Now().Before(end); {
 			time.Sleep(hostReadyPoll)
-			b, ok := box()
-			landed, covered = ok && promptInBox(b, prompt), ok && b == ""
+			b, drawn, ok := box()
+			landed, covered = ok && matchesPrompt(b), ok && !drawn
 		}
-		if !landed && covered && h.Agent == "codex" {
+		if !landed && covered && isCodex {
 			return false, nil // a menu hides the box; the next try types again or sends what it kept
 		}
 		if !landed {
 			return true, errors.New("the prompt was typed but the input box does not show it; check the terminal before sending it again")
 		}
 	}
-	time.Sleep(hostEnterDelay)
-	if err := hostSendKeys(h, []string{"Enter"}); err != nil || h.Agent != "codex" {
+	if isCodex {
+		time.Sleep(cliCodexEnterPause)
+	} else {
+		time.Sleep(hostEnterDelay)
+	}
+	if err := hostSendKeys(h, []string{"Enter"}); err != nil || !isCodex {
 		return true, err
 	}
 	// Codex can take an Enter that follows fast input as a new line; one more Enter sends the prompt.
 	for try := 0; ; try++ {
-		sent := false
+		sent, sawPrompt := false, false
 		for end := time.Now().Add(hostTypedWithin); !sent && time.Now().Before(end); {
 			time.Sleep(hostReadyPoll)
-			b, ok := box()
-			sent = ok && !promptInBox(b, prompt)
+			b, drawn, ok := box()
+			if !ok {
+				continue
+			}
+			if drawn && matchesPrompt(b) {
+				sawPrompt = true
+				continue
+			}
+			sent = true
 		}
 		if sent {
 			return true, nil
+		}
+		if !sawPrompt {
+			return true, errors.New("could not read the terminal to confirm Codex sent the prompt")
 		}
 		if try == 1 {
 			return true, errors.New("the prompt is in the input box but Codex did not send it; press Enter in the terminal")
@@ -799,6 +1016,23 @@ func typeFirstPrompt(h *HostInfo, prompt string) (bool, error) {
 			return true, err
 		}
 	}
+}
+
+// codexDraftMatchesPrompt checks whether Codex's composer still holds prompt and not an unrelated draft.
+func codexDraftMatchesPrompt(box, prompt string) bool {
+	got := strings.Join(strings.Fields(box), " ")
+	want := strings.Join(strings.Fields(prompt), " ")
+	if got == "" || want == "" {
+		return false
+	}
+	if asPaste(prompt) && (strings.Contains(got, "[Pasted text") || strings.Contains(got, "[Pasted Content")) {
+		return true
+	}
+	r := []rune(want)
+	if len(r) < 16 {
+		return got == want
+	}
+	return strings.HasPrefix(got, string(r[:16])) || strings.HasSuffix(got, string(r[len(r)-16:]))
 }
 
 // promptInBox is true when the input box shows the start or the end of the prompt (a long prompt scrolls

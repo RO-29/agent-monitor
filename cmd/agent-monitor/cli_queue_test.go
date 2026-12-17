@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -194,10 +195,13 @@ func setupCLITest(t *testing.T, lines ...string) (string, *fakeCLITerm) {
 		t.Fatal(err)
 	}
 	prevStore, prevIO, prevPause, prevQ, prevSettle := store, cliIO, cliPause, queueMgr, cliBoxSettle
+	prevCodexPause, prevCodexConfirm := cliCodexEnterPause, cliCodexConfirmWait
 	t.Cleanup(func() {
 		store, cliIO, cliPause, queueMgr, cliBoxSettle = prevStore, prevIO, prevPause, prevQ, prevSettle
+		cliCodexEnterPause, cliCodexConfirmWait = prevCodexPause, prevCodexConfirm
 	})
 	cliBoxSettle = 400 * time.Millisecond
+	cliCodexEnterPause, cliCodexConfirmWait = 0, 0
 	prevSvc := usageLimitsSvc
 	usageLimitsSvc = nil // a Codex view must never start a real app-server in tests
 	t.Cleanup(func() { usageLimitsSvc = prevSvc })
@@ -480,10 +484,10 @@ func TestCLISendBangCommand(t *testing.T) {
 	f.screens, f.n = []string{scrIdle}, 0
 
 	// Codex runs "!cmd" as a user shell command too (rollouts record source user_shell).
-	f.typed = nil
+	f.typed, f.sent = nil, nil
 	f.sess = &Session{Tool: ToolCodex, State: StateAwaitingInput}
-	if code, _ := cliPost("codex:0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "send", `{"text":"!make test"}`); code != 200 || strings.Join(f.typed, "|") != "!|make test⏎" {
-		t.Fatalf("codex bang: %d %q", code, f.typed)
+	if code, _ := cliPost("codex:0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "send", `{"text":"!make test"}`); code != 200 || strings.Join(f.typed, "|") != "!|make test" || len(f.sent) != 1 || f.sent[0][0] != "Enter" {
+		t.Fatalf("codex bang: %d typed=%q sent=%v", code, f.typed, f.sent)
 	}
 }
 
@@ -829,5 +833,296 @@ func TestCLISendSlashPanelIsReadAndClosed(t *testing.T) {
 	f.screens = []string{scrIdle}
 	if code, out = cliPost(id, "send", `{"text":"/compact"}`); code != 200 || out["panel"] != nil || len(f.sent) != 0 {
 		t.Fatalf("no panel: %d %v keys %v", code, out, f.sent)
+	}
+}
+
+func TestCLISendCodexPausesBeforeEnterAndRetriesIfStillInComposer(t *testing.T) {
+	_, f := setupCLITest(t)
+	codexID := "codex:01a282d9-0e3e-7c81-ad9c-d3c7b7b542a0"
+	codexIdle := "  >_ OpenAI Codex (v0.178.0)\n\n› Ask Codex to do anything\n\n  gpt-5.4 · 100% left\n"
+	codexEmpty := "  >_ OpenAI Codex (v0.178.0)\n\n› \n\n  gpt-5.4 · 100% left\n"
+	codexStuck := "  >_ OpenAI Codex (v0.178.0)\n\n› Why did it stay unsent?\n\n\n  gpt-5.4 · 100% left\n"
+	codexPrompt := "  Allow Codex to run command?\n› 1. Allow\n  2. Deny\n\n  enter to confirm · esc to cancel\n"
+	codexBusy := "  Working (1s • esc to interrupt)\n\n› Why did it stay unsent?\n\n  gpt-5.4 · 100% left\n"
+	f.sess = &Session{Tool: ToolCodex, State: StateAwaitingInput, RecentEvents: []RecentEvent{{Kind: "Stop"}}}
+
+	// Prompt remains in composer after Enter: sends exactly one retry Enter.
+	f.screens, f.n, f.typed, f.sent = []string{codexIdle, codexStuck}, 0, nil, nil
+	if code, out := cliPost(codexID, "send", `{"text":"Why did it stay unsent?"}`); code != 200 || out["queued"] != false {
+		t.Fatalf("stuck retry send: %d %v", code, out)
+	}
+	if len(f.typed) != 1 || f.typed[0] != "Why did it stay unsent?" || len(f.sent) != 2 || f.sent[0][0] != "Enter" || f.sent[1][0] != "Enter" {
+		t.Fatalf("want split text + 2 Enters, got typed=%q sent=%v", f.typed, f.sent)
+	}
+
+	// Composer clears after Enter: no retry Enter.
+	f.screens, f.n, f.typed, f.sent = []string{codexEmpty, codexEmpty}, 0, nil, nil
+	if code, _ := cliPost(codexID, "send", `{"text":"Why did it stay unsent?"}`); code != 200 {
+		t.Fatalf("cleared send: %d", code)
+	}
+	if len(f.typed) != 1 || f.typed[0] != "Why did it stay unsent?" || len(f.sent) != 1 || f.sent[0][0] != "Enter" {
+		t.Fatalf("want split text + 1 Enter when cleared, got typed=%q sent=%v", f.typed, f.sent)
+	}
+
+	// Short prompt ("do") matching placeholder text must not trigger a retry Enter.
+	f.screens, f.n, f.typed, f.sent = []string{codexIdle, codexIdle}, 0, nil, nil
+	if code, _ := cliPost(codexID, "send", `{"text":"do"}`); code != 200 {
+		t.Fatalf("short prompt send: %d", code)
+	}
+	if len(f.sent) != 1 || f.sent[0][0] != "Enter" {
+		t.Fatalf("placeholder caused spurious retry Enter: sent=%v", f.sent)
+	}
+
+	// Menu/approval opens after Enter: no retry Enter.
+	f.screens, f.n, f.typed, f.sent = []string{codexIdle, codexPrompt}, 0, nil, nil
+	if code, _ := cliPost(codexID, "send", `{"text":"Why did it stay unsent?"}`); code != 200 {
+		t.Fatalf("prompt-open send: %d", code)
+	}
+	if len(f.sent) != 1 || f.sent[0][0] != "Enter" {
+		t.Fatalf("menu open caused spurious retry Enter: sent=%v", f.sent)
+	}
+
+	// Busy indicator appears after Enter: no retry Enter.
+	f.screens, f.n, f.typed, f.sent = []string{codexIdle, codexBusy}, 0, nil, nil
+	if code, _ := cliPost(codexID, "send", `{"text":"Why did it stay unsent?"}`); code != 200 {
+		t.Fatalf("busy-after send: %d", code)
+	}
+	if len(f.sent) != 1 || f.sent[0][0] != "Enter" {
+		t.Fatalf("busy screen caused spurious retry Enter: sent=%v", f.sent)
+	}
+}
+
+func TestCLISendCodexBusyQueueStillUsesTab(t *testing.T) {
+	_, f := setupCLITest(t)
+	codexID := "codex:01a282d9-0e3e-7c81-ad9c-d3c7b7b542a0"
+	f.sess = &Session{Tool: ToolCodex, State: StateRunning}
+	f.screens = []string{"Working (3s • esc to interrupt)\n› Ask Codex to do anything\n\n  gpt-5.4 · 90% left\n"}
+	sent, err := cliSendMode(codexID, "queue this next", "queue")
+	if err != nil || !sent.Queued {
+		t.Fatalf("busy queue: sent=%+v err=%v", sent, err)
+	}
+	if len(f.typed) != 1 || f.typed[0] != "queue this next" || len(f.sent) != 1 || f.sent[0][0] != "Tab" {
+		t.Fatalf("busy queue keys: typed=%q sent=%v", f.typed, f.sent)
+	}
+}
+
+func TestCLISendCodexBusySteerPausesBeforeEnter(t *testing.T) {
+	_, f := setupCLITest(t)
+	codexID := "codex:01a282d9-0e3e-7c81-ad9c-d3c7b7b542a0"
+	f.sess = &Session{Tool: ToolCodex, State: StateRunning}
+	f.screens = []string{"Working (3s • esc to interrupt)\n› Ask Codex to do anything\n\n  gpt-5.4 · 90% left\n"}
+	sent, err := cliSendMode(codexID, "steer now", "steer")
+	if err != nil || !sent.Queued {
+		t.Fatalf("busy steer: sent=%+v err=%v", sent, err)
+	}
+	if len(f.typed) != 1 || f.typed[0] != "steer now" || len(f.sent) != 1 || f.sent[0][0] != "Enter" {
+		t.Fatalf("busy steer keys: typed=%q sent=%v", f.typed, f.sent)
+	}
+}
+
+func TestHandleSessionSendCodexSplitsEnter(t *testing.T) {
+	t.Setenv("AGENT_MONITOR_HOME", t.TempDir())
+	prevPR, prevHR, prevStore := paneRegistry, hostRegistry, store
+	prevText, prevKeys, prevList, prevPause := tmuxSendTextFn, tmuxSendKeysFn, listPanesFn, cliCodexEnterPause
+	t.Cleanup(func() {
+		paneRegistry, hostRegistry, store = prevPR, prevHR, prevStore
+		tmuxSendTextFn, tmuxSendKeysFn, listPanesFn, cliCodexEnterPause = prevText, prevKeys, prevList, prevPause
+	})
+	cliCodexEnterPause = 0
+	store, hostRegistry = nil, nil
+	paneRegistry = NewPaneRegistry()
+	stubPaneProbe(t, nil)
+
+	codexID := "codex:" + testCodexSID
+	claudeID := "claude:" + testClaudeSID
+	paneRegistry.Register(&PaneRegistration{AgentID: codexID, Tool: ToolCodex, SessionID: testCodexSID, PaneID: "%58", Source: "hook"})
+	paneRegistry.Register(&PaneRegistration{AgentID: claudeID, Tool: ToolClaude, SessionID: testClaudeSID, PaneID: "%59", Source: "hook"})
+	listPanesFn = func() ([]TmuxPane, error) {
+		return []TmuxPane{
+			{PaneID: "%58", SessionName: "am-codex", CurrentCommand: "codex"},
+			{PaneID: "%59", SessionName: "am-claude", CurrentCommand: "claude"},
+		}, nil
+	}
+
+	var calls []string
+	tmuxSendTextFn = func(pane, text string, enter bool) error {
+		calls = append(calls, fmt.Sprintf("text:%s:%v:%s", pane, enter, text))
+		return nil
+	}
+	tmuxSendKeysFn = func(pane string, keys []string) error {
+		calls = append(calls, fmt.Sprintf("keys:%s:%s", pane, strings.Join(keys, ",")))
+		return nil
+	}
+
+	// Codex with enter:true splits text (enter=false) then Enter key.
+	rec := httptest.NewRecorder()
+	handleSessionSend(rec, httptest.NewRequest("POST", "/api/session/send/"+codexID, strings.NewReader(`{"text":"hello codex","enter":true}`)))
+	if rec.Code != 200 {
+		t.Fatalf("codex enter=true: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Join(calls, "|") != "text:%58:false:hello codex|keys:%58:Enter" {
+		t.Fatalf("codex enter=true calls=%v", calls)
+	}
+
+	// Codex with enter:false sends only text and no Enter key.
+	calls = nil
+	rec = httptest.NewRecorder()
+	handleSessionSend(rec, httptest.NewRequest("POST", "/api/session/send/"+codexID, strings.NewReader(`{"text":"draft only","enter":false}`)))
+	if rec.Code != 200 || strings.Join(calls, "|") != "text:%58:false:draft only" {
+		t.Fatalf("codex enter=false: code=%d calls=%v", rec.Code, calls)
+	}
+
+	// Non-Codex Claude keeps single targetText(..., enter=true).
+	calls = nil
+	rec = httptest.NewRecorder()
+	handleSessionSend(rec, httptest.NewRequest("POST", "/api/session/send/"+claudeID, strings.NewReader(`{"text":"hello claude","enter":true}`)))
+	if rec.Code != 200 || strings.Join(calls, "|") != "text:%59:true:hello claude" {
+		t.Fatalf("claude enter=true: code=%d calls=%v", rec.Code, calls)
+	}
+}
+
+func TestCLISendCodexStrictRetryAndPause(t *testing.T) {
+	_, f := setupCLITest(t)
+	codexID := "codex:01a282d9-0e3e-7c81-ad9c-d3c7b7b542a0"
+	f.sess = &Session{Tool: ToolCodex, State: StateAwaitingInput}
+	idle := "› \n\n  gpt-5.4 · 90% left\n"
+	otherDraft := "› undo the previous change\n\n  gpt-5.4 · 90% left\n"
+	otherPaste := "› [Pasted Content 50 chars]\n\n  gpt-5.4 · 90% left\n"
+
+	// Short prompt "do" must NOT match unrelated draft "undo the previous change".
+	f.screens = []string{idle, otherDraft}
+	if code, _ := cliPost(codexID, "send", `{"text":"do"}`); code != 200 {
+		t.Fatalf("send do: %d", code)
+	}
+	if len(f.sent) != 1 || f.sent[0][0] != "Enter" {
+		t.Fatalf("unrelated draft triggered retry Enter: sent=%v", f.sent)
+	}
+
+	// Short prompt "hi" must NOT match unrelated pasted marker.
+	f.screens, f.n, f.typed, f.sent = []string{idle, otherPaste}, 0, nil, nil
+	if code, _ := cliPost(codexID, "send", `{"text":"hi"}`); code != 200 {
+		t.Fatalf("send hi: %d", code)
+	}
+	if len(f.sent) != 1 || f.sent[0][0] != "Enter" {
+		t.Fatalf("unrelated paste triggered retry Enter: sent=%v", f.sent)
+	}
+
+	// Non-zero cliCodexEnterPause actually elapses before Enter.
+	cliCodexEnterPause = 30 * time.Millisecond
+	f.screens, f.n, f.typed, f.sent = []string{idle, idle}, 0, nil, nil
+	t0 := time.Now()
+	if code, _ := cliPost(codexID, "send", `{"text":"timed prompt"}`); code != 200 {
+		t.Fatalf("timed send: %d", code)
+	}
+	if elapsed := time.Since(t0); elapsed < 25*time.Millisecond {
+		t.Fatalf("expected >=25ms pause before Enter, got %v", elapsed)
+	}
+}
+
+func TestCodexSendLockAndNoPartialReplay(t *testing.T) {
+	t.Setenv("AGENT_MONITOR_HOME", t.TempDir())
+	prevPR, prevHR, prevStore, prevIO := paneRegistry, hostRegistry, store, cliIO
+	prevText, prevKeys, prevCap, prevList := tmuxSendTextFn, tmuxSendKeysFn, tmuxCaptureFn, listPanesFn
+	prevPause, prevConfirm := cliCodexEnterPause, cliCodexConfirmWait
+	t.Cleanup(func() {
+		paneRegistry, hostRegistry, store, cliIO = prevPR, prevHR, prevStore, prevIO
+		tmuxSendTextFn, tmuxSendKeysFn, tmuxCaptureFn, listPanesFn = prevText, prevKeys, prevCap, prevList
+		cliCodexEnterPause, cliCodexConfirmWait = prevPause, prevConfirm
+	})
+	cliCodexEnterPause = 40 * time.Millisecond
+	cliCodexConfirmWait = 0
+	cliIO = realCLITerm{}
+	store = NewStore()
+	paneRegistry = NewPaneRegistry()
+	hostRegistry = NewHostRegistry(filepath.Join(shortTempDir(t), "hosts-lock.json"))
+	stubPaneProbe(t, nil)
+
+	codexID := "codex:" + testCodexSID
+	store.Upsert(UpsertInput{Tool: ToolCodex, SessionID: testCodexSID, State: StateAwaitingInput, HasState: true})
+	paneRegistry.Register(&PaneRegistration{AgentID: codexID, Tool: ToolCodex, SessionID: testCodexSID, PaneID: "%58", Source: "hook"})
+	listPanesFn = func() ([]TmuxPane, error) {
+		return []TmuxPane{{PaneID: "%58", SessionName: "am-codex", CurrentCommand: "codex"}}, nil
+	}
+	tmuxCaptureFn = func(string, int, bool) (string, error) {
+		return "› \n\n  gpt-5.4 · 100% left\n", nil
+	}
+
+	// Concurrent cliSendMode and sendCodexTargetText on the same pane must not interleave.
+	var mu sync.Mutex
+	var events []string
+	started := make(chan struct{}, 1)
+	tmuxSendTextFn = func(pane, text string, enter bool) error {
+		mu.Lock()
+		events = append(events, "text:"+text)
+		mu.Unlock()
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+	tmuxSendKeysFn = func(pane string, keys []string) error {
+		mu.Lock()
+		events = append(events, "keys:"+strings.Join(keys, ","))
+		mu.Unlock()
+		return nil
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if _, err := cliSendMode(codexID, "first", ""); err != nil {
+			t.Errorf("cliSendMode: %v", err)
+		}
+	}()
+	<-started
+	if err := sendCodexTargetText("%58", "second"); err != nil {
+		t.Fatalf("sendCodexTargetText: %v", err)
+	}
+	wg.Wait()
+	want := "text:first|keys:Enter|text:second|keys:Enter"
+	if got := strings.Join(events, "|"); got != want {
+		t.Fatalf("interleaved terminal writes: got %q, want %q", got, want)
+	}
+
+	// Host socket dying between text and Enter must fall back to tmux Enter only, never retype text.
+	b := &boxHost{codex: true, drawn: true, echo: true}
+	h := serveBoxHost(t, b, os.Getpid(), "")
+	h, err := hostRegistry.Register(hostRegistration{
+		HostID: h.HostID, Pid: os.Getpid(), AgentPid: os.Getpid(), Agent: "codex", Cwd: "/tmp", TmuxPane: "%58", Socket: h.Socket,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hostRegistry.LinkByPane("%58", ToolCodex, testCodexSID) {
+		t.Fatal("failed to link test host")
+	}
+	// Make termLockKey match between host:<id> and %58.
+	if got := termLockKey(hostTarget(h.HostID)); got != termLockKey("%58") {
+		t.Fatalf("lock key mismatch: host=%q pane=%q", got, termLockKey("%58"))
+	}
+	// Close the host socket right after input lands so Enter gets errHostUnreachable.
+	var tmuxTexts, tmuxEnters int
+	tmuxSendTextFn = func(pane, text string, enter bool) error { tmuxTexts++; return nil }
+	tmuxSendKeysFn = func(pane string, keys []string) error { tmuxEnters++; return nil }
+	cliCodexEnterPause = 50 * time.Millisecond
+	go func() {
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			if in, _ := b.got(); len(in) > 0 {
+				os.Remove(h.Socket)
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	if _, _, err := withTerminalAt(codexID, true, func(target string) error {
+		return sendCodexTargetText(target, "send once")
+	}); err != nil {
+		t.Fatalf("withTerminalAt fallback failed: %v", err)
+	}
+	if tmuxTexts != 0 || tmuxEnters != 1 {
+		t.Fatalf("fallback replayed text or missed Enter: tmuxTexts=%d tmuxEnters=%d", tmuxTexts, tmuxEnters)
 	}
 }

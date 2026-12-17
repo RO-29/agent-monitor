@@ -586,11 +586,17 @@ func watchedPhaseOf(s *Session, sendable bool, pane string) string {
 	}
 	// An active input box without a busy indicator means the agent is waiting for input.
 	if s != nil && s.Tool != "" {
-		if strings.TrimSpace(terminalInputBox(s.Tool, pane)) != "" || ((s.Tool == ToolCursor || s.Tool == ToolCursorAgent) && cursorInputLine(pane)) {
+		_, codexReady := codexComposerState(pane)
+		if strings.TrimSpace(terminalInputBox(s.Tool, pane)) != "" ||
+			(s.Tool == ToolCodex && codexReady) ||
+			((s.Tool == ToolCursor || s.Tool == ToolCursorAgent) && cursorInputLine(pane)) {
 			return "ready"
 		}
-	} else if strings.TrimSpace(terminalInputBox(ToolClaude, pane)) != "" || strings.TrimSpace(terminalInputBox(ToolCodex, pane)) != "" || cursorInputLine(pane) {
-		return "ready"
+	} else {
+		_, codexReady := codexComposerState(pane)
+		if strings.TrimSpace(terminalInputBox(ToolClaude, pane)) != "" || codexReady || cursorInputLine(pane) {
+			return "ready"
+		}
 	}
 	if s == nil {
 		return "busy"

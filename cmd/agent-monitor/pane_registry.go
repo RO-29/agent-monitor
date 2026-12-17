@@ -40,16 +40,20 @@ type pendingWrapper struct {
 	CreatedAt  time.Time
 }
 
-const pendingTTL = 60 * time.Second
+// Allow startup menus (trust, hooks review, updates) to finish before wrapper pairing expires.
+const pendingTTL = 5 * time.Minute
 
 type PaneRegistry struct {
-	mu        sync.Mutex
-	byAgentID map[string]*PaneRegistration // agentId -> reg
-	byAlias   map[string]string            // alias  -> agentId
-	pending   []pendingWrapper             // wrapper announcements awaiting pairing
-	listeners map[int]func(PaneEvent)
-	nextLid   int
-	path      string // ~/.agent-monitor/panes.json
+	mu          sync.Mutex
+	byAgentID   map[string]*PaneRegistration // agentId -> reg
+	byAlias     map[string]string            // alias  -> agentId
+	pending     []pendingWrapper             // wrapper announcements awaiting pairing
+	paneEvicted map[string]map[string]bool   // paneId -> evicted sessionIds awaiting host reconciliation
+	paneLinkMu  sync.Map                     // paneId -> *sync.Mutex (serializes host linking outside mu)
+	listeners   map[int]func(PaneEvent)
+	nextLid     int
+	path        string // ~/.agent-monitor/panes.json
+	onRegister  func(reg *PaneRegistration, evictedOnPane []string)
 }
 
 type PaneEvent struct {
@@ -62,10 +66,11 @@ func NewPaneRegistry() *PaneRegistry {
 	dir := stateDir()
 	_ = os.MkdirAll(dir, 0o755)
 	pr := &PaneRegistry{
-		byAgentID: map[string]*PaneRegistration{},
-		byAlias:   map[string]string{},
-		listeners: map[int]func(PaneEvent){},
-		path:      filepath.Join(dir, "panes.json"),
+		byAgentID:   map[string]*PaneRegistration{},
+		byAlias:     map[string]string{},
+		paneEvicted: map[string]map[string]bool{},
+		listeners:   map[int]func(PaneEvent){},
+		path:        filepath.Join(dir, "panes.json"),
 	}
 	pr.loadFromDisk()
 	return pr
@@ -104,10 +109,66 @@ func (pr *PaneRegistry) broadcast(e PaneEvent) {
 	}
 }
 
+func (pr *PaneRegistry) lockPaneLink(paneID string) func() {
+	m, _ := pr.paneLinkMu.LoadOrStore(paneID, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// reconcileHostLink serializes pane-to-host linking per pane outside pr.mu so concurrent registrations stay ordered.
+func (pr *PaneRegistry) reconcileHostLink(paneID string) {
+	if paneID == "" {
+		return
+	}
+	defer pr.lockPaneLink(paneID)()
+	pr.mu.Lock()
+	var best *PaneRegistration
+	for _, r := range pr.byAgentID {
+		if r.PaneID != paneID {
+			continue
+		}
+		if best == nil || r.RegisteredAt > best.RegisteredAt {
+			best = r
+		}
+	}
+	var reg *PaneRegistration
+	if best != nil {
+		cp := *best
+		reg = &cp
+	}
+	var evicted []string
+	if set := pr.paneEvicted[paneID]; len(set) > 0 {
+		evicted = make([]string, 0, len(set))
+		for s := range set {
+			evicted = append(evicted, s)
+		}
+		delete(pr.paneEvicted, paneID)
+	}
+	cb := pr.onRegister
+	pr.mu.Unlock()
+	if reg == nil || reg.SessionID == "" {
+		return
+	}
+	if cb != nil {
+		cb(reg, evicted)
+		return
+	}
+	if pr == paneRegistry && hostRegistry != nil {
+		hostRegistry.linkByPane(reg.PaneID, reg.Tool, reg.SessionID, reg.Cwd, evicted)
+	}
+}
+
 // Register adds or replaces a registration (manual > wrapper > hook) and evicts others on the same pane.
 func (pr *PaneRegistry) Register(reg *PaneRegistration) {
+	if reg == nil {
+		return
+	}
 	if t := canonicalPaneTool(reg.Tool, reg.SessionID); t != reg.Tool {
 		reg.Tool, reg.AgentID = t, sid(t, reg.SessionID)
+	}
+	if codexInternalCwd(reg.Tool, reg.Cwd) {
+		return
 	}
 	if reg.RegisteredAt == 0 {
 		reg.RegisteredAt = time.Now().UnixMilli()
@@ -132,6 +193,15 @@ func (pr *PaneRegistry) Register(reg *PaneRegistration) {
 			continue
 		}
 		evicted = append(evicted, id)
+		if samePane && other.SessionID != "" {
+			if pr.paneEvicted == nil {
+				pr.paneEvicted = map[string]map[string]bool{}
+			}
+			if pr.paneEvicted[reg.PaneID] == nil {
+				pr.paneEvicted[reg.PaneID] = map[string]bool{}
+			}
+			pr.paneEvicted[reg.PaneID][other.SessionID] = true
+		}
 		delete(pr.byAgentID, id)
 		if other.Alias != "" {
 			delete(pr.byAlias, strings.ToLower(other.Alias))
@@ -141,12 +211,25 @@ func (pr *PaneRegistry) Register(reg *PaneRegistration) {
 	if reg.Alias != "" {
 		pr.byAlias[strings.ToLower(reg.Alias)] = reg.AgentID
 	}
+	// Consume any pending announcement for this pane once a real registration lands on it.
+	if reg.PaneID != "" && len(pr.pending) > 0 {
+		kept := pr.pending[:0]
+		for _, p := range pr.pending {
+			if p.PaneID == reg.PaneID {
+				continue
+			}
+			kept = append(kept, p)
+		}
+		pr.pending = kept
+	}
+	regCopy := *reg
 	pr.persistLocked()
 	pr.mu.Unlock()
 	for _, id := range evicted {
 		pr.broadcast(PaneEvent{Kind: "pane-forget", AgentID: id})
 	}
-	pr.broadcast(PaneEvent{Kind: "pane-register", Registration: reg})
+	pr.broadcast(PaneEvent{Kind: "pane-register", Registration: &regCopy})
+	pr.reconcileHostLink(regCopy.PaneID)
 }
 
 // DedupeByPane keeps only the newest registration per pane.
@@ -410,12 +493,41 @@ func (pr *PaneRegistry) ResolveRecipient(query string) *PaneRegistration {
 	return nil
 }
 
+// ByPane returns a copy of the newest registration for paneID, or nil.
+func (pr *PaneRegistry) ByPane(paneID string) *PaneRegistration {
+	if paneID == "" {
+		return nil
+	}
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	var best *PaneRegistration
+	for _, r := range pr.byAgentID {
+		if r.PaneID != paneID {
+			continue
+		}
+		if best == nil || r.RegisteredAt > best.RegisteredAt {
+			best = r
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	cp := *best
+	return &cp
+}
+
 // AnnouncePending records a wrapper launch to pair with the next session of its tool.
 func (pr *PaneRegistry) AnnouncePending(p pendingWrapper) {
 	p.CreatedAt = time.Now()
 	pr.mu.Lock()
-	pr.pending = append(pr.pending, p)
-	// GC expired entries while we're here.
+	kept := pr.pending[:0]
+	for _, old := range pr.pending {
+		if p.PaneID != "" && old.PaneID == p.PaneID {
+			continue
+		}
+		kept = append(kept, old)
+	}
+	pr.pending = append(kept, p)
 	pr.gcPendingLocked()
 	pr.mu.Unlock()
 }
@@ -431,33 +543,57 @@ func (pr *PaneRegistry) gcPendingLocked() {
 	pr.pending = kept
 }
 
+// sessionMatchesPending checks tool, cwd, and launch recency so old unregistered sessions cannot claim a new pane.
+func sessionMatchesPending(sess *Session, p pendingWrapper) bool {
+	if normalizeHostTool(p.Tool) != normalizeHostTool(sess.Tool) {
+		return false
+	}
+	if p.Cwd != "" && sess.Cwd != "" && filepath.Clean(p.Cwd) != filepath.Clean(sess.Cwd) {
+		return false
+	}
+	cutoff := p.CreatedAt.Add(-5 * time.Second).UnixMilli()
+	if sess.StartedAt > 0 && sess.StartedAt < cutoff {
+		startedNow := false
+		for i := len(sess.RecentEvents) - 1; i >= 0; i-- {
+			ev := sess.RecentEvents[i]
+			if ev.Kind == "SessionStart" && (ev.Ts == 0 || ev.Ts >= cutoff) {
+				startedNow = true
+				break
+			}
+		}
+		if !startedNow {
+			return false
+		}
+	}
+	return true
+}
+
 // PairWithSession registers the pane of a pending wrapper that matches a new session.
 func (pr *PaneRegistry) PairWithSession(sess *Session) {
-	if sess == nil {
+	if sess == nil || codexInternalCwd(sess.Tool, sess.Cwd) || sess.State == StateCompleted || sess.State == StateAbandoned {
 		return
 	}
 	pr.mu.Lock()
 	pr.gcPendingLocked()
-	var matched *pendingWrapper
-	idx := -1
-	for i := range pr.pending {
-		p := &pr.pending[i]
-		if p.Tool != sess.Tool {
-			continue
-		}
-		// cwd match preferred but tolerate when the wrapper had no cwd info.
-		if p.Cwd != "" && sess.Cwd != "" && p.Cwd != sess.Cwd {
-			continue
-		}
-		matched = p
-		idx = i
-		break
-	}
-	if matched == nil {
+	if pr.lookupLocked(sess.ID) != nil {
 		pr.mu.Unlock()
 		return
 	}
-	// Consume the pending entry.
+	idx := -1
+	matches := 0
+	for i := range pr.pending {
+		if !sessionMatchesPending(sess, pr.pending[i]) {
+			continue
+		}
+		idx = i
+		matches++
+	}
+	// Pair only when one pending announcement matches unambiguously.
+	if matches != 1 {
+		pr.mu.Unlock()
+		return
+	}
+	matched := pr.pending[idx]
 	pr.pending = append(pr.pending[:idx], pr.pending[idx+1:]...)
 	reg := &PaneRegistration{
 		AgentID:    sess.ID,

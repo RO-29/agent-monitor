@@ -573,6 +573,28 @@ type cliDeepTerm interface {
 	deepScreen(target string) (string, error)
 }
 
+type cliTxTerm interface {
+	withWriteLock(target string, fn func(text func(string, bool) error, keys func([]string) error) error) error
+}
+
+func (realCLITerm) withWriteLock(target string, fn func(text func(string, bool) error, keys func([]string) error) error) error {
+	defer termWriteLock(target)()
+	return fn(
+		func(s string, enter bool) error { return targetTextUnlocked(target, s, enter) },
+		func(k []string) error { return targetKeysUnlocked(target, k) },
+	)
+}
+
+func cliWriteTx(target string, fn func(text func(string, bool) error, keys func([]string) error) error) error {
+	if tx, ok := cliIO.(cliTxTerm); ok {
+		return tx.withWriteLock(target, fn)
+	}
+	return fn(
+		func(s string, enter bool) error { return cliIO.text(target, s, enter) },
+		func(k []string) error { return cliIO.keys(target, k) },
+	)
+}
+
 func (realCLITerm) screen(t string) (string, error)     { return targetCapture(t, 40, true) }
 func (realCLITerm) deepScreen(t string) (string, error) { return targetCapture(t, 200, true) }
 func (realCLITerm) typedScreen(t string) (string, error) {
@@ -598,10 +620,12 @@ func (realCLITerm) session(id string) *Session {
 }
 
 var (
-	cliIO        cliTerm  = realCLITerm{}
-	cliPause              = 400 * time.Millisecond
-	cliBangPause          = 150 * time.Millisecond
-	cliLocks     sync.Map // session id -> *sync.Mutex
+	cliIO               cliTerm  = realCLITerm{}
+	cliPause                     = 400 * time.Millisecond
+	cliBangPause                 = 150 * time.Millisecond
+	cliCodexEnterPause           = 300 * time.Millisecond
+	cliCodexConfirmWait          = 250 * time.Millisecond
+	cliLocks            sync.Map // session id -> *sync.Mutex
 )
 
 const (
@@ -1116,20 +1140,65 @@ func cliSendMode(id, text, mode string, attachments ...string) (cliSent, error) 
 		}
 	} else if tool == ToolCodex && ph == "busy" && !bang && mode == "queue" {
 		// Busy Codex queues a message with Tab and steers the active turn with Enter.
-		if err := cliIO.text(target, text, false); err != nil {
+		if err := cliWriteTx(target, func(sendText func(string, bool) error, sendKeys func([]string) error) error {
+			if err := sendText(text, false); err != nil {
+				return err
+			}
+			time.Sleep(cliCodexEnterPause)
+			return sendKeys([]string{"Tab"})
+		}); err != nil {
 			return cliSent{}, err
 		}
-		time.Sleep(cliBangPause)
-		if err := cliIO.keys(target, []string{"Tab"}); err != nil {
+	} else if tool == ToolCodex && bang {
+		// Codex treats an Enter inside its paste-burst window as a newline: hold the lock and pause before Enter.
+		if err := cliWriteTx(target, func(sendText func(string, bool) error, sendKeys func([]string) error) error {
+			if err := sendText("!", false); err != nil {
+				return err
+			}
+			time.Sleep(cliBangPause)
+			if err := sendText(strings.TrimLeft(text[1:], " "), false); err != nil {
+				return err
+			}
+			time.Sleep(cliCodexEnterPause)
+			return sendKeys([]string{"Enter"})
+		}); err != nil {
+			return cliSent{}, err
+		}
+	} else if tool == ToolCodex {
+		// Codex treats an Enter inside its paste-burst window as a newline: hold the lock across send and confirm.
+		if err := cliWriteTx(target, func(sendText func(string, bool) error, sendKeys func([]string) error) error {
+			if err := sendText(text, false); err != nil {
+				return err
+			}
+			time.Sleep(cliCodexEnterPause)
+			if err := sendKeys([]string{"Enter"}); err != nil {
+				return err
+			}
+			if ph != "busy" {
+				time.Sleep(cliCodexConfirmWait)
+				scr, err := cliIO.screen(target)
+				if err == nil && !panePromptOpen(scr) && detectStartPrompt(scr, "codex") == nil &&
+					paneActivity(scr) == "" && !reTUIBusy.MatchString(lastLines(scr, 30)) {
+					if box, drawn := codexComposerState(scr); drawn &&
+						!strings.EqualFold(strings.TrimSpace(box), "ask codex to do anything") &&
+						codexDraftMatchesPrompt(box, text) {
+						return sendKeys([]string{"Enter"})
+					}
+				}
+			}
+			return nil
+		}); err != nil {
 			return cliSent{}, err
 		}
 	} else if tool == ToolCursor || tool == ToolCursorAgent {
 		// Cursor's box takes text and an Enter that arrive together as one paste: pause before Enter.
-		if err := cliIO.text(target, text, false); err != nil {
-			return cliSent{}, err
-		}
-		time.Sleep(cliBangPause * 2)
-		if err := cliIO.keys(target, []string{"Enter"}); err != nil {
+		if err := cliWriteTx(target, func(sendText func(string, bool) error, sendKeys func([]string) error) error {
+			if err := sendText(text, false); err != nil {
+				return err
+			}
+			time.Sleep(cliBangPause * 2)
+			return sendKeys([]string{"Enter"})
+		}); err != nil {
 			return cliSent{}, err
 		}
 	} else if err := typeBang(func(t string, enter bool) error { return cliIO.text(target, t, enter) }, text, bang); err != nil {

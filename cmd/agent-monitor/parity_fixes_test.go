@@ -436,7 +436,7 @@ func TestParityTerminalInputBoxQueueAndStatusLine(t *testing.T) {
 	if _, err := cliSendMode(codexID, "steer msg", "steer"); err != nil {
 		t.Fatalf("codex steer send: %v", err)
 	}
-	if len(f.typed) != 1 || f.typed[0] != "steer msg⏎" || len(f.sent) != 0 {
+	if len(f.typed) != 1 || f.typed[0] != "steer msg" || len(f.sent) != 1 || f.sent[0][0] != "Enter" {
 		t.Fatalf("codex steer keys: typed=%v sent=%v", f.typed, f.sent)
 	}
 

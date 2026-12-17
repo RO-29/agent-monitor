@@ -148,6 +148,9 @@ func runServer() {
 	if dropped := paneRegistry.DedupeByPane(); len(dropped) > 0 {
 		log.Printf("pane dedupe: dropped %d duplicate-on-pane registration(s)", len(dropped))
 	}
+	if linked := backfillHostPaneLinks(hostRegistry, paneRegistry); linked > 0 {
+		log.Printf("host backfill: linked %d host(s) from pane registry", linked)
+	}
 	startTmuxBadges()
 	startMacPresence()
 	go func() {
@@ -578,7 +581,7 @@ func runServer() {
 		paneRegistry.Register(reg)
 		writeJSON(w, map[string]any{"ok": true, "agentId": reg.AgentID})
 	})
-	// POST /api/pane/announce: the next session of that tool and cwd within 60s inherits the pane.
+	// POST /api/pane/announce: the next session of that tool and cwd within pendingTTL inherits the pane.
 	mux.HandleFunc("/api/pane/announce", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -790,7 +793,16 @@ func runServer() {
 				writeJSON(w, map[string]any{"ok": true, "status": "delivered", "via": via})
 				return
 			}
-			rt, code, err := withTerminal(t.ToAgent, func(tg string) error { return targetText(tg, delivery, true) })
+			toTool := resolveWatched(t.ToAgent).Tool
+			if toTool == "" {
+				toTool, _ = splitAgentID(t.ToAgent)
+			}
+			rt, code, err := withTerminal(t.ToAgent, func(tg string) error {
+				if toTool == ToolCodex {
+					return sendCodexTargetText(tg, delivery)
+				}
+				return targetText(tg, delivery, true)
+			})
 			if err != nil {
 				if rt == nil {
 					_, _ = talkStore.Respond(id, "error", "recipient has no live pane")
@@ -1282,7 +1294,7 @@ func hookHandler(tool Tool) http.HandlerFunc {
 			handleHook(store, tool, p)
 		}
 		// Hooks run under `agent-monitor run` name their host, linking the session to it.
-		if hid := r.URL.Query().Get("host"); hid != "" && hostRegistry != nil {
+		if hid := r.URL.Query().Get("host"); hid != "" && hostRegistry != nil && !codexInternalCwd(tool, p.Cwd) {
 			ppid, _ := strconv.Atoi(r.URL.Query().Get("ppid"))
 			hostRegistry.LinkFromHook(hid, tool, p.SessionID, ppid)
 		}
@@ -1445,6 +1457,11 @@ func handleSessionSend(w http.ResponseWriter, r *http.Request) {
 	if tool == "" {
 		tool, rawID = splitAgentID(id)
 	}
+	if tool == "" || tool == "host" {
+		if h := hostForSession(id); h != nil && hostMatchesTool(h, ToolCodex) {
+			tool = ToolCodex
+		}
+	}
 	isBang := strings.HasPrefix(strings.TrimSpace(body.Text), "!")
 	// Claude UDS peer messaging is strictly for agent-to-agent calls; human prompts deliver over tmux.
 	if fromAgent && tool == ToolClaude && body.Enter && !isBang {
@@ -1476,7 +1493,12 @@ func handleSessionSend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	rt, code, err := withTerminal(id, func(t string) error { return targetText(t, body.Text, body.Enter) })
+	rt, code, err := withTerminal(id, func(t string) error {
+		if tool == ToolCodex && body.Enter && !isBang && body.Text != "" {
+			return sendCodexTargetText(t, body.Text)
+		}
+		return targetText(t, body.Text, body.Enter)
+	})
 	if err != nil {
 		writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 		return

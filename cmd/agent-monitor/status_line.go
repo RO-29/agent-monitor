@@ -120,31 +120,76 @@ func codexStatusLine(screen string) []string {
 
 var reCodexMenuRow = regexp.MustCompile(`^›\s*[1-9]\.`)
 
-// codexComposer is the text of Codex's input box ("› ..." above a blank line and the footer); "" when not drawn.
-func codexComposer(screen string) string {
+// codexComposerState returns Codex's input box text and whether the box is drawn above the footer.
+func codexComposerState(screen string) (string, bool) {
 	screen = reStatusANSI.ReplaceAllString(screen, "")
-	if panePromptOpen(screen) {
-		return ""
+	if panePromptOpen(screen) || detectStartPrompt(screen, "codex") != nil {
+		return "", false
 	}
-	lines := strings.Split(strings.TrimRight(screen, " \n\t"), "\n")
-	for i := len(lines) - 1; i >= 0 && i >= len(lines)-20; i-- {
+	lines := strings.Split(strings.TrimRight(screen, " \r\n\t"), "\n")
+	if len(lines) == 0 {
+		return "", false
+	}
+	// Find the blank line separating the composer from the bottom footer block.
+	footerStart := len(lines) - 1
+	for footerStart >= 0 {
+		t := strings.TrimSpace(lines[footerStart])
+		if t == "" {
+			break
+		}
+		if strings.HasPrefix(t, "›") {
+			return "", false
+		}
+		footerStart--
+	}
+	if footerStart < 0 || footerStart+1 >= len(lines) || !codexFooterBelow(lines[footerStart+1:]) {
+		return "", false
+	}
+	minRow := max(0, len(lines)-20)
+	for i := footerStart - 1; i >= minRow; i-- {
+		// Flush-left assistant bullets mark history above the composer, not an indented draft line.
+		if strings.HasPrefix(lines[i], "• ") {
+			return "", false
+		}
 		t := strings.TrimSpace(lines[i])
 		if !strings.HasPrefix(t, "›") {
 			continue
 		}
 		if reCodexMenuRow.MatchString(t) {
-			return ""
+			return "", false
 		}
 		out := []string{strings.TrimSpace(strings.TrimPrefix(t, "›"))}
-		for _, ln := range lines[i+1:] {
-			if strings.TrimSpace(ln) == "" {
-				return strings.Join(out, "\n")
-			}
+		for _, ln := range lines[i+1 : footerStart] {
 			out = append(out, strings.TrimSpace(ln))
 		}
-		return "" // no blank line and footer below: a menu row, not the input box
+		for len(out) > 1 && out[len(out)-1] == "" {
+			out = out[:len(out)-1]
+		}
+		return strings.Join(out, "\n"), true
 	}
-	return ""
+	return "", false
+}
+
+// codexFooterBelow rejects assistant output bullets at the bottom of the screen.
+func codexFooterBelow(below []string) bool {
+	nonBlank := 0
+	for _, ln := range below {
+		t := strings.TrimSpace(ln)
+		if t == "" {
+			continue
+		}
+		if strings.HasPrefix(t, "• ") {
+			return false
+		}
+		nonBlank++
+	}
+	return nonBlank > 0
+}
+
+// codexComposer is the text of Codex's input box ("› ..." above a blank line and the footer); "" when not drawn.
+func codexComposer(screen string) string {
+	text, _ := codexComposerState(screen)
+	return text
 }
 
 // cursorStatusLine reads the footer below Cursor CLI's "→ " input line; nil on non-Cursor or prompt screens.
