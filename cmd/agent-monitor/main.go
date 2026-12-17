@@ -388,83 +388,7 @@ func runServer() {
 	}
 
 	// Send text or Ctrl-C to a session's pane; the pane is resolved on each call.
-	mux.HandleFunc("/api/session/send/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		id := strings.TrimPrefix(r.URL.Path, "/api/session/send/")
-		var body struct {
-			Text  string `json:"text"`
-			Enter bool   `json:"enter"`
-			Pane  string `json:"pane"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
-			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		body.Text = typedText(body.Text)
-		// "!" runs a shell command in Claude Code with no approval.
-		if belowAdmin(r) && strings.HasPrefix(strings.TrimSpace(body.Text), "!") {
-			writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "a ! shell command needs admin access"})
-			return
-		}
-		// An agent's message must not land in another agent's permission menu, where "1" or "y" would approve it.
-		if r.URL.Query().Get("from") == "agent" && sessionWaitsForPermission(id) {
-			writeJSONStatus(w, http.StatusConflict, map[string]any{"error": "the recipient waits for a permission answer; try again after the person answers it"})
-			return
-		}
-		if drivenSessionAction(w, id, "send", body.Text) {
-			return
-		}
-		if code, gerr := wave5CheckSendAllowed(id); gerr != nil {
-			writeJSONStatus(w, code, map[string]any{"error": gerr.Error()})
-			return
-		}
-		ref := resolveWatched(id)
-		tool := ref.Tool
-		rawID := ref.RawID
-		if tool == "" {
-			tool, rawID = splitAgentID(id)
-		}
-		isBang := strings.HasPrefix(strings.TrimSpace(body.Text), "!")
-		// Track 1: try Claude Code 2.1.348 UDS direct messaging before tmux fallback.
-		if tool == ToolClaude && body.Enter && !isBang {
-			wp := watchedPane(id)
-			tmuxHint := firstOf(wp.TmuxTarget, wp.PaneID)
-			if ok, _, _ := tryClaudeUDSSend(r.Context(), id, tmuxHint, body.Text); ok {
-				writeJSON(w, map[string]any{"ok": true, "via": "claude-uds", "transport": "claude-uds"})
-				return
-			}
-		}
-		// Track 2: Codex Desktop zero-focus 4-tier send (bridge -> hooks followup -> wake -> existing fallback).
-		if tool == ToolCodex && body.Enter && !isBang {
-			if ok, tr, _ := deliverCodexDesktopZeroFocus(r.Context(), rawID, body.Text); ok {
-				writeJSON(w, map[string]any{"ok": true, "via": tr, "transport": tr})
-				return
-			}
-		}
-		if via, ok := deliverWatchedPrompt(id, body.Text, body.Enter); ok {
-			writeJSON(w, map[string]any{"ok": true, "via": via, "transport": via})
-			return
-		}
-		if body.Enter && !watchedPane(id).Sendable && codexDesktopAppInstalled() {
-			if rawID := codexDesktopTargetID(id); rawID != "" {
-				if err := codexQueueMessageAndWakeDesktop(r.Context(), rawID, body.Text); err != nil {
-					writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
-					return
-				}
-				writeJSON(w, map[string]any{"ok": true, "via": "codex-desktop", "transport": "codex-desktop"})
-				return
-			}
-		}
-		rt, code, err := withTerminal(id, func(t string) error { return targetText(t, body.Text, body.Enter) })
-		if err != nil {
-			writeJSONStatus(w, code, map[string]any{"error": err.Error()})
-			return
-		}
-		writeJSON(w, map[string]any{"ok": true, "transport": "tmux", "pane": rt.PaneID, "session": rt.SessionName, "host": rt.HostID})
-	})
+	mux.HandleFunc("/api/session/send/", handleSessionSend)
 	// Send tmux key names to the pane, for example {keys: ["1", "Enter"]}.
 	mux.HandleFunc("/api/session/keys/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -1479,4 +1403,83 @@ func cancelKeyFor(id, signal string) string {
 		return "Escape"
 	}
 	return "C-c"
+}
+
+func handleSessionSend(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/api/session/send/")
+	var body struct {
+		Text  string `json:"text"`
+		Enter bool   `json:"enter"`
+		Pane  string `json:"pane"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	body.Text = typedText(body.Text)
+	// "!" runs a shell command in Claude Code with no approval.
+	if belowAdmin(r) && strings.HasPrefix(strings.TrimSpace(body.Text), "!") {
+		writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "a ! shell command needs admin access"})
+		return
+	}
+	fromAgent := r.URL.Query().Get("from") == "agent"
+	// An agent's message must not land in another agent's permission menu, where "1" or "y" would approve it.
+	if fromAgent && sessionWaitsForPermission(id) {
+		writeJSONStatus(w, http.StatusConflict, map[string]any{"error": "the recipient waits for a permission answer; try again after the person answers it"})
+		return
+	}
+	if drivenSessionAction(w, id, "send", body.Text) {
+		return
+	}
+	if code, gerr := wave5CheckSendAllowed(id); gerr != nil {
+		writeJSONStatus(w, code, map[string]any{"error": gerr.Error()})
+		return
+	}
+	ref := resolveWatched(id)
+	tool := ref.Tool
+	rawID := ref.RawID
+	if tool == "" {
+		tool, rawID = splitAgentID(id)
+	}
+	isBang := strings.HasPrefix(strings.TrimSpace(body.Text), "!")
+	// Claude UDS peer messaging is strictly for agent-to-agent calls; human prompts deliver over tmux.
+	if fromAgent && tool == ToolClaude && body.Enter && !isBang {
+		wp := watchedPane(id)
+		tmuxHint := firstOf(wp.TmuxTarget, wp.PaneID)
+		if ok, _, _ := tryClaudeUDSSend(r.Context(), id, tmuxHint, body.Text); ok {
+			writeJSON(w, map[string]any{"ok": true, "via": "claude-uds", "transport": "claude-uds"})
+			return
+		}
+	}
+	// Track 2: Codex Desktop zero-focus 4-tier send (bridge -> hooks followup -> wake -> existing fallback).
+	if tool == ToolCodex && body.Enter && !isBang {
+		if ok, tr, _ := deliverCodexDesktopZeroFocus(r.Context(), rawID, body.Text); ok {
+			writeJSON(w, map[string]any{"ok": true, "via": tr, "transport": tr})
+			return
+		}
+	}
+	if via, ok := deliverWatchedPrompt(id, body.Text, body.Enter); ok {
+		writeJSON(w, map[string]any{"ok": true, "via": via, "transport": via})
+		return
+	}
+	if body.Enter && !watchedPane(id).Sendable && codexDesktopAppInstalled() {
+		if rawID := codexDesktopTargetID(id); rawID != "" {
+			if err := codexQueueMessageAndWakeDesktop(r.Context(), rawID, body.Text); err != nil {
+				writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true, "via": "codex-desktop", "transport": "codex-desktop"})
+			return
+		}
+	}
+	rt, code, err := withTerminal(id, func(t string) error { return targetText(t, body.Text, body.Enter) })
+	if err != nil {
+		writeJSONStatus(w, code, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "transport": "tmux", "pane": rt.PaneID, "session": rt.SessionName, "host": rt.HostID})
 }

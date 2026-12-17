@@ -111,6 +111,9 @@ type summaryEntry struct {
 	computedState State
 }
 
+// traceSummaryGen bumps when trace parsing changes so cached SQLite summaries rebuild on restart.
+const traceSummaryGen = "2"
+
 func initTraceTables(db *SessionDB) {
 	summaryCache.mu.Lock()
 	summaryCache.db = db
@@ -118,13 +121,47 @@ func initTraceTables(db *SessionDB) {
 	if db == nil {
 		return
 	}
-	_, _ = db.db.Exec(`
+	if _, err := db.db.Exec(`
 		CREATE TABLE IF NOT EXISTS trace_summaries (
 			id TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, data TEXT NOT NULL
 		);
 		CREATE TABLE IF NOT EXISTS chapters (
 			segment_id TEXT PRIMARY KEY, data TEXT NOT NULL, enriched_at INTEGER, model TEXT
-		);`)
+		);
+		CREATE TABLE IF NOT EXISTS trace_meta (
+			k TEXT PRIMARY KEY, v TEXT NOT NULL
+		);`); err != nil {
+		log.Printf("trace: init tables failed: %v", err)
+		return
+	}
+	var storedGen string
+	_ = db.db.QueryRow(`SELECT v FROM trace_meta WHERE k='summary_gen'`).Scan(&storedGen)
+	if storedGen != traceSummaryGen {
+		tx, err := db.db.Begin()
+		if err != nil {
+			log.Printf("trace: summary gen migration begin failed: %v", err)
+			return
+		}
+		if _, err := tx.Exec(`DELETE FROM trace_summaries`); err != nil {
+			_ = tx.Rollback()
+			log.Printf("trace: summary gen migration delete failed: %v", err)
+			return
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO trace_meta(k, v) VALUES('summary_gen', ?)`, traceSummaryGen); err != nil {
+			_ = tx.Rollback()
+			log.Printf("trace: summary gen migration write failed: %v", err)
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			log.Printf("trace: summary gen migration commit failed: %v", err)
+			return
+		}
+		summaryCache.mu.Lock()
+		summaryCache.m = map[string]*summaryEntry{}
+		summaryCache.mu.Unlock()
+		log.Printf("trace: summary gen %q -> %q; cleared cached summaries", storedGen, traceSummaryGen)
+		return
+	}
 	rows, err := db.db.Query(`SELECT id, size, mtime, data FROM trace_summaries`)
 	if err != nil {
 		return

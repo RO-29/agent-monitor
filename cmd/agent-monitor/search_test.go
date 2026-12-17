@@ -497,3 +497,47 @@ func TestOpencodeIndex(t *testing.T) {
 		t.Fatalf("docs after update = %d, want %d", got, docs+1)
 	}
 }
+
+func TestSearchIndexesClaudePeerTurns(t *testing.T) {
+	home := t.TempDir()
+	proj := filepath.Join(home, ".claude", "projects", "p1")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(proj, "peer-search.jsonl")
+	lines := strings.Join([]string{
+		`{"type":"user","cwd":"/work/repo","timestamp":"2026-11-11T10:00:00Z","isMeta":true,"turnOrigin":"peer","origin":{"kind":"peer","from":"unknown"},"message":{"role":"user","content":"Another Claude session sent a message:\ncheck zebra peering route\n\nThis came from another Claude session."}}`,
+		`{"type":"user","cwd":"/work/repo","timestamp":"2026-11-11T10:00:05Z","isMeta":true,"turnOrigin":"peer","origin":{"kind":"peer","from":"uds:/tmp/p.sock","name":"peer-x","body":"inspect giraffe peer body"},"message":{"role":"user","content":"wrapped"}}`,
+		`{"type":"user","cwd":"/work/repo","timestamp":"2026-11-11T10:00:10Z","isMeta":true,"message":{"role":"user","content":"secretmeta should stay skipped"}}`,
+		`{"type":"user","cwd":"/work/repo","timestamp":"2026-11-11T10:00:15Z","isMeta":true,"isSidechain":true,"turnOrigin":"peer","origin":{"kind":"peer","from":"unknown"},"message":{"role":"user","content":"Another Claude session sent a message:\nsidechainpeer skipped\n\nThis came from another Claude session."}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(p, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ix, _ := newTestIndex(t)
+	if err := ix.indexFile(p, "claude"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []struct{ q, snippet string }{
+		{"zebra", "zebra"},
+		{"giraffe", "giraffe"},
+	} {
+		res, err := ix.search(parseSearchQuery(want.q, nil), "", "", 10, 0, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Hits) != 1 || res.Hits[0].Kind != "prompt" || strings.Contains(res.Hits[0].Snippet, "Another Claude session") {
+			t.Fatalf("search(%q) = %+v", want.q, res.Hits)
+		}
+	}
+	for _, skip := range []string{"secretmeta", "sidechainpeer"} {
+		res, err := ix.search(parseSearchQuery(skip, nil), "", "", 10, 0, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Hits) != 0 {
+			t.Fatalf("search(%q) should skip, got %+v", skip, res.Hits)
+		}
+	}
+}

@@ -71,6 +71,7 @@ func TestWave5ClaudeUDSSendAndFallback(t *testing.T) {
 		gotMu   sync.Mutex
 		gotAuth string
 		gotText string
+		gotHits int
 	)
 	claudeUDSTestStartServer(t, sockPath, func(c net.Conn) {
 		r := bufio.NewReader(c)
@@ -102,6 +103,7 @@ func TestWave5ClaudeUDSSendAndFallback(t *testing.T) {
 		_ = json.Unmarshal([]byte(line2), &msg)
 		gotMu.Lock()
 		gotText = msg.Message.Content
+		gotHits++
 		gotMu.Unlock()
 		_, _ = io.WriteString(c, `{"type":"user_message_accepted"}`+"\n")
 	})
@@ -123,28 +125,102 @@ func TestWave5ClaudeUDSSendAndFallback(t *testing.T) {
 
 	setWave5PathsForTest(t, sessionsDir, "", "", "", "", "")
 
-	delivered, res, err := tryClaudeUDSSend(context.Background(), "claude:"+sessUUID, "", "hello via uds")
-	if err != nil || !delivered || res == nil || !res.Accepted {
-		t.Fatalf("tryClaudeUDSSend primary failed: delivered=%v res=%+v err=%v", delivered, res, err)
+	// Capabilities put tmux first for watched Claude panes while exposing claudeUdsReady.
+	refreshClaudeLiveCache()
+	w5cap := buildThreadWave5Cap(ToolClaude, sessUUID, nil, true)
+	if !w5cap.ClaudeUDSReady || len(w5cap.Transports) < 2 || w5cap.Transports[0] != "tmux" || w5cap.Transports[1] != "claude-uds" {
+		t.Fatalf("buildThreadWave5Cap = %+v, want tmux first + claudeUdsReady", w5cap)
+	}
+
+	// Human send via cliSendMode MUST go over tmux target, NEVER claude-uds.
+	_, cf := setupCLITest(t)
+	cf.screens = []string{scrEmpty, scrEmpty}
+	cf.sess = &Session{ID: "claude:" + sessUUID, Tool: ToolClaude, State: StateIdle}
+	if _, err := cliSendMode("claude:"+sessUUID, "human prompt via tmux", ""); err != nil {
+		t.Fatalf("cliSendMode failed: %v", err)
+	}
+	if len(cf.typed) != 1 || !strings.HasPrefix(cf.typed[0], "human prompt via tmux") {
+		t.Fatalf("cliSendMode did not type to tmux target: typed=%v", cf.typed)
 	}
 	gotMu.Lock()
-	if gotAuth != token || gotText != "hello via uds" {
-		t.Fatalf("UDS server received auth=%q text=%q, want token & 'hello via uds'", gotAuth, gotText)
+	hitsAfterCLI := gotHits
+	gotMu.Unlock()
+	if hitsAfterCLI != 0 {
+		t.Fatalf("cliSendMode sent %d human frames over claude-uds, want 0", hitsAfterCLI)
+	}
+
+	// Human HTTP POST /api/session/send/ (no ?from=agent) MUST deliver over tmux (HTTP 200), NEVER claude-uds.
+	prevReg, prevSend, prevList := paneRegistry, tmuxSendTextFn, listPanesFn
+	t.Cleanup(func() { paneRegistry, tmuxSendTextFn, listPanesFn = prevReg, prevSend, prevList })
+	paneRegistry = NewPaneRegistry()
+	paneRegistry.byAgentID["claude:"+sessUUID] = &PaneRegistration{AgentID: "claude:" + sessUUID, Tool: ToolClaude, SessionID: sessUUID, PaneID: "%99"}
+	listPanesFn = func() ([]TmuxPane, error) {
+		return []TmuxPane{{PaneID: "%99", SessionName: "work", WindowID: "@1", PanePID: pid, CurrentCommand: "claude"}}, nil
+	}
+	var tmuxSent []string
+	tmuxSendTextFn = func(pane, text string, enter bool) error {
+		tmuxSent = append(tmuxSent, fmt.Sprintf("%s:%v:%s", pane, enter, text))
+		return nil
+	}
+	humanReq := httptest.NewRequest(http.MethodPost, "/api/session/send/claude:"+sessUUID, strings.NewReader(`{"text":"yes check @README.md","enter":true}`))
+	humanRec := httptest.NewRecorder()
+	handleSessionSend(humanRec, humanReq)
+	if humanRec.Code != http.StatusOK || !strings.Contains(humanRec.Body.String(), `"transport":"tmux"`) || strings.Contains(humanRec.Body.String(), `"claude-uds"`) {
+		t.Fatalf("human /api/session/send unexpected response: status=%d body=%s", humanRec.Code, humanRec.Body.String())
+	}
+	if len(tmuxSent) != 1 || !strings.Contains(tmuxSent[0], "%99:true:yes check @README.md") {
+		t.Fatalf("human /api/session/send tmux payload = %v, want [@README.md via %%99]", tmuxSent)
+	}
+	gotMu.Lock()
+	hitsAfterHumanHTTP := gotHits
+	gotMu.Unlock()
+	if hitsAfterHumanHTTP != 0 {
+		t.Fatalf("human /api/session/send delivered %d frames over claude-uds, want 0", hitsAfterHumanHTTP)
+	}
+
+	// Agent-to-agent HTTP POST /api/session/send/?from=agent DOES use claude-uds.
+	agentReq := httptest.NewRequest(http.MethodPost, "/api/session/send/claude:"+sessUUID+"?from=agent", strings.NewReader(`{"text":"peer agent ping","enter":true}`))
+	agentRec := httptest.NewRecorder()
+	handleSessionSend(agentRec, agentReq)
+	if agentRec.Code != http.StatusOK || !strings.Contains(agentRec.Body.String(), `"claude-uds"`) {
+		t.Fatalf("agent /api/session/send failed: status=%d body=%s", agentRec.Code, agentRec.Body.String())
+	}
+	gotMu.Lock()
+	if gotAuth != token || gotText != "peer agent ping" || gotHits != 1 {
+		t.Fatalf("UDS server received auth=%q text=%q hits=%d", gotAuth, gotText, gotHits)
 	}
 	gotMu.Unlock()
 
 	// Fallback when socket is absent: returns delivered=false cleanly for tmux fallback.
 	_ = os.Remove(sockPath)
-	delivered, _, _ = tryClaudeUDSSend(context.Background(), "claude:"+sessUUID, "%99", "fallback msg")
+	delivered, _, _ := tryClaudeUDSSend(context.Background(), "claude:"+sessUUID, "%99", "fallback msg")
 	if delivered {
 		t.Fatal("expected delivered=false after socket removal so tmux fallback runs")
 	}
 
-	// Non-blocking cache enriches Claude session lookup.
+	// Non-blocking cache enriches Claude session lookup; unreachable pane with no UDS exposes empty Transports.
 	refreshClaudeLiveCache()
 	live, ok := lookupClaudeLiveCached(sessUUID, "")
 	if !ok || live.Status != "idle" || live.Name != "wave5-test" {
 		t.Fatalf("lookupClaudeLiveCached = (%+v, %v), want idle/wave5-test", live, ok)
+	}
+	w5none := buildThreadWave5Cap(ToolClaude, sessUUID, nil, false)
+	if w5none.ClaudeUDSReady || len(w5none.Transports) != 0 {
+		t.Fatalf("unreachable pane without UDS must expose empty Transports, got %+v", w5none)
+	}
+
+	// Queue reconciliation: un-dequeued peer message must NOT drop an unrelated human queued item;
+	// dequeued peer message reconciles cleanly.
+	var qs cliQueueState
+	qs.line(1, []byte(`{"type":"queue-operation","operation":"enqueue","content":"continue","timestamp":"2026-11-11T10:00:00Z"}`))
+	qs.line(2, []byte(`{"type":"user","timestamp":"2026-11-11T10:00:01Z","isMeta":true,"turnOrigin":"peer","origin":{"kind":"peer","from":"unknown"},"message":{"role":"user","content":"Another Claude session sent a message:\ncontinue\n\nThis came from another Claude session."}}`))
+	if len(qs.items) != 1 {
+		t.Fatalf("un-dequeued peer message dropped queued human item: items=%+v", qs.items)
+	}
+	qs.line(3, []byte(`{"type":"queue-operation","operation":"dequeue","timestamp":"2026-11-11T10:00:02Z"}`))
+	qs.line(4, []byte(`{"type":"user","timestamp":"2026-11-11T10:00:03Z","isMeta":true,"turnOrigin":"peer","origin":{"kind":"peer","from":"unknown"},"message":{"role":"user","content":"Another Claude session sent a message:\ncontinue\n\nThis came from another Claude session."}}`))
+	if len(qs.items) != 0 || len(qs.recent) != 0 {
+		t.Fatalf("cliQueueState did not reconcile dequeued peer delivery: items=%+v recent=%+v", qs.items, qs.recent)
 	}
 }
 

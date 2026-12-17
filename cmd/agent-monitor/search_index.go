@@ -28,15 +28,15 @@ type searchIndex struct {
 	mathFns  bool
 	throttle float64 // sleep this many times the work time (3 = 25% duty)
 
-	mu           sync.Mutex
-	prunedAt     time.Time
-	indexing     bool
-	lastRunAt    int64
-	firstPassMs  int64
-	firstPassAt  int64
-	bytesIndexed int64
-	spansN       int64 // last spans count, valid while spansFor is bytesIndexed+1
-	spansFor     int64
+	mu            sync.Mutex
+	prunedAt      time.Time
+	indexing      bool
+	lastRunAt     int64
+	firstPassMs   int64
+	firstPassAt   int64
+	bytesIndexed  int64
+	spansN        int64 // last spans count, valid while spansFor is bytesIndexed+1
+	spansFor      int64
 	totalFiles    int
 	fullScanAt    time.Time
 	fullScanHome  string
@@ -89,7 +89,7 @@ func openSearchIndex(path string) (*searchIndex, error) {
 }
 
 // searchIndexGen bumps when parsing changes what old transcripts index; a lower stored gen rebuilds the index.
-const searchIndexGen = 2 // 2: user slash and ! commands
+const searchIndexGen = 3 // 3: unwrap isMeta peer user turns
 
 func (ix *searchIndex) migrate() error {
 	var gen int

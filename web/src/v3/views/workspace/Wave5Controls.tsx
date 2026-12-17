@@ -417,7 +417,7 @@ function ClaudeSection({ sessionId, cwd, needsInput, caps }: Wave5DrawerProps) {
           <span>Desktop Handoff & UDS</span>
           <span className={`w5-pill${w5?.claudeUdsReady ? " is-native" : ""}`}>
             <span className={`w5-dot ${w5?.claudeUdsReady ? "is-ok" : ""}`} aria-hidden="true" />
-            <span>{w5?.claudeUdsReady ? "UDS Direct Ready" : "Standard"}</span>
+            <span>{w5?.claudeUdsReady ? "UDS Live & Peer Ready" : "Standard"}</span>
           </span>
         </div>
         {w5?.claudeLiveStatus && (
@@ -1496,6 +1496,12 @@ export function Wave5SideBox({
         <div className="w5-side-kv">
           <span className="muted">Delivery</span>
           <span className="mono">{active.label}</span>
+        </div>
+      )}
+      {(w5?.claudeUdsReady || claudeUdsReady) && (
+        <div className="w5-side-kv">
+          <span className="muted">UDS socket</span>
+          <span className="mono">Live & peer ready</span>
         </div>
       )}
       {(w5?.claudeLiveStatus || liveStatus) && (

@@ -524,11 +524,17 @@ func (p *claudeTraceParser) parseFile(path, parentID string, depth int) bool {
 			}
 			continue
 		}
+		var text, peerFrom string
+		var isPeer, isToolResult, isUserText, isAssistantText bool
 		if meta, _ := j["isMeta"].(bool); meta {
-			continue
+			if pt, pf, _, ok := claudePeerLine(line); ok {
+				text, peerFrom, isPeer, isUserText = pt, pf, true, true
+			} else {
+				continue
+			}
+		} else {
+			text, isToolResult, isUserText, isAssistantText = extractClaudeContent(j)
 		}
-
-		text, isToolResult, isUserText, isAssistantText := extractClaudeContent(j)
 
 		// Token usage on assistant turns → current turn + live context size.
 		if usage, _ := msg["usage"].(map[string]any); usage != nil && !isChild {
@@ -583,10 +589,17 @@ func (p *claudeTraceParser) parseFile(path, parentID string, depth int) bool {
 		// Real user prompt → close the previous turn, open a new one.
 		if isUserText && !isToolResult && !isChild {
 			prompt := claudePromptText(text)
+			if isPeer {
+				prompt = strings.TrimSpace(text)
+			}
 			if prompt != "" {
 				p.sawFirstPrompt = true
 				p.closeTurn(p.lastAct)
-				u := Span{ID: spanID("u", fmt.Sprint(ts)+prompt[:min(len(prompt), 40)]), Kind: "user", Name: "you", Ts: ts, Depth: 0, Fam: "user", Text: clipString(prompt, 400)}
+				uName := "you"
+				if peerFrom != "" && peerFrom != "unknown" {
+					uName = "peer"
+				}
+				u := Span{ID: spanID("u", fmt.Sprint(ts)+prompt[:min(len(prompt), 40)]), Kind: "user", Name: uName, Ts: ts, Depth: 0, Fam: "user", Text: clipString(prompt, 400)}
 				if isCorrection(prompt, ts, p.lastEditTs) {
 					u.Flag = "correction"
 					tr.Learnings = append(tr.Learnings, Learning{ID: spanID("lrn", u.ID), Source: "correction", Text: clipString(prompt, 240),

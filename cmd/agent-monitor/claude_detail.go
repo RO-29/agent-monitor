@@ -149,6 +149,9 @@ func (agg *claudeAggregate) addLine(line []byte, detailOut *SessionDetail, pendi
 	}
 
 	text, isToolResult, isUserText, isAssistantText := extractClaudeContent(j)
+	if peerText, _, _, ok := claudePeerLine(line); ok {
+		text, isToolResult, isUserText, isAssistantText = peerText, false, true, false
+	}
 	// A /clear at the top of the transcript means this session continues a
 	// previous one in the same terminal — the linkage signal for chaining.
 	if isUserText && agg.FirstMessage == "" && strings.HasPrefix(strings.TrimSpace(text), "<command-name>/clear") {

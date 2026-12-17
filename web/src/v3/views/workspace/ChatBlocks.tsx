@@ -85,10 +85,11 @@ export function MsgMeta({ it, mine }: { it: OItem; mine?: boolean }) {
   const ctx = useContext(ChatAgentCtx);
   const agent = ctx || agentKey(it.threadId);
   const at = clockOf(it.startedAt);
+  const label = mine && it.by === "peer" ? "Peer" : mine ? "You" : agentName(agent);
   return (
     <div className={`wmeta ${mine ? "wmeta-u" : ""}`} title={toMs(it.startedAt) ? new Date(toMs(it.startedAt)).toLocaleString() : undefined}>
-      {mine ? <span className="wmeta-i" role="img" aria-label="You"><PersonIcon /></span> : <AgentIcon agent={agent} size={12} />}
-      <span>{mine ? "You" : agentName(agent)}</span>
+      {mine ? <span className="wmeta-i" role="img" aria-label={label}><PersonIcon /></span> : <AgentIcon agent={agent} size={12} />}
+      <span>{label}</span>
       {at && <span className="muted">· {at}</span>}
     </div>
   );
@@ -636,7 +637,7 @@ function RunBlockImpl({ run, items, now, after, diff, onDiff, idle, boxed }: Run
       data-turn-id={`u:${u.id}`}
       data-turn-role="user"
       data-turn-group={turnKey}
-      data-turn-speaker="You"
+      data-turn-speaker={u.by === "peer" ? "Peer" : "You"}
       data-turn-prompt={uPrompt || (u.attachments?.length ? "Attached file" : "")}
       data-turn-snippet={uPrompt.slice(0, 120)}
       data-turn-time={clockOf(u.startedAt)}

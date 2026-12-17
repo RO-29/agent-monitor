@@ -164,7 +164,7 @@ func lookupClaudeLiveCached(rawID, tmuxTarget string) (ClaudeLiveSession, bool) 
 	return ClaudeLiveSession{}, false
 }
 
-// tryClaudeUDSSend attempts Claude Code UDS delivery first and reports whether tmux fallback is needed.
+// tryClaudeUDSSend delivers agent-to-agent peer messages over Claude Code UDS.
 func tryClaudeUDSSend(ctx context.Context, sessionID, tmuxTarget, text string) (bool, *ClaudeUDSResult, error) {
 	dir := getWave5ClaudeSessionsDir()
 	_, rawID := splitAgentID(sessionID)
@@ -2580,7 +2580,7 @@ type ThreadWave5Cap struct {
 	Transports        []string               `json:"transports,omitempty"`
 }
 
-func buildThreadWave5Cap(tool Tool, rawID string, drv any) *ThreadWave5Cap {
+func buildThreadWave5Cap(tool Tool, rawID string, drv any, paneSendable bool) *ThreadWave5Cap {
 	cap := &ThreadWave5Cap{}
 	switch tool {
 	case ToolClaude:
@@ -2589,10 +2589,14 @@ func buildThreadWave5Cap(tool Tool, rawID string, drv any) *ThreadWave5Cap {
 			cap.ClaudeLiveStatus = live.Status
 			cap.ClaudeLiveName = live.Name
 		}
-		if cap.ClaudeUDSReady {
-			cap.Transports = []string{"claude-uds", "tmux"}
-		} else {
-			cap.Transports = []string{"tmux"}
+		if paneSendable {
+			if cap.ClaudeUDSReady {
+				cap.Transports = []string{"tmux", "claude-uds"}
+			} else {
+				cap.Transports = []string{"tmux"}
+			}
+		} else if cap.ClaudeUDSReady {
+			cap.Transports = []string{"claude-uds"}
 		}
 	case ToolCodex:
 		if _, ok := getCodexHookMgr().SessionState(rawID); ok {

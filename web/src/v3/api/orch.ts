@@ -133,7 +133,7 @@ export interface OItem {
   childId?: string; // phase 7, review items
   parentId?: string; // a tool call a Code Mode script made: the script item's id
   wakeRuns?: { n: number; since: number }; // set in the UI: this scheduled turn folds n identical earlier ones
-  by?: "user" | "schedule"; // "user": a ! or slash command the user ran; "schedule": a turn a scheduled task started
+  by?: "user" | "schedule" | "peer"; // "user": a ! or slash command; "schedule": scheduled wakeup; "peer": cross-session agent message
   bg?: boolean; // a ! command moved to the background; output fills from its task file
 }
 export interface OAttachment {

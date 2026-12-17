@@ -325,10 +325,20 @@ func (p *wParser) claudeLine(off int64, b []byte, start bool) {
 		return
 	}
 	if start && j.Message != nil {
-		if j.IsMeta && j.WakeupSource != "" {
-			text, _ := claudeUserText(j.Message.Content)
-			p.startTurn(off, ts, wakeupLabel(j.WakeupSource, text))
-			p.cur.user.it.By = "schedule"
+		if j.IsMeta {
+			if j.WakeupSource != "" {
+				text, _ := claudeUserText(j.Message.Content)
+				p.startTurn(off, ts, wakeupLabel(j.WakeupSource, text))
+				p.cur.user.it.By = "schedule"
+				return
+			}
+			if text, from, pts, ok := claudePeerLine(b); ok {
+				p.startTurn(off, firstNonZero(pts, ts), text)
+				if from != "" && from != "unknown" && p.cur != nil && p.cur.user != nil {
+					p.cur.user.it.By = "peer"
+				}
+				return
+			}
 			return
 		}
 		text, _ := claudeUserText(j.Message.Content)
@@ -378,6 +388,15 @@ func (p *wParser) claudeLine(off int64, b []byte, start bool) {
 		p.startTurn(off, ts, wakeupLabel(j.WakeupSource, text))
 		p.cur.user.it.By = "schedule"
 		return
+	}
+	if j.Type == "user" && j.IsMeta && j.Message != nil {
+		if text, from, pts, ok := claudePeerLine(b); ok {
+			p.startTurn(off, firstNonZero(pts, ts), text)
+			if from != "" && from != "unknown" && p.cur != nil && p.cur.user != nil {
+				p.cur.user.it.By = "peer"
+			}
+			return
+		}
 	}
 	if j.Type == "user" && j.Message != nil && !j.IsCompactSummary && (p.cur != nil && p.cur.cmd || bytes.Contains(b, bLocalCmd) || bytes.Contains(b, bTaskNote)) &&
 		p.claudeUserCmd(off, ts, j.IsMeta, j.Message.Content) {
@@ -495,27 +514,39 @@ func (p *wParser) claudeLine(off int64, b []byte, start bool) {
 	}
 }
 
-type wOrigin struct {
-	Kind string `json:"kind"`
-}
-
 // claudeQueued shows a message typed while Claude worked: Claude Code logs it only as a queued_command attachment.
 func (p *wParser) claudeQueued(off, ts int64, raw json.RawMessage, mode string, origin *wOrigin) {
-	if (mode != "" && mode != "prompt") || (origin != nil && origin.Kind != "human") {
+	if (mode != "" && mode != "prompt") || (origin != nil && origin.Kind != "human" && origin.Kind != "peer") {
 		return
 	}
 	text, isResult := claudeUserText(raw)
-	text = strings.TrimSpace(text)
-	if isResult || text == "" || (origin == nil && strings.HasPrefix(text, "<")) {
+	if isResult {
+		return
+	}
+	by := ""
+	if origin != nil && origin.Kind == "peer" {
+		text = unwrapClaudePeerText(text, origin)
+		from := firstOf(strings.TrimSpace(origin.Name), strings.TrimSpace(origin.From))
+		if from != "" && from != "unknown" {
+			by = "peer"
+		}
+	} else {
+		text = strings.TrimSpace(text)
+	}
+	if text == "" || (origin == nil && strings.HasPrefix(text, "<")) {
 		return
 	}
 	if p.cur == nil {
 		p.startTurn(off, ts, text)
+		if by != "" && p.cur != nil && p.cur.user != nil {
+			p.cur.user.it.By = by
+		}
 		return
 	}
 	p.touch(off, ts)
-	p.add(off, 0, &OItem{Kind: "user", Status: "completed", Text: text, StartedAt: ts, EndedAt: ts})
+	p.add(off, 0, &OItem{Kind: "user", By: by, Status: "completed", Text: text, StartedAt: ts, EndedAt: ts})
 }
+
 // ── output ──
 
 // budgetFrom returns the offset from which at most watchedPageItems items start in [from,to); the cut may fall inside a turn. to<0 means no upper bound.

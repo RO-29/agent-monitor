@@ -617,7 +617,7 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 		Context:       ctxCap,
 		Usage:         usageForAgent(agent, th.Profile),
 		Degraded:      degraded,
-		Wave5:         buildThreadWave5Cap(Tool(agent), th.NativeID, drv),
+		Wave5:         buildThreadWave5Cap(Tool(agent), th.NativeID, drv, false),
 	}
 }
 
@@ -728,6 +728,7 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 		Usage:         usageForAgent(agent, profile),
 	}
 
+	paneSendable := false
 	switch kind {
 	case "cursor-desktop":
 		st := cursorChatState(rawID)
@@ -785,6 +786,7 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 		}
 	default:
 		wp := watchedPane(sessID)
+		paneSendable = wp.Sendable
 		ocLive := tool == ToolOpencode && opencodeWatchedActive(sessID)
 		piLive := tool == ToolPi && piExt.Active(sessID)
 		codexDesk := tool == ToolCodex && codexDesktopAppInstalled() && rawID != ""
@@ -830,6 +832,6 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 		}
 	}
 
-	cap.Wave5 = buildThreadWave5Cap(tool, rawID, nil)
+	cap.Wave5 = buildThreadWave5Cap(tool, rawID, nil, paneSendable)
 	return cap, true
 }

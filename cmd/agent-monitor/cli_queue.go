@@ -347,7 +347,7 @@ func (q *cliQueueState) line(off int64, b []byte) {
 		q.recent = nil
 		return
 	}
-	if !isQ && (len(q.items) == 0 || !bytes.Contains(b, []byte(`"type":"user"`))) {
+	if !isQ && ((len(q.items) == 0 && len(q.recent) == 0) || !bytes.Contains(b, []byte(`"type":"user"`))) {
 		return
 	}
 	var r cliQueueRec
@@ -355,7 +355,7 @@ func (q *cliQueueState) line(off int64, b []byte) {
 		return
 	}
 	if r.Type == "user" {
-		q.delivered(&r)
+		q.delivered(&r, b)
 		return
 	}
 	if r.Type != "queue-operation" {
@@ -387,13 +387,26 @@ func (q *cliQueueState) line(off int64, b []byte) {
 }
 
 // delivered matches a user prompt record against the messages dequeues took.
-func (q *cliQueueState) delivered(r *cliQueueRec) {
-	if r.IsMeta || r.Message == nil {
+func (q *cliQueueState) delivered(r *cliQueueRec, rawLine []byte) {
+	if r.Message == nil {
 		return
 	}
-	text, isResult := claudeUserText(r.Message.Content)
-	if isResult || text == "" {
-		return
+	var text string
+	if r.IsMeta {
+		if len(q.recent) == 0 {
+			return
+		}
+		ptext, _, _, ok := claudePeerLine(rawLine)
+		if !ok {
+			return
+		}
+		text = ptext
+	} else {
+		var isResult bool
+		text, isResult = claudeUserText(r.Message.Content)
+		if isResult || text == "" {
+			return
+		}
 	}
 	// A queued ! command arrives as <bash-input>cmd</bash-input>; the queue holds cmd or !cmd.
 	if inner, ok := strings.CutPrefix(text, "<bash-input>"); ok {
@@ -1043,16 +1056,10 @@ func cliSendMode(id, text, mode string, attachments ...string) (cliSent, error) 
 			text = withFilePaths(text, ups)
 		}
 	}
-	target := cliIO.target(sessID)
-	// Try Claude Code UDS messaging before tmux send-keys (skipping ! shell and / slash panels).
-	if tool == ToolClaude && !bang && !strings.HasPrefix(strings.TrimSpace(text), "/") {
-		if _, gerr := wave5CheckSendAllowed(sessID); gerr != nil {
-			return cliSent{}, gerr
-		}
-		if ok, _, _ := tryClaudeUDSSend(nil, sessID, target, strings.TrimRight(text, " \t\r\n")); ok {
-			return cliSent{Queued: false, Transport: "claude-uds"}, nil
-		}
+	if _, gerr := wave5CheckSendAllowed(sessID); gerr != nil {
+		return cliSent{}, gerr
 	}
+	target := cliIO.target(sessID)
 	if target == "" {
 		return cliSent{}, orchConflict("agent-monitor cannot reach this terminal")
 	}

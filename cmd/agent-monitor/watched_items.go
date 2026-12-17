@@ -513,6 +513,12 @@ func (ix *wIndex) scanLine(tool Tool, off int64, line []byte) bool {
 					ix.idle = false
 					return true
 				}
+				if _, _, _, ok := claudePeerLine(line); ok {
+					ix.cmd = false
+					ix.starts = append(ix.starts, off)
+					ix.idle = false
+					return true
+				}
 				return false
 			}
 			if bytes.Contains(line, bInterrupted) && claudeInterruptLine(line) {
@@ -536,6 +542,12 @@ func (ix *wIndex) scanLine(tool Tool, off int64, line []byte) bool {
 				ix.cmd, text = false, ""
 			}
 		default:
+			if len(ix.starts) == 0 && claudeQueuedStartsTurn(line) {
+				ix.cmd = false
+				ix.starts = append(ix.starts, off)
+				ix.idle = false
+				return true
+			}
 			return false
 		}
 	} else {
@@ -656,6 +668,174 @@ func claudeWakeupLine(line []byte) (string, int64, bool) {
 	return wakeupLabel(j.WakeupSource, text), parseTimestamp(j.Timestamp), true
 }
 
+type wOrigin struct {
+	Kind string `json:"kind"`
+	From string `json:"from"`
+	Name string `json:"name"`
+	Body string `json:"body"`
+}
+
+var claudePeerHeaders = []string{
+	"Another Claude session sent a message:\n",
+	"Another Claude session sent a message while you were working:\n",
+	"A peer session sent a message while you were working:\n",
+}
+
+var claudePeerFooters = []string{
+	"\n\nThis came from another Claude session",
+	"\n\nThat \"other Claude session\" is an agent working inside this same session",
+}
+
+var (
+	bPeerLiteral  = []byte(`"peer"`)
+	bUserLiteral  = []byte(`"user"`)
+	bIsMetaKey    = []byte(`"isMeta"`)
+	bQueuedCmdTag = []byte(`"queued_command"`)
+)
+
+// findXMLTagClose returns the index of '>' closing an opening tag, ignoring '>' inside quoted attributes.
+func findXMLTagClose(s string) int {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+		} else if c == '>' {
+			return i
+		}
+	}
+	return -1
+}
+
+// unwrapClaudePeerText extracts clean message text from peer metadata or a recognized wrapper envelope.
+func unwrapClaudePeerText(raw string, origin *wOrigin) string {
+	if origin != nil {
+		if body := strings.TrimSpace(strings.ReplaceAll(origin.Body, "\r\n", "\n")); body != "" {
+			return body
+		}
+	}
+	s := strings.ReplaceAll(raw, "\r\n", "\n")
+	s = strings.TrimLeft(s, " \t\n")
+	hasHeader := false
+	for _, h := range claudePeerHeaders {
+		if cut, ok := strings.CutPrefix(s, h); ok {
+			s = cut
+			hasHeader = true
+			break
+		}
+	}
+	if hasHeader {
+		for _, marker := range claudePeerFooters {
+			if idx := strings.LastIndex(s, marker); idx >= 0 {
+				s = s[:idx]
+			}
+		}
+	}
+	s = strings.TrimSpace(s)
+	if hasHeader && (strings.HasPrefix(s, "This came from another Claude session") ||
+		strings.HasPrefix(s, "That \"other Claude session\" is an agent working inside this same session")) {
+		return ""
+	}
+	if hasHeader {
+		for _, tag := range []string{"cross-session-message", "agent-message"} {
+			open := "<" + tag
+			closeTag := "</" + tag + ">"
+			if strings.HasPrefix(s, open) && strings.HasSuffix(s, closeTag) && len(s) > len(open)+len(closeTag) {
+				next := s[len(open)]
+				if next == '>' || next == ' ' || next == '\t' || next == '\n' {
+					if gt := findXMLTagClose(s); gt >= 0 && gt < len(s)-len(closeTag) {
+						s = strings.TrimSpace(s[gt+1 : len(s)-len(closeTag)])
+						break
+					}
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+// claudePeerLine extracts unwrapped text, sender, and timestamp from an isMeta peer user line.
+func claudePeerLine(line []byte) (text, from string, ts int64, ok bool) {
+	if !bytes.Contains(line, bPeerLiteral) || !bytes.Contains(line, bIsMetaKey) || !bytes.Contains(line, bUserLiteral) {
+		return "", "", 0, false
+	}
+	if bytes.Contains(line, bIsSidechain) || bytes.Contains(line, bToolResult) {
+		return "", "", 0, false
+	}
+	var j struct {
+		Type        string   `json:"type"`
+		Timestamp   string   `json:"timestamp"`
+		IsMeta      bool     `json:"isMeta"`
+		IsSidechain bool     `json:"isSidechain"`
+		TurnOrigin  string   `json:"turnOrigin"`
+		Origin      *wOrigin `json:"origin"`
+		Message     *struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &j) != nil || j.Type != "user" || !j.IsMeta || j.IsSidechain || j.Message == nil {
+		return "", "", 0, false
+	}
+	if j.Message.Role != "" && j.Message.Role != "user" {
+		return "", "", 0, false
+	}
+	if (j.Origin == nil || j.Origin.Kind != "peer") && j.TurnOrigin != "peer" {
+		return "", "", 0, false
+	}
+	raw, isResult := claudeUserText(j.Message.Content)
+	if isResult {
+		return "", "", 0, false
+	}
+	text = unwrapClaudePeerText(raw, j.Origin)
+	if text == "" {
+		return "", "", 0, false
+	}
+	if j.Origin != nil {
+		from = firstOf(strings.TrimSpace(j.Origin.Name), strings.TrimSpace(j.Origin.From))
+	}
+	return text, from, parseTimestamp(j.Timestamp), true
+}
+
+// claudeQueuedStartsTurn reports whether a queued_command attachment opens a turn when no turn exists yet.
+func claudeQueuedStartsTurn(line []byte) bool {
+	if !bytes.Contains(line, bQueuedCmdTag) {
+		return false
+	}
+	var j struct {
+		Type       string `json:"type"`
+		Attachment *struct {
+			Type        string          `json:"type"`
+			Prompt      json.RawMessage `json:"prompt"`
+			CommandMode string          `json:"commandMode"`
+			Origin      *wOrigin        `json:"origin"`
+		} `json:"attachment"`
+	}
+	if json.Unmarshal(line, &j) != nil || j.Type != "attachment" || j.Attachment == nil || j.Attachment.Type != "queued_command" {
+		return false
+	}
+	a := j.Attachment
+	if (a.CommandMode != "" && a.CommandMode != "prompt") || (a.Origin != nil && a.Origin.Kind != "human" && a.Origin.Kind != "peer") {
+		return false
+	}
+	text, isResult := claudeUserText(a.Prompt)
+	if isResult {
+		return false
+	}
+	if a.Origin != nil && a.Origin.Kind == "peer" {
+		text = unwrapClaudePeerText(text, a.Origin)
+	} else {
+		text = strings.TrimSpace(text)
+	}
+	return text != "" && !(a.Origin == nil && strings.HasPrefix(text, "<"))
+}
+
 // claudeInterruptLine reports a user line with a text part that starts "[Request interrupted", as the parser reads it.
 func claudeInterruptLine(line []byte) bool {
 	if !bytes.Contains(line, bClaudeUser) {
@@ -684,8 +864,13 @@ func claudeInterruptLine(line []byte) bool {
 // claudePromptLine returns the prompt a line opens a turn with, or "". Escaped
 // quotes inside strings never match the structural byte patterns.
 func claudePromptLine(line []byte) (string, int64) {
-	raw, ts := claudeUserLine(line)
-	return claudePromptText(raw), ts
+	if raw, ts := claudeUserLine(line); raw != "" {
+		return claudePromptText(raw), ts
+	}
+	if text, _, ts, ok := claudePeerLine(line); ok {
+		return strings.TrimSpace(text), ts
+	}
+	return "", 0
 }
 
 // claudeUserLine returns the text a person typed on a user line, before prompt filtering.
@@ -714,6 +899,7 @@ func claudeUserLine(line []byte) (string, int64) {
 
 // claudeUserText joins the text blocks of a user message.
 func claudeUserText(raw json.RawMessage) (string, bool) {
+	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
 		return "", false
 	}

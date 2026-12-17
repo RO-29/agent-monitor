@@ -76,7 +76,17 @@ func (ix *searchIndex) parseClaudeLine(st *searchFileState, line []byte, ops []s
 		st.cwd = rec.Cwd
 		st.repo = ix.repoFor(rec.Cwd)
 	}
-	if rec.Message == nil || rec.IsMeta || (rec.Type != "user" && rec.Type != "assistant") {
+	if rec.Message == nil || (rec.Type != "user" && rec.Type != "assistant") {
+		return ops
+	}
+	if rec.IsMeta {
+		if peerText, _, pts, ok := claudePeerLine(line); ok && !st.sub {
+			if p := strings.TrimSpace(peerText); p != "" {
+				st.turn++
+				d := searchDoc{Session: st.session, Agent: "claude", Cwd: st.cwd, Repo: st.repo, Ts: firstNonZero(pts, parseTimestamp(rec.Timestamp)), Turn: st.turn, Kind: "prompt", Text: clipString(p, 8192)}
+				ops = append(ops, searchOp{doc: &d})
+			}
+		}
 		return ops
 	}
 	ts := parseTimestamp(rec.Timestamp)

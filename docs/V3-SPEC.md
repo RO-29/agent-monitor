@@ -1159,8 +1159,10 @@ Files: `capabilities.go`, `wave5_api.go`, `claude_uds.go`, `claude_cowork.go`, `
 ## Track 1: Claude UDS, Roster, Cowork, and Deep Links
 
 - `claude_uds.go` reads live `~/.claude/sessions/<pid>.json` records (validating PID liveness and
-  0600-owned non-symlink key files with `O_NOFOLLOW`) and sends authenticated UDS frames directly to
-  Claude Code 2.1.348 without terminal focus.
+  0600-owned non-symlink key files with `O_NOFOLLOW`) for fast `busy`/`idle` session registry status,
+  control frames, and authenticated `from=agent` peer-agent messaging. Human prompts deliver over tmux
+  (or the session host) so Claude Code records `origin.kind: "human"`, accepts human approvals, and
+  preserves `@file` attachments.
 - `GET /api/claude/daemon-roster` -> `{workers:[ClaudeDaemonWorker], count}` from `<tmpDir>/cc-daemon-<uid>/*/roster.json`.
 - `GET /api/claude/cowork` -> `{sessions:[ClaudeCoworkSession], count, codeTabExtras}` scanning Claude Desktop Cowork records, `waiting-input`, `limit-held`, and `git-worktrees.json`.
 - `POST /api/claude/deeplink` `{kind, sessionId?, folder?, prompt?, open?}` -> `{ok, url, opened}`.

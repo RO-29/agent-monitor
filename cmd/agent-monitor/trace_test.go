@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -443,5 +444,65 @@ func TestTailFileSharedPoller(t *testing.T) {
 	}
 	if d := tailInterval(2 * time.Hour); d != 30*time.Second {
 		t.Errorf("quiet interval = %v, want 30s", d)
+	}
+}
+
+func TestClaudeTraceIncludesPeerTurns(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "peer-trace.jsonl")
+	lines := []map[string]any{
+		{"type": "user", "timestamp": "2026-08-20T10:00:00Z", "message": map[string]any{"role": "user", "content": "Initial VPC peering question"}},
+		{"type": "assistant", "timestamp": "2026-08-20T10:00:05Z", "message": map[string]any{"role": "assistant", "model": "claude-sonnet-4-6", "content": []any{map[string]any{"type": "text", "text": "Answer one."}}}},
+		{"type": "user", "timestamp": "2026-08-20T10:00:08Z", "isMeta": true, "message": map[string]any{"role": "user", "content": "unrelated meta caveat"}},
+		{"type": "user", "timestamp": "2026-08-20T10:00:10Z", "isMeta": true, "turnOrigin": "peer", "origin": map[string]any{"kind": "peer", "from": "unknown"},
+			"message": map[string]any{"role": "user", "content": "Another Claude session sent a message:\nFollow up about Atlas peering\n\nThis came from another Claude session."}},
+		{"type": "assistant", "timestamp": "2026-08-20T10:00:15Z", "message": map[string]any{"role": "assistant", "model": "claude-sonnet-4-6", "content": []any{map[string]any{"type": "text", "text": "Answer two."}}}},
+		{"type": "user", "timestamp": "2026-08-20T10:00:20Z", "isMeta": true, "turnOrigin": "peer", "origin": map[string]any{"kind": "peer", "from": "uds:/tmp/p.sock", "name": "reviewer", "body": "Peer review question"},
+			"message": map[string]any{"role": "user", "content": "Another Claude session sent a message:\n<cross-session-message>Peer review question</cross-session-message>\n\nThis came from another Claude session."}},
+		{"type": "assistant", "timestamp": "2026-08-20T10:00:25Z", "message": map[string]any{"role": "assistant", "model": "claude-sonnet-4-6", "content": []any{map[string]any{"type": "text", "text": "Answer three."}}}},
+		{"type": "attachment", "timestamp": "2026-08-20T10:01:00Z", "attachment": map[string]any{"hookName": "SessionStart:clear"}},
+		{"type": "user", "timestamp": "2026-08-20T10:01:05Z", "isMeta": true, "turnOrigin": "peer", "origin": map[string]any{"kind": "peer", "from": "unknown"},
+			"message": map[string]any{"role": "user", "content": "Another Claude session sent a message:\nFresh segment peer prompt\n\nThis came from another Claude session."}},
+		{"type": "assistant", "timestamp": "2026-08-20T10:01:10Z", "message": map[string]any{"role": "assistant", "model": "claude-sonnet-4-6", "content": []any{map[string]any{"type": "text", "text": "Answer four."}}}},
+	}
+	var buf bytes.Buffer
+	for _, m := range lines {
+		b, _ := json.Marshal(m)
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sess := &Session{ID: "claude:peer-trace", SessionID: "peer-trace", Tool: ToolClaude, TranscriptPath: path, Cwd: dir}
+	tr := buildClaudeTrace(sess)
+	if len(tr.Segments) != 2 {
+		t.Fatalf("segments = %d, want 2", len(tr.Segments))
+	}
+	var userSpans []Span
+	var turnCount int
+	for _, sp := range tr.Spans {
+		if sp.Kind == "user" {
+			userSpans = append(userSpans, sp)
+		}
+		if sp.Kind == "turn" {
+			turnCount++
+		}
+	}
+	if len(userSpans) != 4 || turnCount != 4 {
+		t.Fatalf("users=%d turns=%d, want 4/4 (users=%+v)", len(userSpans), turnCount, userSpans)
+	}
+	if userSpans[1].Text != "Follow up about Atlas peering" || userSpans[1].Name != "you" {
+		t.Errorf("user[1] = %+v", userSpans[1])
+	}
+	if userSpans[2].Text != "Peer review question" || userSpans[2].Name != "peer" {
+		t.Errorf("user[2] = %+v", userSpans[2])
+	}
+	if got := len(tr.Segments[0].Chapter.IntentChanges); got != 3 {
+		t.Errorf("seg 0 intentChanges = %d, want 3", got)
+	}
+	sum := summarizeTrace(tr)
+	if sum.LastPoint != "Fresh segment peer prompt" {
+		t.Errorf("LastPoint = %q, want %q", sum.LastPoint, "Fresh segment peer prompt")
 	}
 }

@@ -12,7 +12,7 @@ import (
 )
 
 // seedStateVersion must change whenever claudeAggregate.addLine or codexAggregate.addLine counts differently.
-const seedStateVersion = 1
+const seedStateVersion = 2
 
 // seedEntry is one transcript's aggregate over its first Off bytes, as complete lines.
 type seedEntry struct {

@@ -26,7 +26,7 @@ agent-monitor has five runtime components:
 
 Wave 5 drives eight coding agent apps through native sockets, hooks, RPC, and HTTP streams before falling back to terminal keys or Accessibility:
 
-1. **Claude Code 2.1.348**: `~/.claude/sessions/<pid>.json` UDS messaging sockets, `claude -p` `stream-json` stdio, daemon roster (`cc-daemon-<uid>/*/roster.json`), and hooks.
+1. **Claude Code 2.1.348+**: `~/.claude/sessions/<pid>.json` UDS for live `busy`/`idle` status, control frames, and `from=agent` peer-agent messaging; tmux / session-host delivery for human prompts (so Claude Code preserves `human` origin, approvals, and `@file` attachments); `claude -p` `stream-json` stdio, daemon roster (`cc-daemon-<uid>/*/roster.json`), and hooks.
 2. **Claude Desktop (Code + Cowork)**: Cowork session/audit scanner, `waiting-input` / `limit-held` / worktree discovery, validated `claude://` deep links, and AX fallback.
 3. **Codex CLI**: `codex app-server` JSON-RPC plus append-only `hooks.json` (`0.178.0`).
 4. **Codex Desktop (`ChatGPT.app`)**: `PermissionRequest` / `Stop` hooks (`bin/install-codex-hooks.sh`), `codex queue` + `codex://threads/wake/<uuid>`, and opt-in stdio proxy `agent-monitor codex-bridge`.

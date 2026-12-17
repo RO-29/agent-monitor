@@ -139,7 +139,7 @@ struct Wave5Transport: Hashable {
         let k = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !k.isEmpty else { return nil }
         switch k {
-        case "claude-uds": return Wave5Transport(code: k, label: "UDS Direct", icon: "bolt.horizontal.fill", native: true)
+        case "claude-uds": return Wave5Transport(code: k, label: "UDS Peer", icon: "bolt.horizontal.fill", native: true)
         case "codex-bridge": return Wave5Transport(code: k, label: "Codex Bridge", icon: "point.topleft.down.to.point.bottomright.curvepath", native: true)
         case "codex-hooks", "codex-hooks-followup": return Wave5Transport(code: k, label: "Codex Hooks", icon: "link.circle.fill", native: true)
         case "codex-desktop-wake": return Wave5Transport(code: k, label: "Codex Wake", icon: "bell.badge.fill", native: true)
@@ -156,12 +156,11 @@ struct Wave5Transport: Hashable {
     static func active(agent: String, caps: ThreadCapabilities?, driven: Bool, claudeUdsReady: Bool, paneSendable: Bool) -> Wave5Transport? {
         let w5 = caps?.wave5
         let key = agentKey(agent)
-        if w5?.claudeUdsReady == true || claudeUdsReady { return info(for: "claude-uds") }
         if w5?.codexBridgeActive == true { return info(for: "codex-bridge") }
         if w5?.codexHooksActive == true { return info(for: "codex-hooks") }
         if w5?.cursorDaemonLive == true { return info(for: "cursor-daemon") }
         if let list = w5?.transports {
-            for t in list where t != "tmux" {
+            for t in list where t != "tmux" && t != "claude-uds" {
                 if let m = info(for: t) { return m }
             }
         }
@@ -172,7 +171,7 @@ struct Wave5Transport: Hashable {
         }
         if key == "opencode", caps?.canSend == true { return info(for: "opencode-http") }
         if key == "pi", caps?.canSend == true { return info(for: "pi-ext") }
-        if paneSendable { return info(for: "tmux") }
+        if paneSendable || (!driven && key == "claude" && caps?.canSend == true && w5?.transports?.first == "tmux") { return info(for: "tmux") }
         return nil
     }
 }

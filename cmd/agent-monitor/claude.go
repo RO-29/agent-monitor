@@ -32,10 +32,10 @@ type ClaudeHookPayload struct {
 var permissionRe = regexp.MustCompile(`(?i)permission|approve|allow|confirm`)
 
 var (
-	claudeTailMu           sync.Mutex
-	claudeTails            = map[string]func(){} // sessionId -> closer
-	claudeDeskSyncAt       atomic.Int64
-	claudeDeskWatcherOnce  sync.Once
+	claudeTailMu          sync.Mutex
+	claudeTails           = map[string]func(){} // sessionId -> closer
+	claudeDeskSyncAt      atomic.Int64
+	claudeDeskWatcherOnce sync.Once
 )
 
 func handleHook(s *Store, tool Tool, p ClaudeHookPayload) {
@@ -273,6 +273,9 @@ func ensureClaudeTail(s *Store, transcriptPath, sessionID, cwd string) {
 			}
 		}
 		text, isToolResult, isUserText, isAssistantText := extractClaudeContent(j)
+		if peerText, _, _, ok := claudePeerLine([]byte(line)); ok {
+			text, isToolResult, isUserText, isAssistantText = peerText, false, true, false
+		}
 		// Keep waiting or explicitly ended states on delayed lines; still revive age-decayed sessions on real content.
 		in.State, in.HasState = StateRunning, true
 		if kind == "user" && claudeLocalRecord(line) {

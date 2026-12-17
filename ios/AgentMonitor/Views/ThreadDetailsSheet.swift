@@ -161,7 +161,7 @@ struct ThreadDetailsSheet: View {
         if git?.branch?.isEmpty ?? true, let b = session?.branch ?? thread?.ref, !b.isEmpty { mono("Branch", b) }
         if let m = session?.model ?? thread?.model, !m.isEmpty { mono("Model", m) }
         if session?.claudeUdsReady == true || thread?.claudeUdsReady == true {
-            LabeledContent("Transport", value: "UDS Direct")
+            LabeledContent("UDS socket", value: "Live & peer ready")
         }
         if let live = session?.liveStatus ?? thread?.liveStatus, !live.isEmpty {
             LabeledContent("Live status", value: live)

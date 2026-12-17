@@ -495,7 +495,7 @@ export interface TransportBadgeInfo {
 }
 
 const TRANSPORT_LABELS: Record<string, Omit<TransportBadgeInfo, "code">> = {
-  "claude-uds": { label: "UDS Direct", title: "Direct Claude Code Unix socket delivery", native: true },
+  "claude-uds": { label: "UDS Peer", title: "Claude Code UDS live status, control, and peer-agent messaging", native: true },
   "codex-bridge": { label: "Codex Bridge", title: "Live Codex JSON-RPC bridge", native: true },
   "codex-hooks": { label: "Codex Hooks", title: "Codex lifecycle hooks active", native: true },
   "codex-hooks-followup": { label: "Codex Hooks", title: "Queued via Codex Stop hook followup", native: true },
@@ -526,13 +526,12 @@ export function resolveActiveTransport(opts: {
 }): TransportBadgeInfo | null {
   const w5 = opts.caps?.wave5;
   const agent = (opts.agent || "").toLowerCase();
-  if (w5?.claudeUdsReady || opts.claudeUdsReady) return transportMeta("claude-uds");
   if (w5?.codexBridgeActive) return transportMeta("codex-bridge");
   if (w5?.codexHooksActive) return transportMeta("codex-hooks");
   if (w5?.cursorDaemonLive) return transportMeta("cursor-daemon");
   if (w5?.transports?.length) {
     for (const t of w5.transports) {
-      if (t !== "tmux") {
+      if (t !== "tmux" && t !== "claude-uds") {
         const m = transportMeta(t);
         if (m) return m;
       }
@@ -545,7 +544,7 @@ export function resolveActiveTransport(opts: {
   }
   if (agent === "opencode" && opts.caps?.canSend) return transportMeta("opencode-http");
   if (agent === "pi" && opts.caps?.canSend) return transportMeta("pi-ext");
-  if (opts.paneOk) return transportMeta("tmux");
+  if (opts.paneOk || (!opts.driven && agent === "claude" && opts.caps?.canSend && w5?.transports?.[0] === "tmux")) return transportMeta("tmux");
   return null;
 }
 

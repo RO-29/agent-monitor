@@ -181,7 +181,7 @@ struct Wave5ToolsSheet: View {
                 LabeledContent("Live status", value: live)
             }
             if caps?.wave5?.claudeUdsReady == true {
-                LabeledContent("Transport", value: "UDS Direct")
+                LabeledContent("UDS socket", value: "Live & peer ready")
             }
             Button {
                 Task {
