@@ -439,13 +439,34 @@ func registerPromptAnswerRoute(mux *http.ServeMux) {
 		}
 		if strings.HasPrefix(in.Key, "codex-hook:") || strings.HasPrefix(in.Key, "codex-bridge:") || strings.HasPrefix(in.Key, "cursor-daemon:") {
 			ans := strings.ToLower(strings.TrimSpace(in.Answer))
-			beh := "deny"
-			if ans == "yes" || ans == "allow" || ans == "approve" || (ans == "option" && (in.Option == "allow" || in.Option == "approve")) {
-				beh = "allow"
+			opt := strings.TrimSpace(in.Option)
+			if ans == "no" && opt != "" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "contradictory answer and option"})
+				return
 			}
-			dec := approvalDecision{Behavior: beh, OptionID: in.Option}
+			beh := "deny"
+			passOpt := ""
+			if ans == "yes" || ans == "allow" || ans == "approve" {
+				beh = "allow"
+			} else if ans == "option" {
+				passOpt = opt
+				if opt == "allow" || opt == "approve" {
+					beh = "allow"
+				}
+			}
+			dec := approvalDecision{
+				Behavior: beh,
+				OptionID: passOpt,
+				limited:  callerLevel(r) < LevelAdmin,
+				device:   callerDevice(r),
+				proof:    requestProof(r),
+			}
 			if handled, out, code, err := resolveWave5Approval(r.Context(), in.Key, dec); handled {
 				if err != nil {
+					if len(out) > 0 {
+						writeJSONStatus(w, code, out)
+						return
+					}
 					writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 					return
 				}

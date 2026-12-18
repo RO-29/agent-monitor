@@ -17,16 +17,21 @@ func init() {
 			SessionID string
 			Since     int64
 		}
-		if approvalStore == nil {
-			return out
+		if approvalStore != nil {
+			approvalStore.mu.Lock()
+			for _, p := range approvalStore.pending {
+				out = append(out, struct {
+					SessionID string
+					Since     int64
+				}{p.a.SessionID, p.a.CreatedAt})
+			}
+			approvalStore.mu.Unlock()
 		}
-		approvalStore.mu.Lock()
-		defer approvalStore.mu.Unlock()
-		for _, p := range approvalStore.pending {
+		for _, entry := range allCursorDaemonPendingInteractions() {
 			out = append(out, struct {
 				SessionID string
 				Since     int64
-			}{p.a.SessionID, p.a.CreatedAt})
+			}{sid(ToolCursor, entry.SessionID), entry.FirstSeenMs})
 		}
 		return out
 	}

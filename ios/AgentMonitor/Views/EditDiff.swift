@@ -25,15 +25,20 @@ enum EditDiff {
         switch tool {
         case "Edit", "StrReplace":
             let old = s("old_string"), new = s("new_string")
-            guard old != nil || new != nil else { return nil }
-            let o = old ?? "", n = new ?? ""
-            guard !o.isEmpty || !n.isEmpty else { return nil }
-            if o.isEmpty {
-                out += n.split(separator: "\n", omittingEmptySubsequences: false).map { DiffLine(mark: "+", text: String($0)) }
-            } else if n.isEmpty {
-                out += o.split(separator: "\n", omittingEmptySubsequences: false).map { DiffLine(mark: "-", text: String($0)) }
+            if old != nil || new != nil {
+                let o = old ?? "", n = new ?? ""
+                guard !o.isEmpty || !n.isEmpty else { return nil }
+                if o.isEmpty {
+                    out += n.split(separator: "\n", omittingEmptySubsequences: false).map { DiffLine(mark: "+", text: String($0)) }
+                } else if n.isEmpty {
+                    out += o.split(separator: "\n", omittingEmptySubsequences: false).map { DiffLine(mark: "-", text: String($0)) }
+                } else {
+                    out += hunk(o, n)
+                }
+            } else if let d = s("diff_string"), !d.isEmpty {
+                appendPatch(d)
             } else {
-                out += hunk(o, n)
+                return nil
             }
         case "MultiEdit":
             guard case .array(let edits)? = input["edits"] else { return nil }
@@ -41,8 +46,13 @@ enum EditDiff {
                 if case .string(let old)? = e["old_string"], case .string(let new)? = e["new_string"] { out += hunk(old, new) }
             }
         case "Write":
-            guard let c = s("content") else { return nil }
-            out += c.split(separator: "\n", omittingEmptySubsequences: false).map { DiffLine(mark: "+", text: String($0)) }
+            if let c = s("content") {
+                out += c.split(separator: "\n", omittingEmptySubsequences: false).map { DiffLine(mark: "+", text: String($0)) }
+            } else if let d = s("diff_string"), !d.isEmpty {
+                appendPatch(d)
+            } else {
+                return nil
+            }
         case "NotebookEdit":
             if s("edit_mode") == "delete" {
                 let cell = s("cell_id") ?? ""

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -453,8 +454,8 @@ func getCursorDaemonSup() *CursorDaemonSupervisor {
 	defer wave5CursorMu.Unlock()
 	if wave5CursorSup == nil {
 		wave5CursorSup = NewCursorDaemonSupervisor(CursorDaemonSupervisorConfig{
-			OnInteractionChange: func(string, []CursorDaemonPendingInteraction) {
-				publishV3("needs-you", "", nil)
+			OnInteractionChange: func(sessionID string, list []CursorDaemonPendingInteraction) {
+				syncManagedCursorInteractions(sessionID, list)
 			},
 		})
 		wave5CursorShutdownOnce.Do(func() {
@@ -776,137 +777,826 @@ func needsYouCodexBridge() []NeedsYouItem {
 }
 
 func needsYouCursorDaemon() []NeedsYouItem {
-	all := getCursorDaemonSup().AllPendingInteractions()
+	all := allCursorDaemonPendingInteractions()
 	if len(all) == 0 {
 		return nil
 	}
-	sids := make([]string, 0, len(all))
-	for s := range all {
-		sids = append(sids, s)
-	}
-	sort.Strings(sids)
-	now := time.Now().UnixMilli()
-	var out []NeedsYouItem
-	for _, sessionID := range sids {
-		sessID := sid(ToolCursor, sessionID)
-		for _, item := range all[sessionID] {
-			key := "cursor-daemon:" + sessionID + ":" + item.InteractionID
-			a := &Approval{
-				ID:        key,
-				Agent:     string(ToolCursor),
-				SessionID: sessID,
-				Kind:      "permission",
-				ToolName:  "CursorDaemon",
-				Input:     map[string]any{"interactionId": item.InteractionID, "turnId": item.TurnID, "kind": item.Kind()},
-				Risk:      "medium",
-				State:     "pending",
-				CreatedAt: now,
-			}
-			title := "Cursor daemon interaction"
-			switch item.Kind() {
-			case "askQuestionInteractionQuery":
-				a.Kind = "question"
-				a.ToolName = "AskQuestion"
-				q := item.InteractionQuery.AskQuestionInteractionQuery
-				if q != nil && q.Args != nil {
-					title = firstOf(q.Args.Title, "Cursor question")
-					a.Summary = title
-					if len(q.Args.Questions) > 0 {
-						a.Summary = q.Args.Questions[0].Prompt
-						qs := make([]map[string]any, 0, len(q.Args.Questions))
-						for _, qi := range q.Args.Questions {
-							opts := make([]map[string]any, 0, len(qi.Options))
-							for _, o := range qi.Options {
-								opts = append(opts, map[string]any{"id": o.ID, "label": o.Label})
-							}
-							qs = append(qs, map[string]any{
-								"id":          qi.ID,
-								"question":    qi.Prompt,
-								"multiSelect": qi.AllowMultiple,
-								"options":     opts,
-							})
-						}
-						a.Questions = qs
-						a.Input["questions"] = qs
-					}
-				} else {
-					title = "Cursor question"
-					a.Summary = title
-				}
-			case "createPlanRequestQuery":
-				a.Kind = "plan"
-				a.ToolName = "ExitPlanMode"
-				q := item.InteractionQuery.CreatePlanRequestQuery
-				if q != nil && q.Args != nil {
-					title = firstOf(q.Args.Name, "Approve Cursor plan")
-					a.Summary = firstOf(q.Args.Overview, clipString(q.Args.Plan, 300), title)
-					a.Input["plan"] = q.Args.Plan
-					a.Input["overview"] = q.Args.Overview
-					a.Input["isProject"] = q.Args.IsProject
-					if len(q.Args.Phases) > 0 {
-						a.Input["phases"] = q.Args.Phases
-					}
-				} else {
-					title = "Approve Cursor plan"
-					a.Summary = title
-				}
-			case "switchModeRequestQuery":
-				a.ToolName = "SwitchMode"
-				q := item.InteractionQuery.SwitchModeRequestQuery
-				if q != nil && q.Args != nil {
-					title = fmt.Sprintf("Switch mode to %s", firstOf(q.Args.TargetModeID, "new mode"))
-					a.Summary = firstOf(q.Args.Explanation, title)
-					a.Input["targetModeId"] = q.Args.TargetModeID
-				} else {
-					title = "Switch Cursor mode"
-					a.Summary = title
-				}
-			case "mcpAuthRequestQuery":
-				a.ToolName = "McpAuth"
-				q := item.InteractionQuery.McpAuthRequestQuery
-				if q != nil && q.Args != nil {
-					title = fmt.Sprintf("MCP auth: %s", firstOf(q.Args.ServerIdentifier, "server"))
-					a.Summary = firstOf(q.Args.PluginID, title)
-					a.Input["serverIdentifier"] = q.Args.ServerIdentifier
-				} else {
-					title = "Cursor MCP auth"
-					a.Summary = title
-				}
-			case "execApproval":
-				a.ToolName = "Bash"
-				title = "Cursor exec approval"
-				if item.ExecApproval != nil {
-					a.Summary = clipString(string(item.ExecApproval.Operation), 300)
-					a.Input["operation"] = string(item.ExecApproval.Operation)
-				}
-			case "mcpElicitation":
-				a.ToolName = "McpElicitation"
-				title = "Cursor MCP elicitation"
-				if item.McpElicitation != nil {
-					title = fmt.Sprintf("MCP elicitation: %s/%s", item.McpElicitation.ServerName, item.McpElicitation.ToolName)
-					a.Summary = clipString(string(item.McpElicitation.Elicitation), 300)
-				}
-			default:
-				a.Summary = title
-			}
-			out = append(out, NeedsYouItem{
-				Kind:       "approval",
-				Key:        key,
-				SessionID:  sessID,
-				Agent:      string(ToolCursor),
-				Title:      firstOf(sessionTitle(sessID), title),
-				At:         now,
-				Answerable: true,
-				Approval:   a,
-			})
-		}
+	out := make([]NeedsYouItem, 0, len(all))
+	for _, entry := range all {
+		a, fallbackTitle := cursorDaemonInteractionToApproval(entry.SessionID, entry.Interaction, entry.FirstSeenMs)
+		out = append(out, NeedsYouItem{
+			Kind:       "approval",
+			Key:        a.ID,
+			SessionID:  a.SessionID,
+			Agent:      string(ToolCursor),
+			Cwd:        a.Cwd,
+			Title:      firstOf(sessionTitle(a.SessionID), fallbackTitle),
+			At:         a.CreatedAt,
+			Answerable: true,
+			Approval:   a,
+		})
 	}
 	return out
 }
 
+var managedCursorInteractions = struct {
+	mu           sync.Mutex
+	pending      map[string][]CursorDaemonPendingInteraction
+	firstSeen    map[string]int64
+	notifiedSnap map[string]*Approval
+}{
+	pending:      map[string][]CursorDaemonPendingInteraction{},
+	firstSeen:    map[string]int64{},
+	notifiedSnap: map[string]*Approval{},
+}
+
+func syncManagedCursorInteractions(sessionID string, raw []CursorDaemonPendingInteraction) {
+	list := make([]CursorDaemonPendingInteraction, 0, len(raw))
+	currSet := make(map[string]bool, len(raw))
+	for _, it := range raw {
+		if strings.TrimSpace(it.InteractionID) == "" || currSet[it.InteractionID] {
+			continue
+		}
+		currSet[it.InteractionID] = true
+		list = append(list, it)
+	}
+	type emitItem struct {
+		pairKey   string
+		it        CursorDaemonPendingInteraction
+		firstSeen int64
+		isNew     bool
+	}
+	type resolveItem struct {
+		pairKey string
+		snap    *Approval
+	}
+	now := time.Now().UnixMilli()
+	var toEmit []emitItem
+	var toResolve []resolveItem
+
+	managedCursorInteractions.mu.Lock()
+	prev := managedCursorInteractions.pending[sessionID]
+	prevByID := make(map[string]CursorDaemonPendingInteraction, len(prev))
+	for _, old := range prev {
+		prevByID[old.InteractionID] = old
+	}
+	if len(list) == 0 {
+		delete(managedCursorInteractions.pending, sessionID)
+	} else {
+		managedCursorInteractions.pending[sessionID] = list
+	}
+	for _, it := range list {
+		pairKey := sessionID + ":" + it.InteractionID
+		ts := managedCursorInteractions.firstSeen[pairKey]
+		if ts == 0 {
+			ts = now
+			managedCursorInteractions.firstSeen[pairKey] = ts
+		}
+		old, had := prevByID[it.InteractionID]
+		if !had {
+			toEmit = append(toEmit, emitItem{pairKey: pairKey, it: it, firstSeen: ts, isNew: true})
+		} else if !cursorDaemonInteractionEqual(old, it) {
+			toEmit = append(toEmit, emitItem{pairKey: pairKey, it: it, firstSeen: ts, isNew: false})
+		}
+	}
+	for _, old := range prev {
+		if currSet[old.InteractionID] {
+			continue
+		}
+		pairKey := sessionID + ":" + old.InteractionID
+		snap := managedCursorInteractions.notifiedSnap[pairKey]
+		delete(managedCursorInteractions.firstSeen, pairKey)
+		delete(managedCursorInteractions.notifiedSnap, pairKey)
+		toResolve = append(toResolve, resolveItem{pairKey: pairKey, snap: snap})
+	}
+	managedCursorInteractions.mu.Unlock()
+
+	for _, ei := range toEmit {
+		a, _ := cursorDaemonInteractionToApproval(sessionID, ei.it, ei.firstSeen)
+		managedCursorInteractions.mu.Lock()
+		stillPresent := managedCursorInteractions.firstSeen[ei.pairKey] != 0
+		if stillPresent {
+			managedCursorInteractions.notifiedSnap[ei.pairKey] = copyApproval(a)
+		}
+		managedCursorInteractions.mu.Unlock()
+		if !stillPresent {
+			continue
+		}
+		if ei.isNew {
+			notifyWatchedApproval(a)
+		}
+		publishV3("approval", "approval", a)
+	}
+	for _, ri := range toResolve {
+		fullID := "cursor-daemon:" + ri.pairKey
+		if notifier != nil {
+			notifier.Resolve(fullID)
+		}
+		snap := resolvedCursorDaemonSnapshot(ri.snap, fullID, sessionID, "resolved", "", "", now)
+		publishV3("approval-done", "approval", snap)
+	}
+	thCacheVer.Add(1)
+	publishV3("needs-you", "", nil)
+	wakeThreadPush()
+}
+
+func evictManagedCursorInteraction(sessionID, interactionID, finalState, decidedBy, msg string) bool {
+	pairKey := sessionID + ":" + interactionID
+	now := time.Now().UnixMilli()
+	var snap *Approval
+	removed := false
+
+	managedCursorInteractions.mu.Lock()
+	list := managedCursorInteractions.pending[sessionID]
+	kept := make([]CursorDaemonPendingInteraction, 0, len(list))
+	for _, it := range list {
+		if it.InteractionID == interactionID {
+			removed = true
+			continue
+		}
+		kept = append(kept, it)
+	}
+	if len(kept) == 0 {
+		delete(managedCursorInteractions.pending, sessionID)
+	} else {
+		managedCursorInteractions.pending[sessionID] = kept
+	}
+	if s := managedCursorInteractions.notifiedSnap[pairKey]; s != nil {
+		snap = s
+		removed = true
+	}
+	if managedCursorInteractions.firstSeen[pairKey] != 0 {
+		removed = true
+	}
+	delete(managedCursorInteractions.firstSeen, pairKey)
+	delete(managedCursorInteractions.notifiedSnap, pairKey)
+	managedCursorInteractions.mu.Unlock()
+
+	if removed {
+		fullID := "cursor-daemon:" + pairKey
+		if notifier != nil {
+			notifier.Resolve(fullID)
+		}
+		out := resolvedCursorDaemonSnapshot(snap, fullID, sessionID, firstOf(finalState, "resolved"), decidedBy, msg, now)
+		thCacheVer.Add(1)
+		publishV3("approval-done", "approval", out)
+		publishV3("needs-you", "", nil)
+		wakeThreadPush()
+	}
+	return removed
+}
+
+func allCursorDaemonPendingInteractions() []cursorDaemonWatchedItem {
+	seen := map[string]bool{}
+	var out []cursorDaemonWatchedItem
+	now := time.Now().UnixMilli()
+
+	sup := getCursorDaemonSup()
+	managedSock := ""
+	if cl := sup.Client(); cl != nil {
+		managedSock = filepath.Clean(cl.SocketPath())
+	}
+	managedAll := sup.AllPendingInteractions()
+	managedPairs := map[string]bool{}
+	managedCursorInteractions.mu.Lock()
+	for sessionID, list := range managedAll {
+		for _, item := range list {
+			pair := sessionID + ":" + item.InteractionID
+			managedPairs[pair] = true
+			if seen[pair] {
+				continue
+			}
+			seen[pair] = true
+			ts := managedCursorInteractions.firstSeen[pair]
+			if ts == 0 {
+				ts = now
+				managedCursorInteractions.firstSeen[pair] = ts
+			}
+			out = append(out, cursorDaemonWatchedItem{
+				SocketPath:  managedSock,
+				SessionID:   sessionID,
+				Interaction: item,
+				FirstSeenMs: ts,
+				Managed:     true,
+			})
+		}
+	}
+	for pair := range managedCursorInteractions.firstSeen {
+		if !managedPairs[pair] {
+			delete(managedCursorInteractions.firstSeen, pair)
+			delete(managedCursorInteractions.notifiedSnap, pair)
+		}
+	}
+	managedCursorInteractions.mu.Unlock()
+
+	for _, entry := range cursorHostInteractions.All() {
+		pair := entry.SessionID + ":" + entry.Interaction.InteractionID
+		if seen[pair] {
+			continue
+		}
+		seen[pair] = true
+		out = append(out, entry)
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].FirstSeenMs != out[j].FirstSeenMs {
+			return out[i].FirstSeenMs < out[j].FirstSeenMs
+		}
+		if out[i].SessionID != out[j].SessionID {
+			return out[i].SessionID < out[j].SessionID
+		}
+		return out[i].Interaction.InteractionID < out[j].Interaction.InteractionID
+	})
+	return out
+}
+
+func findCursorDaemonPendingInteractionForSocket(sockPath, sessionID, interactionID string) (*cursorDaemonWatchedItem, bool) {
+	clean := ""
+	if strings.TrimSpace(sockPath) != "" {
+		clean = filepath.Clean(strings.TrimSpace(sockPath))
+	}
+	sup := getCursorDaemonSup()
+	managedSock := ""
+	if cl := sup.Client(); cl != nil {
+		managedSock = filepath.Clean(cl.SocketPath())
+	}
+	if clean == "" || (managedSock != "" && clean == managedSock) {
+		for _, it := range sup.PendingInteractions(sessionID) {
+			if it.InteractionID == interactionID {
+				managedCursorInteractions.mu.Lock()
+				ts := managedCursorInteractions.firstSeen[sessionID+":"+interactionID]
+				managedCursorInteractions.mu.Unlock()
+				cp := it
+				return &cursorDaemonWatchedItem{
+					SocketPath:  managedSock,
+					SessionID:   sessionID,
+					Interaction: cp,
+					FirstSeenMs: ts,
+					Managed:     true,
+				}, true
+			}
+		}
+		if clean != "" && managedSock != "" && clean == managedSock {
+			return nil, false
+		}
+	}
+	return cursorHostInteractions.FindForSocket(clean, sessionID, interactionID)
+}
+
+func findCursorDaemonPendingInteraction(sessionID, interactionID string) (*cursorDaemonWatchedItem, bool) {
+	return findCursorDaemonPendingInteractionForSocket("", sessionID, interactionID)
+}
+
+func cursorDaemonPendingApprovals() []*Approval {
+	all := allCursorDaemonPendingInteractions()
+	if len(all) == 0 {
+		return nil
+	}
+	out := make([]*Approval, 0, len(all))
+	for _, entry := range all {
+		a, _ := cursorDaemonInteractionToApproval(entry.SessionID, entry.Interaction, entry.FirstSeenMs)
+		out = append(out, a)
+	}
+	return out
+}
+
+func cursorDaemonApprovalByID(id string) (*Approval, bool) {
+	rest, ok := strings.CutPrefix(id, "cursor-daemon:")
+	if !ok {
+		return nil, false
+	}
+	sessionID, interactionID, ok := strings.Cut(rest, ":")
+	if !ok || sessionID == "" || interactionID == "" {
+		return nil, false
+	}
+	entry, found := findCursorDaemonPendingInteraction(sessionID, interactionID)
+	if !found {
+		return nil, false
+	}
+	a, _ := cursorDaemonInteractionToApproval(entry.SessionID, entry.Interaction, entry.FirstSeenMs)
+	return a, true
+}
+
+func cursorDaemonDerefStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p)
+}
+
+func formatCursorDaemonEnumNote(val, prefix, label string) string {
+	v := strings.TrimSpace(val)
+	if v == "" {
+		return ""
+	}
+	v = strings.TrimPrefix(v, prefix)
+	if v == "" || strings.EqualFold(v, "UNSPECIFIED") {
+		return ""
+	}
+	pretty := strings.ToLower(strings.ReplaceAll(v, "_", " "))
+	if label != "" {
+		return label + ": " + pretty
+	}
+	return pretty
+}
+
+func collectCursorDaemonNotes(reason *string, reasons []CursorDaemonApprovalReason, smartReason *string, teamControl, hookSource, blockReason string) []string {
+	seen := map[string]bool{}
+	var notes []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		notes = append(notes, s)
+	}
+	if sr := cursorDaemonDerefStr(smartReason); sr != "" {
+		add("Auto-review: " + sr)
+	}
+	if r := cursorDaemonDerefStr(reason); r != "" {
+		add(r)
+	}
+	for _, rr := range reasons {
+		if t := cursorDaemonDerefStr(rr.Text); t != "" {
+			add(t)
+			continue
+		}
+		if note := formatCursorDaemonEnumNote(rr.Kind, "AGENT_HOST_APPROVAL_REASON_KIND_", ""); note != "" {
+			if len(rr.Commands) > 0 {
+				note += " (" + strings.Join(rr.Commands, ", ") + ")"
+			}
+			add(note)
+		}
+	}
+	add(formatCursorDaemonEnumNote(blockReason, "AGENT_HOST_APPROVAL_BLOCK_REASON_", "Policy"))
+	add(formatCursorDaemonEnumNote(teamControl, "AGENT_HOST_APPROVAL_TEAM_CONTROL_", "Team policy"))
+	add(formatCursorDaemonEnumNote(hookSource, "AGENT_HOST_APPROVAL_HOOK_SOURCE_", "Hook"))
+	return notes
+}
+
+func cursorDaemonReasonsHighRisk(reasons []CursorDaemonApprovalReason, teamControl string) (bool, string) {
+	if strings.Contains(strings.ToUpper(teamControl), "BLOCKLIST") {
+		return true, "blocked by team policy"
+	}
+	for _, rr := range reasons {
+		k := strings.ToUpper(strings.TrimSpace(rr.Kind))
+		switch {
+		case strings.Contains(k, "IN_BLOCKLIST"), strings.Contains(k, "IN_TEAM_BLOCKLIST"):
+			return true, "command in blocklist"
+		case strings.Contains(k, "RECURSIVE_DELETE"), strings.Contains(k, "DELETE_PROTECTION"):
+			return true, "protected delete"
+		}
+	}
+	return false, ""
+}
+
+func cursorDaemonInteractionToApproval(sessionID string, item CursorDaemonPendingInteraction, firstSeenMs int64) (*Approval, string) {
+	sessID := sid(ToolCursor, sessionID)
+	key := "cursor-daemon:" + sessionID + ":" + item.InteractionID
+	cwd := ""
+	if store != nil {
+		if s := store.Get(sessID); s != nil {
+			cwd = s.Cwd
+		}
+	}
+	if firstSeenMs <= 0 {
+		firstSeenMs = time.Now().UnixMilli()
+	}
+	a := &Approval{
+		ID:        key,
+		Agent:     string(ToolCursor),
+		SessionID: sessID,
+		Cwd:       cwd,
+		Kind:      "permission",
+		ToolName:  "CursorDaemon",
+		Input:     map[string]any{"interactionId": item.InteractionID, "turnId": item.TurnID, "kind": item.Kind()},
+		Risk:      "medium",
+		State:     "pending",
+		CreatedAt: firstSeenMs,
+	}
+	title := "Cursor daemon interaction"
+
+	switch item.Kind() {
+	case "askQuestionInteractionQuery":
+		a.Kind = "question"
+		a.ToolName = "AskQuestion"
+		a.Risk = "low"
+		q := item.InteractionQuery.AskQuestionInteractionQuery
+		if q != nil {
+			a.ToolUseID = q.ToolCallID
+		}
+		if q != nil && q.Args != nil {
+			title = firstOf(q.Args.Title, "Cursor question")
+			a.Summary = title
+			if len(q.Args.Questions) > 0 {
+				a.Summary = firstOf(q.Args.Questions[0].Prompt, q.Args.Questions[0].PromptMarkdown, title)
+				qs := make([]map[string]any, 0, len(q.Args.Questions))
+				for _, qi := range q.Args.Questions {
+					opts := make([]map[string]any, 0, len(qi.Options))
+					for _, o := range qi.Options {
+						opts = append(opts, map[string]any{"id": o.ID, "label": o.Label})
+					}
+					qs = append(qs, map[string]any{
+						"id":          qi.ID,
+						"question":    firstOf(qi.Prompt, qi.PromptMarkdown),
+						"multiSelect": qi.AllowMultiple,
+						"options":     opts,
+					})
+				}
+				a.Questions = qs
+				a.Input["questions"] = qs
+			}
+		} else {
+			title = "Cursor question"
+			a.Summary = title
+		}
+
+	case "createPlanRequestQuery":
+		a.Kind = "plan"
+		a.ToolName = "ExitPlanMode"
+		a.Risk = "low"
+		q := item.InteractionQuery.CreatePlanRequestQuery
+		if q != nil {
+			a.ToolUseID = q.ToolCallID
+		}
+		if q != nil && q.Args != nil {
+			title = firstOf(q.Args.Name, "Approve Cursor plan")
+			a.Plan = q.Args.Plan
+			a.Summary = firstOf(q.Args.Overview, clipString(q.Args.Plan, 300), title)
+			a.Input["plan"] = q.Args.Plan
+			a.Input["overview"] = q.Args.Overview
+			a.Input["isProject"] = q.Args.IsProject
+			if len(q.Args.Phases) > 0 {
+				a.Input["phases"] = q.Args.Phases
+			}
+			if len(q.Args.Todos) > 0 {
+				a.Input["todos"] = q.Args.Todos
+			}
+		} else {
+			title = "Approve Cursor plan"
+			a.Summary = title
+		}
+
+	case "switchModeRequestQuery":
+		a.ToolName = "SwitchMode"
+		a.Risk = "low"
+		q := item.InteractionQuery.SwitchModeRequestQuery
+		if q != nil && q.Args != nil {
+			a.ToolUseID = q.Args.ToolCallID
+			title = fmt.Sprintf("Switch mode to %s", firstOf(q.Args.TargetModeID, "new mode"))
+			a.Summary = firstOf(q.Args.Explanation, title)
+			a.Input["targetModeId"] = q.Args.TargetModeID
+			if noApprovalsRequested("", q.Args.TargetModeID, "") {
+				a.Risk = "high"
+				a.RiskReason = "disables approvals"
+			}
+		} else {
+			title = "Switch Cursor mode"
+			a.Summary = title
+		}
+
+	case "mcpAuthRequestQuery":
+		a.ToolName = "McpAuth"
+		a.Risk = "medium"
+		q := item.InteractionQuery.McpAuthRequestQuery
+		if q != nil && q.Args != nil {
+			a.ToolUseID = q.Args.ToolCallID
+			title = fmt.Sprintf("MCP auth: %s", firstOf(q.Args.ServerIdentifier, "server"))
+			a.Summary = firstOf(q.Args.PluginID, title)
+			a.Input["serverIdentifier"] = q.Args.ServerIdentifier
+		} else {
+			title = "Cursor MCP auth"
+			a.Summary = title
+		}
+
+	case "webSearchRequestQuery":
+		a.ToolName = "WebSearch"
+		a.Risk = "low"
+		title = "Web search"
+		var q struct {
+			Args struct {
+				SearchTerm string `json:"searchTerm"`
+				ToolCallID string `json:"toolCallId"`
+			} `json:"args"`
+		}
+		if item.InteractionQuery != nil && len(item.InteractionQuery.WebSearchRequestQuery) > 0 {
+			_ = json.Unmarshal(item.InteractionQuery.WebSearchRequestQuery, &q)
+		}
+		a.ToolUseID = q.Args.ToolCallID
+		a.Summary = firstOf(strings.TrimSpace(q.Args.SearchTerm), title)
+		if q.Args.SearchTerm != "" {
+			a.Input["searchTerm"] = q.Args.SearchTerm
+		}
+
+	case "webFetchRequestQuery":
+		a.ToolName = "WebFetch"
+		title = "Web fetch"
+		var q struct {
+			Args struct {
+				URL        string `json:"url"`
+				ToolCallID string `json:"toolCallId"`
+			} `json:"args"`
+		}
+		if item.InteractionQuery != nil && len(item.InteractionQuery.WebFetchRequestQuery) > 0 {
+			_ = json.Unmarshal(item.InteractionQuery.WebFetchRequestQuery, &q)
+		}
+		a.ToolUseID = q.Args.ToolCallID
+		a.Summary = firstOf(strings.TrimSpace(q.Args.URL), title)
+		if q.Args.URL != "" {
+			a.Input["url"] = q.Args.URL
+		}
+		a.Risk, a.RiskReason = shownRisk("permission", "WebFetch", a.Summary)
+
+	case "execApproval":
+		title = "Cursor exec approval"
+		if item.ExecApproval != nil {
+			a.ToolUseID = item.ExecApproval.ToolCallID
+			offered := item.ExecApproval.OfferedAllowlistEntries
+			if len(offered) > 0 {
+				a.Input["offeredAllowlistEntries"] = append([]string(nil), offered...)
+			}
+			op := item.ExecApproval.Operation
+			switch {
+			case op != nil && op.Shell != nil:
+				sh := op.Shell
+				a.ToolName = "Bash"
+				cmd := strings.TrimSpace(sh.Command)
+				title = "Run command"
+				a.Summary = firstOf(cmd, title)
+				a.Input["command"] = sh.Command
+				if sh.WorkingDirectory != "" {
+					a.Cwd = sh.WorkingDirectory
+					a.Input["cwd"] = sh.WorkingDirectory
+				}
+				if sh.Timeout > 0 {
+					a.Input["timeout"] = sh.Timeout
+				}
+				if sh.IsSandboxEnabled != nil {
+					a.Input["sandboxEnabled"] = *sh.IsSandboxEnabled
+				}
+				a.Notes = collectCursorDaemonNotes(sh.Reason, sh.Reasons, sh.SmartModeApprovalReason, sh.TeamControl, sh.HookSource, "")
+				a.Risk, a.RiskReason = shownRisk("permission", "Bash", cmd)
+				if hi, why := cursorDaemonReasonsHighRisk(sh.Reasons, sh.TeamControl); hi {
+					a.Risk = "high"
+					if a.RiskReason == "" {
+						a.RiskReason = why
+					}
+				}
+				canAllow := sh.CanAllowlist != nil && *sh.CanAllowlist
+				a.AlwaysOK = canAllow && len(offered) > 0 && a.Risk != "high" && !isCompoundShell(sh.Command)
+
+			case op != nil && op.Write != nil:
+				wr := op.Write
+				if wr.IsNewFile {
+					a.ToolName = "Write"
+				} else {
+					a.ToolName = "Edit"
+				}
+				title = a.ToolName + " " + firstOf(filepath.Base(wr.Path), "file")
+				a.Summary = firstOf(wr.Path, title)
+				a.Input["file_path"] = wr.Path
+				a.Input["path"] = wr.Path
+				a.Input["is_new_file"] = wr.IsNewFile
+				if wr.DiffString != "" {
+					a.Input["diff_string"] = wr.DiffString
+				}
+				if wr.Before != nil {
+					a.Input["old_string"] = *wr.Before
+				}
+				if wr.After != nil {
+					a.Input["new_string"] = *wr.After
+					if wr.IsNewFile {
+						a.Input["content"] = *wr.After
+					}
+				}
+				if wr.Reason != "" {
+					a.Input["reason"] = wr.Reason
+				}
+				if wr.BlockReason != "" {
+					a.Input["block_reason"] = wr.BlockReason
+				}
+				var wReason *string
+				if wr.Reason != "" {
+					r := wr.Reason
+					wReason = &r
+				}
+				a.Notes = collectCursorDaemonNotes(wReason, nil, nil, "", "", wr.BlockReason)
+				a.Risk, a.RiskReason = shownRisk("permission", a.ToolName, wr.Path)
+				br := strings.ToUpper(wr.BlockReason)
+				if strings.Contains(br, "PROTECTED_CONFIG") {
+					a.Risk = "high"
+					a.RiskReason = "writes protected config"
+				} else if strings.Contains(br, "OUT_OF_WORKSPACE") {
+					a.Risk = "high"
+					a.RiskReason = "writes outside workspace"
+				}
+				a.AlwaysOK = len(offered) > 0 && a.Risk != "high"
+
+			case op != nil && op.Read != nil:
+				rd := op.Read
+				a.ToolName = "Read"
+				title = "Read " + firstOf(filepath.Base(rd.Path), "file")
+				a.Summary = firstOf(rd.Path, title)
+				a.Input["file_path"] = rd.Path
+				a.Input["path"] = rd.Path
+				a.Notes = collectCursorDaemonNotes(rd.Reason, rd.Reasons, nil, rd.TeamControl, "", "")
+				a.Risk, a.RiskReason = shownRisk("permission", "Read", rd.Path)
+				if a.Risk == "low" && (rd.TeamControl != "" || len(rd.Reasons) > 0) {
+					a.Risk = "medium"
+					a.RiskReason = "reads outside workspace"
+				}
+				a.AlwaysOK = len(offered) > 0 && a.Risk != "high"
+
+			case op != nil && op.Delete != nil:
+				del := op.Delete
+				a.ToolName = "Delete"
+				title = "Delete " + firstOf(filepath.Base(del.Path), "file")
+				a.Summary = firstOf(del.Path, title)
+				a.Input["file_path"] = del.Path
+				a.Input["path"] = del.Path
+				a.Risk = "high"
+				a.RiskReason = "deletes file"
+				a.AlwaysOK = false
+
+			case op != nil && op.Mcp != nil:
+				mc := op.Mcp
+				server := firstOf(mc.ProviderIdentifier, mc.Name, "mcp")
+				tool := firstOf(mc.ToolName, mc.Name, "tool")
+				a.ToolName = "mcp__" + server + "__" + tool
+				title = "MCP: " + server + " / " + tool
+				a.Summary = firstOf(cursorDaemonDerefStr(mc.ToolTitle), server+" / "+tool)
+				a.Input["server"] = server
+				a.Input["toolName"] = tool
+				if tt := cursorDaemonDerefStr(mc.ToolTitle); tt != "" {
+					a.Input["toolTitle"] = tt
+				}
+				if len(mc.Args) > 0 {
+					a.Input["args"] = mc.Args
+				}
+				a.Notes = collectCursorDaemonNotes(mc.Reason, mc.Reasons, mc.SmartModeApprovalReason, mc.TeamControl, mc.HookSource, "")
+				a.Risk, a.RiskReason = shownRisk("permission", a.ToolName, a.Summary)
+				if mc.DestructiveHint != nil && *mc.DestructiveHint {
+					a.Risk = "high"
+					a.RiskReason = "destructive MCP tool"
+				} else if hi, why := cursorDaemonReasonsHighRisk(mc.Reasons, mc.TeamControl); hi {
+					a.Risk = "high"
+					if a.RiskReason == "" {
+						a.RiskReason = why
+					}
+				}
+				canAllow := mc.CanAllowlist != nil && *mc.CanAllowlist
+				a.AlwaysOK = canAllow && len(offered) > 0 && a.Risk != "high"
+
+			default:
+				a.ToolName = "CursorDaemon"
+				rawOp := ""
+				if op != nil && len(op.Raw) > 0 {
+					rawOp = string(op.Raw)
+					a.Input["operation"] = rawOp
+				}
+				a.Summary = firstOf(clipString(rawOp, 300), title)
+				a.Risk = "high"
+				a.RiskReason = "unclassified operation"
+				a.AlwaysOK = false
+			}
+		}
+
+	case "mcpElicitation":
+		a.ToolName = "McpElicitation"
+		a.Risk = "medium"
+		title = "Cursor MCP elicitation"
+		if el := item.McpElicitation; el != nil {
+			a.ToolUseID = el.ToolCallID
+			server := firstOf(el.ServerName, "mcp")
+			tool := firstOf(el.ToolName, "tool")
+			title = fmt.Sprintf("MCP elicitation: %s / %s", server, tool)
+			a.Input["serverName"] = el.ServerName
+			a.Input["toolName"] = el.ToolName
+			msg := ""
+			if el.Elicitation != nil {
+				msg = strings.TrimSpace(el.Elicitation.Message)
+				if el.Elicitation.RequestID != "" {
+					a.Input["requestId"] = el.Elicitation.RequestID
+				}
+				if msg != "" {
+					a.Input["message"] = msg
+				}
+				if el.Elicitation.RequestedSchemaJSON != "" {
+					a.Input["requestedSchemaJson"] = el.Elicitation.RequestedSchemaJSON
+				}
+				if msg == "" && len(el.Elicitation.Raw) > 0 {
+					msg = clipString(string(el.Elicitation.Raw), 300)
+				}
+			}
+			a.Summary = firstOf(msg, title)
+		} else {
+			a.Summary = title
+		}
+
+	default:
+		a.Summary = title
+	}
+	return a, title
+}
+
+func cursorDaemonApprovalReadOnly(a *Approval) bool {
+	if a == nil {
+		return false
+	}
+	if approvalStore != nil && approvalStore.approvalReadOnly(a) {
+		return true
+	}
+	if orchMgr != nil && orchMgr.approvalThreadReadOnly(a) {
+		return true
+	}
+	return false
+}
+
+func cursorDaemonInteractionMutates(item CursorDaemonPendingInteraction) bool {
+	switch item.Kind() {
+	case "askQuestionInteractionQuery", "webSearchRequestQuery":
+		return false
+	case "switchModeRequestQuery":
+		if item.InteractionQuery != nil && item.InteractionQuery.SwitchModeRequestQuery != nil && item.InteractionQuery.SwitchModeRequestQuery.Args != nil {
+			return planModeRequestsWrite(item.InteractionQuery.SwitchModeRequestQuery.Args.TargetModeID)
+		}
+		return true
+	case "execApproval":
+		if item.ExecApproval == nil || item.ExecApproval.Operation == nil {
+			return true
+		}
+		// Never trust shell text heuristics as a read-only security boundary; only explicit file reads are non-mutating.
+		return item.ExecApproval.Operation.Read == nil
+	default:
+		return true
+	}
+}
+
+func filterOfferedAllowlist(requested, offered []string) ([]string, error) {
+	if len(requested) == 0 {
+		return nil, nil
+	}
+	if len(offered) == 0 {
+		return nil, errors.New("allowlist is not offered for this interaction")
+	}
+	allowed := make(map[string]bool, len(offered))
+	for _, e := range offered {
+		if e != "" {
+			allowed[e] = true
+		}
+	}
+	seen := make(map[string]bool, len(requested))
+	out := make([]string, 0, len(requested))
+	for _, e := range requested {
+		if e == "" || !allowed[e] {
+			return nil, fmt.Errorf("allowlist entry %q was not offered by the daemon", e)
+		}
+		if !seen[e] {
+			seen[e] = true
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func finalizeCursorDaemonResolution(sockPath string, managed bool, sessionID, interactionID, status, finalState, decidedBy, msg string) {
+	switch status {
+	case "",
+		CursorDaemonInteractionStatusAccepted,
+		CursorDaemonInteractionStatusAlreadyResolved,
+		CursorDaemonInteractionStatusNotFound:
+		evicted := false
+		if managed {
+			evicted = evictManagedCursorInteraction(sessionID, interactionID, finalState, decidedBy, msg)
+		} else {
+			evicted = cursorHostInteractions.EvictOnSocket(sockPath, sessionID, interactionID, finalState, decidedBy, msg)
+		}
+		if !evicted {
+			fullID := "cursor-daemon:" + sessionID + ":" + interactionID
+			if notifier != nil {
+				notifier.Resolve(fullID)
+			}
+			thCacheVer.Add(1)
+			publishV3("needs-you", "", nil)
+			wakeThreadPush()
+		}
+	}
+}
+
 // resolveWave5Approval handles unified resolution for codex-hook:, codex-bridge:, and cursor-daemon: IDs.
 func resolveWave5Approval(ctx context.Context, id string, dec approvalDecision) (handled bool, out map[string]any, status int, err error) {
-	allow := dec.Behavior == "allow" || dec.OptionID == "allow" || dec.OptionID == "approve"
+	beh := strings.ToLower(strings.TrimSpace(dec.Behavior))
+	opt := strings.TrimSpace(dec.OptionID)
+	if strings.HasPrefix(id, "cursor-daemon:") {
+		if beh != "" && beh != "allow" && beh != "deny" && opt == "" {
+			return true, nil, http.StatusBadRequest, errors.New("behavior must be allow or deny")
+		}
+		if beh == "deny" && (opt == "allow" || opt == "approve") {
+			return true, nil, http.StatusBadRequest, errors.New("contradictory deny behavior and affirmative option")
+		}
+	}
+	allow := beh == "allow" || (beh == "" && (opt == "allow" || opt == "approve"))
 	switch {
 	case strings.HasPrefix(id, "codex-hook:"):
 		permID := strings.TrimPrefix(id, "codex-hook:")
@@ -954,70 +1644,322 @@ func resolveWave5Approval(ctx context.Context, id string, dec approvalDecision) 
 		if !ok || sessionID == "" || interactionID == "" {
 			return true, nil, http.StatusBadRequest, errors.New("invalid cursor-daemon interaction id")
 		}
-		sup := getCursorDaemonSup()
-		var target *CursorDaemonPendingInteraction
-		for _, it := range sup.PendingInteractions(sessionID) {
-			if it.InteractionID == interactionID {
-				cp := it
-				target = &cp
-				break
+		target, found := findCursorDaemonPendingInteraction(sessionID, interactionID)
+		if !found {
+			return true, map[string]any{"error": "cursor-daemon pending interaction not found", "id": id, "elsewhere": true}, http.StatusConflict, errors.New("cursor-daemon pending interaction not found")
+		}
+		a, _ := cursorDaemonInteractionToApproval(sessionID, target.Interaction, target.FirstSeenMs)
+		if dec.ForMinutes != 0 {
+			if dec.limited {
+				return true, nil, http.StatusForbidden, errors.New("a session window needs admin access; allow once instead")
+			}
+			return true, nil, http.StatusBadRequest, errors.New("session allow windows are not supported for cursor-daemon interactions")
+		}
+		if dec.limited && dec.Always {
+			return true, nil, http.StatusForbidden, errors.New("always adds a lasting rule and needs admin access; allow once instead")
+		}
+		if dec.limited && dec.UpdatedInput != nil && a.Kind == "permission" {
+			return true, nil, http.StatusForbidden, errors.New("an edited input needs admin access")
+		}
+		if dec.limited && dec.PlanMode != "" && noApprovalsRequested("", dec.PlanMode, "") {
+			return true, nil, http.StatusForbidden, fmt.Errorf("planMode %q disables approvals and needs admin access", dec.PlanMode)
+		}
+		if dec.limited && allow && target.Interaction.Kind() == "switchModeRequestQuery" &&
+			target.Interaction.InteractionQuery != nil &&
+			target.Interaction.InteractionQuery.SwitchModeRequestQuery != nil &&
+			target.Interaction.InteractionQuery.SwitchModeRequestQuery.Args != nil &&
+			noApprovalsRequested("", target.Interaction.InteractionQuery.SwitchModeRequestQuery.Args.TargetModeID, "") {
+			return true, nil, http.StatusForbidden, errors.New("switching to a no-approvals mode needs admin access")
+		}
+		if allow && cursorDaemonApprovalReadOnly(a) {
+			if cursorDaemonInteractionMutates(target.Interaction) || (dec.PlanMode != "" && planModeRequestsWrite(dec.PlanMode)) {
+				return true, nil, http.StatusForbidden, errors.New("read-only thread cannot approve mutating actions")
 			}
 		}
-		if target == nil {
-			return true, nil, http.StatusNotFound, errors.New("cursor-daemon pending interaction not found")
+		if dec.Always {
+			if !allow || target.Interaction.Kind() != "execApproval" {
+				return true, nil, http.StatusBadRequest, errors.New("always is only offered for allowed exec approvals")
+			}
+			if a.Risk == "high" || !a.AlwaysOK {
+				return true, nil, http.StatusBadRequest, errors.New("always is not offered for high-risk or disallowed approvals")
+			}
 		}
-		req := buildCursorDaemonReplyFromDecision(sessionID, *target, allow, dec)
-		resp, err := sup.RespondToInteraction(ctx, req)
-		if err != nil {
-			return true, nil, http.StatusBadGateway, err
+
+		req, buildErr := buildCursorDaemonReplyFromDecision(sessionID, target.Interaction, a, allow, dec)
+		if buildErr != nil {
+			return true, nil, http.StatusBadRequest, buildErr
 		}
-		publishV3("needs-you", "", nil)
-		return true, map[string]any{"ok": true, "id": id, "status": resp.Status}, http.StatusOK, nil
+
+		var (
+			resp *CursorDaemonRespondToInteractionResponse
+			rerr error
+		)
+		if target.Managed {
+			resp, rerr = getCursorDaemonSup().RespondToInteraction(ctx, req)
+		} else {
+			resp, rerr = cursorHostInteractions.Respond(ctx, target.SocketPath, req)
+		}
+		if rerr != nil {
+			return true, nil, http.StatusBadGateway, rerr
+		}
+
+		finalState := "denied"
+		if allow {
+			finalState = "allowed"
+		}
+		by := firstOf(dec.Surface, "web")
+		switch resp.Status {
+		case CursorDaemonInteractionStatusAccepted:
+			finalizeCursorDaemonResolution(target.SocketPath, target.Managed, sessionID, interactionID, resp.Status, finalState, by, dec.Message)
+			return true, map[string]any{"ok": true, "id": id, "status": resp.Status, "state": finalState}, http.StatusOK, nil
+		case CursorDaemonInteractionStatusAlreadyResolved, CursorDaemonInteractionStatusNotFound:
+			finalizeCursorDaemonResolution(target.SocketPath, target.Managed, sessionID, interactionID, resp.Status, "resolved", "elsewhere", "")
+			return true, map[string]any{"error": "interaction already resolved", "id": id, "status": resp.Status, "elsewhere": true}, http.StatusConflict, errors.New("interaction already resolved")
+		default:
+			return true, map[string]any{"error": "cursor-daemon rejected interaction response", "id": id, "status": resp.Status}, http.StatusBadGateway, fmt.Errorf("cursor-daemon did not accept response (%s)", resp.Status)
+		}
 	}
 	return false, nil, 0, nil
 }
 
-func buildCursorDaemonReplyFromDecision(sessionID string, item CursorDaemonPendingInteraction, allow bool, dec approvalDecision) *CursorDaemonRespondToInteractionRequest {
+func matchCursorDaemonQuestionOption(opts []CursorDaemonAskQuestionOption, tok string) (string, bool) {
+	t := strings.TrimSpace(tok)
+	if t == "" {
+		return "", false
+	}
+	for _, o := range opts {
+		if o.ID != "" && o.ID == t {
+			return o.ID, true
+		}
+	}
+	for _, o := range opts {
+		if o.Label != "" && o.Label == t {
+			return firstOf(o.ID, o.Label), true
+		}
+	}
+	for _, o := range opts {
+		if o.ID != "" && strings.EqualFold(o.ID, t) {
+			return o.ID, true
+		}
+		if o.Label != "" && strings.EqualFold(o.Label, t) {
+			return firstOf(o.ID, o.Label), true
+		}
+	}
+	return "", false
+}
+
+func buildCursorDaemonAskAnswers(args *CursorDaemonAskQuestionArgs, dec approvalDecision) ([]CursorDaemonAskQuestionAnswer, error) {
+	if args == nil || len(args.Questions) == 0 {
+		keys := make([]string, 0, len(dec.Answers))
+		for k := range dec.Answers {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out := make([]CursorDaemonAskQuestionAnswer, 0, len(keys))
+		for _, k := range keys {
+			if v := strings.TrimSpace(dec.Answers[k]); v != "" {
+				out = append(out, CursorDaemonAskQuestionAnswer{QuestionID: k, FreeformText: v})
+			}
+		}
+		if len(out) == 0 {
+			return nil, errors.New("answers required for a question")
+		}
+		return out, nil
+	}
+
+	out := make([]CursorDaemonAskQuestionAnswer, 0, len(args.Questions))
+	for idx, qi := range args.Questions {
+		rawVal := ""
+		for _, cand := range []string{qi.ID, qi.Prompt, qi.PromptMarkdown, strconv.Itoa(idx)} {
+			if cand == "" {
+				continue
+			}
+			if v, ok := dec.Answers[cand]; ok && strings.TrimSpace(v) != "" {
+				rawVal = strings.TrimSpace(v)
+				break
+			}
+		}
+		if rawVal == "" && idx == 0 && len(args.Questions) == 1 {
+			if strings.TrimSpace(dec.OptionID) != "" {
+				rawVal = strings.TrimSpace(dec.OptionID)
+			} else if strings.TrimSpace(dec.Message) != "" {
+				rawVal = strings.TrimSpace(dec.Message)
+			}
+		}
+		if rawVal == "" {
+			return nil, fmt.Errorf("answer required for question %q", firstOf(qi.ID, qi.Prompt, strconv.Itoa(idx+1)))
+		}
+		ans := CursorDaemonAskQuestionAnswer{QuestionID: qi.ID}
+		if len(qi.Options) > 0 {
+			if oid, ok := matchCursorDaemonQuestionOption(qi.Options, rawVal); ok {
+				ans.SelectedOptionIDs = []string{oid}
+			} else if qi.AllowMultiple {
+				var sel []string
+				var free []string
+				seenSel := map[string]bool{}
+				for _, part := range strings.Split(rawVal, ",") {
+					p := strings.TrimSpace(part)
+					if p == "" {
+						continue
+					}
+					if oid, ok := matchCursorDaemonQuestionOption(qi.Options, p); ok {
+						if !seenSel[oid] {
+							seenSel[oid] = true
+							sel = append(sel, oid)
+						}
+					} else {
+						free = append(free, p)
+					}
+				}
+				ans.SelectedOptionIDs = sel
+				if len(free) > 0 {
+					ans.FreeformText = strings.Join(free, ", ")
+				}
+			} else {
+				ans.FreeformText = rawVal
+			}
+		} else {
+			ans.FreeformText = rawVal
+		}
+		if len(ans.SelectedOptionIDs) == 0 && strings.TrimSpace(ans.FreeformText) == "" {
+			return nil, fmt.Errorf("answer required for question %q", firstOf(qi.ID, qi.Prompt, strconv.Itoa(idx+1)))
+		}
+		out = append(out, ans)
+	}
+	return out, nil
+}
+
+func validateCursorDaemonAskAnswers(args *CursorDaemonAskQuestionArgs, answers []CursorDaemonAskQuestionAnswer) error {
+	if len(answers) == 0 {
+		return errors.New("answers are required for ask_question")
+	}
+	qByID := map[string]CursorDaemonAskQuestionItem{}
+	if args != nil {
+		for _, q := range args.Questions {
+			qByID[q.ID] = q
+		}
+	}
+	seenQ := map[string]bool{}
+	for _, a := range answers {
+		qid := strings.TrimSpace(a.QuestionID)
+		if qid == "" {
+			return errors.New("answer questionId is required")
+		}
+		if seenQ[qid] {
+			return fmt.Errorf("duplicate answer for question %q", qid)
+		}
+		seenQ[qid] = true
+		if len(a.SelectedOptionIDs) == 0 && strings.TrimSpace(a.FreeformText) == "" {
+			return fmt.Errorf("answer for question %q must include selectedOptionIds or freeformText", qid)
+		}
+		if q, ok := qByID[qid]; ok {
+			if !q.AllowMultiple && len(a.SelectedOptionIDs) > 1 {
+				return fmt.Errorf("question %q accepts at most one option", qid)
+			}
+			validOpts := map[string]bool{}
+			for _, o := range q.Options {
+				if o.ID != "" {
+					validOpts[o.ID] = true
+				}
+			}
+			seenOpt := map[string]bool{}
+			for _, oid := range a.SelectedOptionIDs {
+				if strings.TrimSpace(oid) == "" {
+					return fmt.Errorf("blank option id for question %q", qid)
+				}
+				if seenOpt[oid] {
+					return fmt.Errorf("duplicate option %q for question %q", oid, qid)
+				}
+				seenOpt[oid] = true
+				if len(validOpts) > 0 && !validOpts[oid] {
+					return fmt.Errorf("unknown option %q for question %q", oid, qid)
+				}
+			}
+		} else if len(qByID) > 0 {
+			return fmt.Errorf("unknown questionId %q", qid)
+		}
+	}
+	if args != nil {
+		for _, q := range args.Questions {
+			if !seenQ[q.ID] {
+				return fmt.Errorf("missing answer for question %q", q.ID)
+			}
+		}
+	}
+	return nil
+}
+
+func buildCursorDaemonReplyFromDecision(sessionID string, item CursorDaemonPendingInteraction, a *Approval, allow bool, dec approvalDecision) (*CursorDaemonRespondToInteractionRequest, error) {
 	var qid uint32
 	if item.InteractionQuery != nil {
 		qid = item.InteractionQuery.ID
 	}
 	switch item.Kind() {
 	case "askQuestionInteractionQuery":
-		var answers []CursorDaemonAskQuestionAnswer
-		for k, v := range dec.Answers {
-			answers = append(answers, CursorDaemonAskQuestionAnswer{
-				QuestionID:   k,
-				FreeformText: v,
-			})
+		if !allow {
+			return NewCursorDaemonAskQuestionRejectReply(sessionID, item.InteractionID, qid, firstOf(dec.Message, "The user declined to answer.")), nil
 		}
-		if len(answers) == 0 && item.InteractionQuery != nil && item.InteractionQuery.AskQuestionInteractionQuery != nil &&
-			item.InteractionQuery.AskQuestionInteractionQuery.Args != nil && len(item.InteractionQuery.AskQuestionInteractionQuery.Args.Questions) > 0 {
-			q0 := item.InteractionQuery.AskQuestionInteractionQuery.Args.Questions[0]
-			ans := CursorDaemonAskQuestionAnswer{QuestionID: q0.ID}
-			if dec.OptionID != "" {
-				ans.SelectedOptionIDs = []string{dec.OptionID}
-			} else {
-				ans.FreeformText = dec.Message
-			}
-			answers = append(answers, ans)
+		var args *CursorDaemonAskQuestionArgs
+		if item.InteractionQuery != nil && item.InteractionQuery.AskQuestionInteractionQuery != nil {
+			args = item.InteractionQuery.AskQuestionInteractionQuery.Args
 		}
-		return NewCursorDaemonAskQuestionReply(sessionID, item.InteractionID, qid, answers)
+		answers, err := buildCursorDaemonAskAnswers(args, dec)
+		if err != nil {
+			return nil, err
+		}
+		return NewCursorDaemonAskQuestionReply(sessionID, item.InteractionID, qid, answers), nil
+
 	case "createPlanRequestQuery":
 		planURI := ""
 		if dec.UpdatedInput != nil {
 			planURI = strings.TrimSpace(str(dec.UpdatedInput["planUri"]))
 		}
 		if allow {
-			return NewCursorDaemonCreatePlanReply(sessionID, item.InteractionID, qid, planURI, "")
+			return NewCursorDaemonCreatePlanReply(sessionID, item.InteractionID, qid, planURI, ""), nil
 		}
-		return NewCursorDaemonCreatePlanReply(sessionID, item.InteractionID, qid, "", firstOf(dec.Message, "User rejected plan"))
+		return NewCursorDaemonCreatePlanReply(sessionID, item.InteractionID, qid, "", firstOf(dec.Message, "User rejected plan")), nil
+
 	case "switchModeRequestQuery":
-		return NewCursorDaemonSwitchModeReply(sessionID, item.InteractionID, qid, allow, firstOf(dec.Message, "User rejected mode switch"))
+		return NewCursorDaemonSwitchModeReply(sessionID, item.InteractionID, qid, allow, firstOf(dec.Message, "User rejected mode switch")), nil
+
 	case "mcpAuthRequestQuery":
-		return NewCursorDaemonMcpAuthReply(sessionID, item.InteractionID, qid, allow, firstOf(dec.Message, "User rejected MCP auth"))
+		return NewCursorDaemonMcpAuthReply(sessionID, item.InteractionID, qid, allow, firstOf(dec.Message, "User rejected MCP auth")), nil
+
+	case "webSearchRequestQuery":
+		return NewCursorDaemonWebSearchReply(sessionID, item.InteractionID, qid, allow, firstOf(dec.Message, "User rejected web search")), nil
+
+	case "webFetchRequestQuery":
+		return NewCursorDaemonWebFetchReply(sessionID, item.InteractionID, qid, allow, firstOf(dec.Message, "User rejected web fetch")), nil
+
+	case "mcpElicitation":
+		action := CursorDaemonMcpElicitationDecline
+		var content json.RawMessage
+		if allow {
+			action = CursorDaemonMcpElicitationAccept
+			if len(dec.UpdatedInput) > 0 {
+				if raw, err := json.Marshal(dec.UpdatedInput); err == nil {
+					content = raw
+				}
+			}
+		}
+		return NewCursorDaemonMcpElicitationReply(sessionID, item.InteractionID, action, content), nil
+
+	case "execApproval":
+		var allowlist []string
+		if allow && dec.Always {
+			if a == nil || a.Risk == "high" || !a.AlwaysOK || item.ExecApproval == nil || len(item.ExecApproval.OfferedAllowlistEntries) == 0 {
+				return nil, errors.New("always is not offered for this approval")
+			}
+			var err error
+			allowlist, err = filterOfferedAllowlist(item.ExecApproval.OfferedAllowlistEntries, item.ExecApproval.OfferedAllowlistEntries)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return NewCursorDaemonExecApprovalReply(sessionID, item.InteractionID, allow, dec.Message, allowlist), nil
+
 	default:
-		return NewCursorDaemonExecApprovalReply(sessionID, item.InteractionID, allow, dec.Message, nil)
+		return nil, fmt.Errorf("unsupported cursor-daemon interaction kind %q", item.Kind())
 	}
 }
 
@@ -1469,11 +2411,7 @@ func handleCursorDaemonStatus(w http.ResponseWriter, r *http.Request) {
 		c := rt.Capabilities
 		caps = &c
 	}
-	allPending := sup.AllPendingInteractions()
-	pendingCount := 0
-	for _, list := range allPending {
-		pendingCount += len(list)
-	}
+	pendingCount := len(allCursorDaemonPendingInteractions())
 	writeJSON(w, map[string]any{
 		"runtime":                  rt,
 		"discoveredSockets":        socks,
@@ -1539,8 +2477,8 @@ func handleCursorDaemonStart(w http.ResponseWriter, r *http.Request) {
 			APIKeyEnvVar:      strings.TrimSpace(req.APIKeyEnvVar),
 			ClientInstanceID:  strings.TrimSpace(req.ClientInstanceID),
 			TrustedWorkspaces: strings.TrimSpace(req.TrustedWorkspaces),
-			OnInteractionChange: func(string, []CursorDaemonPendingInteraction) {
-				publishV3("needs-you", "", nil)
+			OnInteractionChange: func(sessionID string, list []CursorDaemonPendingInteraction) {
+				syncManagedCursorInteractions(sessionID, list)
 			},
 		}
 		if sup == nil || req.BaseDir != "" || req.SocketPath != "" || req.AppPath != "" || req.AuthMode != "" || req.APIKey != "" || req.APIKeyEnvVar != "" {
@@ -1944,35 +2882,132 @@ func handleCursorDaemonInteractions(w http.ResponseWriter, r *http.Request) {
 	if sidFilter != "" && sup.Client() != nil {
 		_ = sup.WatchSessionInteractions(context.Background(), sidFilter)
 	}
-	bySession := sup.AllPendingInteractions()
-	if sidFilter != "" {
-		filtered := map[string][]CursorDaemonPendingInteraction{}
-		if list := bySession[sidFilter]; len(list) > 0 {
-			filtered[sidFilter] = list
-		}
-		bySession = filtered
-	}
+	all := allCursorDaemonPendingInteractions()
+	bySession := map[string][]CursorDaemonPendingInteraction{}
 	type flatInteraction struct {
 		SessionID   string                         `json:"sessionId"`
 		Kind        string                         `json:"kind"`
 		Interaction CursorDaemonPendingInteraction `json:"interaction"`
 	}
-	flat := make([]flatInteraction, 0)
-	sids := make([]string, 0, len(bySession))
-	for s := range bySession {
-		sids = append(sids, s)
-	}
-	sort.Strings(sids)
-	for _, s := range sids {
-		for _, it := range bySession[s] {
-			flat = append(flat, flatInteraction{SessionID: s, Kind: it.Kind(), Interaction: it})
+	flat := make([]flatInteraction, 0, len(all))
+	for _, entry := range all {
+		if sidFilter != "" && entry.SessionID != sidFilter {
+			continue
 		}
+		bySession[entry.SessionID] = append(bySession[entry.SessionID], entry.Interaction)
+		flat = append(flat, flatInteraction{
+			SessionID:   entry.SessionID,
+			Kind:        entry.Interaction.Kind(),
+			Interaction: entry.Interaction,
+		})
 	}
 	writeJSON(w, map[string]any{
 		"bySession": bySession,
 		"pending":   flat,
 		"count":     len(flat),
 	})
+}
+
+func validateRawCursorDaemonInteractionResponse(target CursorDaemonPendingInteraction, ir *CursorDaemonInteractionResponse) (isApproving bool, err error) {
+	if target.InteractionQuery == nil {
+		return false, errors.New("interaction does not accept an interactionResponse")
+	}
+	if ir.ID != 0 && ir.ID != target.InteractionQuery.ID {
+		return false, fmt.Errorf("response queryId %d does not match pending queryId %d", ir.ID, target.InteractionQuery.ID)
+	}
+	ir.ID = target.InteractionQuery.ID
+	variants := 0
+	if ir.AskQuestionInteractionResponse != nil {
+		variants++
+	}
+	if ir.CreatePlanRequestResponse != nil {
+		variants++
+	}
+	if ir.SwitchModeRequestResponse != nil {
+		variants++
+	}
+	if ir.McpAuthRequestResponse != nil {
+		variants++
+	}
+	if ir.WebSearchRequestResponse != nil {
+		variants++
+	}
+	if ir.WebFetchRequestResponse != nil {
+		variants++
+	}
+	if variants != 1 {
+		return false, errors.New("interactionResponse must specify exactly one response variant")
+	}
+	switch target.Kind() {
+	case "askQuestionInteractionQuery":
+		if ir.AskQuestionInteractionResponse == nil || ir.AskQuestionInteractionResponse.Result == nil {
+			return false, errors.New("expected askQuestionInteractionResponse")
+		}
+		res := ir.AskQuestionInteractionResponse.Result
+		n := 0
+		if res.Success != nil {
+			n++
+		}
+		if res.Error != nil {
+			n++
+		}
+		if res.Rejected != nil {
+			n++
+		}
+		if res.Async != nil {
+			n++
+		}
+		if n != 1 {
+			return false, errors.New("askQuestionInteractionResponse result must specify exactly one case")
+		}
+		if res.Success != nil {
+			var args *CursorDaemonAskQuestionArgs
+			if target.InteractionQuery.AskQuestionInteractionQuery != nil {
+				args = target.InteractionQuery.AskQuestionInteractionQuery.Args
+			}
+			if verr := validateCursorDaemonAskAnswers(args, res.Success.Answers); verr != nil {
+				return false, verr
+			}
+			return true, nil
+		}
+		return res.Async != nil, nil
+	case "createPlanRequestQuery":
+		if ir.CreatePlanRequestResponse == nil || ir.CreatePlanRequestResponse.Result == nil {
+			return false, errors.New("expected createPlanRequestResponse")
+		}
+		res := ir.CreatePlanRequestResponse.Result
+		if (res.Success != nil) == (res.Error != nil) {
+			return false, errors.New("createPlanRequestResponse result must specify exactly one of success or error")
+		}
+		return res.Success != nil, nil
+	case "switchModeRequestQuery":
+		if ir.SwitchModeRequestResponse == nil || (ir.SwitchModeRequestResponse.Approved != nil) == (ir.SwitchModeRequestResponse.Rejected != nil) {
+			return false, errors.New("switchModeRequestResponse must specify exactly one of approved or rejected")
+		}
+		return ir.SwitchModeRequestResponse.Approved != nil, nil
+	case "mcpAuthRequestQuery":
+		if ir.McpAuthRequestResponse == nil || (ir.McpAuthRequestResponse.Approved != nil) == (ir.McpAuthRequestResponse.Rejected != nil) {
+			return false, errors.New("mcpAuthRequestResponse must specify exactly one of approved or rejected")
+		}
+		return ir.McpAuthRequestResponse.Approved != nil, nil
+	case "webSearchRequestQuery":
+		if ir.WebSearchRequestResponse == nil || (ir.WebSearchRequestResponse.Approved != nil) == (ir.WebSearchRequestResponse.Rejected != nil) {
+			return false, errors.New("webSearchRequestResponse must specify exactly one of approved or rejected")
+		}
+		return ir.WebSearchRequestResponse.Approved != nil, nil
+	case "webFetchRequestQuery":
+		if ir.WebFetchRequestResponse == nil || (ir.WebFetchRequestResponse.Approved != nil) == (ir.WebFetchRequestResponse.Rejected != nil) {
+			return false, errors.New("webFetchRequestResponse must specify exactly one of approved or rejected")
+		}
+		return ir.WebFetchRequestResponse.Approved != nil, nil
+	default:
+		return false, errors.New("unsupported interaction query kind")
+	}
+}
+
+func jsonHasNonEmptyValue(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && string(t) != "null" && string(t) != "{}" && string(t) != "[]"
 }
 
 func handleCursorDaemonRespond(w http.ResponseWriter, r *http.Request) {
@@ -2001,13 +3036,47 @@ func handleCursorDaemonRespond(w http.ResponseWriter, r *http.Request) {
 	}
 	req.SessionID = strings.TrimSpace(req.SessionID)
 	req.InteractionID = strings.TrimSpace(req.InteractionID)
+	explicitSock := strings.TrimSpace(req.SocketPath)
 	if req.SessionID == "" || req.InteractionID == "" {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "sessionId and interactionId are required"})
 		return
 	}
 
+	target, found := findCursorDaemonPendingInteractionForSocket(explicitSock, req.SessionID, req.InteractionID)
+	if !found {
+		writeJSONStatus(w, http.StatusConflict, map[string]any{
+			"error":     "cursor-daemon pending interaction not found",
+			"elsewhere": true,
+			"result":    map[string]any{"status": CursorDaemonInteractionStatusNotFound},
+		})
+		return
+	}
+	targetApproval, _ := cursorDaemonInteractionToApproval(req.SessionID, target.Interaction, target.FirstSeenMs)
+	if req.QueryID == 0 && target.Interaction.InteractionQuery != nil {
+		req.QueryID = target.Interaction.InteractionQuery.ID
+	}
+
+	limited := callerLevel(r) < LevelAdmin
+	readOnly := cursorDaemonApprovalReadOnly(targetApproval)
+
+	rawVariants := 0
+	if req.Response != nil {
+		rawVariants++
+	}
+	if req.ExecApprovalResult != nil {
+		rawVariants++
+	}
+	if req.McpElicitationResponse != nil {
+		rawVariants++
+	}
+	if rawVariants > 1 {
+		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "specify at most one of response, execApprovalResult, or mcpElicitationResponse"})
+		return
+	}
+
 	var rpcReq *CursorDaemonRespondToInteractionRequest
-	if req.Response != nil || req.ExecApprovalResult != nil || req.McpElicitationResponse != nil {
+	isApproving := req.Approved
+	if rawVariants == 1 {
 		rpcReq = &CursorDaemonRespondToInteractionRequest{
 			SessionID:           req.SessionID,
 			InteractionID:       req.InteractionID,
@@ -2015,21 +3084,104 @@ func handleCursorDaemonRespond(w http.ResponseWriter, r *http.Request) {
 			ExecApproval:        req.ExecApprovalResult,
 			McpElicitation:      req.McpElicitationResponse,
 		}
+		switch {
+		case rpcReq.ExecApproval != nil:
+			if target.Interaction.Kind() != "execApproval" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "execApprovalResult does not match pending interaction kind"})
+				return
+			}
+			isApproving = rpcReq.ExecApproval.Approved
+			answeredByPerson := true
+			rpcReq.ExecApproval.AnsweredByThePerson = &answeredByPerson
+		case rpcReq.McpElicitation != nil:
+			if target.Interaction.Kind() != "mcpElicitation" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "mcpElicitationResponse does not match pending interaction kind"})
+				return
+			}
+			norm, ok := NormalizeCursorDaemonMcpElicitationAction(rpcReq.McpElicitation.Action)
+			if !ok {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "invalid mcp elicitation action"})
+				return
+			}
+			rpcReq.McpElicitation.Action = norm
+			isApproving = norm == CursorDaemonMcpElicitationAccept
+		case rpcReq.InteractionResponse != nil:
+			if rpcReq.InteractionResponse.ID == 0 && req.QueryID != 0 {
+				rpcReq.InteractionResponse.ID = req.QueryID
+			}
+			var verr error
+			isApproving, verr = validateRawCursorDaemonInteractionResponse(target.Interaction, rpcReq.InteractionResponse)
+			if verr != nil {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": verr.Error()})
+				return
+			}
+		}
 	} else {
 		switch strings.ToLower(strings.TrimSpace(req.Kind)) {
 		case "ask_question", "askquestion":
-			rpcReq = NewCursorDaemonAskQuestionReply(req.SessionID, req.InteractionID, req.QueryID, req.Answers)
+			if target.Interaction.Kind() != "askQuestionInteractionQuery" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "pending interaction is not askQuestion"})
+				return
+			}
+			var args *CursorDaemonAskQuestionArgs
+			if target.Interaction.InteractionQuery != nil && target.Interaction.InteractionQuery.AskQuestionInteractionQuery != nil {
+				args = target.Interaction.InteractionQuery.AskQuestionInteractionQuery.Args
+			}
+			if verr := validateCursorDaemonAskAnswers(args, req.Answers); verr != nil {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": verr.Error()})
+				return
+			}
+			isApproving = true
+			rpcReq = NewCursorDaemonAskQuestionReply(req.SessionID, req.InteractionID, target.Interaction.InteractionQuery.ID, req.Answers)
 		case "create_plan", "createplan":
+			if target.Interaction.Kind() != "createPlanRequestQuery" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "pending interaction is not createPlan"})
+				return
+			}
 			rejectErr := ""
 			if !req.Approved {
 				rejectErr = firstOf(req.Reason, "User rejected plan")
 			}
-			rpcReq = NewCursorDaemonCreatePlanReply(req.SessionID, req.InteractionID, req.QueryID, req.PlanURI, rejectErr)
+			rpcReq = NewCursorDaemonCreatePlanReply(req.SessionID, req.InteractionID, target.Interaction.InteractionQuery.ID, req.PlanURI, rejectErr)
 		case "switch_mode", "switchmode":
-			rpcReq = NewCursorDaemonSwitchModeReply(req.SessionID, req.InteractionID, req.QueryID, req.Approved, req.Reason)
+			if target.Interaction.Kind() != "switchModeRequestQuery" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "pending interaction is not switchMode"})
+				return
+			}
+			rpcReq = NewCursorDaemonSwitchModeReply(req.SessionID, req.InteractionID, target.Interaction.InteractionQuery.ID, req.Approved, firstOf(req.Reason, "User rejected mode switch"))
 		case "mcp_auth", "mcpauth":
-			rpcReq = NewCursorDaemonMcpAuthReply(req.SessionID, req.InteractionID, req.QueryID, req.Approved, req.Reason)
+			if target.Interaction.Kind() != "mcpAuthRequestQuery" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "pending interaction is not mcpAuth"})
+				return
+			}
+			rpcReq = NewCursorDaemonMcpAuthReply(req.SessionID, req.InteractionID, target.Interaction.InteractionQuery.ID, req.Approved, firstOf(req.Reason, "User rejected MCP auth"))
+		case "web_search", "websearch":
+			if target.Interaction.Kind() != "webSearchRequestQuery" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "pending interaction is not webSearch"})
+				return
+			}
+			rpcReq = NewCursorDaemonWebSearchReply(req.SessionID, req.InteractionID, target.Interaction.InteractionQuery.ID, req.Approved, firstOf(req.Reason, "User rejected web search"))
+		case "web_fetch", "webfetch":
+			if target.Interaction.Kind() != "webFetchRequestQuery" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "pending interaction is not webFetch"})
+				return
+			}
+			rpcReq = NewCursorDaemonWebFetchReply(req.SessionID, req.InteractionID, target.Interaction.InteractionQuery.ID, req.Approved, firstOf(req.Reason, "User rejected web fetch"))
+		case "mcp_elicitation", "mcpelicitation":
+			if target.Interaction.Kind() != "mcpElicitation" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "pending interaction is not mcpElicitation"})
+				return
+			}
+			act := CursorDaemonMcpElicitationDecline
+			if req.Approved {
+				act = CursorDaemonMcpElicitationAccept
+			}
+			rpcReq = NewCursorDaemonMcpElicitationReply(req.SessionID, req.InteractionID, act, nil)
 		case "exec_approval", "execapproval", "":
+			if target.Interaction.Kind() != "execApproval" {
+				writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "pending interaction is not execApproval"})
+				return
+			}
 			rpcReq = NewCursorDaemonExecApprovalReply(req.SessionID, req.InteractionID, req.Approved, req.Reason, req.Allowlist)
 		default:
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "unsupported interaction kind"})
@@ -2037,30 +3189,75 @@ func handleCursorDaemonRespond(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sup := getCursorDaemonSup()
-	if strings.TrimSpace(req.SocketPath) == "" && sup.Client() != nil {
-		resp, err := sup.RespondToInteraction(r.Context(), rpcReq)
-		if err != nil {
-			writeCursorDaemonError(w, err)
+	if limited && rpcReq.McpElicitation != nil && jsonHasNonEmptyValue(rpcReq.McpElicitation.Content) {
+		writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "mcp elicitation content needs admin access"})
+		return
+	}
+	if rpcReq.ExecApproval != nil && len(rpcReq.ExecApproval.AllowlistEntries) > 0 {
+		if limited {
+			writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "always adds a lasting rule and needs admin access; allow once instead"})
 			return
 		}
-		publishV3("needs-you", "", nil)
+		if !rpcReq.ExecApproval.Approved {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "allowlist entries require an approved decision"})
+			return
+		}
+		if target.Interaction.ExecApproval == nil {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "cannot verify offered allowlist entries for this interaction"})
+			return
+		}
+		if targetApproval.Risk == "high" || !targetApproval.AlwaysOK {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "always is not offered for high-risk or disallowed approvals"})
+			return
+		}
+		filtered, ferr := filterOfferedAllowlist(rpcReq.ExecApproval.AllowlistEntries, target.Interaction.ExecApproval.OfferedAllowlistEntries)
+		if ferr != nil {
+			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": ferr.Error()})
+			return
+		}
+		rpcReq.ExecApproval.AllowlistEntries = filtered
+	}
+	if limited && isApproving && target.Interaction.Kind() == "switchModeRequestQuery" &&
+		target.Interaction.InteractionQuery != nil &&
+		target.Interaction.InteractionQuery.SwitchModeRequestQuery != nil &&
+		target.Interaction.InteractionQuery.SwitchModeRequestQuery.Args != nil &&
+		noApprovalsRequested("", target.Interaction.InteractionQuery.SwitchModeRequestQuery.Args.TargetModeID, "") {
+		writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "switching to a no-approvals mode needs admin access"})
+		return
+	}
+	if readOnly && isApproving && cursorDaemonInteractionMutates(target.Interaction) {
+		writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "read-only thread cannot approve mutating actions"})
+		return
+	}
+
+	finalState := "denied"
+	if isApproving {
+		finalState = "allowed"
+	}
+
+	var (
+		resp *CursorDaemonRespondToInteractionResponse
+		rerr error
+	)
+	if target.Managed {
+		resp, rerr = getCursorDaemonSup().RespondToInteraction(r.Context(), rpcReq)
+	} else {
+		resp, rerr = cursorHostInteractions.Respond(r.Context(), target.SocketPath, rpcReq)
+	}
+	if rerr != nil {
+		writeCursorDaemonError(w, rerr)
+		return
+	}
+	switch resp.Status {
+	case "", CursorDaemonInteractionStatusAccepted:
+		finalizeCursorDaemonResolution(target.SocketPath, target.Managed, req.SessionID, req.InteractionID, resp.Status, finalState, "web", req.Reason)
 		writeJSON(w, map[string]any{"ok": true, "result": resp})
-		return
+	case CursorDaemonInteractionStatusAlreadyResolved, CursorDaemonInteractionStatusNotFound:
+		finalizeCursorDaemonResolution(target.SocketPath, target.Managed, req.SessionID, req.InteractionID, resp.Status, "resolved", "elsewhere", "")
+		writeJSONStatus(w, http.StatusConflict, map[string]any{"error": "interaction already resolved", "elsewhere": true, "result": resp})
+	default:
+		writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": "cursor-daemon rejected interaction response", "result": resp})
 	}
-	cl, _, cleanup, err := cursorDaemonClientForRequest(r.Context(), req.SocketPath)
-	if err != nil {
-		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
-		return
-	}
-	defer cleanup()
-	resp, err := cl.RespondToInteraction(r.Context(), rpcReq)
-	if err != nil {
-		writeCursorDaemonError(w, err)
-		return
-	}
-	publishV3("needs-you", "", nil)
-	writeJSON(w, map[string]any{"ok": true, "result": resp})
 }
 
 func handleCursorDaemonRestoreCheckpoints(w http.ResponseWriter, r *http.Request) {
@@ -2666,10 +3863,7 @@ func handleWave5Capabilities(w http.ResponseWriter, r *http.Request) {
 		c := rt.Capabilities
 		daemonCaps = &c
 	}
-	pendingCursor := 0
-	for _, list := range sup.AllPendingInteractions() {
-		pendingCursor += len(list)
-	}
+	pendingCursor := len(allCursorDaemonPendingInteractions())
 
 	writeJSON(w, map[string]any{
 		"claude": map[string]any{

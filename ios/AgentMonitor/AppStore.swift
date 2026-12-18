@@ -972,6 +972,7 @@ final class AppStore {
                         items = []
                     }
                     payload["kind"] = "ask_question"
+                    payload["approved"] = true
                     payload["answers"] = items
                 } else {
                     let reason = (body.message?.isEmpty == false ? body.message! : nil) ?? "The user declined to answer."
@@ -1004,8 +1005,20 @@ final class AppStore {
                 if !allow {
                     payload["reason"] = (body.message?.isEmpty == false ? body.message! : nil) ?? "User rejected MCP auth"
                 }
+            case "webSearchRequestQuery":
+                payload["kind"] = "web_search"
+                payload["approved"] = allow
+                if !allow {
+                    payload["reason"] = (body.message?.isEmpty == false ? body.message! : nil) ?? "User rejected web search"
+                }
+            case "webFetchRequestQuery":
+                payload["kind"] = "web_fetch"
+                payload["approved"] = allow
+                if !allow {
+                    payload["reason"] = (body.message?.isEmpty == false ? body.message! : nil) ?? "User rejected web fetch"
+                }
             case "mcpElicitation":
-                payload["mcpElicitationResponse"] = ["action": allow ? "accept" : "decline"]
+                payload["mcpElicitationResponse"] = ["action": allow ? "ACTION_ACCEPT" : "ACTION_DECLINE"]
             default:
                 payload["kind"] = "exec_approval"
                 payload["approved"] = allow
@@ -1015,7 +1028,12 @@ final class AppStore {
                 }
             }
 
-            let resp = try await APIClient.shared.cursorDaemonRespond(body: payload)
+            let resp: CursorDaemonRespondResponse
+            do {
+                resp = try await APIClient.shared.cursorDaemonRespond(body: payload)
+            } catch let e as APIError where e.status == 409 {
+                throw Wave5ApprovalError.answeredElsewhere
+            }
             switch classifyCursorDaemonStatus(resp.resolvedStatus) {
             case .accepted:
                 return

@@ -419,6 +419,8 @@ struct CursorDaemonInteractionQuery: Decodable {
     var createPlanRequestQuery: CursorDaemonCreatePlanQuery? = nil
     var switchModeRequestQuery: JSONValue? = nil
     var mcpAuthRequestQuery: JSONValue? = nil
+    var webSearchRequestQuery: JSONValue? = nil
+    var webFetchRequestQuery: JSONValue? = nil
 }
 
 struct CursorDaemonExecApproval: Decodable {
@@ -440,6 +442,8 @@ struct CursorDaemonPendingInteraction: Decodable {
             if q.createPlanRequestQuery != nil { return "createPlanRequestQuery" }
             if q.switchModeRequestQuery != nil { return "switchModeRequestQuery" }
             if q.mcpAuthRequestQuery != nil { return "mcpAuthRequestQuery" }
+            if q.webSearchRequestQuery != nil { return "webSearchRequestQuery" }
+            if q.webFetchRequestQuery != nil { return "webFetchRequestQuery" }
         }
         return ""
     }

@@ -441,8 +441,13 @@ function AskBody({ ask }: { ask: AskInfo }) {
   );
 }
 
-/** The agent-monitor rule that Always adds, in the same shape as the daemon's alwaysPattern. */
+/** The rule that Always adds: offered daemon allowlist entries, or agent-monitor's alwaysPattern. */
 function alwaysRule(a: Approval): string {
+  const offered = a.input?.offeredAllowlistEntries;
+  if (Array.isArray(offered) && offered.length > 0) {
+    const entries = offered.filter((x): x is string => typeof x === "string" && x.length > 0);
+    if (entries.length > 0) return `Cursor allowlist: ${entries.join(", ")}`;
+  }
   let pat = "";
   if (SHELL.has(a.toolName)) {
     const keep: string[] = [];
@@ -932,7 +937,8 @@ function PermAsk({ ask }: { ask: AskInfo }) {
       </button>
     );
   };
-  const hasSecondary = (!ask.options && (ask.always || (!high && !!ask.approval?.sessionId) || claudeRule || canEditInput)) || !denyOpen || !!ask.approval?.passable;
+  const allowWindow = !ask.options && !high && !!ask.approval?.sessionId && !isWave5ApprovalId(ask.approvalId);
+  const hasSecondary = (!ask.options && (ask.always || allowWindow || claudeRule || canEditInput)) || !denyOpen || !!ask.approval?.passable;
   return (
     <Card ask={ask} label="Approval request" isCur={isCur} slotRef={ref}>
       <AskBody ask={ask} />
@@ -984,7 +990,7 @@ function PermAsk({ ask }: { ask: AskInfo }) {
               {d.busyKey === "always" ? "Allowing…" : "Always"}
             </button>
           )}
-          {!ask.options && !high && ask.approval?.sessionId && (
+          {allowWindow && (
             <button className="btn sm" disabled={d.busy || !ask.loaded} title="Also allow this session's low and medium risk requests for 10 minutes" onClick={() => go("allow", undefined, { forMinutes: 10 }, "10m")}>
               {d.busyKey === "10m" ? "Allowing…" : "Allow 10 min"}
             </button>

@@ -50,6 +50,12 @@ func needsYou() []NeedsYouItem {
 				Title: sessionTitle(a.SessionID), At: a.CreatedAt, Answerable: true, Approval: a})
 		}
 	}
+	cursorDaemonItems := needsYouCursorDaemon()
+	for _, it := range cursorDaemonItems {
+		if it.SessionID != "" {
+			held[it.SessionID] = true
+		}
+	}
 	if permStore != nil {
 		for _, p := range permStore.List() {
 			out = append(out, NeedsYouItem{Kind: "mcp", Key: "perm:" + p.ID, SessionID: p.SessionID, Cwd: p.Cwd,
@@ -84,7 +90,7 @@ func needsYou() []NeedsYouItem {
 	out = append(out, needsYouOpencodeWatched(held)...)
 	out = append(out, needsYouCodexHooks()...)
 	out = append(out, needsYouCodexBridge()...)
-	out = append(out, needsYouCursorDaemon()...)
+	out = append(out, cursorDaemonItems...)
 	out = append(out, needsYouHosts()...)
 	out = append(out, needsYouDrift()...)
 	if orchMgr != nil && orchMgr.store != nil {

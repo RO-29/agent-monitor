@@ -354,7 +354,7 @@ export default function Now() {
             <div className="hg-hero-list">
               {ny.items.slice(0, 5).map((item) => {
                 const href = itemHref(item, v.threadOf);
-                const isApproval = item.kind === "approval" && item.approval && item.answerable;
+                const isApproval = item.kind === "approval" && item.approval && item.answerable && item.approval.kind !== "question";
                 return (
                   <div key={item.key} className="hg-ny-row">
                     <AgentIcon agent={item.agent || item.approval?.agent || "claude"} size={16} />

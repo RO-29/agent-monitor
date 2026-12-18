@@ -125,6 +125,17 @@ export function diffLines(tool: string, input: Record<string, unknown>, max = 20
   if (tool === "Write" && input.content !== undefined) {
     return cap([{ k: "h", t: `@@ new content · ${shortCwd(fp)}` }, ...str(input.content).split("\n").map((t) => ({ k: "a" as const, t: "+ " + t }))]);
   }
+  if ((tool === "Edit" || tool === "Write" || tool === "StrReplace") && typeof input.diff_string === "string" && input.diff_string.trim()) {
+    return cap([
+      { k: "h", t: `@@ ${shortCwd(fp)}` },
+      ...input.diff_string.split("\n").map((t): Line => {
+        if (/^(\*\*\*|@@)/.test(t)) return { k: "h", t };
+        if (t.startsWith("+") && !t.startsWith("+++")) return { k: "a", t };
+        if (t.startsWith("-") && !t.startsWith("---")) return { k: "r", t };
+        return { k: "c", t };
+      }),
+    ]);
+  }
   if (tool === "Delete" && fp) {
     return [{ k: "h", t: `@@ delete · ${shortCwd(fp)}` }, { k: "r", t: `- ${fp}` }];
   }

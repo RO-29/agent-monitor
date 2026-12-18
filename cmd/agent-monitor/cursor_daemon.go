@@ -91,6 +91,13 @@ const (
 	CursorDaemonMcpElicitationAccept  = "ACTION_ACCEPT"
 	CursorDaemonMcpElicitationDecline = "ACTION_DECLINE"
 	CursorDaemonMcpElicitationCancel  = "ACTION_CANCEL"
+
+	CursorDaemonApprovalOpUnspecified = "AGENT_HOST_APPROVAL_OPERATION_TYPE_UNSPECIFIED"
+	CursorDaemonApprovalOpWrite       = "AGENT_HOST_APPROVAL_OPERATION_TYPE_WRITE"
+	CursorDaemonApprovalOpRead        = "AGENT_HOST_APPROVAL_OPERATION_TYPE_READ"
+	CursorDaemonApprovalOpShell       = "AGENT_HOST_APPROVAL_OPERATION_TYPE_SHELL"
+	CursorDaemonApprovalOpDelete      = "AGENT_HOST_APPROVAL_OPERATION_TYPE_DELETE"
+	CursorDaemonApprovalOpMcp         = "AGENT_HOST_APPROVAL_OPERATION_TYPE_MCP"
 )
 
 // CursorDaemonProtocolMode selects HTTP wire protocol over the Unix socket.
@@ -417,6 +424,48 @@ type CursorDaemonListSessionsResponse struct {
 	Sessions []CursorDaemonSession `json:"sessions,omitempty"`
 }
 
+// CursorDaemonWatchSessionsRequest maps agent.v1.WatchAgentHostSessionsRequest.
+type CursorDaemonWatchSessionsRequest struct {
+	WorkspacePathsFilter         []string `json:"workspacePathsFilter,omitempty"`
+	MatchAnyWorkspaceRoot        bool     `json:"matchAnyWorkspaceRoot,omitempty"`
+	OwnerClientInstanceID        string   `json:"ownerClientInstanceId,omitempty"`
+	IncludeOwnerUnrootedSessions *bool    `json:"includeOwnerUnrootedSessions,omitempty"`
+	AllWorkspaces                *bool    `json:"allWorkspaces,omitempty"`
+	IncludeArchived              *bool    `json:"includeArchived,omitempty"`
+	IncludeSideChats             *bool    `json:"includeSideChats,omitempty"`
+	Kinds                        []string `json:"kinds,omitempty"`
+}
+
+// CursorDaemonSessionsSnapshot maps agent.v1.AgentHostSessionsSnapshot.
+type CursorDaemonSessionsSnapshot struct {
+	Sessions []CursorDaemonSession `json:"sessions,omitempty"`
+}
+
+// CursorDaemonSessionAdded maps agent.v1.AgentHostSessionAdded.
+type CursorDaemonSessionAdded struct {
+	Session *CursorDaemonSession `json:"session,omitempty"`
+}
+
+// CursorDaemonSessionUpdated maps agent.v1.AgentHostSessionUpdated.
+type CursorDaemonSessionUpdated struct {
+	Session *CursorDaemonSession `json:"session,omitempty"`
+}
+
+// CursorDaemonSessionDeleted maps agent.v1.AgentHostSessionDeleted.
+type CursorDaemonSessionDeleted struct {
+	SessionID string `json:"sessionId,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// CursorDaemonWatchSessionsEvent maps agent.v1.WatchAgentHostSessionsEvent.
+type CursorDaemonWatchSessionsEvent struct {
+	Snapshot  *CursorDaemonSessionsSnapshot `json:"snapshot,omitempty"`
+	Added     *CursorDaemonSessionAdded     `json:"added,omitempty"`
+	Updated   *CursorDaemonSessionUpdated   `json:"updated,omitempty"`
+	Deleted   *CursorDaemonSessionDeleted   `json:"deleted,omitempty"`
+	Keepalive *bool                         `json:"keepalive,omitempty"`
+}
+
 // CursorDaemonHasSessionRequest maps agent.v1.HasAgentHostSessionRequest.
 type CursorDaemonHasSessionRequest struct {
 	SessionID string `json:"sessionId,omitempty"`
@@ -691,19 +740,165 @@ type CursorDaemonInteractionQuery struct {
 	ConnectSCMRequestQuery      json.RawMessage               `json:"connectScmRequestQuery,omitempty"`
 }
 
+// CursorDaemonApprovalReason maps agent.v1.AgentHostApprovalReason.
+type CursorDaemonApprovalReason struct {
+	Kind     string   `json:"kind,omitempty"`
+	Commands []string `json:"commands,omitempty"`
+	Text     *string  `json:"text,omitempty"`
+	ToolName *string  `json:"toolName,omitempty"`
+}
+
+// CursorDaemonApprovalComputerUseApp maps agent.v1.AgentHostApprovalComputerUseApp.
+type CursorDaemonApprovalComputerUseApp struct {
+	BundleID  string `json:"bundleId,omitempty"`
+	Name      string `json:"name,omitempty"`
+	AllowOnce bool   `json:"allowOnce,omitempty"`
+}
+
+// CursorDaemonApprovalWriteDetails maps agent.v1.AgentHostApprovalWriteDetails.
+type CursorDaemonApprovalWriteDetails struct {
+	Path        string  `json:"path,omitempty"`
+	Reason      string  `json:"reason,omitempty"`
+	IsNewFile   bool    `json:"isNewFile,omitempty"`
+	DiffString  string  `json:"diffString,omitempty"`
+	Before      *string `json:"before,omitempty"`
+	After       *string `json:"after,omitempty"`
+	BlockReason string  `json:"blockReason,omitempty"`
+}
+
+// CursorDaemonApprovalReadDetails maps agent.v1.AgentHostApprovalReadDetails.
+type CursorDaemonApprovalReadDetails struct {
+	Path        string                       `json:"path,omitempty"`
+	Reason      *string                      `json:"reason,omitempty"`
+	Reasons     []CursorDaemonApprovalReason `json:"reasons,omitempty"`
+	TeamControl string                       `json:"teamControl,omitempty"`
+}
+
+// CursorDaemonApprovalShellDetails maps agent.v1.AgentHostApprovalShellDetails.
+type CursorDaemonApprovalShellDetails struct {
+	Command                    string                       `json:"command,omitempty"`
+	WorkingDirectory           string                       `json:"workingDirectory,omitempty"`
+	Timeout                    uint32                       `json:"timeout,omitempty"`
+	Reason                     *string                      `json:"reason,omitempty"`
+	Reasons                    []CursorDaemonApprovalReason `json:"reasons,omitempty"`
+	HookSource                 string                       `json:"hookSource,omitempty"`
+	IsSandboxAvailable         *bool                        `json:"isSandboxAvailable,omitempty"`
+	IsSandboxEnabled           *bool                        `json:"isSandboxEnabled,omitempty"`
+	CanAllowlist               *bool                        `json:"canAllowlist,omitempty"`
+	NotAllowedCommands         []string                     `json:"notAllowedCommands,omitempty"`
+	SuggestedAllowlistEntries  []string                     `json:"suggestedAllowlistEntries,omitempty"`
+	SmartModeApprovalReason    *string                      `json:"smartModeApprovalReason,omitempty"`
+	SmartModeApprovalRequestID *string                      `json:"smartModeApprovalRequestId,omitempty"`
+	TeamControl                string                       `json:"teamControl,omitempty"`
+}
+
+// CursorDaemonApprovalDeleteDetails maps agent.v1.AgentHostApprovalDeleteDetails.
+type CursorDaemonApprovalDeleteDetails struct {
+	Path string `json:"path,omitempty"`
+}
+
+// CursorDaemonApprovalMcpDetails maps agent.v1.AgentHostApprovalMcpDetails.
+type CursorDaemonApprovalMcpDetails struct {
+	Name                       string                              `json:"name,omitempty"`
+	ToolName                   string                              `json:"toolName,omitempty"`
+	ProviderIdentifier         string                              `json:"providerIdentifier,omitempty"`
+	Args                       map[string]any                      `json:"args,omitempty"`
+	Source                     *string                             `json:"source,omitempty"`
+	Reason                     *string                             `json:"reason,omitempty"`
+	Reasons                    []CursorDaemonApprovalReason        `json:"reasons,omitempty"`
+	HookSource                 string                              `json:"hookSource,omitempty"`
+	CanAllowlist               *bool                               `json:"canAllowlist,omitempty"`
+	SmartModeApprovalReason    *string                             `json:"smartModeApprovalReason,omitempty"`
+	SmartModeApprovalRequestID *string                             `json:"smartModeApprovalRequestId,omitempty"`
+	ComputerUseApp             *CursorDaemonApprovalComputerUseApp `json:"computerUseApp,omitempty"`
+	AllowlistEntry             *string                             `json:"allowlistEntry,omitempty"`
+	ToolTitle                  *string                             `json:"toolTitle,omitempty"`
+	DestructiveHint            *bool                               `json:"destructiveHint,omitempty"`
+	TeamControl                string                              `json:"teamControl,omitempty"`
+}
+
+// CursorDaemonApprovalOperation maps agent.v1.AgentHostApprovalOperation.
+type CursorDaemonApprovalOperation struct {
+	Type   string                             `json:"type,omitempty"`
+	Write  *CursorDaemonApprovalWriteDetails  `json:"write,omitempty"`
+	Read   *CursorDaemonApprovalReadDetails   `json:"read,omitempty"`
+	Shell  *CursorDaemonApprovalShellDetails  `json:"shell,omitempty"`
+	Delete *CursorDaemonApprovalDeleteDetails `json:"delete,omitempty"`
+	Mcp    *CursorDaemonApprovalMcpDetails    `json:"mcp,omitempty"`
+	Raw    json.RawMessage                    `json:"-"`
+}
+
+func (op *CursorDaemonApprovalOperation) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*op = CursorDaemonApprovalOperation{}
+		return nil
+	}
+	type alias CursorDaemonApprovalOperation
+	var a alias
+	if err := json.Unmarshal(trimmed, &a); err != nil {
+		*op = CursorDaemonApprovalOperation{Raw: append(json.RawMessage(nil), trimmed...)}
+		return nil
+	}
+	*op = CursorDaemonApprovalOperation(a)
+	op.Raw = append(json.RawMessage(nil), trimmed...)
+	return nil
+}
+
+func (op CursorDaemonApprovalOperation) MarshalJSON() ([]byte, error) {
+	if len(bytes.TrimSpace(op.Raw)) > 0 {
+		return op.Raw, nil
+	}
+	type alias CursorDaemonApprovalOperation
+	return json.Marshal(alias(op))
+}
+
 // CursorDaemonApprovalRequest maps agent.v1.AgentHostApprovalRequest.
 type CursorDaemonApprovalRequest struct {
-	ToolCallID              string          `json:"toolCallId,omitempty"`
-	Operation               json.RawMessage `json:"operation,omitempty"`
-	OfferedAllowlistEntries []string        `json:"offeredAllowlistEntries,omitempty"`
+	ToolCallID              string                         `json:"toolCallId,omitempty"`
+	Operation               *CursorDaemonApprovalOperation `json:"operation,omitempty"`
+	OfferedAllowlistEntries []string                       `json:"offeredAllowlistEntries,omitempty"`
+}
+
+// CursorDaemonMcpElicitationPayload maps agent.v1.McpElicitationRequest.
+type CursorDaemonMcpElicitationPayload struct {
+	RequestID           string          `json:"requestId,omitempty"`
+	Message             string          `json:"message,omitempty"`
+	RequestedSchemaJSON string          `json:"requestedSchemaJson,omitempty"`
+	Raw                 json.RawMessage `json:"-"`
+}
+
+func (p *CursorDaemonMcpElicitationPayload) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*p = CursorDaemonMcpElicitationPayload{}
+		return nil
+	}
+	type alias CursorDaemonMcpElicitationPayload
+	var a alias
+	if err := json.Unmarshal(trimmed, &a); err != nil {
+		*p = CursorDaemonMcpElicitationPayload{Raw: append(json.RawMessage(nil), trimmed...)}
+		return nil
+	}
+	*p = CursorDaemonMcpElicitationPayload(a)
+	p.Raw = append(json.RawMessage(nil), trimmed...)
+	return nil
+}
+
+func (p CursorDaemonMcpElicitationPayload) MarshalJSON() ([]byte, error) {
+	if len(bytes.TrimSpace(p.Raw)) > 0 {
+		return p.Raw, nil
+	}
+	type alias CursorDaemonMcpElicitationPayload
+	return json.Marshal(alias(p))
 }
 
 // CursorDaemonMcpElicitationRequest maps agent.v1.AgentHostMcpElicitationRequest.
 type CursorDaemonMcpElicitationRequest struct {
-	ServerName  string          `json:"serverName,omitempty"`
-	ToolName    string          `json:"toolName,omitempty"`
-	ToolCallID  string          `json:"toolCallId,omitempty"`
-	Elicitation json.RawMessage `json:"elicitation,omitempty"`
+	ServerName  string                             `json:"serverName,omitempty"`
+	ToolName    string                             `json:"toolName,omitempty"`
+	ToolCallID  string                             `json:"toolCallId,omitempty"`
+	Elicitation *CursorDaemonMcpElicitationPayload `json:"elicitation,omitempty"`
 }
 
 // CursorDaemonPendingInteraction maps agent.v1.AgentHostPendingInteraction.
@@ -828,6 +1023,18 @@ type CursorDaemonMcpAuthResponse struct {
 	Rejected *CursorDaemonRejectedReason `json:"rejected,omitempty"`
 }
 
+// CursorDaemonWebSearchResponse maps agent.v1.WebSearchRequestResponse.
+type CursorDaemonWebSearchResponse struct {
+	Approved *CursorDaemonEmpty          `json:"approved,omitempty"`
+	Rejected *CursorDaemonRejectedReason `json:"rejected,omitempty"`
+}
+
+// CursorDaemonWebFetchResponse maps agent.v1.WebFetchRequestResponse.
+type CursorDaemonWebFetchResponse struct {
+	Approved *CursorDaemonEmpty          `json:"approved,omitempty"`
+	Rejected *CursorDaemonRejectedReason `json:"rejected,omitempty"`
+}
+
 // CursorDaemonInteractionResponse maps agent.v1.InteractionResponse oneof result variants.
 type CursorDaemonInteractionResponse struct {
 	ID                             uint32                           `json:"id,omitempty"`
@@ -835,13 +1042,16 @@ type CursorDaemonInteractionResponse struct {
 	SwitchModeRequestResponse      *CursorDaemonSwitchModeResponse  `json:"switchModeRequestResponse,omitempty"`
 	CreatePlanRequestResponse      *CursorDaemonCreatePlanResponse  `json:"createPlanRequestResponse,omitempty"`
 	McpAuthRequestResponse         *CursorDaemonMcpAuthResponse     `json:"mcpAuthRequestResponse,omitempty"`
+	WebSearchRequestResponse       *CursorDaemonWebSearchResponse   `json:"webSearchRequestResponse,omitempty"`
+	WebFetchRequestResponse        *CursorDaemonWebFetchResponse    `json:"webFetchRequestResponse,omitempty"`
 }
 
 // CursorDaemonApprovalResult maps agent.v1.AgentHostApprovalResult.
 type CursorDaemonApprovalResult struct {
-	Approved         bool     `json:"approved,omitempty"`
-	Reason           string   `json:"reason,omitempty"`
-	AllowlistEntries []string `json:"allowlistEntries,omitempty"`
+	Approved            bool     `json:"approved,omitempty"`
+	Reason              string   `json:"reason,omitempty"`
+	AllowlistEntries    []string `json:"allowlistEntries,omitempty"`
+	AnsweredByThePerson *bool    `json:"answeredByThePerson,omitempty"`
 }
 
 // CursorDaemonMcpElicitationResponse maps agent.v1.McpElicitationResponse.
@@ -1555,6 +1765,24 @@ func (c *CursorDaemonClient) ListSessions(ctx context.Context, req *CursorDaemon
 	return &resp, nil
 }
 
+// WatchSessions streams session snapshot and status updates from agent-host-daemon.
+func (c *CursorDaemonClient) WatchSessions(ctx context.Context, req *CursorDaemonWatchSessionsRequest, onEvent func(CursorDaemonWatchSessionsEvent) error) error {
+	if req == nil {
+		allWs := true
+		req = &CursorDaemonWatchSessionsRequest{AllWorkspaces: &allWs}
+	}
+	return c.CallServerStream(ctx, "WatchSessions", req, func(raw json.RawMessage) error {
+		var ev CursorDaemonWatchSessionsEvent
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			return fmt.Errorf("cursor-daemon WatchSessions decode: %w", err)
+		}
+		if onEvent != nil {
+			return onEvent(ev)
+		}
+		return nil
+	})
+}
+
 // HasSession calls agent.v1.AgentHostService/HasSession.
 func (c *CursorDaemonClient) HasSession(ctx context.Context, sessionID string) (*CursorDaemonHasSessionResponse, error) {
 	var resp CursorDaemonHasSessionResponse
@@ -1846,15 +2074,99 @@ func NewCursorDaemonMcpAuthReply(sessionID, interactionID string, queryID uint32
 	}
 }
 
+// NewCursorDaemonAskQuestionRejectReply builds a rejection RespondToInteraction request for AskQuestion.
+func NewCursorDaemonAskQuestionRejectReply(sessionID, interactionID string, queryID uint32, reason string) *CursorDaemonRespondToInteractionRequest {
+	return &CursorDaemonRespondToInteractionRequest{
+		SessionID:     sessionID,
+		InteractionID: interactionID,
+		InteractionResponse: &CursorDaemonInteractionResponse{
+			ID: queryID,
+			AskQuestionInteractionResponse: &CursorDaemonAskQuestionResponse{
+				Result: &CursorDaemonAskQuestionResult{
+					Rejected: &CursorDaemonAskQuestionRejected{Reason: reason},
+				},
+			},
+		},
+	}
+}
+
+// NewCursorDaemonWebSearchReply builds a RespondToInteraction request for WebSearch.
+func NewCursorDaemonWebSearchReply(sessionID, interactionID string, queryID uint32, approved bool, rejectReason string) *CursorDaemonRespondToInteractionRequest {
+	ws := &CursorDaemonWebSearchResponse{}
+	if approved {
+		ws.Approved = &CursorDaemonEmpty{}
+	} else {
+		ws.Rejected = &CursorDaemonRejectedReason{Reason: rejectReason}
+	}
+	return &CursorDaemonRespondToInteractionRequest{
+		SessionID:     sessionID,
+		InteractionID: interactionID,
+		InteractionResponse: &CursorDaemonInteractionResponse{
+			ID:                       queryID,
+			WebSearchRequestResponse: ws,
+		},
+	}
+}
+
+// NewCursorDaemonWebFetchReply builds a RespondToInteraction request for WebFetch.
+func NewCursorDaemonWebFetchReply(sessionID, interactionID string, queryID uint32, approved bool, rejectReason string) *CursorDaemonRespondToInteractionRequest {
+	wf := &CursorDaemonWebFetchResponse{}
+	if approved {
+		wf.Approved = &CursorDaemonEmpty{}
+	} else {
+		wf.Rejected = &CursorDaemonRejectedReason{Reason: rejectReason}
+	}
+	return &CursorDaemonRespondToInteractionRequest{
+		SessionID:     sessionID,
+		InteractionID: interactionID,
+		InteractionResponse: &CursorDaemonInteractionResponse{
+			ID:                      queryID,
+			WebFetchRequestResponse: wf,
+		},
+	}
+}
+
+// NormalizeCursorDaemonMcpElicitationAction maps shorthand and legacy action names to proto3 JSON enums.
+func NormalizeCursorDaemonMcpElicitationAction(action string) (string, bool) {
+	switch strings.ToUpper(strings.TrimSpace(action)) {
+	case "ACCEPT", CursorDaemonMcpElicitationAccept, "MCP_ELICITATION_RESPONSE_ACTION_ACCEPT":
+		return CursorDaemonMcpElicitationAccept, true
+	case "DECLINE", "DENY", CursorDaemonMcpElicitationDecline, "MCP_ELICITATION_RESPONSE_ACTION_DECLINE":
+		return CursorDaemonMcpElicitationDecline, true
+	case "CANCEL", CursorDaemonMcpElicitationCancel, "MCP_ELICITATION_RESPONSE_ACTION_CANCEL":
+		return CursorDaemonMcpElicitationCancel, true
+	default:
+		return "", false
+	}
+}
+
+// NewCursorDaemonMcpElicitationReply builds a RespondToInteraction request for McpElicitation.
+func NewCursorDaemonMcpElicitationReply(sessionID, interactionID, action string, content json.RawMessage) *CursorDaemonRespondToInteractionRequest {
+	norm, ok := NormalizeCursorDaemonMcpElicitationAction(action)
+	if !ok {
+		norm = CursorDaemonMcpElicitationDecline
+	}
+	return &CursorDaemonRespondToInteractionRequest{
+		SessionID:     sessionID,
+		InteractionID: interactionID,
+		McpElicitation: &CursorDaemonMcpElicitationResponse{
+			Action:  norm,
+			Content: content,
+		},
+	}
+}
+
 // NewCursorDaemonExecApprovalReply builds a RespondToInteraction request for ExecApproval.
 func NewCursorDaemonExecApprovalReply(sessionID, interactionID string, approved bool, reason string, allowlist []string) *CursorDaemonRespondToInteractionRequest {
+	answeredByPerson := true
 	return &CursorDaemonRespondToInteractionRequest{
 		SessionID:     sessionID,
 		InteractionID: interactionID,
 		ExecApproval: &CursorDaemonApprovalResult{
-			Approved:         approved,
-			Reason:           reason,
-			AllowlistEntries: allowlist,
+			Approved:            approved,
+			Reason:              reason,
+			AllowlistEntries:    allowlist,
+			AnsweredByThePerson: &answeredByPerson,
 		},
 	}
 }

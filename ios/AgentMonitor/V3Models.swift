@@ -104,7 +104,7 @@ struct Approval: Codable, Identifiable, Hashable {
     var canAlways: Bool { kind == "permission" && (alwaysOk ?? (risk != "high")) }
     /// One risk rule for every surface: allowing a high-risk permission asks to confirm first.
     var highRisk: Bool { kind == "permission" && risk == "high" }
-    var canWindow: Bool { kind == "permission" && risk != "high" && !sessionId.isEmpty }
+    var canWindow: Bool { !isWave5Approval && kind == "permission" && risk != "high" && !sessionId.isEmpty }
     func needsConfirm(_ b: DecideBody) -> Bool { highRisk && b.behavior == "allow" }
     var terminalShown: Bool { source == "terminal-shown" }
     /// A card decision was typed into the terminal and waits for the terminal to confirm it.
@@ -274,6 +274,15 @@ struct Approval: Codable, Identifiable, Hashable {
 
     /// Human preview of the rule that "Always allow" adds (mirrors WsApproval alwaysRule).
     var alwaysRuleSummary: String {
+        if case .array(let arr)? = input?["offeredAllowlistEntries"] {
+            let entries = arr.compactMap { v -> String? in
+                if case .string(let s) = v, !s.isEmpty { return s }
+                return nil
+            }
+            if !entries.isEmpty {
+                return "Cursor allowlist: \(entries.joined(separator: ", "))"
+            }
+        }
         let shellTools = ["Bash", "shell", "shell_command", "exec_command", "local_shell", "unified_exec", "container.exec", "exec"]
         let writeTools = ["Edit", "MultiEdit", "Write", "NotebookEdit", "StrReplace", "apply_patch", "ApplyPatch", "Delete"]
         var pat = ""

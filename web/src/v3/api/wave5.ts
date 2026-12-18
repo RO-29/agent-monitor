@@ -255,6 +255,8 @@ export interface CursorDaemonPendingInteraction {
     createPlanRequestQuery?: { args?: { planUri?: string }; toolCallId?: string };
     switchModeRequestQuery?: unknown;
     mcpAuthRequestQuery?: unknown;
+    webSearchRequestQuery?: unknown;
+    webFetchRequestQuery?: unknown;
   };
   execApproval?: { operation?: unknown; offeredAllowlistEntries?: string[] };
   mcpElicitation?: { serverName?: string; toolName?: string; elicitation?: unknown };
@@ -276,7 +278,7 @@ export interface CursorDaemonRespondBody {
   socketPath?: string;
   sessionId: string;
   interactionId: string;
-  kind?: "ask_question" | "create_plan" | "switch_mode" | "mcp_auth" | "exec_approval";
+  kind?: "ask_question" | "create_plan" | "switch_mode" | "mcp_auth" | "web_search" | "web_fetch" | "mcp_elicitation" | "exec_approval";
   queryId?: number;
   approved?: boolean;
   reason?: string;
@@ -285,7 +287,7 @@ export interface CursorDaemonRespondBody {
   allowlist?: string[];
   response?: Record<string, unknown>;
   execApprovalResult?: { approved?: boolean; reason?: string; allowlistEntries?: string[] };
-  mcpElicitationResponse?: { action: "accept" | "decline" | "cancel"; content?: unknown };
+  mcpElicitationResponse?: { action: "ACTION_ACCEPT" | "ACTION_DECLINE" | "ACTION_CANCEL"; content?: unknown };
 }
 
 export interface CursorDaemonRespondResponse {
@@ -743,6 +745,8 @@ function pendingInteractionKind(it: CursorDaemonPendingInteraction, flatKind?: s
   if (q.createPlanRequestQuery) return "createPlanRequestQuery";
   if (q.switchModeRequestQuery) return "switchModeRequestQuery";
   if (q.mcpAuthRequestQuery) return "mcpAuthRequestQuery";
+  if (q.webSearchRequestQuery) return "webSearchRequestQuery";
+  if (q.webFetchRequestQuery) return "webFetchRequestQuery";
   return "";
 }
 
@@ -812,6 +816,7 @@ export async function resolveWave5Approval(
           interactionId: cursor.interactionId,
           kind: "ask_question",
           queryId,
+          approved: true,
           answers,
         };
       } else {
@@ -860,11 +865,29 @@ export async function resolveWave5Approval(
         approved: allow,
         reason: allow ? undefined : body.message || "User rejected MCP auth",
       };
+    } else if (rawKind === "webSearchRequestQuery") {
+      payload = {
+        sessionId: cursor.sessionId,
+        interactionId: cursor.interactionId,
+        kind: "web_search",
+        queryId,
+        approved: allow,
+        reason: allow ? undefined : body.message || "User rejected web search",
+      };
+    } else if (rawKind === "webFetchRequestQuery") {
+      payload = {
+        sessionId: cursor.sessionId,
+        interactionId: cursor.interactionId,
+        kind: "web_fetch",
+        queryId,
+        approved: allow,
+        reason: allow ? undefined : body.message || "User rejected web fetch",
+      };
     } else if (rawKind === "mcpElicitation") {
       payload = {
         sessionId: cursor.sessionId,
         interactionId: cursor.interactionId,
-        mcpElicitationResponse: { action: allow ? "accept" : "decline" },
+        mcpElicitationResponse: { action: allow ? "ACTION_ACCEPT" : "ACTION_DECLINE" },
       };
     } else {
       payload = {
@@ -877,12 +900,17 @@ export async function resolveWave5Approval(
       };
     }
 
-    const res = await wave5Api.cursorDaemonRespond(payload);
-    const status = res?.result?.status ?? res?.status;
-    const verdict = classifyCursorDaemonStatus(status);
-    if (verdict === "accepted") return "ok";
-    if (verdict === "elsewhere") return "elsewhere";
-    throw new Error(`Cursor daemon did not accept response (${status || "unspecified"})`);
+    try {
+      const res = await wave5Api.cursorDaemonRespond(payload);
+      const status = res?.result?.status ?? res?.status;
+      const verdict = classifyCursorDaemonStatus(status);
+      if (verdict === "accepted") return "ok";
+      if (verdict === "elsewhere") return "elsewhere";
+      throw new Error(`Cursor daemon did not accept response (${status || "unspecified"})`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) return "elsewhere";
+      throw e;
+    }
   }
 
   throw new Error(`Unsupported Wave 5 approval id: ${id}`);

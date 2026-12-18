@@ -296,7 +296,18 @@ func bioPolicy(r *http.Request, need Level) (bool, string, string) {
 	}
 	switch {
 	case strings.HasPrefix(p, "/api/approvals/") && strings.HasSuffix(p, "/decide"):
-		risk, sess := approvalRiskOf(strings.TrimSuffix(strings.TrimPrefix(p, "/api/approvals/"), "/decide"))
+		aid := strings.TrimSuffix(strings.TrimPrefix(p, "/api/approvals/"), "/decide")
+		risk, sess := approvalRiskOf(aid)
+		if strings.HasPrefix(aid, "cursor-daemon:") {
+			if body, err := readBody(r); err == nil {
+				var in struct {
+					Always bool `json:"always"`
+				}
+				if json.Unmarshal(body, &in) == nil && in.Always {
+					risk = "high"
+				}
+			}
+		}
 		return riskNeedsBio(risk), risk, sess
 	case strings.HasPrefix(p, "/api/permission/") && strings.HasSuffix(p, "/respond"):
 		risk, sess := permRiskOf(strings.TrimSuffix(strings.TrimPrefix(p, "/api/permission/"), "/respond"))
@@ -369,6 +380,12 @@ func bioPolicy(r *http.Request, need Level) (bool, string, string) {
 
 // approvalRiskOf: an unknown approval counts as high, so it always needs a signature.
 func approvalRiskOf(id string) (string, string) {
+	if strings.HasPrefix(id, "cursor-daemon:") {
+		if a, ok := cursorDaemonApprovalByID(id); ok {
+			return firstOf(a.Risk, "medium"), a.SessionID
+		}
+		return "high", ""
+	}
 	if approvalStore == nil {
 		return "high", ""
 	}
@@ -516,6 +533,9 @@ func sessionWaitsForPermission(id string) bool {
 			return true
 		}
 	}
+	if pendingApprovalsBySession()[id] > 0 {
+		return true
+	}
 	if hostRegistry != nil {
 		for _, h := range hostRegistry.List() {
 			if (h.AgentID == id || h.HostID == id) && h.Prompt != nil {
@@ -529,13 +549,14 @@ func sessionWaitsForPermission(id string) bool {
 // plainDeny: a deny cannot run anything, so a lock-screen Deny works without Face ID.
 func plainDeny(r *http.Request) bool {
 	p := r.URL.Path
-	// Only "no": a dismiss marks the session running, which would lift the gate on keys and send.
+	// Only "no" without an option: a dismiss or contradictory option must never bypass Face ID.
 	if strings.HasPrefix(p, "/api/session/prompt/") {
 		body, err := readBody(r)
 		var in struct {
 			Answer string `json:"answer"`
+			Option string `json:"option"`
 		}
-		return err == nil && json.Unmarshal(body, &in) == nil && in.Answer == "no"
+		return err == nil && json.Unmarshal(body, &in) == nil && in.Answer == "no" && strings.TrimSpace(in.Option) == ""
 	}
 	if strings.HasPrefix(p, "/api/secrets/") && strings.HasSuffix(p, "/answer") {
 		body, err := readBody(r)
@@ -592,12 +613,42 @@ func plainDeny(r *http.Request) bool {
 			t := bytes.TrimSpace(raw)
 			return len(t) == 0 || string(t) == "null" || string(t) == "[]"
 		}
-		if in.Approved || !isEmptyJSON(in.Answers) || !isEmptyJSON(in.Allowlist) ||
-			!isEmptyJSON(in.Response) || !isEmptyJSON(in.ExecApprovalResult) || !isEmptyJSON(in.McpElicitationResponse) {
+		if in.Approved || !isEmptyJSON(in.Answers) || !isEmptyJSON(in.Allowlist) || !isEmptyJSON(in.ExecApprovalResult) {
+			return false
+		}
+		hasResp := !isEmptyJSON(in.Response)
+		hasElicit := !isEmptyJSON(in.McpElicitationResponse)
+		if hasResp && hasElicit {
+			return false
+		}
+		if hasElicit {
+			var el struct {
+				Action  string          `json:"action"`
+				Content json.RawMessage `json:"content"`
+			}
+			if json.Unmarshal(in.McpElicitationResponse, &el) != nil || !isEmptyJSON(el.Content) {
+				return false
+			}
+			norm, ok := NormalizeCursorDaemonMcpElicitationAction(el.Action)
+			return ok && (norm == CursorDaemonMcpElicitationDecline || norm == CursorDaemonMcpElicitationCancel)
+		}
+		if hasResp {
+			var ir CursorDaemonInteractionResponse
+			if json.Unmarshal(in.Response, &ir) != nil {
+				return false
+			}
+			if ir.AskQuestionInteractionResponse != nil && ir.AskQuestionInteractionResponse.Result != nil {
+				r := ir.AskQuestionInteractionResponse.Result
+				return r.Rejected != nil && r.Success == nil && r.Error == nil && r.Async == nil &&
+					ir.CreatePlanRequestResponse == nil && ir.SwitchModeRequestResponse == nil &&
+					ir.McpAuthRequestResponse == nil && ir.WebSearchRequestResponse == nil && ir.WebFetchRequestResponse == nil
+			}
 			return false
 		}
 		switch strings.ToLower(strings.TrimSpace(in.Kind)) {
-		case "create_plan", "createplan", "switch_mode", "switchmode", "mcp_auth", "mcpauth", "exec_approval", "execapproval", "":
+		case "create_plan", "createplan", "switch_mode", "switchmode",
+			"mcp_auth", "mcpauth", "web_search", "websearch", "web_fetch", "webfetch",
+			"mcp_elicitation", "mcpelicitation", "exec_approval", "execapproval", "":
 			return true
 		}
 		return false

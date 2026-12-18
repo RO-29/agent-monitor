@@ -17,6 +17,8 @@ struct NotifyItem: Decodable {
     let quiet: Bool?
     let resolved: Bool?
     let count: Int?
+    let highRisk: Bool?
+    let hasOptions: Bool?
 }
 
 struct PendingApprovals: Decodable { let pending: [PendingApproval] }
@@ -381,8 +383,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
 
         if (sub == "approval" || sub == "permission") && !aid.isEmpty && !sid.isEmpty {
-            c.categoryIdentifier = Notifier.approvalCategory
-            c.userInfo["approval"] = aid
+            if n.highRisk != true && n.hasOptions != true {
+                c.categoryIdentifier = Notifier.approvalCategory
+                c.userInfo["approval"] = aid
+            }
             return show()
         }
 

@@ -171,13 +171,15 @@ func registerApprovalRoutes(mux *http.ServeMux) {
 // pendingApprovalsBySession counts pending approvals per store id.
 func pendingApprovalsBySession() map[string]int {
 	out := map[string]int{}
-	if approvalStore == nil {
-		return out
+	if approvalStore != nil {
+		approvalStore.mu.Lock()
+		for _, p := range approvalStore.pending {
+			out[p.a.SessionID]++
+		}
+		approvalStore.mu.Unlock()
 	}
-	approvalStore.mu.Lock()
-	defer approvalStore.mu.Unlock()
-	for _, p := range approvalStore.pending {
-		out[p.a.SessionID]++
+	for _, entry := range allCursorDaemonPendingInteractions() {
+		out[sid(ToolCursor, entry.SessionID)]++
 	}
 	return out
 }
@@ -1271,13 +1273,28 @@ func (s *ApprovalStore) list() map[string]any {
 	return map[string]any{"pending": pending, "recent": recent, "windows": activeGrants(time.Now().UnixMilli())}
 }
 
+func (s *ApprovalStore) listForHTTP() map[string]any {
+	res := s.list()
+	pending, _ := res["pending"].([]*Approval)
+	if extra := cursorDaemonPendingApprovals(); len(extra) > 0 {
+		merged := make([]*Approval, 0, len(pending)+len(extra))
+		merged = append(merged, pending...)
+		merged = append(merged, extra...)
+		sort.SliceStable(merged, func(i, j int) bool {
+			return merged[i].CreatedAt < merged[j].CreatedAt
+		})
+		res["pending"] = merged
+	}
+	return res
+}
+
 func (s *ApprovalStore) routes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/approvals", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		writeJSON(w, s.list())
+		writeJSON(w, s.listForHTTP())
 	})
 	mux.HandleFunc("/api/approvals/", func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/approvals/"), "/"), "/")
@@ -1448,6 +1465,10 @@ func (s *ApprovalStore) routes(mux *http.ServeMux) {
 			d.device, d.proof = callerDevice(r), requestProof(r)
 			if handled, out, code, err := resolveWave5Approval(r.Context(), parts[0], d); handled {
 				if err != nil {
+					if len(out) > 0 {
+						writeJSONStatus(w, code, out)
+						return
+					}
 					bad(code, err.Error())
 					return
 				}
