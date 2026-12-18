@@ -117,9 +117,9 @@ func boxDraftFor(tool Tool, screen string) bool {
 	return draftOfFor(tool, screen) != ""
 }
 
-// cursorCLIChat is a Cursor chat of the cursor-agent CLI; desktop chats (state.vscdb) cannot be resumed by it.
+// cursorCLIChat is a Cursor chat of the cursor-agent CLI; desktop chats (state.vscdb or Grok Build) cannot be resumed by it.
 func cursorCLIChat(s *Session) bool {
-	return s != nil && s.Tool == ToolCursor && !strings.HasPrefix(s.TranscriptPath, cursorDeskPrefix) && cursorChatExists(s.SessionID)
+	return s != nil && s.Tool == ToolCursor && s.Entrypoint != "grok-build" && !isCursorDesktopPath(s.TranscriptPath) && cursorChatExists(s.SessionID)
 }
 
 func lifecycleAgent(s *Session) bool {

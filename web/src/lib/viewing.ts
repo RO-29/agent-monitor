@@ -1,5 +1,6 @@
 // Tells the daemon which thread this tab shows while the tab is visible, so a finished turn there does not push.
 import { useEffect } from "react";
+import { onLiveEvent } from "./ws";
 
 const client = (() => {
   try {
@@ -17,6 +18,7 @@ let chain: Promise<unknown> = Promise.resolve();
 let clearTimer = 0;
 const active = new Map<symbol, string[]>();
 let heartbeat = 0;
+let offLive: (() => void) | undefined;
 
 const post = (ids: string[]) =>
   (chain = chain.then(() =>
@@ -45,10 +47,19 @@ function syncListeners() {
   if (active.size > 0 && !heartbeat) {
     heartbeat = window.setInterval(() => !document.hidden && report(), 30_000);
     document.addEventListener("visibilitychange", report);
+    window.addEventListener("focus", report);
+    offLive = onLiveEvent((e) => {
+      if (document.hidden) return;
+      const k = (e as { kind: string; threads?: boolean }).kind;
+      if (k === "snapshot" || k === "wake" || (k === "needs-you" && (e as { threads?: boolean }).threads)) report();
+    });
   } else if (active.size === 0 && heartbeat) {
     window.clearInterval(heartbeat);
     heartbeat = 0;
     document.removeEventListener("visibilitychange", report);
+    window.removeEventListener("focus", report);
+    offLive?.();
+    offLive = undefined;
   }
 }
 

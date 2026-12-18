@@ -77,6 +77,9 @@ func cursorReadItems(id, path string) ([]*OItem, []*ORun, error) {
 	if deskID, ok := strings.CutPrefix(path, cursorDeskPrefix); ok {
 		return cursorDesktopItems(id, deskID)
 	}
+	if hostID, ok := strings.CutPrefix(path, cursorHostPrefix); ok {
+		return cursorHostItems(id, hostID)
+	}
 	if isCursorTranscript(path) {
 		return cursorTranscriptItems(id, path)
 	}

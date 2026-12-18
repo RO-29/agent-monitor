@@ -466,7 +466,7 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
       if (done) return;
       if (e.kind === "snapshot" || e.kind === "wake" || (e.kind === "upsert" && e.session.id === sessionId)) void probe();
     });
-    offProbePush = onThreadChange([sessionId, threadIdRef.current], ["items"], () => !done && void probe(), 500, machine);
+    offProbePush = onThreadChange([sessionId, threadIdRef.current], ["items"], () => !done && void probe(), 150, machine);
     document.addEventListener("visibilitychange", onProbeVis);
     void probe();
     return () => {
@@ -537,7 +537,7 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
       else if (e.kind === "wake") wakePoll();
       else if (e.kind === "upsert" && e.session.id === sessionId) void poll();
     });
-    const offPush = onThreadChange([sessionId, threadId], ["items"], () => void poll(), 500, machine);
+    const offPush = onThreadChange([sessionId, threadId], ["items"], () => void poll(), 150, machine);
     return () => {
       alive = false;
       inflight.current = false;

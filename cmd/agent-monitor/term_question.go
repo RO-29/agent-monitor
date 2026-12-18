@@ -727,7 +727,7 @@ func termQuestionFor(id string) (*TermQuestion, string, int, error) {
 		return &TermQuestion{}, "", 0, nil
 	}
 	if ref.Tool == ToolCursor || ref.Tool == ToolCursorAgent {
-		if strings.HasPrefix(ref.Path, cursorDeskPrefix) {
+		if isCursorDesktopPath(ref.Path) {
 			return &TermQuestion{Why: "Cursor desktop prompts use the desktop bridge"}, "", 0, nil
 		}
 		pane := watchedPane(ref.ID)

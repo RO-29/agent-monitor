@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -895,5 +896,213 @@ func TestResumeAllThreadDedupRaceBioGateAndLockFreeCallbacks(t *testing.T) {
 	h.ServeHTTP(w, signed)
 	if w.Code != http.StatusOK {
 		t.Fatalf("signed POST /api/v3/resume/all = %d, want 200", w.Code)
+	}
+}
+
+func TestFirstRebootAfterInstallWithEmptyPreviousBootID(t *testing.T) {
+	setupResumeTestEnv(t, bootIdentity{BootID: "BOOT-NEW-01", BootSec: 1700001000})
+	delay := 0
+	settings.mu.Lock()
+	settings.v.Resume = ResumeSettings{DelaySec: &delay}
+	settings.mu.Unlock()
+
+	cwd := t.TempDir()
+	seedSession(&Session{ID: "claude:first-boot", Tool: ToolClaude, SessionID: "first-boot", Cwd: cwd, State: StateCompleted, LastActivityAt: 1700000000000})
+	stateFile := filepath.Join(t.TempDir(), "session-restore.json")
+
+	// Pre-reboot snapshot has saved current sessions with empty boot ids (saved before feature/boot id existed).
+	seed := `{
+  "version": 1,
+  "currentBootId": "",
+  "currentBootSec": 0,
+  "currentUpdatedAt": 1700000000000,
+  "current": [
+    {"agentId": "claude:first-boot", "tool": "claude", "sessionId": "first-boot", "cwd": "` + cwd + `", "lastActivityAt": 1700000000000}
+  ]
+}`
+	if err := os.WriteFile(stateFile, []byte(seed), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sr := NewSessionRestoreManager(stateFile)
+	if !sr.InitBoot() {
+		t.Fatalf("InitBoot() with empty prev boot and pre-boot saved sessions = false, want true")
+	}
+
+	var resumed []string
+	sr.resumeFn = func(id, prompt string, attachments []string, origin ...string) (*terminalStarted, int, error) {
+		resumed = append(resumed, id)
+		return &terminalStarted{Session: id, HostID: "h-" + id}, http.StatusOK, nil
+	}
+	sr.notifyFn = func(notifyEvent) {}
+
+	loadedCh := make(chan struct{})
+	readyCh := make(chan struct{})
+	close(loadedCh)
+	close(readyCh)
+	sr.bootRestoreLoop(context.Background(), loadedCh, readyCh, true)
+	if len(resumed) != 1 || resumed[0] != "claude:first-boot" {
+		t.Fatalf("first-reboot auto-resume = %v, want [claude:first-boot]", resumed)
+	}
+}
+
+func TestBootRestoreSurvivesEarlyDaemonRestart(t *testing.T) {
+	setupResumeTestEnv(t, bootIdentity{BootID: "BOOT-1", BootSec: 1700000000})
+	delay := 0
+	settings.mu.Lock()
+	settings.v.Resume = ResumeSettings{DelaySec: &delay}
+	settings.mu.Unlock()
+
+	cwd := t.TempDir()
+	seedSession(&Session{ID: "codex:c1", Tool: ToolCodex, SessionID: "c1", Cwd: cwd, State: StateCompleted, LastActivityAt: 1700000050000})
+	stateFile := filepath.Join(t.TempDir(), "session-restore.json")
+
+	sr1 := NewSessionRestoreManager(stateFile)
+	sr1.InitBoot()
+	sr1.mu.Lock()
+	sr1.state.Current = []ActiveSessionSnap{
+		{AgentID: "codex:c1", Tool: ToolCodex, SessionID: "c1", Cwd: cwd, LastActivityAt: 1700000050000},
+	}
+	sr1.state.CurrentUpdatedAt = 1700000050000
+	if err := sr1.persistLocked(); err != nil {
+		t.Fatal(err)
+	}
+	sr1.mu.Unlock()
+
+	// Run 1 after reboot detects reboot, persists LastBoot + PendingBootRestoreBootID, then crashes before readyCh closes.
+	bootIdentityFn = func() bootIdentity {
+		return bootIdentity{BootID: "BOOT-2", BootSec: 1700001000}
+	}
+	srBootCrash := NewSessionRestoreManager(stateFile)
+	if !srBootCrash.InitBoot() {
+		t.Fatalf("Run 1 InitBoot() = false, want true")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	loadedCh := make(chan struct{})
+	readyCh := make(chan struct{})
+	close(loadedCh)
+	srBootCrash.bootRestoreLoop(ctx, loadedCh, readyCh, true)
+
+	// LaunchAgent starts Run 2 on the SAME boot (rebooted=false). It must still execute pending auto-resume once.
+	srRestart := NewSessionRestoreManager(stateFile)
+	if srRestart.InitBoot() {
+		t.Fatalf("Run 2 InitBoot() = true, want false on same boot")
+	}
+	var resumed []string
+	srRestart.resumeFn = func(id, prompt string, attachments []string, origin ...string) (*terminalStarted, int, error) {
+		resumed = append(resumed, id)
+		return &terminalStarted{Session: id, HostID: "h-" + id}, http.StatusOK, nil
+	}
+	srRestart.notifyFn = func(notifyEvent) {}
+	close(readyCh)
+	srRestart.bootRestoreLoop(context.Background(), loadedCh, readyCh, false)
+	if len(resumed) != 1 || resumed[0] != "codex:c1" {
+		t.Fatalf("Run 2 after early crash resumed %v, want [codex:c1]", resumed)
+	}
+
+	// Run 3 on the same boot must NOT duplicate.
+	srThird := NewSessionRestoreManager(stateFile)
+	srThird.InitBoot()
+	var resumed3 []string
+	srThird.resumeFn = func(id, prompt string, attachments []string, origin ...string) (*terminalStarted, int, error) {
+		resumed3 = append(resumed3, id)
+		return &terminalStarted{Session: id, HostID: "h-" + id}, http.StatusOK, nil
+	}
+	srThird.bootRestoreLoop(context.Background(), loadedCh, readyCh, false)
+	if len(resumed3) != 0 {
+		t.Fatalf("Run 3 duplicated boot auto-resume: %v", resumed3)
+	}
+}
+
+func TestListenWithRetryRecoversTransientBindError(t *testing.T) {
+	attempts := 0
+	realLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = realLn.Close()
+
+	ln, err := listenWithRetry(context.Background(), "100.68.125.93:0", func(network, addr string) (net.Listener, error) {
+		attempts++
+		if attempts < 3 {
+			return nil, &net.OpError{Op: "listen", Net: network, Err: syscall.EADDRNOTAVAIL}
+		}
+		return net.Listen(network, "127.0.0.1:0")
+	}, time.Millisecond, 5*time.Millisecond)
+	if err != nil {
+		t.Fatalf("listenWithRetry failed: %v", err)
+	}
+	_ = ln.Close()
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+}
+
+func TestBootGuardSecMigrationAndSnapshotPersistRetry(t *testing.T) {
+	setupResumeTestEnv(t, bootIdentity{BootID: "", BootSec: 1700005000})
+	delay := 0
+	settings.mu.Lock()
+	settings.v.Resume = ResumeSettings{DelaySec: &delay}
+	settings.mu.Unlock()
+
+	cwd := t.TempDir()
+	seedSession(&Session{ID: "claude:mig-1", Tool: ToolClaude, SessionID: "mig-1", Cwd: cwd, State: StateCompleted, LastActivityAt: 1700004000000})
+	stateDir := t.TempDir()
+	stateFile := filepath.Join(stateDir, "session-restore.json")
+
+	// Pre-boot snapshot before reboot with sec-only boot detection on run 1.
+	if err := os.WriteFile(stateFile, []byte(`{"version":1,"currentBootId":"OLD","currentBootSec":1700000000,"currentUpdatedAt":1700004000000,"current":[{"agentId":"claude:mig-1","tool":"claude","sessionId":"mig-1","cwd":"`+cwd+`","lastActivityAt":1700004000000}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sr1 := NewSessionRestoreManager(stateFile)
+	if !sr1.InitBoot() {
+		t.Fatal("expected reboot with sec fallback")
+	}
+	sr1.mu.Lock()
+	if sr1.state.PendingBootRestoreBootID != "sec:1700005000" {
+		t.Fatalf("pending = %q, want sec:1700005000", sr1.state.PendingBootRestoreBootID)
+	}
+	sr1.mu.Unlock()
+
+	// Run 2 on the same boot discovers the UUID later: InitBoot must migrate pending guard and bootRestoreLoop must run.
+	bootIdentityFn = func() bootIdentity { return bootIdentity{BootID: "BOOT-UUID-5", BootSec: 1700005000} }
+	sr2 := NewSessionRestoreManager(stateFile)
+	if sr2.InitBoot() {
+		t.Fatal("same boot should not re-trigger InitBoot reboot")
+	}
+	var resumed []string
+	sr2.resumeFn = func(id, prompt string, attachments []string, origin ...string) (*terminalStarted, int, error) {
+		resumed = append(resumed, id)
+		return &terminalStarted{Session: id, HostID: "h-" + id}, http.StatusOK, nil
+	}
+	sr2.notifyFn = func(notifyEvent) {}
+	loadedCh, readyCh := make(chan struct{}), make(chan struct{})
+	close(loadedCh)
+	close(readyCh)
+	sr2.bootRestoreLoop(context.Background(), loadedCh, readyCh, false)
+	if len(resumed) != 1 || resumed[0] != "claude:mig-1" {
+		t.Fatalf("UUID-migrated boot restore = %v, want [claude:mig-1]", resumed)
+	}
+
+	// Failed snapshot persist must mark snapshotDirty and retry on the next collection even if unchanged.
+	badFile := filepath.Join(t.TempDir(), "not-a-dir")
+	_ = os.WriteFile(badFile, []byte("x"), 0o600)
+	srDirty := NewSessionRestoreManager(filepath.Join(badFile, "session-restore.json"))
+	srDirty.recordSnapshot([]ActiveSessionSnap{{AgentID: "claude:d1", Tool: ToolClaude, SessionID: "d1", Cwd: cwd, LastActivityAt: 1700005100000}}, time.UnixMilli(1700005100000))
+	srDirty.mu.Lock()
+	if !srDirty.snapshotDirty {
+		t.Fatal("expected snapshotDirty=true when persistLocked failed")
+	}
+	srDirty.mu.Unlock()
+	srDirty.path = filepath.Join(t.TempDir(), "recovered.json")
+	srDirty.recordSnapshot([]ActiveSessionSnap{{AgentID: "claude:d1", Tool: ToolClaude, SessionID: "d1", Cwd: cwd, LastActivityAt: 1700005100000}}, time.UnixMilli(1700005130000))
+	srDirty.mu.Lock()
+	if srDirty.snapshotDirty {
+		t.Fatal("expected snapshotDirty=false after retry persist succeeded")
+	}
+	srDirty.mu.Unlock()
+	if _, err := os.Stat(srDirty.path); err != nil {
+		t.Fatalf("expected recovered snapshot file on disk: %v", err)
 	}
 }

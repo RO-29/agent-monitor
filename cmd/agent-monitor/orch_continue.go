@@ -211,7 +211,7 @@ func (m *OrchManager) handoffSourceItems(w *orchWatched) []*OItem {
 	}
 	switch {
 	case w.Agent == string(ToolCursor) && w.Desktop:
-		items, _, _ := cursorDesktopItems(firstOf(w.SessionID, sid(ToolCursor, w.NativeID)), w.NativeID)
+		items, _, _ := cursorReadItems(firstOf(w.SessionID, sid(ToolCursor, w.NativeID)), firstOf(w.Transcript, cursorDeskPrefix+w.NativeID))
 		return items
 	case w.Agent == string(ToolCursor) && w.Transcript != "":
 		items, _, _ := cursorTranscriptItems(firstOf(w.SessionID, sid(ToolCursor, w.NativeID)), w.Transcript)

@@ -128,6 +128,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self, selector: #selector(systemDidWake(_:)),
             name: NSWorkspace.didWakeNotification, object: nil
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(systemDidWake(_:)),
+            name: NSApplication.didBecomeActiveNotification, object: nil
+        )
     }
 
     @objc private func systemDidWake(_ n: Notification) {

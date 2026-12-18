@@ -91,16 +91,17 @@ type ResumeJob struct {
 }
 
 type SessionRestoreState struct {
-	Version           int                 `json:"version"`
-	CurrentBootID     string              `json:"currentBootId"`
-	CurrentBootSec    int64               `json:"currentBootSec"`
-	CurrentUpdatedAt  int64               `json:"currentUpdatedAt"`
-	Current           []ActiveSessionSnap `json:"current"`
-	LastBoot          *BootSnapshot       `json:"lastBoot,omitempty"`
-	AutoResumedBootID string              `json:"autoResumedBootId,omitempty"`
-	AutoResumedAt     int64               `json:"autoResumedAt,omitempty"`
-	LastRun           *ResumeJob          `json:"lastRun,omitempty"`
-	LastBootRun       *ResumeJob          `json:"lastBootRun,omitempty"`
+	Version                  int                 `json:"version"`
+	CurrentBootID            string              `json:"currentBootId"`
+	CurrentBootSec           int64               `json:"currentBootSec"`
+	CurrentUpdatedAt         int64               `json:"currentUpdatedAt"`
+	Current                  []ActiveSessionSnap `json:"current"`
+	LastBoot                 *BootSnapshot       `json:"lastBoot,omitempty"`
+	PendingBootRestoreBootID string              `json:"pendingBootRestoreBootId,omitempty"`
+	AutoResumedBootID        string              `json:"autoResumedBootId,omitempty"`
+	AutoResumedAt            int64               `json:"autoResumedAt,omitempty"`
+	LastRun                  *ResumeJob          `json:"lastRun,omitempty"`
+	LastBootRun              *ResumeJob          `json:"lastBootRun,omitempty"`
 }
 
 type ResumeCandidate struct {
@@ -169,7 +170,10 @@ var (
 	sessionRestore       *SessionRestoreManager
 )
 
-var errResumeJobRunning = errors.New("a resume batch is already running")
+var (
+	errResumeJobRunning = errors.New("a resume batch is already running")
+	errBootGuardPersist = errors.New("persist boot restore guard")
+)
 
 type SessionRestoreManager struct {
 	path             string
@@ -186,6 +190,7 @@ type SessionRestoreManager struct {
 	state             SessionRestoreState
 	missingSince      map[string]time.Time
 	initPersistFailed bool
+	snapshotDirty     bool
 	activeJob         *ResumeJob
 	activeCancel      context.CancelFunc
 	activeDone        chan struct{}
@@ -296,6 +301,26 @@ func (sr *SessionRestoreManager) NotifyChange() {
 	}
 }
 
+func bootGuardKey(bootID string, bootSec int64) string {
+	if bootID != "" {
+		return bootID
+	}
+	if bootSec > 0 {
+		return fmt.Sprintf("sec:%d", bootSec)
+	}
+	return ""
+}
+
+func bootGuardMatches(saved, bootID string, bootSec int64) bool {
+	if saved == "" {
+		return false
+	}
+	if bootID != "" && saved == bootID {
+		return true
+	}
+	return bootSec > 0 && saved == fmt.Sprintf("sec:%d", bootSec)
+}
+
 // InitBoot detects a real Mac reboot versus a normal daemon restart and promotes lastBoot atomically.
 func (sr *SessionRestoreManager) InitBoot() bool {
 	boot := bootIdentityFn()
@@ -316,6 +341,12 @@ func (sr *SessionRestoreManager) InitBoot() bool {
 	prevBootID := sr.state.CurrentBootID
 	prevBootSec := sr.state.CurrentBootSec
 	rebooted, _ := compareBoot(prevBootID, prevBootSec, boot)
+	// Treat pre-upgrade snapshots with empty boot ids as a reboot when saved before this boot started.
+	if !rebooted && prevBootID == "" && prevBootSec == 0 && len(sr.state.Current) > 0 && (boot.BootID != "" || boot.BootSec > 0) {
+		if sr.state.CurrentUpdatedAt == 0 || boot.BootSec == 0 || sr.state.CurrentUpdatedAt < boot.BootSec*1000 {
+			rebooted = true
+		}
+	}
 	if rebooted {
 		// Always replace LastBoot on a confirmed reboot so an empty boot never resurrects an older boot.
 		if len(sr.state.Current) > 0 {
@@ -333,6 +364,7 @@ func (sr *SessionRestoreManager) InitBoot() bool {
 		sr.state.CurrentBootSec = boot.BootSec
 		sr.state.CurrentUpdatedAt = 0
 		sr.state.Current = []ActiveSessionSnap{}
+		sr.state.PendingBootRestoreBootID = bootGuardKey(boot.BootID, boot.BootSec)
 		sr.missingSince = map[string]time.Time{}
 		sr.initPersistFailed = sr.persistLocked() != nil
 	} else {
@@ -345,12 +377,24 @@ func (sr *SessionRestoreManager) InitBoot() bool {
 			sr.state.CurrentBootSec = boot.BootSec
 			changed = true
 		}
+		if canonical := bootGuardKey(sr.state.CurrentBootID, sr.state.CurrentBootSec); canonical != "" {
+			if bootGuardMatches(sr.state.PendingBootRestoreBootID, sr.state.CurrentBootID, sr.state.CurrentBootSec) && sr.state.PendingBootRestoreBootID != canonical {
+				sr.state.PendingBootRestoreBootID = canonical
+				changed = true
+			}
+			if bootGuardMatches(sr.state.AutoResumedBootID, sr.state.CurrentBootID, sr.state.CurrentBootSec) && sr.state.AutoResumedBootID != canonical {
+				sr.state.AutoResumedBootID = canonical
+				changed = true
+			}
+		}
 		if sr.state.Version == 0 {
 			sr.state.Version = 1
 			changed = true
 		}
 		if changed {
-			_ = sr.persistLocked()
+			if sr.persistLocked() != nil {
+				sr.initPersistFailed = true
+			}
 		}
 	}
 	sr.mu.Unlock()
@@ -504,11 +548,19 @@ func (sr *SessionRestoreManager) recordSnapshot(snaps []ActiveSessionSnap, now t
 	changed := !snapsEqual(sr.state.Current, merged)
 	periodicRefresh := len(merged) > 0 && (sr.state.CurrentUpdatedAt == 0 || nowMs-sr.state.CurrentUpdatedAt >= 5*60*1000)
 	sr.state.Current = merged
-	if len(merged) > 0 || changed {
-		sr.state.CurrentUpdatedAt = nowMs
-	}
-	if changed || periodicRefresh {
-		_ = sr.persistLocked()
+	if changed || periodicRefresh || sr.snapshotDirty {
+		prevUpdated := sr.state.CurrentUpdatedAt
+		if len(merged) > 0 || changed {
+			sr.state.CurrentUpdatedAt = nowMs
+		}
+		if sr.persistLocked() != nil {
+			if !changed {
+				sr.state.CurrentUpdatedAt = prevUpdated
+			}
+			sr.snapshotDirty = true
+		} else {
+			sr.snapshotDirty = false
+		}
 	}
 }
 
@@ -544,8 +596,23 @@ func (sr *SessionRestoreManager) FlushOnShutdown() {
 	sr.mu.Unlock()
 }
 
+func (sr *SessionRestoreManager) clearPendingBootRestore(bootID string, bootSec int64) {
+	if bootID == "" && bootSec <= 0 {
+		return
+	}
+	sr.mu.Lock()
+	if bootGuardMatches(sr.state.PendingBootRestoreBootID, bootID, bootSec) {
+		sr.state.PendingBootRestoreBootID = ""
+		_ = sr.persistLocked()
+	}
+	sr.mu.Unlock()
+}
+
 func (sr *SessionRestoreManager) bootRestoreLoop(ctx context.Context, loadedCh, readyCh <-chan struct{}, rebooted bool) {
-	if !rebooted {
+	sr.mu.Lock()
+	pending := bootGuardMatches(sr.state.PendingBootRestoreBootID, sr.state.CurrentBootID, sr.state.CurrentBootSec)
+	sr.mu.Unlock()
+	if !rebooted && !pending {
 		return
 	}
 	if loadedCh != nil {
@@ -576,23 +643,22 @@ func (sr *SessionRestoreManager) bootRestoreLoop(ctx context.Context, loadedCh, 
 		log.Printf("session-restore: boot auto-resume skipped because boot state persistence failed")
 		return
 	}
-	bootGuardKey := bootID
-	if bootGuardKey == "" && bootSec > 0 {
-		bootGuardKey = fmt.Sprintf("sec:%d", bootSec)
-	}
-	if bootGuardKey == "" {
+	guardKey := bootGuardKey(bootID, bootSec)
+	if guardKey == "" {
 		return
 	}
 	eff := effectiveResumeSettings(getSettings().Resume)
 	if !eff.AutoResumeEnabled() || os.Getenv("AGENT_MONITOR_NO_RESUME") == "1" {
+		sr.clearPendingBootRestore(bootID, bootSec)
 		return
 	}
 
 	sr.mu.Lock()
-	alreadyDone := sr.state.AutoResumedBootID == bootGuardKey
+	alreadyDone := bootGuardMatches(sr.state.AutoResumedBootID, bootID, bootSec)
 	hasSessions := sr.state.LastBoot != nil && len(sr.state.LastBoot.Sessions) > 0
 	sr.mu.Unlock()
 	if alreadyDone || !hasSessions {
+		sr.clearPendingBootRestore(bootID, bootSec)
 		return
 	}
 
@@ -606,13 +672,7 @@ func (sr *SessionRestoreManager) bootRestoreLoop(ctx context.Context, loadedCh, 
 		}
 	}
 
-	// Re-check after delay so disabling the setting during startup takes effect.
-	eff = effectiveResumeSettings(getSettings().Resume)
-	if !eff.AutoResumeEnabled() || os.Getenv("AGENT_MONITOR_NO_RESUME") == "1" {
-		return
-	}
-
-	// Wait for any in-flight manual batch instead of burning the boot restore attempt.
+	// Wait for any in-flight manual batch and re-check settings before starting the boot job.
 	var job *ResumeJob
 	var startedAsync bool
 	var err error
@@ -621,10 +681,15 @@ func (sr *SessionRestoreManager) bootRestoreLoop(ctx context.Context, loadedCh, 
 			return
 		}
 		sr.WaitJob()
+		eff = effectiveResumeSettings(getSettings().Resume)
+		if !eff.AutoResumeEnabled() || os.Getenv("AGENT_MONITOR_NO_RESUME") == "1" {
+			sr.clearPendingBootRestore(bootID, bootSec)
+			return
+		}
 		job, startedAsync, err = sr.startJob(ctx, "boot", resumeAllRequest{
 			Scope:       "last-boot",
 			MaxSessions: eff.MaxSessions,
-		}, eff.StaggerMs, "Mac restart", bootGuardKey)
+		}, eff.StaggerMs, "Mac restart", guardKey)
 		if errors.Is(err, errResumeJobRunning) {
 			continue
 		}
@@ -632,6 +697,9 @@ func (sr *SessionRestoreManager) bootRestoreLoop(ctx context.Context, loadedCh, 
 	}
 	if err != nil {
 		log.Printf("session-restore: boot auto-resume skipped: %v", err)
+		if ctx.Err() == nil && !errors.Is(err, errBootGuardPersist) {
+			sr.clearPendingBootRestore(bootID, bootSec)
+		}
 		return
 	}
 	if startedAsync {
@@ -642,6 +710,7 @@ func (sr *SessionRestoreManager) bootRestoreLoop(ctx context.Context, loadedCh, 
 		}
 		sr.mu.Unlock()
 	}
+	sr.clearPendingBootRestore(bootID, bootSec)
 	if job == nil || job.Total == 0 {
 		return
 	}
@@ -846,9 +915,11 @@ func isDesktopSession(s *Session) bool {
 		return s.Entrypoint == "codex-desktop"
 	case ToolCursor:
 		return strings.HasPrefix(s.TranscriptPath, cursorDeskPrefix) ||
+			strings.HasPrefix(s.TranscriptPath, cursorHostPrefix) ||
 			strings.HasPrefix(s.TranscriptPath, "cursor-desk://") ||
 			strings.Contains(s.TranscriptPath, "state.vscdb") ||
-			s.Entrypoint == "cursor-desktop"
+			s.Entrypoint == "cursor-desktop" ||
+			s.Entrypoint == "grok-build"
 	}
 	return false
 }
@@ -1425,7 +1496,7 @@ func (sr *SessionRestoreManager) buildCandidateSets(hours int) (lastBootCands, r
 		CurrentBootSec:       curBootSec,
 		UnresumedLastBoot:    lbEligible,
 		HasUnresumedLastBoot: lb != nil && len(lb.Sessions) > 0 && lbEligible > 0,
-		AutoResumedThisBoot:  curBootID != "" && autoBootID == curBootID,
+		AutoResumedThisBoot:  bootGuardMatches(autoBootID, curBootID, curBootSec),
 		AutoResumedAt:        autoAt,
 	}
 	if lb != nil {
@@ -1717,7 +1788,7 @@ func (sr *SessionRestoreManager) startJob(parentCtx context.Context, trigger str
 			sr.state.AutoResumedAt = prevGuardAt
 			sr.mu.Unlock()
 			cancel()
-			return nil, false, fmt.Errorf("persist boot restore guard: %w", err)
+			return nil, false, fmt.Errorf("%w: %v", errBootGuardPersist, err)
 		}
 	}
 	sr.activeJob = job

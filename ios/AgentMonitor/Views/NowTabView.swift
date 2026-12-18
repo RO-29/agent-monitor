@@ -458,7 +458,7 @@ struct NowTabView: View {
                 try await APIClient.shared.drivenInterrupt(id, cascade: true)
             } else if let sid = t.latestSession {
                 let s = store.sessionsByID[sid]
-                if sid.hasPrefix("cursor:"), !store.hasPane(sid), !(s?.transcriptPath?.isEmpty == false && !(s?.transcriptPath?.hasPrefix("cursordb:") ?? true)) {
+                if sid.hasPrefix("cursor:"), !store.hasPane(sid), s?.isCursorCliChat != true {
                     try await APIClient.shared.cursorStop(sid)
                 } else if s?.entrypoint == "claude-desktop" || s?.entrypoint == "local-agent" {
                     try await APIClient.shared.claudeDeskStop(sid)

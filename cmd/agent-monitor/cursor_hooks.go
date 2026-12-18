@@ -670,8 +670,12 @@ func cursorLifecycle(st *Store, ev string, p hookPayload) {
 		})
 	}
 	tp := p.TranscriptPath
-	if ev != "Stop" && !cursorFromCLI(p.CursorVersion) && cursorDesktopHasChat(p.SessionID) {
-		tp = cursorDeskPrefix + p.SessionID
+	if ev != "Stop" && !cursorFromCLI(p.CursorVersion) {
+		if cursorHostHasSession(p.SessionID) {
+			tp = cursorHostPrefix + p.SessionID
+		} else if cursorDesktopHasChat(p.SessionID) {
+			tp = cursorDeskPrefix + p.SessionID
+		}
 	}
 	if ev != "Stop" && ev != "SessionEnd" && cursorClearStopped(p.SessionID) {
 		publishCursorChat(p.SessionID)

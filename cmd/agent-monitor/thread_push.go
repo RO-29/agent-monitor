@@ -110,44 +110,70 @@ func opencodeStorageWatchSig(msgDir string) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
+func itemStampForPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	if composerID, ok := strings.CutPrefix(p, cursorDeskPrefix); ok {
+		return cursorDesktopItemsStamp(composerID)
+	}
+	if hostID, ok := strings.CutPrefix(p, cursorHostPrefix); ok {
+		return cursorHostItemsStamp(hostID)
+	}
+	if _, ok := opencodeDBSessionID(p); ok || strings.HasPrefix(p, "opencode-db:") {
+		return statDBAndWAL(opencodeDBPath())
+	}
+	if dbPath, _, ok := hermesParseTranscript(p); ok {
+		return statDBAndWAL(dbPath)
+	}
+	if rest, ok := strings.CutPrefix(p, "hermes:"); ok {
+		dbPath := hermesDBPath()
+		if i := strings.LastIndexByte(rest, '#'); i > 0 {
+			dbPath = rest[:i]
+		}
+		return statDBAndWAL(dbPath)
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		return ""
+	}
+	sig := fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
+	if st.IsDir() {
+		for _, f := range []string{"store.db", "store.db-wal"} {
+			if fi, err := os.Stat(filepath.Join(p, f)); err == nil {
+				sig += fmt.Sprintf(";%s=%d:%d", f, fi.Size(), fi.ModTime().UnixNano())
+			}
+		}
+		if ocSig := opencodeStorageWatchSig(p); ocSig != "" {
+			sig += ";oc=" + ocSig
+		}
+	}
+	return sig
+}
+
 // threadParts returns one signature per part of an open watched thread: its transcript, terminal queue and question.
 func threadParts(id string) map[string]string {
 	out := map[string]string{}
-	if p := transcriptOfSession(id); p != "" {
-		if composerID, ok := strings.CutPrefix(p, cursorDeskPrefix); ok {
-			if st := cursorDesktopItemsStamp(composerID); st != "" {
-				out["items"] = st
-			}
-		} else if _, ok := opencodeDBSessionID(p); ok || strings.HasPrefix(p, "opencode-db:") {
-			if sig := statDBAndWAL(opencodeDBPath()); sig != "" {
-				out["items"] = sig
-			}
-		} else if dbPath, _, ok := hermesParseTranscript(p); ok {
-			if sig := statDBAndWAL(dbPath); sig != "" {
-				out["items"] = sig
-			}
-		} else if rest, ok := strings.CutPrefix(p, "hermes:"); ok {
-			dbPath := hermesDBPath()
-			if i := strings.LastIndexByte(rest, '#'); i > 0 {
-				dbPath = rest[:i]
-			}
-			if sig := statDBAndWAL(dbPath); sig != "" {
-				out["items"] = sig
-			}
-		} else if st, err := os.Stat(p); err == nil {
-			sig := fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
-			if st.IsDir() {
-				for _, f := range []string{"store.db", "store.db-wal"} {
-					if fi, err := os.Stat(filepath.Join(p, f)); err == nil {
-						sig += fmt.Sprintf(";%s=%d:%d", f, fi.Size(), fi.ModTime().UnixNano())
-					}
-				}
-				if ocSig := opencodeStorageWatchSig(p); ocSig != "" {
-					sig += ";oc=" + ocSig
+	var members []string
+	if store != nil {
+		members = threadMembers(id)
+	}
+	if len(members) > 1 {
+		seen := map[string]bool{}
+		var sigs []string
+		for _, mid := range members {
+			if p := directTranscriptOfSession(mid); p != "" {
+				if st := itemStampForPath(p); st != "" && !seen[mid] {
+					seen[mid] = true
+					sigs = append(sigs, mid+"="+st)
 				}
 			}
-			out["items"] = sig
 		}
+		if len(sigs) > 0 {
+			out["items"] = strings.Join(sigs, "|")
+		}
+	} else if st := itemStampForPath(transcriptOfSession(id)); st != "" {
+		out["items"] = st
 	}
 	if cv, _, err := cliQueueView(id, false); err == nil && cv != nil {
 		out["queue"] = jsonSig(struct {
@@ -163,38 +189,150 @@ func threadParts(id string) map[string]string {
 	return out
 }
 
+const (
+	threadPushFastInterval = 250 * time.Millisecond
+	threadPushIdleInterval = time.Second
+	threadPushWakeMinGap   = 120 * time.Millisecond
+)
+
+var threadPushWakeCh = make(chan struct{}, 1)
+
+func anyViewingNow() bool {
+	viewing.Lock()
+	n := len(viewing.by)
+	viewing.Unlock()
+	return n > 0
+}
+
+// wakeThreadPush requests an out-of-band threadParts check when at least one client is viewing a thread.
+func wakeThreadPush() {
+	if !anyViewingNow() {
+		return
+	}
+	select {
+	case threadPushWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func anyViewedRunning(ids []string) bool {
+	if store == nil {
+		return false
+	}
+	for _, id := range ids {
+		if s := store.Get(id); s != nil && (s.State == StateRunning || s.State == StateAwaitingPermission) {
+			return true
+		}
+		for _, mid := range threadMembers(id) {
+			if ms := store.Get(mid); ms != nil && (ms.State == StateRunning || ms.State == StateAwaitingPermission) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func checkThreadPush(last map[string]map[string]string) (map[string]map[string]string, bool) {
+	if v3Listeners() == 0 && threadWaiterCount() == 0 {
+		clear(last)
+		return last, false
+	}
+	ids := viewedIDs(time.Now())
+	if len(ids) == 0 {
+		clear(last)
+		return last, false
+	}
+	next := map[string]map[string]string{}
+	for _, id := range ids {
+		now := threadParts(id)
+		next[id] = now
+		prev, had := last[id]
+		if !had {
+			var initParts []string
+			for _, k := range []string{"items", "queue", "question"} {
+				if now[k] != "" {
+					initParts = append(initParts, k)
+				}
+			}
+			if len(initParts) > 0 {
+				publishV3Event(V3Event{"kind": "thread", "id": id, "parts": initParts})
+				wakeThreadWaiters(threadChange{ID: id, Parts: initParts})
+			}
+			continue
+		}
+		var parts []string
+		for _, k := range []string{"items", "queue", "question"} {
+			if now[k] != prev[k] {
+				parts = append(parts, k)
+			}
+		}
+		if len(parts) > 0 {
+			publishV3Event(V3Event{"kind": "thread", "id": id, "parts": parts})
+			wakeThreadWaiters(threadChange{ID: id, Parts: parts})
+		}
+	}
+	return next, anyViewedRunning(ids)
+}
+
 // startThreadPush sends {kind:"thread", id, parts} when an open thread changes, so its page reads on change.
 func startThreadPush() {
 	go func() {
-		t := time.NewTicker(time.Second)
-		defer t.Stop()
 		last := map[string]map[string]string{}
-		for range t.C {
-			if v3Listeners() == 0 && threadWaiterCount() == 0 {
-				clear(last)
-				continue
+		tk := time.NewTimer(threadPushIdleInterval)
+		defer tk.Stop()
+		var wakeTimer *time.Timer
+		var wakeTimerC <-chan time.Time
+		lastRun := time.Time{}
+		run := func() {
+			lastRun = time.Now()
+			var running bool
+			last, running = checkThreadPush(last)
+			interval := threadPushIdleInterval
+			if running {
+				interval = threadPushFastInterval
 			}
-			ids := viewedIDs(time.Now())
-			next := map[string]map[string]string{}
-			for _, id := range ids {
-				now := threadParts(id)
-				next[id] = now
-				prev, had := last[id]
-				if !had {
-					continue
+			if !tk.Stop() {
+				select {
+				case <-tk.C:
+				default:
 				}
-				var parts []string
-				for _, k := range []string{"items", "queue", "question"} {
-					if now[k] != prev[k] {
-						parts = append(parts, k)
+			}
+			tk.Reset(interval)
+		}
+		for {
+			select {
+			case <-tk.C:
+				if wakeTimer != nil {
+					if !wakeTimer.Stop() {
+						select {
+						case <-wakeTimerC:
+						default:
+						}
 					}
+					wakeTimer, wakeTimerC = nil, nil
 				}
-				if len(parts) > 0 {
-					publishV3Event(V3Event{"kind": "thread", "id": id, "parts": parts})
-					wakeThreadWaiters(threadChange{ID: id, Parts: parts})
+				run()
+			case <-wakeTimerC:
+				wakeTimer, wakeTimerC = nil, nil
+				run()
+			case <-threadPushWakeCh:
+				since := time.Since(lastRun)
+				if since >= threadPushWakeMinGap {
+					if wakeTimer != nil {
+						if !wakeTimer.Stop() {
+							select {
+							case <-wakeTimerC:
+							default:
+							}
+						}
+						wakeTimer, wakeTimerC = nil, nil
+					}
+					run()
+				} else if wakeTimer == nil {
+					wakeTimer = time.NewTimer(threadPushWakeMinGap - since)
+					wakeTimerC = wakeTimer.C
 				}
 			}
-			last = next
 		}
 	}()
 }

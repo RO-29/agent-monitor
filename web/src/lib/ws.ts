@@ -31,6 +31,7 @@ let snapshot: LiveState = { ...state };
 let ws: WebSocket | null = null;
 let retryTimer: number | undefined;
 let watchdogTimer: number | undefined;
+let watchdogProbeTimer: number | undefined;
 let wakeProbeTimer: number | undefined;
 let retryMs = 1500;
 let lastMsgAt = 0;
@@ -246,6 +247,8 @@ function handle(e: ServerEvent) {
 function forceReconnect() {
   window.clearTimeout(retryTimer);
   retryTimer = undefined;
+  window.clearTimeout(watchdogProbeTimer);
+  watchdogProbeTimer = undefined;
   window.clearTimeout(wakeProbeTimer);
   wakeProbeTimer = undefined;
   if (ws) {
@@ -279,10 +282,18 @@ function ensureWatchdog() {
       forceReconnect();
       return;
     }
+    const sentAt = Date.now();
     try {
       ws.send(JSON.stringify({ kind: "ping" }));
     } catch {
       forceReconnect();
+      return;
+    }
+    if (watchdogProbeTimer === undefined) {
+      watchdogProbeTimer = window.setTimeout(() => {
+        watchdogProbeTimer = undefined;
+        if (ws && ws.readyState === WebSocket.OPEN && lastMsgAt < sentAt) forceReconnect();
+      }, 5000);
     }
   }, 20_000);
 }
@@ -300,7 +311,7 @@ export function wakeLive() {
       wakeProbeTimer = window.setTimeout(() => {
         wakeProbeTimer = undefined;
         if (ws && ws.readyState === WebSocket.OPEN && lastMsgAt < sentAt) forceReconnect();
-      }, 3000);
+      }, 1500);
     }
   } else if (ws && ws.readyState === WebSocket.CONNECTING) {
     if (Date.now() - connectStartedAt > 5000) forceReconnect();
@@ -320,6 +331,7 @@ function ensureWakeListeners() {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) wakeLive();
   });
+  window.addEventListener("focus", () => wakeLive());
   window.addEventListener("online", () => wakeLive());
   window.addEventListener("pageshow", (e) => {
     if (e.persisted || (!document.hidden && Date.now() - bootAt > 2000)) wakeLive();
@@ -351,6 +363,10 @@ export function connectLive() {
   sock.onmessage = (m) => {
     if (ws !== sock) return;
     lastMsgAt = Date.now();
+    if (watchdogProbeTimer !== undefined) {
+      window.clearTimeout(watchdogProbeTimer);
+      watchdogProbeTimer = undefined;
+    }
     if (wakeProbeTimer !== undefined) {
       window.clearTimeout(wakeProbeTimer);
       wakeProbeTimer = undefined;
@@ -364,6 +380,8 @@ export function connectLive() {
   sock.onclose = () => {
     if (ws !== sock) return;
     ws = null;
+    window.clearTimeout(watchdogProbeTimer);
+    watchdogProbeTimer = undefined;
     window.clearTimeout(wakeProbeTimer);
     wakeProbeTimer = undefined;
     muxCapabilities.clear();

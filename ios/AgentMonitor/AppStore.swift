@@ -212,7 +212,7 @@ final class AppStore {
         return sessionsByID.values
             .filter { s in
                 guard (s.state == .awaitingPermission || s.state == .awaitingInput) && !held.contains(s.id) else { return false }
-                if s.tool == "cursor", let p = s.transcriptPath, p.hasPrefix("cursordb:") || p.contains("/subagents/") {
+                if s.tool == "cursor", let p = s.transcriptPath, p.hasPrefix("cursordb:") || p.hasPrefix("cursorhost:") || p.contains("/subagents/") {
                     return false
                 }
                 return true
@@ -559,6 +559,8 @@ final class AppStore {
     var boardTick = 0
     /// Bumped on resume; Tasks and Usage reload on it.
     var resumeTick = 0
+    /// Bumped on WS snapshot, thread push enable, or foreground resume so ViewingReport re-registers.
+    var viewingEpoch = 0
     @ObservationIgnored private var needsYouSeq = 0
     @ObservationIgnored private var needsYouApplied = 0
     @ObservationIgnored private var needsYouRemovals = 0
@@ -709,14 +711,17 @@ final class AppStore {
     /// When the app went to the background; nil while it has not.
     var backgroundAt: Date?
 
-    /// Back in the foreground: a short trip (Control Center, a banner) keeps the socket and refreshes only.
+    /// Back in the foreground: a short trip keeps the socket after a ping probe, and refreshes right away.
     func resume() {
         let away = backgroundAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundAt = nil
         resumeTick &+= 1
+        viewingEpoch &+= 1
         setRemoteForeground(true)
+        threadWake.wakeAll()
         if connection == .connected, live != nil, away < 30 {
-            Task { await loadNeedsYou(); await refreshThreadsIfStale(); await loadAlerts() }
+            live?.probeOrReconnect()
+            Task { await loadNeedsYou(); await refreshThreadsIfStale(5); await loadAlerts() }
         } else {
             connect()
         }
@@ -1309,6 +1314,8 @@ final class AppStore {
             sessionsByID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
             needsYouPush = false
             threadPush = false
+            viewingEpoch &+= 1
+            threadWake.wakeAll()
             Task { await loadApprovals() }
             Task { await loadReviewTasks() }
             soonThreads()
@@ -1383,7 +1390,11 @@ final class AppStore {
             }
         case .needsYou(let threads):
             needsYouPush = true
-            if threads { threadPush = true }
+            if threads {
+                let was = threadPush
+                threadPush = true
+                if !was { viewingEpoch &+= 1 }
+            }
             soonNeedsYou()
             NotificationCenter.default.post(name: .needsYouUpdated, object: nil)
         case .thread(let id, let machine, let parts):
@@ -1451,13 +1462,27 @@ struct TaskDraft: Identifiable, Equatable {
 /// Waits until an open thread changes or a time limit passes.
 @MainActor
 final class ThreadWake {
+    private var gen: UInt64 = 0
+    private var allGen: UInt64 = 0
+    private var seen: [String: UInt64] = [:]
     private var waiters: [UUID: (ids: Set<String>, parts: Set<String>, cont: CheckedContinuation<Void, Never>)] = [:]
 
+    func mark() -> UInt64 { gen }
+
     func fire(_ id: String, _ parts: [String]) {
+        gen &+= 1
+        if seen.count > 256 { seen.removeAll(keepingCapacity: true) }
+        for p in parts { seen["\(id)\0\(p)"] = gen }
         for (k, w) in waiters where w.ids.contains(id) && !w.parts.isDisjoint(with: parts) { resume(k) }
     }
 
-    func wait(_ ids: [String], _ parts: Set<String>, seconds: Double) async {
+    func wait(_ ids: [String], _ parts: Set<String>, seconds: Double, since: UInt64? = nil) async {
+        if let since {
+            if allGen > since { return }
+            for id in ids {
+                for p in parts where (seen["\(id)\0\(p)"] ?? 0) > since { return }
+            }
+        }
         let key = UUID()
         let timer = Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
@@ -1471,7 +1496,11 @@ final class ThreadWake {
         timer.cancel()
     }
 
-    func wakeAll() { for k in Array(waiters.keys) { resume(k) } }
+    func wakeAll() {
+        gen &+= 1
+        allGen = gen
+        for k in Array(waiters.keys) { resume(k) }
+    }
 
     private func resume(_ k: UUID) { waiters.removeValue(forKey: k)?.cont.resume() }
 }

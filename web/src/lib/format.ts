@@ -142,9 +142,9 @@ export const pct = (a: number, b: number) => (b > 0 ? Math.min(100, (a / b) * 10
 // Single-quotes a shell word unless it is plainly safe.
 const shq = (v: string) => (/^[\w@%+=:,./~-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`);
 
-/** A Cursor chat that the cursor-agent CLI can resume: it has a transcript path, and desktop chats ("cursordb:") do not count. */
+/** A Cursor chat that the cursor-agent CLI can resume: desktop chats ("cursordb:" / "cursorhost:") do not count. */
 export const cursorCliChat = (s: { tool: string; transcriptPath?: string }) =>
-  s.tool === "cursor" && !!s.transcriptPath && !s.transcriptPath.startsWith("cursordb:") && !s.transcriptPath.includes("/subagents/");
+  s.tool === "cursor" && !!s.transcriptPath && !s.transcriptPath.startsWith("cursordb:") && !s.transcriptPath.startsWith("cursorhost:") && !s.transcriptPath.includes("/subagents/");
 
 /** Shell command that reopens a session in its folder; Claude, Codex and Cursor CLI chats have a resume flag. */
 export function resumeCommand(s: { tool: Tool; sessionId: string; cwd: string; configDir?: string; transcriptPath?: string }): string | null {

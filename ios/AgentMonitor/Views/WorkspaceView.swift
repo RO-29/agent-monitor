@@ -442,7 +442,7 @@ struct WorkspaceView: View {
                 try await APIClient.shared.drivenInterrupt(drivenKey(t), cascade: true)
             } else if let sid = t.latestSession {
                 let s = store.sessionsByID[sid]
-                if sid.hasPrefix("cursor:"), !store.hasPane(sid), !(s?.transcriptPath?.isEmpty == false && !(s?.transcriptPath?.hasPrefix("cursordb:") ?? true)) {
+                if sid.hasPrefix("cursor:"), !store.hasPane(sid), s?.isCursorCliChat != true {
                     try await APIClient.shared.cursorStop(sid)
                 } else if s?.entrypoint == "claude-desktop" || s?.entrypoint == "local-agent" {
                     try await APIClient.shared.claudeDeskStop(sid)
@@ -686,12 +686,12 @@ struct ThreadRow: View {
                         .foregroundStyle(group == .need ? Tok.need : group == .working ? Tok.fg2 : Tok.muted)
                         .lineLimit(1)
                 }
-                .font(.subheadline)
+                .font(Typo.ui(12))
                 .lineLimit(1)
             }
         }
-        .padding(.vertical, 13)
-        .frame(minHeight: 60)
+        .padding(.vertical, 7)
+        .frame(minHeight: 48)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityValue(group.label)

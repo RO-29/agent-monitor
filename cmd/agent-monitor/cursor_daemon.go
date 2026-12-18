@@ -1485,6 +1485,30 @@ func (c *CursorDaemonClient) GetDaemonInfo(ctx context.Context, req *CursorDaemo
 	return &resp, nil
 }
 
+func cursorDaemonProbeInfo(ctx context.Context, client *CursorDaemonClient) (*CursorDaemonInfo, error) {
+	if client == nil {
+		return nil, errors.New("cursor daemon client is nil")
+	}
+	allowNewer := true
+	info, err := client.GetDaemonInfo(ctx, &CursorDaemonGetInfoRequest{
+		ExpectedAPISchemaRevision: "1",
+		DesiredLocalLoopEnabled:   true,
+		AllowNewerSchema:          &allowNewer,
+	})
+	if err == nil {
+		return info, nil
+	}
+	var rpcErr *CursorDaemonRPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == CursorDaemonCodeFailedPrecondition {
+		return client.GetDaemonInfo(ctx, &CursorDaemonGetInfoRequest{
+			ExpectedAPISchemaRevision: "1",
+			DesiredLocalLoopEnabled:   false,
+			AllowNewerSchema:          &allowNewer,
+		})
+	}
+	return nil, err
+}
+
 // UpdateDaemonAuth pushes an in-memory access token without ever leaking secrets in errors.
 func (c *CursorDaemonClient) UpdateDaemonAuth(ctx context.Context, req *CursorDaemonUpdateAuthRequest) (*CursorDaemonUpdateAuthResponse, error) {
 	if req == nil {
@@ -1957,7 +1981,7 @@ func cursorDaemonInspectSocket(ctx context.Context, sockPath, source string, pro
 			WithCursorDaemonUnaryTimeout(probeTimeout),
 		)
 		defer client.Close()
-		info, err := client.GetDaemonInfo(probeCtx, nil)
+		info, err := cursorDaemonProbeInfo(probeCtx, client)
 		if err != nil {
 			return CursorDaemonDiscoveredSocket{}, false
 		}

@@ -463,55 +463,44 @@ func cursorAgentHostRPC(ctx context.Context, socketPath, procedure string, reqBo
 	if reqBody == nil {
 		reqBody = map[string]any{}
 	}
-	rawReq, err := json.Marshal(reqBody)
-	if err != nil {
-		return err
+	service := cursorDaemonAgentHostService
+	method := strings.TrimPrefix(strings.TrimSpace(procedure), "/")
+	if idx := strings.LastIndexByte(method, '/'); idx > 0 {
+		service = method[:idx]
+		method = method[idx+1:]
 	}
-	proc := strings.TrimPrefix(strings.TrimSpace(procedure), "/")
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/"+proc, bytes.NewReader(rawReq))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Connect-Protocol-Version", "1")
-
-	timeout := 10 * time.Second
-	if dl, ok := ctx.Deadline(); ok {
-		if rem := time.Until(dl); rem > 0 {
-			timeout = rem
-		}
-	}
-	client, tr := cursorUnixHTTPClient(socketPath, timeout)
-	defer tr.CloseIdleConnections()
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("agent-host-daemon %s HTTP %d: %s", proc, resp.StatusCode, clipString(strings.TrimSpace(string(respBody)), 200))
-	}
-	if respOut != nil && len(bytes.TrimSpace(respBody)) > 0 {
-		if err := json.Unmarshal(respBody, respOut); err != nil {
-			return fmt.Errorf("agent-host-daemon %s invalid json: %w", proc, err)
-		}
-	}
-	return nil
+	client := NewCursorDaemonClient(socketPath,
+		WithCursorDaemonProtocolMode(CursorDaemonProtocolAuto),
+		WithCursorDaemonUnaryTimeout(10*time.Second),
+	)
+	defer client.Close()
+	return client.CallUnaryService(ctx, service, method, reqBody, respOut)
 }
 
 func cursorAgentHostGetDaemonInfo(ctx context.Context, socketPath string) (map[string]any, error) {
 	var out map[string]any
-	err := cursorAgentHostRPC(ctx, socketPath, "agent.v1.AgentHostService/GetDaemonInfo", map[string]any{}, &out)
+	err := cursorAgentHostRPC(ctx, socketPath, "agent.v1.AgentHostService/GetDaemonInfo", map[string]any{
+		"expectedApiSchemaRevision": "1",
+		"allowNewerSchema":          true,
+		"desiredLocalLoopEnabled":   true,
+	}, &out)
+	var rpcErr *CursorDaemonRPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == CursorDaemonCodeFailedPrecondition {
+		out = nil
+		err = cursorAgentHostRPC(ctx, socketPath, "agent.v1.AgentHostService/GetDaemonInfo", map[string]any{
+			"expectedApiSchemaRevision": "1",
+			"allowNewerSchema":          true,
+			"desiredLocalLoopEnabled":   false,
+		}, &out)
+	}
 	return out, err
 }
 
 func cursorAgentHostListSessions(ctx context.Context, socketPath string) (map[string]any, error) {
 	var out map[string]any
-	err := cursorAgentHostRPC(ctx, socketPath, "agent.v1.AgentHostService/ListSessions", map[string]any{}, &out)
+	err := cursorAgentHostRPC(ctx, socketPath, "agent.v1.AgentHostService/ListSessions", map[string]any{
+		"allWorkspaces":   true,
+		"includeChildren": true,
+	}, &out)
 	return out, err
 }

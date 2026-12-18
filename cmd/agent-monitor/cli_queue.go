@@ -675,7 +675,7 @@ func cliQueueView(id string, all bool) (*CLIQueueView, string, error) {
 		}
 		return v, t, nil
 	}
-	if (ref.Tool == ToolCursor || ref.Tool == ToolCursorAgent) && !strings.HasPrefix(ref.Path, cursorDeskPrefix) {
+	if (ref.Tool == ToolCursor || ref.Tool == ToolCursorAgent) && !isCursorDesktopPath(ref.Path) {
 		t := cliIO.target(firstOf(ref.ID, id))
 		v.Reachable = t != ""
 		v.Supported = t != ""

@@ -42,6 +42,9 @@ struct ThreadChatView: View {
     @State private var kids: [SessionChild] = []
     @State private var driven: ODriven?
     @State private var drivenKids: [ODriven] = []
+    @State private var drivenStreamTask: Task<Bool, Error>?
+    @State private var drivenStreamID: UUID?
+    @State private var drivenResync = false
     @State private var atBottom = true
     /// When the bottom marker last left the screen; a composer that grows pushes it out without a scroll.
     @State private var bottomLeftAt = Date.distantPast
@@ -341,9 +344,7 @@ struct ThreadChatView: View {
 
     private var userIDs: [String] { sorted.filter { $0.kind == "user" }.map(\.id) }
     private var cursorCliChat: Bool {
-        guard let s = session, s.tool == "cursor" else { return false }
-        if let p = s.transcriptPath, !p.isEmpty, !p.hasPrefix("cursordb:"), !p.contains("/subagents/") { return true }
-        return false
+        session?.isCursorCliChat == true
     }
     private var canRunBash: Bool { drivenID == nil && ["claude", "codex"].contains(agentKey(agent)) }
     private var canTerminalTools: Bool { canRunBash || (drivenID == nil && cursorCliChat) }
@@ -1117,8 +1118,17 @@ struct ThreadChatView: View {
                     case .driven(let id): await drivenLoop(id)
                     }
                 }
-                // Back from the background: read now, not at the next 20 s safety read.
-                .onChange(of: scenePhase) { _, p in if p == .active { store.threadWake.wakeAll() } }
+                // Back from the background: wake watched feeds and reconnect stalled driven streams at once.
+                .onChange(of: scenePhase) { _, p in
+                    if p == .active {
+                        store.threadWake.wakeAll()
+                        if drivenStreamTask != nil { drivenResync = true; drivenStreamTask?.cancel() }
+                    }
+                }
+                .onChange(of: store.resumeTick) { _, _ in
+                    store.threadWake.wakeAll()
+                    if drivenStreamTask != nil { drivenResync = true; drivenStreamTask?.cancel() }
+                }
         }
     }
 
@@ -1181,7 +1191,9 @@ struct ThreadChatView: View {
         #endif
         // A host terminal has no transcript until its agent links a session; HostWaitCard covers that time.
         if hostID != nil { loaded = true; return }
+        var mark = store.threadWake.mark()
         while !Task.isCancelled && !loaded {
+            mark = store.threadWake.mark()
             do {
                 apply(try await api.watchedItems(sid), first: true)
                 feedError = nil
@@ -1195,13 +1207,18 @@ struct ThreadChatView: View {
         }
         var delay: UInt64 = 2
         while !Task.isCancelled {
+            if scenePhase != .active {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                continue
+            }
             if store.threadPush && api.pushes && delay == 2 {
-                await store.threadWake.wait([api.pushKey(sid)], ["items"], seconds: 20)
+                await store.threadWake.wait([api.pushKey(sid)], ["items"], seconds: 20, since: mark)
             } else {
                 try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
             }
             if Task.isCancelled { return }
             if scenePhase != .active { continue }
+            mark = store.threadWake.mark()
             do {
                 apply(try await api.watchedItems(sid, after: cursor), first: false)
                 feedError = nil
@@ -1246,6 +1263,14 @@ struct ThreadChatView: View {
         earlier = nil; loaded = false; transcriptMissing = false; feedError = nil
         reindex()
         pending = []; newMark = nil; markSet = false; drivenKids = []
+        var ownedStreamID: UUID?
+        defer {
+            if let ownedStreamID, drivenStreamID == ownedStreamID {
+                drivenStreamTask?.cancel()
+                drivenStreamTask = nil
+                drivenStreamID = nil
+            }
+        }
         var hasStream = true
         var wait: UInt64 = 1
         while !Task.isCancelled {
@@ -1261,11 +1286,14 @@ struct ThreadChatView: View {
                 feedError = error.localizedDescription
             }
             if hasStream, let after = seq {
-                do {
+                drivenResync = false
+                let streamID = UUID()
+                let streamTask = Task<Bool, Error> { @MainActor in
+                    var saw = false
                     for try await ev in api.orchStream(after: after) {
                         if ev.threadId == id {
                             applyEvent(ev)
-                            wait = 1
+                            saw = true
                         } else if ev.type == "thread.updated", let t = ev.data?.thread, t.parentId == id {
                             if let i = drivenKids.firstIndex(where: { $0.id == t.id }) {
                                 if drivenKids[i] != t { drivenKids[i] = t }
@@ -1274,12 +1302,33 @@ struct ThreadChatView: View {
                             }
                         }
                     }
+                    return saw
+                }
+                ownedStreamID = streamID
+                drivenStreamID = streamID
+                drivenStreamTask = streamTask
+                do {
+                    let saw = try await withTaskCancellationHandler {
+                        try await streamTask.value
+                    } onCancel: {
+                        streamTask.cancel()
+                    }
+                    if saw { wait = 1 }
                 } catch let e as APIError where e.status == 404 || e.status == 405 || e.status == 501 {
                     hasStream = false
                 } catch {
-                    if Task.isCancelled { return }
+                    if Task.isCancelled { streamTask.cancel(); return }
+                }
+                if drivenStreamID == streamID {
+                    drivenStreamTask = nil
+                    drivenStreamID = nil
                 }
                 if hasStream {
+                    if drivenResync {
+                        drivenResync = false
+                        wait = 1
+                        continue
+                    }
                     try? await Task.sleep(nanoseconds: wait * 1_000_000_000)
                     wait = min(wait * 2, 15)
                     continue

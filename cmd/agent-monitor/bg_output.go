@@ -259,14 +259,41 @@ func bgStop(path string) (int, error) {
 	return n, nil
 }
 
-// transcriptOfSession finds a Claude session's transcript by its id or its file name.
-func transcriptOfSession(id string) string {
+// directTranscriptOfSession finds a session's transcript path without touching searchCache.
+func directTranscriptOfSession(id string) string {
 	if id == "" || store == nil {
 		return ""
 	}
 	for _, s := range store.All() {
 		if s.TranscriptPath != "" && (s.ID == id || s.SessionID == id || strings.TrimSuffix(filepath.Base(s.TranscriptPath), ".jsonl") == strings.TrimPrefix(id, "claude:")) {
 			return s.TranscriptPath
+		}
+	}
+	if ref := resolveWatched(id); ref.Resolved && ref.Path != "" {
+		return ref.Path
+	}
+	return ""
+}
+
+// transcriptOfSession finds a session or thread's transcript path by id, filename, watched resolver, or thread members.
+func transcriptOfSession(id string) string {
+	if p := directTranscriptOfSession(id); p != "" {
+		return p
+	}
+	if id == "" || store == nil {
+		return ""
+	}
+	if members := threadMembers(id); len(members) > 0 {
+		var best *Session
+		for _, mid := range members {
+			if ms := store.Get(mid); ms != nil && ms.TranscriptPath != "" {
+				if best == nil || ms.LastActivityAt > best.LastActivityAt {
+					best = ms
+				}
+			}
+		}
+		if best != nil {
+			return best.TranscriptPath
 		}
 	}
 	return ""

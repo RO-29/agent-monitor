@@ -48,7 +48,8 @@ var tailer = struct {
 	mu      sync.Mutex
 	once    sync.Once
 	entries map[*tailEntry]struct{}
-}{entries: map[*tailEntry]struct{}{}}
+	wakeCh  chan struct{}
+}{entries: map[*tailEntry]struct{}{}, wakeCh: make(chan struct{}, 1)}
 
 // tailInterval keeps live files at the original 1 s cadence and backs off to
 // 30 s for files quiet for half an hour (a resumed session wakes within 30 s).
@@ -59,7 +60,13 @@ func tailInterval(quiet time.Duration) time.Duration {
 func tailLoop() {
 	tk := time.NewTicker(1 * time.Second)
 	defer tk.Stop()
-	for now := range tk.C {
+	for {
+		var now time.Time
+		select {
+		case now = <-tk.C:
+		case <-tailer.wakeCh:
+			now = time.Now()
+		}
 		tailer.mu.Lock()
 		due := make([]*tailEntry, 0, len(tailer.entries))
 		for t := range tailer.entries {
@@ -79,20 +86,28 @@ func tailLoop() {
 	}
 }
 
-// WakeTail resets a tailed file's backoff so the next 1 s tick polls it immediately.
+// WakeTail resets a tailed file's backoff and triggers an immediate poll.
 func WakeTail(path string) {
 	if path == "" {
 		return
 	}
 	now := time.Now()
+	woke := false
 	tailer.mu.Lock()
 	for t := range tailer.entries {
 		if t.path == path {
 			t.next = now
 			t.lastGrow = now
+			woke = true
 		}
 	}
 	tailer.mu.Unlock()
+	if woke {
+		select {
+		case tailer.wakeCh <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (t *tailEntry) poll(now time.Time) {

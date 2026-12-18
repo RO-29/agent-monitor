@@ -330,10 +330,13 @@ func cursorItemsFor(threadID, chatDir string) ([]*OItem, []*ORun, error) {
 	return items, runs, nil
 }
 
-// cursorRefItems reads a Cursor thread from its transcript path: a desktop chat, an agent transcript or a store.db chat dir.
+// cursorRefItems reads a Cursor thread from its transcript path: desktop, host sqlite, agent transcript or store.db chat dir.
 func cursorRefItems(ref watchedRef) ([]*OItem, []*ORun, error) {
 	if id, ok := strings.CutPrefix(ref.Path, cursorDeskPrefix); ok {
 		return cursorDesktopItems(ref.ID, id)
+	}
+	if id, ok := strings.CutPrefix(ref.Path, cursorHostPrefix); ok {
+		return cursorHostItems(ref.ID, id)
 	}
 	if isCursorTranscript(ref.Path) {
 		return cursorTranscriptItems(ref.ID, ref.Path)
@@ -403,9 +406,16 @@ func cursorBuild(threadID string, order []string, blobs map[string][]byte, creat
 	var runs []*ORun
 	var run *ORun
 	tools := map[string]*OItem{}
+	seenIDs := map[string]int{}
 	ts := createdAt
 	add := func(id string, it *OItem) {
-		it.ID, it.ThreadID, it.StartedAt = sanitizeCursorID(threadID+"@"+id), threadID, ts
+		baseID := sanitizeCursorID(threadID + "@" + id)
+		n := seenIDs[baseID]
+		seenIDs[baseID] = n + 1
+		if n > 0 {
+			baseID = fmt.Sprintf("%s.%d", baseID, n+1)
+		}
+		it.ID, it.ThreadID, it.StartedAt = baseID, threadID, ts
 		if run != nil {
 			it.RunID = run.ID
 		}
@@ -500,7 +510,7 @@ func cursorBuild(threadID string, order []string, blobs map[string][]byte, creat
 		}
 	}
 	active := false
-	if s := sessionFor(threadID); s != nil && s.State == StateRunning {
+	if s := sessionFor(threadID); s != nil && (s.State == StateRunning || s.State == StateAwaitingPermission) {
 		active = true
 	}
 	if run != nil && run.Status == "running" && !active {
@@ -995,7 +1005,7 @@ func parseCursorTime(s string) int64 {
 	return t.UnixMilli()
 }
 
-// cursorChatCursor is a change marker for the client's after= polling.
+// cursorChatCursor is a change marker for the client's after= polling (masked to 53 bits for exact JS safe integers).
 func cursorChatCursor(items []*OItem, runs []*ORun) int64 {
 	h := sha256.New()
 	for _, r := range runs {
@@ -1005,7 +1015,7 @@ func cursorChatCursor(items []*OItem, runs []*ORun) int64 {
 		fmt.Fprintf(h, "i|%s|%s|%s|%s\n", it.ID, it.Status, it.Text, it.Output)
 	}
 	b := h.Sum(nil)
-	return int64(binary.BigEndian.Uint64(b[:8]) >> 1)
+	return int64(binary.BigEndian.Uint64(b[:8]) & ((1 << 53) - 1))
 }
 
 // cursorDetailMessages turns parsed Cursor items into the user and assistant messages of the session detail view.

@@ -34,10 +34,16 @@ func setViewing(client string, ids []string, now time.Time) {
 	viewing.by[client] = viewReport{ids: ids, until: now.Add(viewTTL)}
 	viewing.Unlock()
 	for _, id := range ids {
-		if p := transcriptOfSession(id); p != "" {
+		if p := directTranscriptOfSession(id); p != "" {
 			WakeTail(p)
 		}
+		if store != nil {
+			if s := store.Get(id); s != nil && s.Tool == ToolClaude && s.TranscriptPath != "" && !claudeTailed(s.SessionID) {
+				ensureClaudeTail(store, s.TranscriptPath, s.SessionID, s.Cwd)
+			}
+		}
 	}
+	wakeThreadPush()
 }
 
 // threadOnScreen is true when some device shows this thread or session now.

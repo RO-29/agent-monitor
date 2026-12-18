@@ -339,8 +339,11 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const scroller = useRef<HTMLDivElement>(null);
   const keepPlace = useKeepPlace(scroller);
   const pinned = useRef(true);
-  const lastText = f?.items.length ? f.items[f.items.length - 1].text?.length || 0 : 0;
-  const size = `${f?.items.length || 0}:${asks.length}:${sent.list.length}:${lastText}:${prompts.map((p) => p.key).join(",")}`;
+  const lastItem = f?.items.length ? f.items[f.items.length - 1] : undefined;
+  const lastText = lastItem?.text?.length || 0;
+  const lastOut = lastItem?.output?.length || 0;
+  const lastStatus = lastItem?.status || "";
+  const size = `${f?.items.length || 0}:${asks.length}:${sent.list.length}:${lastText}:${lastOut}:${lastStatus}:${prompts.map((p) => p.key).join(",")}`;
   // Before paint, so a thread never shows its top for a frame on open.
   useLayoutEffect(() => {
     const el = scroller.current;

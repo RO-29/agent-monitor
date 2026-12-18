@@ -505,8 +505,16 @@ func (s *Store) Upsert(in UpsertInput) *Session {
 		next.MessageCount = in.MessageCountSet
 	}
 	if in.HasTranscript {
-		// Keep cursordb: for Cursor desktop chats when a hook reports the lossy .jsonl transcript.
-		if !(in.Tool == ToolCursor && prev != nil && strings.HasPrefix(prev.TranscriptPath, cursorDeskPrefix) && isCursorTranscript(in.TranscriptPath)) {
+		// Keep cursordb:/cursorhost: when a hook reports .jsonl; allow cursorhost: to upgrade cursordb:.
+		keep := false
+		if in.Tool == ToolCursor && prev != nil {
+			if isCursorDesktopPath(prev.TranscriptPath) && isCursorTranscript(in.TranscriptPath) {
+				keep = true
+			} else if strings.HasPrefix(prev.TranscriptPath, cursorHostPrefix) && strings.HasPrefix(in.TranscriptPath, cursorDeskPrefix) {
+				keep = true
+			}
+		}
+		if !keep {
 			next.TranscriptPath = in.TranscriptPath
 		}
 	}
@@ -558,6 +566,7 @@ func (s *Store) Upsert(in UpsertInput) *Session {
 	}
 	s.sessions[id] = next
 	s.emitLocked(ServerEvent{Kind: "upsert", Session: next})
+	wakeThreadPush()
 	return next
 }
 

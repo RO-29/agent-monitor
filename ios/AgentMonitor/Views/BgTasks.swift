@@ -218,17 +218,18 @@ struct SearchJump: Equatable {
     var id = UUID()
 }
 
-/// Tells the Mac which thread is on screen, every 30 s while the app is active, so a finished turn there does not push.
+/// Tells the Mac which thread is on screen, every 30 s and on reconnect/resume, so pushes stay active.
 struct ViewingReport: ViewModifier {
     let api: APIClient
     let ids: [String]
     let local: Bool
+    @Environment(AppStore.self) private var store
     @Environment(\.scenePhase) private var phase
     private static let client = "iphone-" + (UIDevice.current.identifierForVendor?.uuidString.prefix(8).description ?? "x")
 
     func body(content: Content) -> some View {
         content
-            .task(id: "\(ids)|\(phase == .active)") {
+            .task(id: "\(ids)|\(phase == .active)|\(store.viewingEpoch)|\(store.resumeTick)") {
                 guard local else { return }
                 guard phase == .active else { await send([]); return }
                 while !Task.isCancelled {

@@ -961,26 +961,82 @@ func runServer() {
 	if exe, err := os.Executable(); err == nil && helperFor(exe) == exe {
 		log.Printf("WARNING: %s is missing next to %s; terminal sessions and the MCP permission server will not start. Build it with rust/am-helper/build.sh", rustHelperName, exe)
 	}
-	// Each listener runs on its own goroutine; the first fatal error wins.
+	// Each listener runs on its own goroutine; non-loopback binds wait for late interfaces like Tailscale at boot.
 	errCh := make(chan error, len(binds))
 	for _, b := range binds {
 		addr := fmt.Sprintf("%s:%d", b, port)
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			errCh <- err
+		if b == "127.0.0.1" {
+			ln, err := net.Listen("tcp", addr)
+			if err != nil {
+				errCh <- err
+				continue
+			}
+			markServerReady()
+			log.Printf("agent-monitor listening on http://%s", addr)
+			// No write timeout: SSE and WebSocket replies stay open.
+			go func(l net.Listener) {
+				srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
+				errCh <- srv.Serve(l)
+			}(ln)
 			continue
 		}
-		if b == "127.0.0.1" {
-			markServerReady()
-		}
-		log.Printf("agent-monitor listening on http://%s", addr)
-		// No write timeout: SSE and WebSocket replies stay open.
-		go func(l net.Listener) {
+		go func(bindAddr string) {
+			ln, err := listenWithRetry(restoreCtx, bindAddr, net.Listen, time.Second, 10*time.Second)
+			if err != nil {
+				if !errors.Is(err, context.Canceled) {
+					errCh <- err
+				}
+				return
+			}
+			log.Printf("agent-monitor listening on http://%s", bindAddr)
 			srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
-			errCh <- srv.Serve(l)
-		}(ln)
+			errCh <- srv.Serve(ln)
+		}(addr)
 	}
 	log.Fatal(<-errCh)
+}
+
+func isTransientBindErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.ENETUNREACH) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "can't assign requested address") || strings.Contains(msg, "cannot assign requested address")
+}
+
+func listenWithRetry(ctx context.Context, addr string, listenFn func(string, string) (net.Listener, error), baseDelay, maxDelay time.Duration) (net.Listener, error) {
+	if baseDelay <= 0 {
+		baseDelay = time.Second
+	}
+	if maxDelay < baseDelay {
+		maxDelay = baseDelay
+	}
+	delay := baseDelay
+	logged := false
+	for {
+		ln, err := listenFn("tcp", addr)
+		if err == nil || !isTransientBindErr(err) {
+			return ln, err
+		}
+		if !logged {
+			log.Printf("agent-monitor waiting for interface address %s: %v", addr, err)
+			logged = true
+		}
+		t := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		case <-t.C:
+		}
+		delay *= 2
+		if delay > maxDelay {
+			delay = maxDelay
+		}
+	}
 }
 
 // sessionsLoaded is set once the startup transcript scan and session history load finish.
@@ -1004,7 +1060,7 @@ func loadSessionSources(s *Store) (flush func()) {
 	var wg sync.WaitGroup
 	for _, adapter := range []func(*Store){
 		startClaudeAdapter, startCodexAdapter, startOpencodeAdapter, startPiAdapter,
-		startCursorAdapter, startCursorAgentAdapter, startCursorDesktopWatcher,
+		startCursorAdapter, startCursorAgentAdapter, startCursorDesktopWatcher, startCursorHostWatcher,
 		startHermesAdapter, startExtraAdapters,
 	} {
 		wg.Add(1)

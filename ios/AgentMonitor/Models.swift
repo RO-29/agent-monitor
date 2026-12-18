@@ -95,6 +95,12 @@ struct Session: Codable, Identifiable, Hashable {
         return project
     }
 
+    /// Cursor CLI chat whose transcript lives on disk, not under cursordb:/cursorhost:.
+    var isCursorCliChat: Bool {
+        guard tool == "cursor", let p = transcriptPath, !p.isEmpty else { return false }
+        return !p.hasPrefix("cursordb:") && !p.hasPrefix("cursorhost:") && !p.contains("/subagents/")
+    }
+
     /// A copy-paste command that resumes this session in its project dir.
     /// Claude's session id *is* its resume id (`claude --resume <id>`). Each
     /// exited session resumes independently: there's no merge across sessions.
@@ -107,7 +113,7 @@ struct Session: Codable, Identifiable, Hashable {
         case "codex":  resume = "codex resume \(sessionId)"
         case "cursor-agent": resume = "cursor-agent --resume \(sessionId)"
         case "cursor":
-            guard let p = transcriptPath, !p.isEmpty, !p.hasPrefix("cursordb:"), !p.contains("/subagents/") else { return nil }
+            guard isCursorCliChat else { return nil }
             resume = "cursor-agent --resume \(sessionId)"
         default: return nil
         }

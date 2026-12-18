@@ -44,6 +44,8 @@ func entryLabel(e string) string {
 		return "Claude desktop app"
 	case "claude-vscode":
 		return "VS Code: Claude extension"
+	case "grok-build":
+		return "Grok Build"
 	case "cli":
 		return "Terminal"
 	case "sdk-cli", "sdk-ts", "sdk-py":
@@ -95,6 +97,8 @@ func placeNow(id string, s *Session) (kind, label, detail string) {
 		return "desktop", "Claude desktop app", "view and approvals here; type in the desktop app"
 	case "claude-vscode":
 		return "desktop", "VS Code: Claude extension", "view and approvals here; type in VS Code"
+	case "grok-build":
+		return "desktop", "Grok Build", "view here; continue in Grok Build"
 	case "sdk-cli", "sdk-ts", "sdk-py":
 		return "thread", "SDK run", "a program drives it; view only"
 	}

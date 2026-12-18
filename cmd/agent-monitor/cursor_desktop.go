@@ -245,12 +245,12 @@ func cursorDesktopHasHeader(composerID string) bool {
 	return db.QueryRow(`SELECT 1 FROM cursorDiskKV WHERE key=? LIMIT 1`, "composerData:"+composerID).Scan(&one) == nil
 }
 
-// isCursorDesktopSession is true for Cursor Desktop chats and subagents, which never live in a terminal pane.
+// isCursorDesktopSession is true for Cursor Desktop / Grok Build chats and subagents, which never live in a terminal pane.
 func isCursorDesktopSession(s *Session) bool {
 	if s == nil || s.Tool != ToolCursor {
 		return false
 	}
-	if strings.HasPrefix(s.TranscriptPath, cursorDeskPrefix) {
+	if isCursorDesktopPath(s.TranscriptPath) {
 		return true
 	}
 	if strings.Contains(s.TranscriptPath, "/agent-transcripts/") && strings.Contains(s.TranscriptPath, "/subagents/") {
@@ -446,6 +446,12 @@ func scanCursorDesktopSeen(s *Store, since int64, seen map[string]int64) (int64,
 			}
 		}
 		prev := s.Get(sid(ToolCursor, id))
+		if prev != nil && strings.HasPrefix(prev.TranscriptPath, cursorHostPrefix) {
+			if seen != nil {
+				seen[id] = updated
+			}
+			continue
+		}
 		if waitingSet[id] && (state == StateIdle || state == StateCompleted) {
 			if prev != nil && (prev.State == StateAwaitingPermission || prev.State == StateRunning) {
 				hasState = false

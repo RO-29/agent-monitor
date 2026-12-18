@@ -92,11 +92,9 @@ struct Composer: View {
         if let sid = sessionID, store.hasPane(sid) { return true }
         return false
     }
-    /// Matches Web cursorCliChat: Cursor CLI transcripts live on disk, not under cursordb:.
+    /// Matches Web cursorCliChat: Cursor CLI transcripts live on disk, not under cursordb:/cursorhost:.
     private var cursorCliChat: Bool {
-        guard let s = session, s.tool == "cursor" else { return false }
-        if let p = s.transcriptPath, !p.isEmpty, !p.hasPrefix("cursordb:"), !p.contains("/subagents/") { return true }
-        return false
+        session?.isCursorCliChat == true
     }
     /// True for a local Cursor desktop chat even while its initial cursorChat state is loading.
     private var isCursorDesktopSession: Bool {

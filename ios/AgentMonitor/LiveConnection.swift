@@ -73,6 +73,29 @@ final class LiveConnection: NSObject, URLSessionWebSocketDelegate {
         openSocket()
     }
 
+    /// Sends an immediate ping when returning to foreground; reconnects if the socket is dead or slow.
+    func probeOrReconnect() {
+        lock.lock()
+        let active = !stopped
+        let t = task
+        lock.unlock()
+        guard active else { return }
+        guard let t else {
+            reconnectNow()
+            return
+        }
+        let pong = PongFlag()
+        t.sendPing { [weak self] err in
+            pong.set()
+            guard let self, self.isCurrent(t) else { return }
+            if err != nil { self.reconnectNow() }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.isCurrent(t), !pong.done else { return }
+            self.reconnectNow()
+        }
+    }
+
     func stop() {
         lock.lock()
         stopped = true

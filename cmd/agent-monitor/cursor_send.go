@@ -434,7 +434,13 @@ func cursorSubagentParentFor(raw string, meta cursorDeskMeta) string {
 		}
 		return sub.Parent
 	}
-	return meta.parentID
+	if meta.parentID != "" {
+		return meta.parentID
+	}
+	if p, _, ok := cursorHostSessionParent(raw); ok {
+		return p
+	}
+	return ""
 }
 
 func cursorSubagentNameFor(raw string, meta cursorDeskMeta) string {
@@ -1269,7 +1275,7 @@ func cursorContinueACP(raw, followUp string) (*OThread, int, error) {
 	if cwd == "" {
 		cwd = homeDir()
 	}
-	if !strings.HasPrefix(raw, cursorDeskPrefix) && ((s != nil && cursorCLIChat(s)) || (s == nil && cursorChatExists(raw))) {
+	if !isCursorDesktopPath(raw) && ((s != nil && cursorCLIChat(s)) || (s == nil && cursorChatExists(raw))) {
 		if existing := orchMgr.DrivenID(raw); existing != "" {
 			if th, err := orchMgr.store.Thread(existing); err == nil && th.Status != "closed" {
 				if strings.TrimSpace(followUp) != "" {
@@ -1311,7 +1317,11 @@ func cursorContinueACP(raw, followUp string) (*OThread, int, error) {
 		}
 		return th, http.StatusOK, nil
 	}
-	items, _, _ := cursorDesktopItems(storeID, raw)
+	sPath := ""
+	if s != nil {
+		sPath = s.TranscriptPath
+	}
+	items, _, _ := cursorReadItems(storeID, firstOf(sPath, cursorDeskPrefix+raw))
 	prompt := buildCursorHandoffPrompt(title, items, followUp)
 	th, err := orchMgr.CreateThread(orchCreate{
 		Agent:          "cursor",
