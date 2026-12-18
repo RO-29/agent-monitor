@@ -18,6 +18,14 @@ function inlineEmph(s: string): string {
     .replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<del>$1</del>");
 }
 
+const UUID_TARGET = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SESSION_TARGET = /^(?:cursor|claude|codex|opencode|pi):[A-Za-z0-9._-]+$/i;
+const AGENT_TARGET = /^agent-[A-Za-z0-9._-]+$/i;
+
+export function isSubagentTarget(u: string): boolean {
+  return UUID_TARGET.test(u) || SESSION_TARGET.test(u) || AGENT_TARGET.test(u);
+}
+
 export function inline(raw: string): string {
   const codes: string[] = [];
   const escaped: string[] = [];
@@ -46,6 +54,12 @@ export function inline(raw: string): string {
   // Store target URL in data-url so WebKit does not render a dark native tooltip at window (0,0).
   s = replaceMdLinks(s, (isImg, txt, u) => {
     if (/^https?:\/\/\S/i.test(u)) return keep(anchor(u, txt, isImg));
+    if (!isImg && isSubagentTarget(u)) {
+      const clean = txt.replace(BIDI, "\uFFFD");
+      return keep(
+        `<a class="md-subagent" data-subagent-id="${u}" href="#subagent:${encodeURIComponent(u)}"><span class="md-subagent-ic" aria-hidden="true">↳</span>${inlineEmph(clean)}</a>`,
+      );
+    }
     if (/^(?:javascript|data|vbscript):/i.test(u)) return keep(`<span class="mdref">${inlineEmph(txt)}</span>`);
     return keep(`<span class="mdref" data-url="${u}">${inlineEmph(txt)}</span>`);
   });

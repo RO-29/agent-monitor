@@ -25,14 +25,26 @@ export function useSessionChildren(sessionId: string, running: boolean): ApiStat
 
   useEffect(() => {
     if (!sessionId) return;
+    let trail = 0;
     const trigger = () => {
       if (document.hidden) return;
-      const now = Date.now();
-      if (now - lastTrigger.current < 300) return;
-      lastTrigger.current = now;
+      const wait = lastTrigger.current + 300 - Date.now();
+      if (wait > 0) {
+        if (!trail) {
+          trail = window.setTimeout(() => {
+            trail = 0;
+            if (!document.hidden) {
+              lastTrigger.current = Date.now();
+              reload();
+            }
+          }, wait);
+        }
+        return;
+      }
+      lastTrigger.current = Date.now();
       reload();
     };
-    const offPush = onThreadChange([sessionId], ["items"], trigger, 500);
+    const offPush = onThreadChange([sessionId], ["items", "children"], trigger, 500);
     const offLive = onLiveEvent((e) => {
       if (e.kind === "snapshot" || e.kind === "wake") trigger();
     });
@@ -41,6 +53,7 @@ export function useSessionChildren(sessionId: string, running: boolean): ApiStat
     };
     document.addEventListener("visibilitychange", onVis);
     return () => {
+      window.clearTimeout(trail);
       offPush();
       offLive();
       document.removeEventListener("visibilitychange", onVis);
@@ -139,13 +152,17 @@ function useSubagentFeed(sid: string, agentId: string, running: boolean) {
     more: false,
     items: new Map<string, OItem>(),
     runs: new Map<string, ORun>(),
+    inFlight: false,
+    queued: false,
+    gen: 0,
   });
   const readRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     setFeed(null);
     setFailed("");
-    stRef.current = { cursor: undefined, more: false, items: new Map(), runs: new Map() };
+    const gen = stRef.current.gen + 1;
+    stRef.current = { cursor: undefined, more: false, items: new Map(), runs: new Map(), inFlight: false, queued: false, gen };
     if (!sid || !agentId) {
       readRef.current = () => {};
       return;
@@ -153,10 +170,19 @@ function useSubagentFeed(sid: string, agentId: string, running: boolean) {
     let alive = true;
     const read = () => {
       const st = stRef.current;
-      void subagentItems(sid, agentId, st.cursor).then(
+      if (st.gen !== gen) return;
+      if (st.inFlight) {
+        st.queued = true;
+        return;
+      }
+      st.inFlight = true;
+      st.queued = false;
+      const reqCursor = st.cursor;
+      void subagentItems(sid, agentId, reqCursor).then(
         (r) => {
-          if (!alive) return;
-          if (st.cursor == null || r.reset) {
+          if (!alive || st.gen !== gen) return;
+          st.inFlight = false;
+          if (reqCursor == null || r.reset) {
             st.items.clear();
             st.runs.clear();
             st.more = !!r.more;
@@ -166,9 +192,13 @@ function useSubagentFeed(sid: string, agentId: string, running: boolean) {
           st.cursor = r.cursor;
           setFeed({ items: [...st.items.values()], runs: [...st.runs.values()], more: st.more });
           setFailed("");
+          if (st.queued) read();
         },
         (e: unknown) => {
-          if (alive && st.cursor == null) setFailed(isMissing(e) ? "missing" : "error");
+          if (!alive || st.gen !== gen) return;
+          st.inFlight = false;
+          if (st.cursor == null) setFailed(isMissing(e) ? "missing" : "error");
+          if (st.queued) read();
         },
       );
     };
@@ -182,10 +212,16 @@ function useSubagentFeed(sid: string, agentId: string, running: boolean) {
   useEffect(() => {
     if (!sid || !agentId) return;
     if (!running) {
-      if (stRef.current.cursor != null) readRef.current();
+      // Always queue one final read when running flips false, even if the initial read is still in flight.
+      if (stRef.current.cursor != null || stRef.current.inFlight) readRef.current();
       return;
     }
-    return everyVisible(() => readRef.current(), 6_000);
+    const offPush = onThreadChange([sid], ["children", "items"], () => readRef.current(), 300);
+    const offPoll = everyVisible(() => readRef.current(), 3_000);
+    return () => {
+      offPush();
+      offPoll();
+    };
   }, [sid, agentId, running]);
 
   return { feed, failed };
@@ -194,6 +230,7 @@ function useSubagentFeed(sid: string, agentId: string, running: boolean) {
 /** A Claude subagent's own transcript, inline. */
 export function SubTranscript({ sid, c }: { sid: string; c: SessionChild }) {
   const { feed, failed } = useSubagentFeed(sid, c.agentId || "", c.status === "running");
+  const now = useTick(c.status === "running");
   const blocks = useMemo(() => (feed ? blocksOf(feed.items, feed.runs) : []), [feed]);
   const label = `subagent: ${titleOf(c).slice(0, 60)}`;
   const entries = useMemo(() => promptEntries(blocks).map((e) => ({ ...e, label })), [blocks, label]);
@@ -227,7 +264,7 @@ export function SubTranscript({ sid, c }: { sid: string; c: SessionChild }) {
       {feed?.more && <div className="muted sm">Earlier messages are not shown.</div>}
       {feed && blocks.length === 0 && <div className="muted sm">No messages yet.</div>}
       {blocks.map((b) => (
-        <RunBlock key={b.key} run={b.run} items={b.items} now={Date.now()} />
+        <RunBlock key={b.key} run={b.run} items={b.items} now={now} />
       ))}
     </div>
   );
@@ -343,12 +380,35 @@ export function ChildrenBox({ sid, data, cwd }: { sid: string; data: SessionChil
 
 const KID_ROWS = 4;
 /** Floating subagent tray docked directly above the composer, matching Cursor Native. */
-export function RunningKids({ sid, data, onStopAll, stopAllBusy }: { sid: string; data: SessionChildren | null | undefined; onStopAll?: () => void; stopAllBusy?: boolean }) {
+export function RunningKids({
+  sid,
+  data,
+  onStopAll,
+  stopAllBusy,
+  focusKey,
+  onFocusHandled,
+}: {
+  sid: string;
+  data: SessionChildren | null | undefined;
+  onStopAll?: () => void;
+  stopAllBusy?: boolean;
+  focusKey?: string;
+  onFocusHandled?: () => void;
+}) {
   const list = (data?.children || []).filter((c) => c.status === "running").sort((a, b) => a.startedAt - b.startedAt);
   const now = useTick(list.length > 0);
   const [open, setOpen] = useState("");
   const [all, setAll] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    setOpen("");
+  }, [sid]);
+  useEffect(() => {
+    if (!focusKey) return;
+    setOpen(focusKey);
+    setCollapsed(false);
+    onFocusHandled?.();
+  }, [focusKey, onFocusHandled]);
   // Keep an opened transcript visible after its subagent finishes so it does not vanish under the reader.
   const openKid = (data?.children || []).find((c) => c.key === open);
   if (!list.length && !openKid) return null;
@@ -378,7 +438,7 @@ export function RunningKids({ sid, data, onStopAll, stopAllBusy }: { sid: string
           </button>
         </div>
         {!collapsed && (
-          <div className="cn-subtray-body">
+          <div className={`cn-subtray-body${openKid?.agentId ? " has-open" : ""}`}>
             {shown.map((c) => {
               const body = (
                 <>

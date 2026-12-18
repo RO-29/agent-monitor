@@ -2,6 +2,7 @@ import { copyableCode, copyWithToast } from "./CopyBtn";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { DiagramBlock, splitDiagramSegments } from "./DiagramBlock";
 import { mdToHtml } from "./markdownParser";
+import { openSubagentLink } from "../lib/subagentLink";
 
 export { mdToHtml };
 
@@ -32,8 +33,28 @@ function useThrottled(v: string, ms: number): string {
 /** The chat's input box: Insert passes the block's raw text and fence language (see lib/insert insertFor). */
 export const FillCtx = createContext<((raw: string, lang: string) => void) | null>(null);
 
-/** A click on a code block's Copy button copies the block, without shell prompts or line numbers. */
-async function onCodeCopy(e: React.MouseEvent, fill: ((code: string, lang: string) => void) | null) {
+/** Opens a clicked [Subagent Name](<id>) markdown link inside Agent Monitor. */
+export const SubagentOpenCtx = createContext<((targetId: string) => void | Promise<void>) | null>(null);
+
+/** Handles clicks inside rendered markdown: subagent links, Insert button, and code Copy button. */
+async function onMdClick(
+  e: React.MouseEvent,
+  fill: ((code: string, lang: string) => void) | null,
+  openSubagent: ((targetId: string) => void | Promise<void>) | null,
+) {
+  const sub = (e.target as HTMLElement).closest?.("a.md-subagent[data-subagent-id]") as HTMLAnchorElement | null;
+  if (sub) {
+    e.preventDefault();
+    e.stopPropagation();
+    const id = sub.getAttribute("data-subagent-id") || "";
+    if (!id) return;
+    if (openSubagent) {
+      await openSubagent(id);
+    } else {
+      await openSubagentLink(id, { navigate: (p) => window.location.assign(p) });
+    }
+    return;
+  }
   const f = (e.target as HTMLElement).closest?.("button.mdfill");
   const fpre = f?.closest(".mdcode-w")?.querySelector("pre.mdcode");
   if (f && fpre && fill) {
@@ -57,6 +78,7 @@ async function onCodeCopy(e: React.MouseEvent, fill: ((code: string, lang: strin
 /** Renders agent prose. Replies over `collapseAt` lines show the start and a "Show all" button. */
 export function Markdown({ text: live, collapseAt = 30, className = "" }: { text: string; collapseAt?: number; className?: string }) {
   const fill = useContext(FillCtx);
+  const openSubagent = useContext(SubagentOpenCtx);
   const text = useThrottled(live || "", THROTTLE_MS);
   const [all, setAll] = useState(false);
   const [cap, setCap] = useState(PARSE_CAP);
@@ -76,9 +98,9 @@ export function Markdown({ text: live, collapseAt = 30, className = "" }: { text
   return (
     <div className={`md ${fill ? "can-fill " : ""}${className}`}>
       {singleHtml !== null ? (
-        <div dangerouslySetInnerHTML={{ __html: singleHtml }} onClick={(e) => void onCodeCopy(e, fill)} />
+        <div dangerouslySetInnerHTML={{ __html: singleHtml }} onClick={(e) => void onMdClick(e, fill, openSubagent)} />
       ) : (
-        <div onClick={(e) => void onCodeCopy(e, fill)}>
+        <div onClick={(e) => void onMdClick(e, fill, openSubagent)}>
           {blocks.map((b, i) =>
             b.kind === "diagram" ? (
               <DiagramBlock key={i} spec={b.spec} raw={b.raw} lang={b.lang} />

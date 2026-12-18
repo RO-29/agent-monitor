@@ -144,8 +144,10 @@
 .v3 .cn-subtray-min{border:0;background:transparent;width:22px;height:22px;border-radius:5px;color:var(--muted);font-size:14px;line-height:1;cursor:pointer;display:inline-grid;place-items:center}
 .v3 .cn-subtray-min:hover{background:var(--cn-hover);color:var(--fg)}
 .v3 .cn-subtray-body{max-height:min(220px,28vh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+.v3 .cn-subtray-body.has-open{max-height:min(420px,52vh)}
 .v3 .cn-subtray-body::-webkit-scrollbar{width:0;height:0;display:none}
 .v3 .cn-subtray-body .wcx-t{max-height:180px}
+.v3 .cn-subtray-body.has-open .wcx-t{max-height:min(340px,42vh)}
 .v3 .cn-work-pill{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border:1px solid var(--line);border-radius:999px;background:var(--panel-2);color:var(--fg-2);font:500 12px var(--f-ui);cursor:pointer}
 .v3 .cn-work-pill:hover{border-color:var(--line-2);color:var(--fg)}
 

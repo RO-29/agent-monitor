@@ -1,6 +1,8 @@
 // Whisper-quiet 38px top tab strip tracking open/recent threads like Cursor.
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import type { Session } from "../../../api/types";
+import { cleanMessageText, firstRealLine } from "../../../lib/format";
 import type { WRow } from "./rows";
 import { rowThreadStatus, STATUS_META } from "./threadStatus";
 
@@ -24,7 +26,7 @@ function writeTabs(ids: string[]) {
   }
 }
 
-export function useOpenTabs(sel: string | undefined, rows: WRow[]) {
+export function useOpenTabs(sel: string | undefined, rows: WRow[], sessions?: Map<string, Session>, extraTitles?: Record<string, string>) {
   const [ids, setIds] = useState<string[]>(readTabs);
   const nav = useNavigate();
 
@@ -55,10 +57,12 @@ export function useOpenTabs(sel: string | undefined, rows: WRow[]) {
 
   const tabs = ids.map((id) => {
     const row = rows.find((r) => r.id === id || r.openId === id);
+    const sess = !row ? sessions?.get(id) : undefined;
+    const sessTitle = sess ? cleanMessageText(sess.title || "") || firstRealLine(sess.firstMessage) : "";
     return {
       id,
-      title: row?.title || id,
-      dot: row ? STATUS_META[rowThreadStatus(row)].dotCls : "ready",
+      title: row?.title || sessTitle || extraTitles?.[id] || id,
+      dot: row ? STATUS_META[rowThreadStatus(row)].dotCls : sess?.state === "running" ? "running" : "ready",
     };
   });
 

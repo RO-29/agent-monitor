@@ -811,6 +811,15 @@ struct SessionChildren: Decodable {
     private enum CodingKeys: String, CodingKey { case id, count, lossy = "children" }
 }
 
+struct ResolvedSession: Decodable {
+    var resolved: Bool
+    var id: String?
+    var threadId: String?
+    var agent: String?
+    var title: String?
+    var cwd: String?
+}
+
 // MARK: - Plan usage windows (usage_limits.go)
 
 struct UsageWindow: Decodable, Hashable {

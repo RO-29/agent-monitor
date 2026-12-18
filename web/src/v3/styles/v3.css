@@ -583,6 +583,8 @@
 .v3 .md li.mdtask > .mdtask-b > :last-child{margin-bottom:0}
 .v3 .md a{color:var(--cn-link);text-decoration:none;border-radius:4px;transition:color .12s}
 .v3 .md a:hover{text-decoration:underline;text-underline-offset:2px}
+.v3 .md a.md-subagent{display:inline;font-weight:500;cursor:pointer}
+.v3 .md a.md-subagent .md-subagent-ic{display:inline-block;margin-right:3px;font-size:.9em;opacity:.72;text-decoration:none}
 .v3 .md code{font-family:var(--f-mono);background:var(--cn-code-bg);border:0;border-radius:4px;padding:1px 4.5px;font-size:.875em;line-height:inherit;color:var(--fg);box-decoration-break:clone;-webkit-box-decoration-break:clone;overflow-wrap:anywhere;word-break:normal}
 .v3 .md a code{background:transparent;padding:0;border-radius:0;color:inherit}
 /* Scroll cue: an edge shadow shows while more code sits past that edge */

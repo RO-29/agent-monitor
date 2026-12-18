@@ -13,6 +13,8 @@ import { SetupCard } from "./SetupCard";
 import { buildWRows, peerRows, treeOf, visualOrder } from "./rows";
 import { parsePeerKey, useFleet } from "../../api/fleet";
 import { rowFromSession } from "./handover";
+import { p7, type ResolvedSession } from "../../api/p7";
+import type { Row } from "../../model";
 import { DrivenSide, WatchedSide } from "./Side";
 import { latestSession, usePane, WatchedChat, watchedLiveness } from "./WatchedChat";
 import { useWatchedFeed } from "./watched";
@@ -77,8 +79,48 @@ export default function Workspace() {
   const tree = useMemo(() => treeOf(rows), [rows]);
   const selRow = rows.find((r) => r.id === sel);
   const bareSession = sel && !peerSel && !selRow && !orch.threads.has(sel) ? live.sessions.get(sel) : undefined;
-  const watchedSel =
+  const directWatched =
     peerSel ? undefined : selRow?.mode === "watched" ? selRow.watched : !orch.threads.has(sel || "") ? watchedRows.find((r) => r.id === sel) || (bareSession ? rowFromSession(bareSession) : undefined) : undefined;
+  // Fallback resolve lets links to older or decayed subagent transcripts open instead of NotFound.
+  const [resolved, setResolved] = useState<{ sel: string; data: ResolvedSession | null } | null>(null);
+  const [resolvedTitles, setResolvedTitles] = useState<Record<string, string>>({});
+  const needResolve = !!sel && !peerSel && !directWatched && !orch.threads.has(sel);
+  useEffect(() => {
+    if (!needResolve || !sel) return;
+    let alive = true;
+    void p7.resolveSession(sel).then(
+      (r) => {
+        if (!alive) return;
+        const ok = r.resolved && r.id ? r : null;
+        setResolved({ sel, data: ok });
+        if (ok?.title) setResolvedTitles((prev) => (prev[sel] === ok.title ? prev : { ...prev, [sel]: ok.title! }));
+      },
+      () => {
+        if (alive) setResolved({ sel, data: null });
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [needResolve, sel]);
+  const resolvedRow = useMemo<Row | undefined>(() => {
+    if (!needResolve || !sel || resolved?.sel !== sel || !resolved.data?.resolved) return undefined;
+    const d = resolved.data;
+    return {
+      id: d.id,
+      title: d.title || d.id,
+      agent: d.agent,
+      cwd: d.cwd || "",
+      approvals: [],
+      perms: [],
+      needs: false,
+      bucket: "older",
+      lastAt: 0,
+      sinceAt: 0,
+    };
+  }, [needResolve, sel, resolved]);
+  const resolvingSel = needResolve && resolved?.sel !== sel;
+  const watchedSel = directWatched || resolvedRow;
   const drivenId = sel && !watchedSel && !peerSel ? sel : undefined;
   const { detail, status } = useOrchThread(drivenId);
   const wl = watchedSel ? watchedLiveness(watchedSel, live.connected) : null;
@@ -102,7 +144,7 @@ export default function Workspace() {
     setRightMode("files");
     toggleBar("right");
   };
-  const { tabs, closeTab } = useOpenTabs(sel, rows);
+  const { tabs, closeTab } = useOpenTabs(sel, rows, live.sessions, resolvedTitles);
   const hasThreadSide = !!(watchedSel || detail);
   useEffect(() => {
     drawer.open = () => {
@@ -256,7 +298,7 @@ export default function Workspace() {
   } else if (detail) {
     main = <DrivenChat key={detail.thread.id} detail={detail} onBack={back} onSide={onSide} onSplit={fits ? toggleSplit : undefined} isSplit={split} hit={hit} linkedPage={linkedPage} tabs={tabs} onCloseTab={closeTab} />;
     side = <DrivenSide key={"side:" + detail.thread.id} detail={detail} onClose={closeRightPanel} />;
-  } else main = <NotFoundChat status={v.threadsStatus === "loading" && status !== "missing" ? "loading" : status} onBack={back} />;
+  } else main = <NotFoundChat status={(v.threadsStatus === "loading" && status !== "missing") || resolvingSel ? "loading" : status} onBack={back} />;
 
   const activeRightPanel = rightMode === "approvals" ? <ApprovalsSidePanel onClose={closeRightPanel} /> : side;
   const panelVisible = !split && !!activeRightPanel && (fits ? !lay.right : sideOpen);

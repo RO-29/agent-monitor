@@ -35,6 +35,8 @@ import { useReviewCount } from "./api/board";
 import { LoginCards } from "./views/LoginCards";
 import { SecretCards } from "./views/SecretCards";
 import { DEFAULT_RESUME, settingsApi } from "./api/settings";
+import { SubagentOpenCtx } from "./components/Markdown";
+import { openSubagentLink } from "./lib/subagentLink";
 
 type Menu = "more" | "phone" | null;
 
@@ -258,6 +260,18 @@ export default function V3Shell() {
   palRef.current = pal;
   const navRef = useRef(nav);
   navRef.current = nav;
+  const subLookupRef = useRef({ live, st, orch });
+  subLookupRef.current = { live, st, orch };
+  const openSubagent = useCallback((targetId: string) => {
+    const cur = subLookupRef.current;
+    return openSubagentLink(targetId, {
+      sessions: cur.live.sessions,
+      threads: cur.st.threads,
+      threadOf: cur.st.threadOf,
+      orchThreads: cur.orch.threads,
+      navigate: (p) => navRef.current(p),
+    });
+  }, []);
   useEffect(() => {
     let g = false;
     let gt: number | undefined;
@@ -333,6 +347,7 @@ export default function V3Shell() {
 
   return (
     <Ctx.Provider value={ctx}>
+      <SubagentOpenCtx.Provider value={openSubagent}>
       <div className="v3">
         <div className="shell desk">
           <div className="main">
@@ -501,6 +516,7 @@ export default function V3Shell() {
         )}
         <UrlHoverToast />
       </div>
+      </SubagentOpenCtx.Provider>
     </Ctx.Provider>
   );
 }

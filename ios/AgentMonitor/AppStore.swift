@@ -112,6 +112,7 @@ final class AppStore {
     /// The Needs you tab shows the recent alerts instead of the waiting requests.
     var needsRecent = false
     var workspacePath: [String] = []
+    var resolvedTitles: [String: String] = [:]
     /// iPad: the Needs you inspector; the tick scrolls the phone list to Needs you.
     var showNeedsInspector = true
     var needsScrollTick = 0
@@ -446,12 +447,116 @@ final class AppStore {
 
     var alertsUnread: Int { alerts.filter { !$0.isRead }.count }
 
+    enum SubagentDest {
+        case thread(String)
+        case claudeChild(SessionChild)
+    }
+
+    private var subagentNavSeq = 0
+
+    func nextSubagentNavSeq() -> Int {
+        subagentNavSeq += 1
+        return subagentNavSeq
+    }
+
+    func isLatestSubagentNavSeq(_ seq: Int) -> Bool {
+        seq == subagentNavSeq
+    }
+
+    /// Resolves a clicked [Name](<uuid-or-session-id>) link to a subagent thread or Claude child.
+    func resolveSubagentTarget(_ rawID: String, preferredAgent: String? = nil, kids: [SessionChild] = [], peer: String? = nil, api: APIClient = .shared) async -> SubagentDest? {
+        let raw = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let low = raw.lowercased()
+        let hasPrefix = raw.contains(":")
+        func rawTail(_ s: String) -> String {
+            guard let i = s.firstIndex(of: ":") else { return s }
+            return String(s[s.index(after: i)...])
+        }
+        func peerWrap(_ id: String) -> String {
+            guard let p = peer, !p.isEmpty, !id.hasPrefix("@") else { return id }
+            return "@\(p):\(id)"
+        }
+        let tailLow = rawTail(raw).lowercased()
+
+        for c in kids {
+            if let sid = c.sessionId, !sid.isEmpty,
+               sid.lowercased() == low || (!hasPrefix && rawTail(sid).lowercased() == low) {
+                return .thread(peerWrap(sid))
+            }
+        }
+        for c in kids {
+            if let aid = c.agentId, !aid.isEmpty {
+                let al = aid.lowercased()
+                if al == low || al == tailLow || "agent-\(al)" == low || "agent-\(al)" == tailLow {
+                    return .claudeChild(c)
+                }
+            }
+        }
+
+        var fallbackThread: String?
+        if peer == nil {
+            if hasPrefix {
+                if let s = sessionsByID[raw] ?? sessionsByID[low] { return .thread(s.id) }
+            } else {
+                if let pref = preferredAgent, !pref.isEmpty,
+                   let s = sessionsByID["\(pref):\(raw)"] ?? sessionsByID["\(pref):\(low)"] {
+                    return .thread(s.id)
+                }
+                if let s = sessionsByID.values.first(where: {
+                    $0.id.lowercased() == low || rawTail($0.id).lowercased() == low
+                }) {
+                    if preferredAgent == nil || preferredAgent?.isEmpty == true {
+                        return .thread(s.id)
+                    }
+                    fallbackThread = s.id
+                }
+            }
+        }
+        let scopedThreads = peer == nil ? threads : peerThreads.filter { $0.machine == peer }
+        if let t = scopedThreads.first(where: {
+            $0.id.lowercased() == low
+                || ($0.peerID?.lowercased() == low)
+                || ($0.drivenId?.lowercased() == low)
+                || (!hasPrefix && $0.sessionIDs.contains { rawTail($0).lowercased() == low })
+        }) {
+            if preferredAgent == nil || preferredAgent?.isEmpty == true || t.agent == preferredAgent {
+                return .thread(t.id)
+            }
+            fallbackThread = fallbackThread ?? t.id
+        }
+
+        if let r = try? await api.resolveSession(raw, prefer: preferredAgent), r.resolved,
+           let dest = (r.id?.isEmpty == false ? r.id : r.threadId), !dest.isEmpty {
+            let wrapped = peerWrap(dest)
+            if let title = r.title, !title.isEmpty {
+                resolvedTitles[wrapped] = title
+            }
+            return .thread(wrapped)
+        }
+        if let fb = fallbackThread { return .thread(fb) }
+        return nil
+    }
+
     /// Maps an alert's threadId (a thread, a driven id, or a session id) to a thread id to open.
     func resolveThreadID(_ id: String) -> String {
         if thread(id) != nil { return id }
         if let t = threadOf[id] { return t }
         if let t = threads.first(where: { $0.drivenId == id }) { return t.id }
         return id
+    }
+
+    func openSubagentThread(_ id: String) {
+        showNewThread = false
+        showSettings = false
+        showSearch = false
+        showAlerts = false
+        showTasks = false
+        chatFullscreen = false
+        approvalSheet = nil
+        tab = .threads
+        pendingOpen = nil
+        workspacePath = [id]
     }
 
     func openThread(_ id: String) {

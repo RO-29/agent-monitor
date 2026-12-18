@@ -213,6 +213,11 @@ extension APIClient {
         return try await get("/api/session/\(enc(sessionID))/children/\(enc(agentID))/items\(q)", as: WatchedItems.self)
     }
 
+    func resolveSession(_ id: String, prefer: String? = nil) async throws -> ResolvedSession {
+        let q = (prefer?.isEmpty == false) ? "?prefer=\(enc(prefer!))" : ""
+        return try await get("/api/session/\(enc(id))/resolve\(q)", as: ResolvedSession.self)
+    }
+
     /// all=1 keeps child threads, which the daemon drops otherwise; the home list filters them out.
     func threadsCompact() async throws -> ThreadsResponse {
         try await get(threadsPath([("compact", "1"), ("all", "1"), ("days", "30")]), as: ThreadsResponse.self)

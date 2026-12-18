@@ -387,12 +387,21 @@ private let mdCache: NSCache<NSString, MDBox> = { let c = NSCache<NSString, MDBo
 
 private func parseMarkdown(_ s: String, size: CGFloat) -> AttributedString {
     let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    let src = MDParser.linkifyBareURLs(s)
+    let src = MDParser.prepareInlineMarkdown(s)
     var a = (try? AttributedString(markdown: src, options: opts)) ?? AttributedString(s)
     for run in a.runs {
         let intent = run.inlinePresentationIntent ?? []
+        var hasValidLink = false
+        if let link = run.link {
+            let scheme = link.scheme?.lowercased() ?? ""
+            if scheme == "http" || scheme == "https" || scheme == "mailto" || MDParser.subagentTarget(from: link) != nil {
+                hasValidLink = true
+            } else {
+                a[run.range].link = nil
+            }
+        }
         if intent.contains(.code) {
-            a[run.range].backgroundColor = run.link == nil ? Tok.codeBg : nil
+            a[run.range].backgroundColor = hasValidLink ? nil : Tok.codeBg
             a[run.range].font = Typo.mono(size * 0.87, intent.contains(.stronglyEmphasized) ? .semibold : .regular)
         } else if intent.contains(.stronglyEmphasized) && intent.contains(.emphasized) {
             a[run.range].font = Typo.ui(size, .semibold).italic()
@@ -404,7 +413,7 @@ private func parseMarkdown(_ s: String, size: CGFloat) -> AttributedString {
         if intent.contains(.strikethrough) {
             a[run.range].strikethroughStyle = .single
         }
-        if run.link != nil {
+        if hasValidLink {
             a[run.range].foregroundColor = Tok.accent
         }
     }

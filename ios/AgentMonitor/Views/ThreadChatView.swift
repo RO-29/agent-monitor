@@ -43,6 +43,7 @@ struct ThreadChatView: View {
     @State private var showWave5Tools = false
     @State private var jump: SearchJump?
     @State private var kids: [SessionChild] = []
+    @State private var openedClaudeChild: SessionChild?
     @State private var driven: ODriven?
     @State private var drivenKids: [ODriven] = []
     @State private var drivenStreamTask: Task<Bool, Error>?
@@ -80,8 +81,15 @@ struct ThreadChatView: View {
     private var sessionLive: Bool { [.running, .awaitingInput, .awaitingPermission, .idle].contains(session?.state ?? .unknown) }
 
     private var thread: V3Thread? { store.thread(threadID) }
+    private var parsedPeerID: (machine: String, id: String)? {
+        guard threadID.hasPrefix("@") else { return nil }
+        let rest = threadID.dropFirst()
+        guard let i = rest.firstIndex(of: ":") else { return nil }
+        let m = String(rest[..<i]), id = String(rest[rest.index(after: i)...])
+        return (!m.isEmpty && !id.isEmpty) ? (m, id) : nil
+    }
     /// A thread on another machine goes through the primary server's proxy at its grant level.
-    private var peer: String? { thread?.machine }
+    private var peer: String? { thread?.machine ?? parsedPeerID?.machine }
     private var api: APIClient { .peer(peer) }
     private var drivenID: String? {
         // A peer's orchestrator stream is not proxied: its thread opens by session.
@@ -90,7 +98,11 @@ struct ThreadChatView: View {
         return threadID.hasPrefix("ot_") ? threadID : nil
     }
     /// Messages go to the newest session; an id with no thread row is taken as a session id.
-    private var sessionID: String? { thread?.latestSession ?? (threadID.contains(":") ? threadID : nil) }
+    private var sessionID: String? {
+        if let s = thread?.latestSession { return s }
+        if let p = parsedPeerID { return p.id.contains(":") ? p.id : nil }
+        return threadID.contains(":") ? threadID : nil
+    }
     private var target: ChatTarget? {
         if let d = drivenID { return .driven(d) }
         return sessionID.map { .watched($0) }
@@ -110,7 +122,7 @@ struct ThreadChatView: View {
         let who = agentName(hostItem?.agent ?? "claude")
         return folder.isEmpty ? "Starting \(who)" : "\(who) in \(folder)"
     }
-    private var title: String { renamed ?? thread?.name ?? driven?.title ?? session?.headline ?? (hostID != nil ? hostTitle : "Thread") }
+    private var title: String { renamed ?? thread?.name ?? driven?.title ?? session?.headline ?? store.resolvedTitles[threadID] ?? (hostID != nil ? hostTitle : "Thread") }
     private var agent: String { thread?.agent ?? driven?.agent ?? session?.tool ?? "claude" }
     private var isCursorSubagentThread: Bool {
         if let p = thread?.parentThread, !p.isEmpty { return true }
@@ -332,6 +344,36 @@ struct ThreadChatView: View {
             .presentationDetents([.medium, .large])
             .amSheet()
         }
+        .sheet(item: $openedClaudeChild) { child in
+            if let sid = sessionID {
+                NavigationStack {
+                    SubagentTranscriptView(api: api, sessionID: sid, child: child)
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { openedClaudeChild = nil } } }
+                }
+                .presentationDetents([.medium, .large])
+                .amSheet()
+            }
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            guard let targetID = MDParser.subagentTarget(from: url) else { return .systemAction }
+            let seq = store.nextSubagentNavSeq()
+            Task {
+                guard let dest = await store.resolveSubagentTarget(targetID, preferredAgent: agent, kids: kids, peer: peer, api: api) else {
+                    if store.isLatestSubagentNavSeq(seq) {
+                        ToastCenter.shared.show("Subagent not found", icon: "exclamationmark.circle")
+                    }
+                    return
+                }
+                guard store.isLatestSubagentNavSeq(seq) else { return }
+                switch dest {
+                case .thread(let tid):
+                    if store.workspacePath.last != tid { store.workspacePath.append(tid) }
+                case .claudeChild(let child):
+                    openedClaudeChild = child
+                }
+            }
+            return .handled
+        })
         .task(id: sessionID) { await kidsLoop() }
         .modifier(ViewingReport(api: .shared, ids: [threadID, sessionID].compactMap { $0 }.map { api.pushKey($0) }, local: true))
         #if DEBUG
@@ -957,7 +999,10 @@ struct ThreadChatView: View {
                                            }
                                        }
                                    }
-                               } : nil)) { store.workspacePath.append(store.resolveThreadID($0)) }
+                               } : nil)) { id in
+                    let dest = id.contains(":") ? id : store.resolveThreadID(id)
+                    if store.workspacePath.last != dest { store.workspacePath.append(dest) }
+                }
                 Composer(target: target, agent: agent,
                          busyCLI: running || session?.state == .awaitingPermission,
                          hasRunningSubagents: drivenID != nil

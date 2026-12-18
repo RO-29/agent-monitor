@@ -59,6 +59,23 @@ struct RootView: View {
                 .amSheet()
         }
         .toastHost()
+        .environment(\.openURL, OpenURLAction { url in
+            guard let targetID = MDParser.subagentTarget(from: url) else { return .systemAction }
+            let seq = store.nextSubagentNavSeq()
+            Task {
+                guard let dest = await store.resolveSubagentTarget(targetID) else {
+                    if store.isLatestSubagentNavSeq(seq) {
+                        ToastCenter.shared.show("Subagent not found", icon: "exclamationmark.circle")
+                    }
+                    return
+                }
+                guard store.isLatestSubagentNavSeq(seq) else { return }
+                if case .thread(let tid) = dest {
+                    store.openSubagentThread(tid)
+                }
+            }
+            return .handled
+        })
         .task { await store.loadOrchAgents() }
         #if DEBUG
         .task { DebugRoute.apply(store) }

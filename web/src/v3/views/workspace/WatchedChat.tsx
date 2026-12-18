@@ -3,12 +3,13 @@ import { scrollFeedToBottom, ScrollJump, syncFeedTopAttr, useKeepPlace, useStick
 import { clockOf, stripMarkdownSnippet } from "./ChatBlocks";
 import { SessionLifeBtn } from "./SessionLife";
 import { agentCommands } from "./agentCommands";
-import { FillCtx } from "../../components/Markdown";
+import { FillCtx, SubagentOpenCtx } from "../../components/Markdown";
+import { openSubagentLink } from "../../lib/subagentLink";
 import { CostBadge } from "../../components/SpendBits";
 import { insertFor } from "../../../lib/insert";
 import { DetailsBtn, ListShowBtn, TopBarItem, TopReveal } from "./barToggles";
 import { clearSent, useDraft } from "../../../lib/draft";
-import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../../../api/client";
 import type { Session } from "../../../api/types";
@@ -329,6 +330,33 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const transcriptGone = !!(session?.transcriptMissing || t?.noTranscript);
   const blocks = useMemo(() => (f ? blocksOf(f.items, f.runs) : []), [f]);
   const kidCtx = useMemo(() => childCtxOf(tab || latestSession(row), kids || null), [tab, row, kids]);
+  const [focusKidKey, setFocusKidKey] = useState("");
+  const [hasFocusedKid, setHasFocusedKid] = useState(false);
+  const clearFocusKid = useCallback(() => setFocusKidKey(""), []);
+  useEffect(() => {
+    setFocusKidKey("");
+    setHasFocusedKid(false);
+  }, [row.id, tab]);
+  const subCtxRef = useRef({ agent: row.agent, kids: kids?.children, lv, v, orch, nav });
+  subCtxRef.current = { agent: row.agent, kids: kids?.children, lv, v, orch, nav };
+  const openSubagent = useCallback((targetId: string) => {
+    const cur = subCtxRef.current;
+    return openSubagentLink(targetId, {
+      preferredAgent: cur.agent,
+      kids: cur.kids,
+      sessions: cur.lv.sessions,
+      threads: cur.v.threads,
+      threadOf: cur.v.threadOf,
+      orchThreads: cur.orch.threads,
+      navigate: (p) => cur.nav(p),
+      onClaudeChild: (child) => {
+        if (!child.agentId) return false;
+        setHasFocusedKid(true);
+        setFocusKidKey(child.key);
+        return true;
+      },
+    });
+  }, []);
   // The items endpoint pages on the daemon; the legacy path holds the whole transcript and slices here.
   const shownBlocks = useMemo(() => (more ? blocks : blocks.slice(-MAX_RUNS)), [more, blocks]);
   const hidden = blocks.length - shownBlocks.length;
@@ -1175,6 +1203,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         <LinkedPage list={linked} back={`/w/${encodeURIComponent(row.id)}`} />
       ) : (
       <>
+      <SubagentOpenCtx.Provider value={openSubagent}>
       <ChildCtx.Provider value={kidCtx}>
       <SelectCtx.Provider value={sel}>
       <HitCtx.Provider value={hlId}>
@@ -1338,14 +1367,17 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       </HitCtx.Provider>
       </SelectCtx.Provider>
       </ChildCtx.Provider>
+      </SubagentOpenCtx.Provider>
       <SelectBar sel={sel} blocks={blocks} title={title} />
       <div className="wdock">
-      {!oldTab && (
+      {(!oldTab || hasFocusedKid) && (
         <RunningKids
           sid={tab || latestSession(row)}
           data={kids}
-          onStopAll={mode === "cursor" && !cur.chat?.isSubagent ? () => void stopAllSubagents() : undefined}
+          onStopAll={!oldTab && mode === "cursor" && !cur.chat?.isSubagent ? () => void stopAllSubagents() : undefined}
           stopAllBusy={stopAllSubBusy}
+          focusKey={focusKidKey}
+          onFocusHandled={clearFocusKid}
         />
       )}
       {q.cli?.draft && mode === "tmux" && (

@@ -151,7 +151,72 @@ func itemStampForPath(p string) string {
 	return sig
 }
 
-// threadParts returns one signature per part of an open watched thread: its transcript, terminal queue and question.
+var subagentsStampCache = struct {
+	mu sync.Mutex
+	m  map[string]struct {
+		at  time.Time
+		sig string
+	}
+}{m: map[string]struct {
+	at  time.Time
+	sig string
+}{}}
+
+const subagentsStampTTL = 900 * time.Millisecond
+
+// claudeSubagentsStamp detects growing Claude subagent transcripts or metadata changes.
+func claudeSubagentsStamp(transcriptPath string) string {
+	return claudeSubagentsStampWithTTL(transcriptPath, subagentsStampTTL)
+}
+
+func claudeSubagentsStampWithTTL(transcriptPath string, ttl time.Duration) string {
+	if !strings.HasSuffix(transcriptPath, ".jsonl") {
+		return ""
+	}
+	dir := filepath.Join(filepath.Dir(transcriptPath), strings.TrimSuffix(filepath.Base(transcriptPath), ".jsonl"), "subagents")
+	now := time.Now()
+	if ttl > 0 {
+		subagentsStampCache.mu.Lock()
+		if ent, ok := subagentsStampCache.m[dir]; ok && now.Sub(ent.at) < ttl {
+			subagentsStampCache.mu.Unlock()
+			return ent.sig
+		}
+		subagentsStampCache.mu.Unlock()
+	}
+	ents, err := os.ReadDir(dir)
+	sig := ""
+	if err == nil && len(ents) > 0 {
+		h := sha1.New()
+		count := 0
+		for _, e := range ents {
+			name := e.Name()
+			if !strings.HasPrefix(name, "agent-") || (!strings.HasSuffix(name, ".jsonl") && !strings.HasSuffix(name, ".meta.json")) {
+				continue
+			}
+			fi, err := e.Info()
+			if err != nil {
+				continue
+			}
+			fmt.Fprintf(h, "%s=%d:%d;", name, fi.Size(), fi.ModTime().UnixNano())
+			count++
+		}
+		if count > 0 {
+			sig = fmt.Sprintf("%x", h.Sum(nil))[:16]
+		}
+	}
+	subagentsStampCache.mu.Lock()
+	if len(subagentsStampCache.m) > 512 {
+		clear(subagentsStampCache.m)
+	}
+	subagentsStampCache.m[dir] = struct {
+		at  time.Time
+		sig string
+	}{at: now, sig: sig}
+	subagentsStampCache.mu.Unlock()
+	return sig
+}
+
+// threadParts returns one signature per part of an open watched thread: its transcript, terminal queue, question and children.
 func threadParts(id string) map[string]string {
 	out := map[string]string{}
 	var members []string
@@ -161,19 +226,32 @@ func threadParts(id string) map[string]string {
 	if len(members) > 1 {
 		seen := map[string]bool{}
 		var sigs []string
+		var childSigs []string
 		for _, mid := range members {
 			if p := directTranscriptOfSession(mid); p != "" {
 				if st := itemStampForPath(p); st != "" && !seen[mid] {
 					seen[mid] = true
 					sigs = append(sigs, mid+"="+st)
 				}
+				if cs := claudeSubagentsStamp(p); cs != "" {
+					childSigs = append(childSigs, mid+"="+cs)
+				}
 			}
 		}
 		if len(sigs) > 0 {
 			out["items"] = strings.Join(sigs, "|")
 		}
-	} else if st := itemStampForPath(transcriptOfSession(id)); st != "" {
-		out["items"] = st
+		if len(childSigs) > 0 {
+			out["children"] = strings.Join(childSigs, "|")
+		}
+	} else {
+		p := transcriptOfSession(id)
+		if st := itemStampForPath(p); st != "" {
+			out["items"] = st
+		}
+		if cs := claudeSubagentsStamp(p); cs != "" {
+			out["children"] = cs
+		}
 	}
 	if cv, _, err := cliQueueView(id, false); err == nil && cv != nil {
 		out["queue"] = jsonSig(struct {
@@ -249,7 +327,7 @@ func checkThreadPush(last map[string]map[string]string) (map[string]map[string]s
 		prev, had := last[id]
 		if !had {
 			var initParts []string
-			for _, k := range []string{"items", "queue", "question"} {
+			for _, k := range []string{"items", "queue", "question", "children"} {
 				if now[k] != "" {
 					initParts = append(initParts, k)
 				}
@@ -261,7 +339,7 @@ func checkThreadPush(last map[string]map[string]string) (map[string]map[string]s
 			continue
 		}
 		var parts []string
-		for _, k := range []string{"items", "queue", "question"} {
+		for _, k := range []string{"items", "queue", "question", "children"} {
 			if now[k] != prev[k] {
 				parts = append(parts, k)
 			}

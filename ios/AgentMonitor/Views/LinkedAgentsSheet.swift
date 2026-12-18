@@ -88,7 +88,7 @@ struct LinkedAgentsSheet: View {
         NavigationStack {
             LinkedAgentsList(linked: .build(store: store, thread: thread, sessionID: sessionID, kids: kids,
                                             drivenChildren: drivenChildren, drivenParent: drivenParent),
-                             loaded: loaded, sessionID: sessionID) { id in
+                             loaded: loaded, sessionID: sessionID, api: .peer(thread?.machine)) { id in
                 dismiss()
                 onOpen(id)
             }
@@ -142,7 +142,7 @@ struct LinkedAgentsPage: View {
     var body: some View {
         LinkedAgentsList(linked: .build(store: store, thread: thread, sessionID: sessionID, kids: kids,
                                         drivenChildren: driven?.children ?? [], drivenParent: driven?.parentId),
-                         loaded: loaded, sessionID: sessionID) { id in
+                         loaded: loaded, sessionID: sessionID, api: .peer(thread?.machine)) { id in
             store.workspacePath.append(store.resolveThreadID(id))
         }
         .navigationTitle("Linked Agents")
@@ -167,6 +167,7 @@ struct LinkedAgentsList: View {
     let linked: LinkedAgents
     let loaded: Bool
     let sessionID: String?
+    var api: APIClient = .shared
     let onThread: (String) -> Void
 
     @State private var query = ""
@@ -271,7 +272,7 @@ struct LinkedAgentsList: View {
             .buttonStyle(.plain)
         case .transcript(let k):
             if let sid = sessionID {
-                NavigationLink { SubagentTranscriptView(sessionID: sid, child: k) } label: { content }
+                NavigationLink { SubagentTranscriptView(api: api, sessionID: sid, child: k) } label: { content }
             } else {
                 content
             }
@@ -312,6 +313,7 @@ struct LinkedAgentsList: View {
 
 /// A Claude subagent's own transcript (GET /api/session/{id}/children/{agentId}/items?after=).
 struct SubagentTranscriptView: View {
+    var api: APIClient = .shared
     let sessionID: String
     let child: SessionChild
     @State private var items: [String: WItem] = [:]
@@ -340,6 +342,8 @@ struct SubagentTranscriptView: View {
                 }
                 if !loaded {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
+                } else if sorted.isEmpty && error == nil {
+                    Text("No messages yet.").font(.subheadline).foregroundStyle(Tok.muted)
                 }
                 ForEach(sorted) { it in
                     ChatItemView(item: it, expanded: expanded.contains(it.id)) {
@@ -359,8 +363,9 @@ struct SubagentTranscriptView: View {
     private func loop() async {
         guard let aid = child.agentId else { return }
         while !Task.isCancelled {
+            var runsFinished = false
             do {
-                let r = try await APIClient.shared.subagentItems(sessionID, agentID: aid, after: cursor)
+                let r = try await api.subagentItems(sessionID, agentID: aid, after: cursor)
                 if r.reset ?? false { items = [:]; itemOrder = [:]; nextOrder = 0 }
                 for it in r.items ?? [] {
                     if itemOrder[it.id] == nil { itemOrder[it.id] = nextOrder; nextOrder += 1 }
@@ -368,12 +373,17 @@ struct SubagentTranscriptView: View {
                 }
                 cursor = r.cursor
                 error = nil
+                if let runs = r.runs, !runs.isEmpty, !runs.contains(where: { $0.status == "running" }) {
+                    runsFinished = true
+                }
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
             loaded = true
             if child.status != "running" && error == nil { return }
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            // Keep a slower recovery poll if runs look idle on a child still marked running.
+            let delay: UInt64 = runsFinished ? 10_000_000_000 : 2_000_000_000
+            try? await Task.sleep(nanoseconds: delay)
         }
     }
 }

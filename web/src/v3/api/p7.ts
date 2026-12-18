@@ -156,6 +156,15 @@ export interface WatchedPane {
   command?: string;
 }
 
+export interface ResolvedSession {
+  resolved: boolean;
+  id: string;
+  threadId?: string;
+  agent: string;
+  title?: string;
+  cwd?: string;
+}
+
 export const p7 = {
   files: async (cwd: string, q: string): Promise<OFileHit[]> =>
     mockWanted() ? (await mock()).files(cwd, q) : list(await req<OFileHit[] | { files: OFileHit[] }>("GET", `/api/orch/files?cwd=${enc(cwd)}&q=${enc(q)}`), "files"),
@@ -209,6 +218,11 @@ export const p7 = {
     return req<SessionChildren>("GET", `/api/session/${enc(id)}/children`);
   },
   subagentItems: (id: string, agentId: string): Promise<WatchedItems> => req<WatchedItems>("GET", `/api/session/${enc(id)}/children/${enc(agentId)}/items`),
+  resolveSession: async (id: string, prefer?: string): Promise<ResolvedSession> => {
+    if (mockWanted()) return { resolved: false, id, agent: "" };
+    const q = prefer ? `?prefer=${enc(prefer)}` : "";
+    return req<ResolvedSession>("GET", `/api/session/${enc(id)}/resolve${q}`);
+  },
   /** The daemon validates and computes the next runs in the Mac's local time. */
   cronPreview: async (expr: string): Promise<{ valid: boolean; error?: string; next: number[] }> => {
     if (mockWanted()) throw new Error("sample data mode");

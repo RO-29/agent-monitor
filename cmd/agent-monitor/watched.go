@@ -26,30 +26,156 @@ var watchedTools = []Tool{
 // resolveWatched finds a session by store id or raw id: store first, then the
 // transcript on disk, so a session that decayed out of the store still resolves.
 func resolveWatched(id string) watchedRef {
+	return resolveWatchedWithPrefer(id, "", false)
+}
+
+func resolveDiskForTool(t Tool, raws []string) (watchedRef, bool) {
+	for _, r := range raws {
+		if r == "" || strings.ContainsAny(r, "/*?[\\") {
+			continue
+		}
+		switch t {
+		case ToolClaude:
+			if m := claudeTranscriptsOf(r); len(m) > 0 {
+				return watchedRef{ID: sid(ToolClaude, r), Tool: ToolClaude, RawID: r, Path: m[0], Resolved: true}, true
+			}
+		case ToolCodex:
+			if p := codexRolloutPath(r); p != "" {
+				return watchedRef{ID: sid(ToolCodex, r), Tool: ToolCodex, RawID: r, Path: p, Resolved: true}, true
+			}
+		case ToolCursor, ToolCursorAgent:
+			if cursorHostHasSession(r) {
+				return watchedRef{ID: sid(ToolCursor, r), Tool: ToolCursor, RawID: r, Path: cursorHostPrefix + r, Resolved: true}, true
+			}
+			if p := cursorSubTranscript(r); p != "" {
+				return watchedRef{ID: sid(ToolCursor, r), Tool: ToolCursor, RawID: r, Path: p, Resolved: true}, true
+			}
+			if p := cursorSubagentJSONL(r); p != "" {
+				return watchedRef{ID: sid(ToolCursor, r), Tool: ToolCursor, RawID: r, Path: p, Resolved: true}, true
+			}
+		}
+	}
+	return watchedRef{}, false
+}
+
+func resolveStoreForTool(t Tool, raws []string) (watchedRef, bool) {
+	if store == nil {
+		return watchedRef{}, false
+	}
+	for _, r := range raws {
+		if s := store.Get(sid(t, r)); s != nil {
+			return watchedRef{ID: s.ID, Tool: s.Tool, RawID: s.SessionID, Path: s.TranscriptPath, Cwd: s.Cwd, Model: s.Model, Resolved: true}, true
+		}
+	}
+	return watchedRef{}, false
+}
+
+func resolveWatchedWithPrefer(id string, prefer Tool, strictClaimed bool) watchedRef {
 	claimed, raw := splitAgentID(id)
+	raws := []string{raw}
+	if low := strings.ToLower(raw); low != "" && low != raw {
+		raws = append(raws, low)
+	}
+	// Check claimed or preferred tool across store and disk before other tools.
+	primary := claimed
+	if primary == "" {
+		primary = prefer
+	}
+	if primary != "" {
+		if ref, ok := resolveStoreForTool(primary, raws); ok {
+			return ref
+		}
+		if ref, ok := resolveDiskForTool(primary, raws); ok {
+			return ref
+		}
+		if claimed != "" && strictClaimed {
+			return watchedRef{ID: id, Tool: claimed, RawID: raw}
+		}
+	}
 	if store != nil {
-		cands := []string{id}
+		if s := store.Get(id); s != nil {
+			return watchedRef{ID: s.ID, Tool: s.Tool, RawID: s.SessionID, Path: s.TranscriptPath, Cwd: s.Cwd, Model: s.Model, Resolved: true}
+		}
 		for _, t := range watchedTools {
-			if t != claimed {
-				cands = append(cands, sid(t, raw))
+			if t == primary {
+				continue
+			}
+			if ref, ok := resolveStoreForTool(t, raws); ok {
+				return ref
 			}
 		}
-		for _, c := range cands {
-			if s := store.Get(c); s != nil {
-				return watchedRef{ID: s.ID, Tool: s.Tool, RawID: s.SessionID, Path: s.TranscriptPath, Cwd: s.Cwd, Model: s.Model, Resolved: true}
-			}
+	}
+	for _, t := range []Tool{ToolClaude, ToolCodex, ToolCursor} {
+		if t == primary {
+			continue
 		}
-	}
-	if raw == "" || strings.ContainsAny(raw, "/*?[") {
-		return watchedRef{ID: id, Tool: claimed, RawID: raw}
-	}
-	if m := claudeTranscriptsOf(raw); len(m) > 0 {
-		return watchedRef{ID: sid(ToolClaude, raw), Tool: ToolClaude, RawID: raw, Path: m[0], Resolved: true}
-	}
-	if p := codexRolloutPath(raw); p != "" {
-		return watchedRef{ID: sid(ToolCodex, raw), Tool: ToolCodex, RawID: raw, Path: p, Resolved: true}
+		if ref, ok := resolveDiskForTool(t, raws); ok {
+			return ref
+		}
 	}
 	return watchedRef{ID: id, Tool: claimed, RawID: raw}
+}
+
+func parseWatchedTool(s string) Tool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	for _, t := range watchedTools {
+		if string(t) == s {
+			return t
+		}
+	}
+	return ""
+}
+
+// serveSessionResolve resolves a raw UUID or session id to its canonical Agent Monitor thread/session id.
+func serveSessionResolve(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	prefer := parseWatchedTool(r.URL.Query().Get("prefer"))
+	ref := resolveWatchedWithPrefer(id, prefer, true)
+	if ref.Resolved {
+		threadID := ref.ID
+		title := ""
+		cwd := ref.Cwd
+		if store != nil {
+			if of := cachedThreadOf(); of[ref.ID] != "" {
+				threadID = of[ref.ID]
+			}
+			if s := store.Get(ref.ID); s != nil {
+				title = firstOf(s.Title, s.FirstMessage)
+				cwd = firstOf(s.Cwd, cwd)
+			}
+		}
+		if title == "" && ref.Tool == ToolCursor && strings.HasPrefix(ref.Path, cursorHostPrefix) {
+			if _, hostTitle, ok := cursorHostSessionParent(ref.RawID); ok && hostTitle != "" {
+				title = hostTitle
+			}
+		}
+		writeJSON(w, map[string]any{
+			"resolved": true,
+			"id":       ref.ID,
+			"threadId": threadID,
+			"agent":    string(ref.Tool),
+			"title":    title,
+			"cwd":      cwd,
+		})
+		return
+	}
+	if orchMgr != nil && orchMgr.store != nil {
+		if th, err := orchMgr.store.Thread(id); err == nil && th != nil {
+			writeJSON(w, map[string]any{
+				"resolved": true,
+				"id":       th.ID,
+				"threadId": th.ID,
+				"agent":    th.Agent,
+				"title":    th.Title,
+				"cwd":      th.Cwd,
+			})
+			return
+		}
+	}
+	writeJSONStatus(w, http.StatusNotFound, map[string]any{"resolved": false, "error": "session not found"})
 }
 
 // listPanesFn is swapped by tests.
@@ -157,6 +283,8 @@ func watchedSessionRoute(w http.ResponseWriter, r *http.Request, path string) bo
 	switch {
 	case strings.HasSuffix(path, "/place"):
 		writeJSON(w, sessionPlace(strings.TrimSuffix(path, "/place")))
+	case strings.HasSuffix(path, "/resolve"):
+		serveSessionResolve(w, r, strings.TrimSuffix(path, "/resolve"))
 	case strings.HasSuffix(path, "/term"):
 		serveAgentTerm(w, r, strings.TrimSuffix(path, "/term"))
 	case strings.HasSuffix(path, "/pane"):

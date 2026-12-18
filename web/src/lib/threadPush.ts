@@ -2,7 +2,7 @@
 import { onLiveEvent, threadPushOn } from "./ws";
 
 export { threadPushOn };
-export type ThreadPart = "items" | "queue" | "question";
+export type ThreadPart = "items" | "queue" | "question" | "children";
 
 /** Safety read interval while push is on. */
 export const PUSHED_POLL_MS = 20_000;

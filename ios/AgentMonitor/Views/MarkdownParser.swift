@@ -464,9 +464,41 @@ enum MDParser {
     private static let reHoldLink = try! NSRegularExpression(pattern: #"!?\[(?:[^\[\]]|\[[^\]]*\])*\]\((?:[^\s()]|\((?:[^\s()]|\([^\s()]*\))*\))+\)"#)
     private static let reHoldAuto = try! NSRegularExpression(pattern: #"<(?:https?://|mailto:)[^>\s]+>"#)
     private static let reBareURL = try! NSRegularExpression(pattern: #"(?<!\]\()(?<![<\u0000])\b(https?://[^\s<>\u0000]+)"#)
+    private static let reUUIDTarget = try! NSRegularExpression(pattern: #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"#)
+    private static let reSessionTarget = try! NSRegularExpression(pattern: #"^(?:cursor|claude|codex|opencode|pi):[A-Za-z0-9._-]+$"#, options: [.caseInsensitive])
+    private static let reAgentTarget = try! NSRegularExpression(pattern: #"^agent-[A-Za-z0-9._-]+$"#, options: [.caseInsensitive])
+    private static let reUnsafeScheme = try! NSRegularExpression(pattern: #"^(?:javascript|data|vbscript):"#, options: [.caseInsensitive])
+    private static let reMdLinkParts = try! NSRegularExpression(pattern: #"^(!?)\[((?:[^\[\]]|\[[^\]]*\])*)\]\((.+)\)$"#)
+
+    static let subagentScheme = "agentmonitor"
+    static let subagentHost = "subagent"
+
+    static func isSubagentTarget(_ s: String) -> Bool {
+        let range = NSRange(location: 0, length: (s as NSString).length)
+        return reUUIDTarget.firstMatch(in: s, range: range) != nil
+            || reSessionTarget.firstMatch(in: s, range: range) != nil
+            || reAgentTarget.firstMatch(in: s, range: range) != nil
+    }
+
+    static func subagentTarget(from url: URL) -> String? {
+        guard url.scheme?.lowercased() == subagentScheme,
+              url.host?.lowercased() == subagentHost else { return nil }
+        let raw = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !raw.isEmpty, isSubagentTarget(raw) else { return nil }
+        return raw
+    }
+
+    /// Rewrites subagent UUID/session links to agentmonitor://subagent/<id>, strips unsafe schemes, and linkifies bare URLs.
+    static func prepareInlineMarkdown(_ raw: String) -> String {
+        transformInline(raw, rewriteLinks: true)
+    }
 
     /// Wraps bare http(s) URLs in `<...>` while keeping inline code spans and markdown links untouched.
     static func linkifyBareURLs(_ raw: String) -> String {
+        transformInline(raw, rewriteLinks: false)
+    }
+
+    private static func transformInline(_ raw: String, rewriteLinks: Bool) -> String {
         var keep: [String] = []
         var s = raw.replacingOccurrences(of: "\u{0}", with: "")
         func sub(_ input: String, _ re: NSRegularExpression, _ fn: ([String]) -> String) -> String {
@@ -492,7 +524,27 @@ enum MDParser {
             return "\u{0}\(keep.count - 1)\u{0}"
         }
         s = sub(s, reHoldCode) { hold($0[0]) }
-        s = sub(s, reHoldLink) { hold($0[0]) }
+        s = sub(s, reHoldLink) { g in
+            guard rewriteLinks else { return hold(g[0]) }
+            let full = g[0]
+            let ns = full as NSString
+            guard let m = reMdLinkParts.firstMatch(in: full, range: NSRange(location: 0, length: ns.length)),
+                  m.numberOfRanges >= 4 else { return hold(full) }
+            let bang = ns.substring(with: m.range(at: 1))
+            let label = ns.substring(with: m.range(at: 2))
+            var target = ns.substring(with: m.range(at: 3)).trimmingCharacters(in: .whitespaces)
+            if target.hasPrefix("<") && target.hasSuffix(">") && target.count >= 2 {
+                target = String(target.dropFirst().dropLast())
+            }
+            if bang.isEmpty && isSubagentTarget(target) {
+                return hold("[\(label)](\(subagentScheme)://\(subagentHost)/\(target))")
+            }
+            let tr = NSRange(location: 0, length: (target as NSString).length)
+            if reUnsafeScheme.firstMatch(in: target, range: tr) != nil {
+                return hold(label)
+            }
+            return hold(full)
+        }
         s = sub(s, reHoldAuto) { hold($0[0]) }
         s = sub(s, reBareURL) { g in
             var url = g[1]

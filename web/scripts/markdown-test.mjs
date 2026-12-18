@@ -172,10 +172,34 @@ test("inline formatting, links with balanced parens, autolinks, and XSS safety",
 });
 
 test("javascript: links are never emitted as clickable anchors or data-url", () => {
-  const s = inline("[click](javascript:alert(1))");
+  const s = inline("[click](javascript:alert(1)) and [d](data:text/html,hi) and [v](vbscript:msgbox(1))");
   assert.ok(!s.includes("<a "));
   assert.ok(!s.includes("data-url"));
   assert.ok(s.includes('class="mdref"'));
+});
+
+test("subagent UUID and explicit session links render as safe clickable in-app links", () => {
+  const uuid = "3ee13698-a4c5-42bb-b4b1-4accd7bf5057";
+  const s1 = inline(`See [Node Accessibility App Check](${uuid}) for details.`);
+  assert.ok(s1.includes(`<a class="md-subagent" data-subagent-id="${uuid}" href="#subagent:${uuid}">`), "expected md-subagent anchor");
+  assert.ok(s1.includes("Node Accessibility App Check</a>"));
+  assert.ok(!s1.includes('target="_blank"'), "subagent link must stay in-app");
+  assert.ok(!s1.includes("data-url="), "subagent link must not emit external data-url");
+
+  const s2 = inline(`Also [Check](cursor:${uuid}), [Run](claude:abc_123), and [Fork](agent-afork001).`);
+  assert.ok(s2.includes(`data-subagent-id="cursor:${uuid}"`));
+  assert.ok(s2.includes('data-subagent-id="claude:abc_123"'));
+  assert.ok(s2.includes('data-subagent-id="agent-afork001"'));
+
+  // Relative paths, arbitrary schemes, and image syntax must not become subagent links.
+  const s3 = inline(`[file](src/app.ts) [parent](../secret) ![img](${uuid})`);
+  assert.ok(!s3.includes("md-subagent"));
+  assert.ok(!s3.includes("<a "));
+
+  // Code spans keep literal markdown text untouched.
+  const s4 = inline(`\`[Node Accessibility App Check](${uuid})\``);
+  assert.ok(!s4.includes("md-subagent"));
+  assert.ok(s4.includes(`<code>[Node Accessibility App Check](${uuid})</code>`));
 });
 
 test("nested URL parentheses, linked inline code, and indented fence dedent", () => {

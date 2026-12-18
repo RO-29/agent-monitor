@@ -50,9 +50,16 @@ struct RunningWorkItem: Identifiable, Hashable {
     static func from(_ c: SessionChild) -> RunningWorkItem {
         let ended = (c.endedAt ?? 0) > 0
         let status = c.status == "running" && ended ? "completed" : c.status
-        let can = (c.agentId ?? "").isEmpty == false && c.hasTranscript != false
+        let dest: Dest
+        if let sid = c.sessionId, !sid.isEmpty {
+            dest = .thread(sid)
+        } else if (c.agentId ?? "").isEmpty == false && c.hasTranscript != false {
+            dest = .transcript(c)
+        } else {
+            dest = .none
+        }
         return RunningWorkItem(id: "k:" + c.key, badge: c.subagentType ?? (c.kind == "subagent" ? "Subagent" : c.agent), title: c.title,
-                               startedAt: c.startedAt, endedAt: c.endedAt, status: status, isTask: false, dest: can ? .transcript(c) : .none)
+                               startedAt: c.startedAt, endedAt: c.endedAt, status: status, isTask: false, dest: dest)
     }
 
     static func from(_ d: ODriven) -> RunningWorkItem {
@@ -225,7 +232,7 @@ struct RunningWorkSheet: View {
             .navigationDestination(for: RunningWorkItem.Dest.self) { d in
                 switch d {
                 case .transcript(let c):
-                    if let sid = sessionID { SubagentTranscriptView(sessionID: sid, child: c) }
+                    if let sid = sessionID { SubagentTranscriptView(api: api, sessionID: sid, child: c) }
                 case .bg(let r):
                     ScrollView {
                         if let sid = sessionID { BgOutputView(api: api, sessionID: sid, task: r.task).padding(16) }

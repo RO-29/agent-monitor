@@ -193,7 +193,7 @@ func (s *childScan) nestedSubagents(thread string, metas []*subagentMeta, top ma
 		seen[m.AgentID] = true
 		ch := &SessionChild{Key: firstOf(m.ToolUseID, "agent-"+m.AgentID), Kind: "subagent", Agent: string(ToolClaude), ToolUseID: m.ToolUseID, Description: m.Description, SubagentType: m.AgentType, LinkBasis: "subagents dir"}
 		c := &childCall{callID: m.ToolUseID, agentID: m.AgentID}
-		if nc := calls[m.ToolUseID]; nc != nil {
+		if nc := calls[m.ToolUseID]; nc != nil && nc.owner != m.AgentID {
 			ch.ParentAgentID, ch.Prompt, c.ts, c.bg = nc.owner, clipString(nc.prompt, 600), nc.ts, nc.bg
 			ch.StartedAt = nc.ts
 			if p := top[nc.owner]; p != nil {

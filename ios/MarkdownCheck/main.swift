@@ -127,4 +127,23 @@ if case .table(_, _, let rows) = wideTable.first {
 let deepQuote = MDParser.blocks(String(repeating: "> ", count: 60) + "leaf")
 check(!deepQuote.isEmpty, "deep blockquote caps recursion without crashing")
 
+let subUUID = "3ee13698-a4c5-42bb-b4b1-4accd7bf5057"
+let subPrepared = MDParser.prepareInlineMarkdown("See [Node Accessibility App Check](\(subUUID)), [Run](cursor:\(subUUID)), [Fork](agent-afork001), and `[Literal](\(subUUID))`.")
+check(subPrepared.contains("[Node Accessibility App Check](agentmonitor://subagent/\(subUUID))"), "UUID link rewrites to agentmonitor://subagent: \(subPrepared)")
+check(subPrepared.contains("[Run](agentmonitor://subagent/cursor:\(subUUID))"), "explicit session link rewrites to agentmonitor://subagent: \(subPrepared)")
+check(subPrepared.contains("[Fork](agentmonitor://subagent/agent-afork001)"), "agent- id rewrites to agentmonitor://subagent: \(subPrepared)")
+check(subPrepared.contains("`[Literal](\(subUUID))`"), "code span subagent link stays literal: \(subPrepared)")
+check(MDParser.subagentTarget(from: URL(string: "agentmonitor://subagent/\(subUUID)")!) == subUUID, "subagentTarget extracts UUID")
+check(MDParser.subagentTarget(from: URL(string: "agentmonitor://subagent/cursor:\(subUUID)")!) == "cursor:\(subUUID)", "subagentTarget extracts explicit session id")
+check(MDParser.subagentTarget(from: URL(string: "agentmonitor://subagent/agent-afork001")!) == "agent-afork001", "subagentTarget extracts agent- id")
+check(MDParser.subagentTarget(from: URL(string: "agentmonitor://approvals")!) == nil, "unrelated app deep link is rejected")
+check(MDParser.subagentTarget(from: URL(string: "https://example.com/\(subUUID)")!) == nil, "https URL is not a subagent target")
+
+let unsafePrepared = MDParser.prepareInlineMarkdown("[click](javascript:alert(1)) [d](data:text/html,hi) [rel](src/app.ts) ![img](\(subUUID)) [web](https://example.com)")
+check(!unsafePrepared.contains("javascript:") && !unsafePrepared.contains("data:"), "unsafe schemes stripped: \(unsafePrepared)")
+check(unsafePrepared.contains("click") && unsafePrepared.contains("d"), "unsafe link labels preserved: \(unsafePrepared)")
+check(!unsafePrepared.contains("agentmonitor://subagent/src/app.ts"), "relative path must not rewrite to subagent link: \(unsafePrepared)")
+check(!unsafePrepared.contains("![img](agentmonitor://"), "image syntax must not rewrite to subagent link: \(unsafePrepared)")
+check(unsafePrepared.contains("[web](https://example.com)"), "normal https link preserved: \(unsafePrepared)")
+
 print("all \(passed) iOS markdown checks passed")

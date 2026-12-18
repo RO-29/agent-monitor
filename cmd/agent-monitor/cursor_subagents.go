@@ -71,10 +71,35 @@ func cursorSubsOf(parent string) []cursorSub {
 
 // cursorSubTranscript returns the agent-transcripts file of a composer, or "" when none exists.
 func cursorSubTranscript(id string) string {
-	m, _ := filepath.Glob(filepath.Join(homeDir(), ".cursor", "projects", "*", "agent-transcripts", id, id+".jsonl"))
-	if len(m) > 0 {
-		if _, err := os.Stat(m[0]); err == nil {
-			return m[0]
+	root := filepath.Join(homeDir(), ".cursor", "projects")
+	rootEval, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return ""
+	}
+	m, _ := filepath.Glob(filepath.Join(root, "*", "agent-transcripts", id, id+".jsonl"))
+	for _, cand := range m {
+		if resolved, ok := isContainedWithin(rootEval, cand); ok {
+			if _, err := os.Stat(resolved); err == nil {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+// cursorSubagentJSONL finds a Cursor subagent JSONL under any parent's subagents directory.
+func cursorSubagentJSONL(id string) string {
+	root := filepath.Join(homeDir(), ".cursor", "projects")
+	rootEval, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return ""
+	}
+	m, _ := filepath.Glob(filepath.Join(root, "*", "agent-transcripts", "*", "subagents", id+".jsonl"))
+	for _, cand := range m {
+		if resolved, ok := isContainedWithin(rootEval, cand); ok {
+			if _, err := os.Stat(resolved); err == nil {
+				return cand
+			}
 		}
 	}
 	return ""

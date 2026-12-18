@@ -412,7 +412,138 @@ type subagentStatEntry struct {
 	model           string
 	msgTok          map[string]TokenUsage
 	calls           map[string]*nestedCall
+	sawForkRef      bool
+	skippedLaunch   bool
 	snap            *subagentStats
+}
+
+var (
+	bForkContextRef   = []byte(`"fork-context-ref"`)
+	bForkBoilerplate  = []byte(`<fork-boilerplate>`)
+	bIsSidechainWord  = []byte(`"isSidechain"`)
+	reIsSidechainTrue = regexp.MustCompile(`"isSidechain"\s*:\s*true`)
+	reForkBoilerplate = regexp.MustCompile(`(?is)<fork-boilerplate>.*?</fork-boilerplate>`)
+)
+
+func stripSidechainFlag(line []byte) []byte {
+	if !bytes.Contains(line, bIsSidechainWord) {
+		return line
+	}
+	if bytes.Contains(line, bIsSidechain) {
+		return bytes.Replace(line, bIsSidechain, []byte(`"isSidechain":false`), 1)
+	}
+	return reIsSidechainTrue.ReplaceAll(line, []byte(`"isSidechain":false`))
+}
+
+func isForkContextRef(line []byte) bool {
+	if !bytes.Contains(line, bForkContextRef) {
+		return false
+	}
+	var h struct {
+		Type string `json:"type"`
+	}
+	return json.Unmarshal(line, &h) == nil && h.Type == "fork-context-ref"
+}
+
+// claudeForkLaunchLine detects the parent Agent/Task call copied into line 1 of a fork transcript.
+func claudeForkLaunchLine(line []byte) (map[string]string, string, bool) {
+	if claudeRecordKind(line) != claudeKindAsst {
+		return nil, "", false
+	}
+	if !bytes.Contains(line, []byte("Agent")) && !bytes.Contains(line, []byte("Task")) {
+		return nil, "", false
+	}
+	var j wClaudeLine
+	if json.Unmarshal(line, &j) != nil || j.Type != "assistant" || j.Message == nil {
+		return nil, "", false
+	}
+	var parts []wClaudePart
+	if json.Unmarshal(j.Message.Content, &parts) != nil || len(parts) == 0 {
+		return nil, "", false
+	}
+	prompts := map[string]string{}
+	first := ""
+	for _, p := range parts {
+		if p.Type != "tool_use" || (p.Name != "Agent" && p.Name != "Task") {
+			continue
+		}
+		pr := strings.TrimSpace(firstOf(claudeStr(p.Input, "prompt"), claudeStr(p.Input, "description")))
+		if p.ID != "" {
+			prompts[p.ID] = pr
+		}
+		if first == "" && pr != "" {
+			first = pr
+		}
+	}
+	if len(prompts) == 0 {
+		return nil, "", false
+	}
+	return prompts, first, true
+}
+
+func cleanForkDirective(raw string) string {
+	s := reForkBoilerplate.ReplaceAllString(raw, "")
+	s = strings.TrimSpace(s)
+	if rest, ok := strings.CutPrefix(s, "Your directive:"); ok {
+		s = strings.TrimSpace(rest)
+	}
+	return s
+}
+
+// claudeForkPromptLine extracts the opening directive from a fork transcript's boot user line.
+func claudeForkPromptLine(line []byte, sawForkRef bool, launchPrompts map[string]string, fallback string) (string, int64, bool) {
+	if !bytes.Contains(line, []byte("tool_result")) {
+		return "", 0, false
+	}
+	hasBoilerplate := bytes.Contains(line, bForkBoilerplate)
+	if !sawForkRef && !hasBoilerplate {
+		return "", 0, false
+	}
+	var j wClaudeLine
+	if json.Unmarshal(line, &j) != nil || j.Type != "user" || j.Message == nil || j.IsMeta || j.IsCompactSummary {
+		return "", 0, false
+	}
+	var parts []wClaudePart
+	if json.Unmarshal(j.Message.Content, &parts) != nil {
+		return "", 0, false
+	}
+	var hasResult bool
+	var matchedPrompt string
+	var texts []string
+	for _, p := range parts {
+		if p.Type == "tool_result" {
+			hasResult = true
+			if matchedPrompt == "" && launchPrompts != nil {
+				matchedPrompt = launchPrompts[p.ToolUseID]
+			}
+		} else if p.Type == "text" {
+			t := cleanForkDirective(p.Text)
+			if t != "" && !claudeLooksLikeMeta(t) {
+				texts = append(texts, t)
+			}
+		}
+	}
+	if !hasResult {
+		return "", 0, false
+	}
+	prompt := strings.TrimSpace(strings.Join(texts, "\n"))
+	if prompt == "" {
+		prompt = firstOf(matchedPrompt, fallback, "Fork")
+	}
+	return prompt, parseTimestamp(j.Timestamp), true
+}
+
+// readSubagentFinished reports whether the sibling .meta.json marks this subagent finished.
+func readSubagentFinished(jsonlPath string) bool {
+	metaPath := strings.TrimSuffix(jsonlPath, ".jsonl") + ".meta.json"
+	b, err := os.ReadFile(metaPath)
+	if err != nil {
+		return false
+	}
+	var m struct {
+		Finished bool `json:"finished"`
+	}
+	return json.Unmarshal(b, &m) == nil && m.Finished
 }
 
 var subagentStatCache = struct {
@@ -481,6 +612,7 @@ func subagentStatsFor(path string) *subagentStats {
 		e.off, e.firstTs, e.lastTs, e.model = 0, 0, 0, ""
 		e.msgTok = map[string]TokenUsage{}
 		e.calls = map[string]*nestedCall{}
+		e.sawForkRef, e.skippedLaunch = false, false
 	}
 	e.fi = st
 	type slimAsst struct {
@@ -499,9 +631,19 @@ func subagentStatsFor(path string) *subagentStats {
 	}
 	end, _ := forEachLine(f, e.off, st.Size(), func(_ int64, line []byte) {
 		if len(line) == 0 {
+			if e.sawForkRef && !e.skippedLaunch {
+				e.skippedLaunch = true
+			}
+			return
+		}
+		if !e.sawForkRef && e.firstTs == 0 && isForkContextRef(line) {
+			e.sawForkRef = true
 			return
 		}
 		if claudeRecordKind(line) != claudeKindAsst {
+			if e.sawForkRef && !e.skippedLaunch {
+				e.skippedLaunch = true
+			}
 			if ts := quickTimestamp(line); ts > 0 {
 				if e.firstTs == 0 {
 					e.firstTs = ts
@@ -509,6 +651,12 @@ func subagentStatsFor(path string) *subagentStats {
 				e.lastTs = max(e.lastTs, ts)
 			}
 			return
+		}
+		if e.sawForkRef && !e.skippedLaunch {
+			e.skippedLaunch = true
+			if _, _, ok := claudeForkLaunchLine(line); ok {
+				return
+			}
 		}
 		hasSpawn := bytes.Contains(line, bNameAgent) || bytes.Contains(line, bNameTask)
 		if !hasSpawn {
@@ -587,10 +735,14 @@ const subItemsCap = 400
 
 // subTranscript is the incremental parse of one subagent transcript.
 type subTranscript struct {
-	mu      sync.Mutex
-	fi      os.FileInfo
-	p       *wParser
-	lastUse time.Time // guarded by subTranscripts.mu
+	mu                sync.Mutex
+	fi                os.FileInfo
+	p                 *wParser
+	sawForkRef        bool
+	skippedLaunch     bool
+	forkLaunchPrompt  string
+	forkLaunchPrompts map[string]string
+	lastUse           time.Time // guarded by subTranscripts.mu
 }
 
 var subTranscripts = struct {
@@ -645,11 +797,58 @@ func subagentItems(ref watchedRef, agentID string, after int64) (*WatchedItems, 
 		reset = s.p != nil
 		s.p = &wParser{tool: ToolClaude, thread: thread, ix: &wIndex{}, pending: map[string]*wItem{}, cwd: ref.Cwd, dup: map[string]int64{}, bgByID: map[string]*wItem{}}
 		s.fi = nil
+		s.sawForkRef, s.skippedLaunch = false, false
+		s.forkLaunchPrompt, s.forkLaunchPrompts = "", nil
 	}
 	if s.fi == nil || st.Size() != s.fi.Size() || !st.ModTime().Equal(s.fi.ModTime()) {
 		p := s.p
 		end, err := forEachLine(f, p.off, st.Size(), func(off int64, line []byte) {
-			line = bytes.Replace(line, bIsSidechain, []byte(`"isSidechain":false`), 1)
+			line = stripSidechainFlag(line)
+			if p.cur == nil {
+				if len(line) == 0 {
+					if s.sawForkRef && !s.skippedLaunch {
+						s.skippedLaunch = true
+					}
+					return
+				}
+				if isForkContextRef(line) {
+					s.sawForkRef = true
+					return
+				}
+				if s.sawForkRef && !s.skippedLaunch {
+					s.skippedLaunch = true
+					if prompts, first, ok := claudeForkLaunchLine(line); ok {
+						s.forkLaunchPrompts = prompts
+						s.forkLaunchPrompt = first
+						return
+					}
+				}
+				if t, _ := claudePromptLine(line); t != "" {
+					p.ix.starts = append(p.ix.starts, off)
+					p.line(off, line)
+					return
+				}
+				if prompt, ts, ok := claudeForkPromptLine(line, s.sawForkRef, s.forkLaunchPrompts, s.forkLaunchPrompt); ok {
+					p.ix.starts = append(p.ix.starts, off)
+					p.si = len(p.ix.starts)
+					p.startTurn(off, ts, prompt)
+					return
+				}
+				if claudeRecordKind(line) == claudeKindAsst {
+					prompt := s.forkLaunchPrompt
+					ts := quickTimestamp(line)
+					p.ix.starts = append(p.ix.starts, off)
+					p.si = len(p.ix.starts)
+					p.startTurn(off, ts, prompt)
+					if prompt != "" && p.cur != nil && p.cur.user != nil {
+						p.cur.user.it.ID = p.thread + "@" + strconv.FormatInt(off, 10) + ".prompt"
+					} else if p.cur != nil {
+						p.cur.items, p.cur.user = p.cur.items[:0], nil
+					}
+					p.claudeLine(off, line, false)
+				}
+				return
+			}
 			if t, _ := claudePromptLine(line); t != "" {
 				p.ix.starts = append(p.ix.starts, off)
 			}
@@ -673,12 +872,16 @@ func subagentItems(ref watchedRef, agentID string, after int64) (*WatchedItems, 
 	}
 	// Every run goes out each time: a subagent has few, and the quiet check below changes them without a new line.
 	out.Runs = out.Runs[:0]
+	hasRunning := false
 	for _, t := range s.p.turns {
 		r := *t.run
+		if r.Status == "running" {
+			hasRunning = true
+		}
 		out.Runs = append(out.Runs, &r)
 	}
-	// A subagent ends with a hand-back call, not end_turn; a quiet transcript is a finished one.
-	if time.Since(st.ModTime()) > childLiveWindow {
+	// A subagent ends with a hand-back call or .meta.json finished=true, not always end_turn.
+	if hasRunning && (time.Since(st.ModTime()) > childLiveWindow || readSubagentFinished(path)) {
 		for _, r := range out.Runs {
 			if r.Status == "running" {
 				r.Status, r.EndedAt = "completed", max(r.StartedAt, st.ModTime().UnixMilli())
