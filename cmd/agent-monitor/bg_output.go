@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -36,20 +37,200 @@ func bgOutputPath(session, task string) string {
 	return ""
 }
 
+// bgPathMatchesSession checks that p is an allowed tasks/<task>.output path belonging to session or transcriptPath.
+func bgPathMatchesSession(p, session, transcriptPath, task string) bool {
+	if !bgPathAllowed(p, task) {
+		return false
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(p))
+	if err != nil {
+		return false
+	}
+	resolved := filepath.Join(dir, filepath.Base(p))
+	sessUUID := strings.TrimPrefix(session, "claude:")
+	tpUUID := ""
+	if transcriptPath != "" {
+		tpUUID = strings.TrimSuffix(filepath.Base(transcriptPath), ".jsonl")
+	}
+	wantUID := "claude-" + strconv.Itoa(os.Getuid())
+	for _, r := range bgTempRoots() {
+		if er, err := filepath.EvalSymlinks(r); err == nil {
+			r = er
+		}
+		rel, err := filepath.Rel(filepath.Clean(r), resolved)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		parts := strings.Split(rel, string(filepath.Separator))
+		if len(parts) == 5 && parts[0] == wantUID && parts[3] == "tasks" && parts[4] == task+".output" {
+			if (sessUUID != "" && parts[2] == sessUUID) || (tpUUID != "" && parts[2] == tpUUID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func bgRegularOwned(p string) bool {
+	st, err := os.Lstat(p)
+	if err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	return ok && int(sys.Uid) == os.Getuid()
+}
+
+func bgExpectedSubagentPath(transcriptPath, task string) string {
+	if transcriptPath == "" || !reSafeID.MatchString(task) {
+		return ""
+	}
+	return filepath.Join(strings.TrimSuffix(transcriptPath, ".jsonl"), "subagents", "agent-"+task+".jsonl")
+}
+
+// bgResolveCandidate validates a task output candidate: regular owned file, or symlink only to the session's subagent JSONL.
+func bgResolveCandidate(p, session, transcriptPath, task string, allowSubagent bool) (string, bool) {
+	if p == "" || !bgPathMatchesSession(p, session, transcriptPath, task) {
+		return "", false
+	}
+	st, err := os.Lstat(p)
+	if err != nil {
+		return "", false
+	}
+	if st.Mode().IsRegular() {
+		sys, ok := st.Sys().(*syscall.Stat_t)
+		return p, ok && int(sys.Uid) == os.Getuid()
+	}
+	if !allowSubagent || st.Mode()&os.ModeSymlink == 0 {
+		return "", false
+	}
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil || !bgRegularOwned(resolved) {
+		return "", false
+	}
+	if expected := bgExpectedSubagentPath(transcriptPath, task); expected != "" && bgRegularOwned(expected) {
+		if expDir, err := filepath.EvalSymlinks(filepath.Dir(expected)); err == nil && filepath.Join(expDir, filepath.Base(expected)) == resolved {
+			return resolved, true
+		}
+	}
+	return "", false
+}
+
+// bgOutputPathFor resolves a validated task output file for session, transcript UUID, metadata, and subagent JSONL fallback.
+func bgOutputPathFor(session, transcriptPath, task string, meta bgMeta, allowSubagent bool) string {
+	if !reSafeID.MatchString(task) {
+		return ""
+	}
+	var cands []string
+	if p := bgOutputPath(session, task); p != "" {
+		cands = append(cands, p)
+	}
+	if transcriptPath != "" {
+		if uuid := strings.TrimSuffix(filepath.Base(transcriptPath), ".jsonl"); uuid != "" && uuid != strings.TrimPrefix(session, "claude:") {
+			if p := bgOutputPath("claude:"+uuid, task); p != "" {
+				cands = append(cands, p)
+			}
+		}
+	}
+	if meta.OutputPath != "" && bgPathMatchesSession(meta.OutputPath, session, transcriptPath, task) {
+		cands = append(cands, meta.OutputPath)
+	}
+	for _, c := range cands {
+		if resolved, ok := bgResolveCandidate(c, session, transcriptPath, task, allowSubagent); ok {
+			return resolved
+		}
+	}
+	if allowSubagent {
+		if sub := bgExpectedSubagentPath(transcriptPath, task); sub != "" && bgRegularOwned(sub) {
+			return sub
+		}
+	}
+	return ""
+}
+
+type bgSubEntry struct {
+	dirMod    time.Time
+	checkedAt time.Time
+	paths     []string
+}
+
+var bgSubCache = struct {
+	sync.Mutex
+	m map[string]bgSubEntry
+}{m: map[string]bgSubEntry{}}
+
+var bgSessionDone = struct {
+	sync.Mutex
+	m map[string]map[string]bgDone
+}{m: map[string]map[string]bgDone{}}
+
+func bgSessionDoneRecord(parent string, finished map[string]bgDone) {
+	if parent == "" || len(finished) == 0 {
+		return
+	}
+	cut := time.Now().Add(-bgMaxAge).UnixMilli()
+	bgSessionDone.Lock()
+	defer bgSessionDone.Unlock()
+	if len(bgSessionDone.m) > 256 {
+		bgSessionDone.m = map[string]map[string]bgDone{}
+	}
+	cur := bgSessionDone.m[parent]
+	if cur == nil {
+		cur = map[string]bgDone{}
+		bgSessionDone.m[parent] = cur
+	}
+	for k, d := range cur {
+		if d.At < cut {
+			delete(cur, k)
+		}
+	}
+	for k, d := range finished {
+		if d.At >= cut && d.At >= cur[k].At {
+			cur[k] = d
+		}
+	}
+}
+
+func bgSessionDoneLookup(parent, task string) (bgDone, bool) {
+	if parent == "" || task == "" {
+		return bgDone{}, false
+	}
+	cut := time.Now().Add(-bgMaxAge).UnixMilli()
+	bgSessionDone.Lock()
+	defer bgSessionDone.Unlock()
+	d, ok := bgSessionDone.m[parent][task]
+	if !ok || d.At < cut {
+		return bgDone{}, false
+	}
+	return d, true
+}
+
 // bgTranscripts is a session's transcript and its recent subagent transcripts: a subagent's background command is logged there.
 func bgTranscripts(path string) []string {
 	if path == "" {
 		return nil
 	}
-	out := []string{path}
 	dir := filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")
+	di, err := os.Stat(dir)
+	if err != nil || !di.IsDir() {
+		return []string{path}
+	}
+	now := time.Now()
+	bgSubCache.Lock()
+	if c, ok := bgSubCache.m[path]; ok && c.dirMod.Equal(di.ModTime()) && now.Sub(c.checkedAt) < 2*time.Second {
+		out := append([]string(nil), c.paths...)
+		bgSubCache.Unlock()
+		return out
+	}
+	bgSubCache.Unlock()
+
+	out := []string{path}
 	files, _ := filepath.Glob(filepath.Join(dir, "agent-*.jsonl"))
 	type fm struct {
 		p string
 		t time.Time
 	}
 	var recent []fm
-	cut := time.Now().Add(-bgMaxAge)
+	cut := now.Add(-bgMaxAge)
 	for _, f := range files {
 		if fi, err := os.Stat(f); err == nil && fi.ModTime().After(cut) {
 			recent = append(recent, fm{f, fi.ModTime()})
@@ -62,29 +243,91 @@ func bgTranscripts(path string) []string {
 		}
 		out = append(out, f.p)
 	}
+	bgSubCache.Lock()
+	if len(bgSubCache.m) > 256 {
+		bgSubCache.m = map[string]bgSubEntry{}
+	}
+	bgSubCache.m[path] = bgSubEntry{dirMod: di.ModTime(), checkedAt: now, paths: append([]string(nil), out...)}
+	bgSubCache.Unlock()
 	return out
 }
 
 const bgSubagentScanMax = 16
 
-// bgRunsOf lists the open background runs of a session and of its subagents.
+// bgRunsOf lists the open background runs of a session and of its subagents, dropping tasks finished in any sibling transcript.
 func bgRunsOf(path string) []BgRun {
-	var out []BgRun
+	paths := bgTranscripts(path)
+	if len(paths) == 0 {
+		return nil
+	}
+	var raw []BgRun
 	seen := map[string]bool{}
-	for _, p := range bgTranscripts(path) {
+	for _, p := range paths {
 		for _, r := range runningBg(p) {
 			if !seen[r.ID] {
 				seen[r.ID] = true
-				out = append(out, r)
+				raw = append(raw, r)
 			}
 		}
 	}
+	doneMap := map[string]bgDone{}
+	bgScan.Lock()
+	for _, p := range paths {
+		if st := bgScan.m[p]; st != nil {
+			for t, d := range st.finished {
+				if d.At >= doneMap[t].At {
+					doneMap[t] = d
+				}
+			}
+		}
+	}
+	bgScan.Unlock()
+	if len(doneMap) > 0 {
+		bgSessionDoneRecord(path, doneMap)
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]BgRun, 0, len(raw))
+	for _, r := range raw {
+		if r.Task != "" {
+			if _, finished := doneMap[r.Task]; finished {
+				continue
+			}
+			if _, finished := bgSessionDoneLookup(path, r.Task); finished {
+				continue
+			}
+		}
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].StartedAt != out[j].StartedAt {
+			return out[i].StartedAt < out[j].StartedAt
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 
-// bgOutputTail returns the last bytes of a task's output; a subagent's JSONL becomes its last replies.
+// bgOutputTail returns the last bytes of a regular, user-owned task output file; subagent JSONL becomes its last replies.
 func bgOutputTail(path string, n int64) (string, int64, error) {
-	f, err := os.Open(path)
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", 0, err
+	}
+	defer root.Close()
+	st, err := root.Lstat(base)
+	if err != nil {
+		return "", 0, err
+	}
+	if !st.Mode().IsRegular() {
+		return "", 0, os.ErrNotExist
+	}
+	if sys, ok := st.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != os.Getuid() {
+		return "", 0, os.ErrPermission
+	}
+	f, err := root.OpenFile(base, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", 0, err
 	}
@@ -93,26 +336,28 @@ func bgOutputTail(path string, n int64) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
+	if !fi.Mode().IsRegular() || !os.SameFile(fi, st) {
+		return "", 0, os.ErrNotExist
+	}
+	if sys, ok := fi.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != os.Getuid() {
+		return "", 0, os.ErrPermission
+	}
 	// A subagent's JSONL holds lines of 100 KB and more, so its tail must be far longer than a log's.
 	head := make([]byte, 1)
-	if _, err := f.ReadAt(head, 0); err == nil && head[0] == '{' {
+	if nr, err := f.ReadAt(head, 0); (err == nil || err == io.EOF) && nr == 1 && head[0] == '{' {
 		n = max(n, 4<<20)
 	}
 	off := max(0, fi.Size()-n)
 	b := make([]byte, fi.Size()-off)
-	if _, err := f.ReadAt(b, off); err != nil && err != io.EOF {
+	nr, err := f.ReadAt(b, off)
+	if err != nil && err != io.EOF {
 		return "", 0, err
 	}
-	txt := string(b)
-	if off > 0 {
-		if i := strings.IndexByte(txt, '\n'); i >= 0 {
-			txt = txt[i+1:]
-		}
-	}
+	txt := bgTailSlice(b[:nr], off)
 	if strings.HasPrefix(strings.TrimSpace(txt), "{") {
-		txt = agentReplies(txt)
+		txt = strings.ReplaceAll(reANSI.ReplaceAllString(agentReplies(txt), ""), "\x00", "")
 	}
-	return reANSI.ReplaceAllString(txt, ""), fi.Size(), nil
+	return txt, fi.Size(), nil
 }
 
 func agentReplies(jsonl string) string {
@@ -165,14 +410,36 @@ func agentReplies(jsonl string) string {
 func registerBgOutputRoute(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/bg/output", func(w http.ResponseWriter, r *http.Request) {
 		sess, task := r.URL.Query().Get("session"), r.URL.Query().Get("task")
-		done, isDone := bgTaskDone(transcriptOfSession(sess), task)
-		p := bgOutputPath(sess, task)
+		tp := transcriptOfSession(sess)
+		done, isDone, meta := bgTaskInfo(tp, task)
+		p := bgOutputPathFor(sess, tp, task, meta, true)
 		txt, size, err := "", int64(0), error(nil)
 		if p != "" {
 			txt, size, err = bgOutputTail(p, 24<<10)
 		}
-		if p == "" || os.IsNotExist(err) {
+		var redir bgRedirectResult
+		missing := p == "" || os.IsNotExist(err)
+		onlyMarker := !missing && size <= 256 && bgOnlyExitMarker(txt)
+		if meta.Command != "" && (missing || onlyMarker) {
+			doneAt := int64(0)
+			if isDone {
+				doneAt = done.At
+			}
+			redir = bgReadRedirects(meta, doneAt, 24<<10)
+		}
+		if missing {
+			if redir.Source != "" {
+				out := map[string]any{"text": redir.Text, "size": redir.Size, "source": redir.Source, "redirectedTo": redir.RedirectedTo}
+				if isDone {
+					out["done"], out["status"], out["summary"] = true, done.Status, done.Summary
+				}
+				writeJSON(w, out)
+				return
+			}
 			out := map[string]any{"error": "output no longer on disk", "gone": true}
+			if len(redir.RedirectedTo) > 0 {
+				out["redirectedTo"] = redir.RedirectedTo
+			}
 			if isDone {
 				out["done"], out["status"], out["summary"] = true, done.Status, done.Summary
 			}
@@ -184,6 +451,12 @@ func registerBgOutputRoute(mux *http.ServeMux) {
 			return
 		}
 		out := map[string]any{"text": txt, "size": size}
+		if onlyMarker && redir.Source != "" {
+			out["text"], out["size"], out["source"] = redir.Text, redir.Size, redir.Source
+		}
+		if len(redir.RedirectedTo) > 0 {
+			out["redirectedTo"] = redir.RedirectedTo
+		}
 		if isDone {
 			out["done"], out["status"], out["summary"] = true, done.Status, done.Summary
 		}
@@ -213,7 +486,13 @@ func registerBgOutputRoute(mux *http.ServeMux) {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "send {session, task}"})
 			return
 		}
-		p := bgOutputPath(b.Session, b.Task)
+		tp := transcriptOfSession(b.Session)
+		_, isDone, meta := bgTaskInfo(tp, b.Task)
+		if isDone {
+			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "task already finished"})
+			return
+		}
+		p := bgOutputPathFor(b.Session, tp, b.Task, meta, false)
 		if p == "" {
 			writeJSONStatus(w, http.StatusNotFound, map[string]string{"error": "no output file for this task"})
 			return
@@ -230,8 +509,20 @@ func registerBgOutputRoute(mux *http.ServeMux) {
 // bgStop ends a background command: each process that holds its output file, by its own process group when it leads one.
 // Claude Code never holds the file; names that look like an agent are skipped all the same, so a stop can never end the agent.
 func bgStop(path string) (int, error) {
+	before, err := os.Lstat(path)
+	if err != nil || !before.Mode().IsRegular() {
+		return 0, nil
+	}
+	if sys, ok := before.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != os.Getuid() {
+		return 0, nil
+	}
 	out, err := exec.Command("lsof", "-t", path).Output()
 	if err != nil && len(out) == 0 {
+		return 0, nil
+	}
+	// Re-verify the path was not swapped for another file or symlink while lsof ran.
+	after, err := os.Lstat(path)
+	if err != nil || !after.Mode().IsRegular() || !os.SameFile(before, after) {
 		return 0, nil
 	}
 	self := syscall.Getpgrp()

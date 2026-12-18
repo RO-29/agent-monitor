@@ -16,49 +16,87 @@ export interface BgRun {
 export function BgOutput({ sid, task, base = "", ended = false }: { sid: string; task?: string; base?: string; ended?: boolean }) {
   const [txt, setTxt] = useState<string | null>(null);
   const [err, setErr] = useState("");
+  const [source, setSource] = useState("");
+  const [redirectedTo, setRedirectedTo] = useState<string[]>([]);
   const pre = useRef<HTMLPreElement>(null);
+  const activeKey = useRef("");
   const [ask, setAsk] = useState(false);
   const [note, setNote] = useState("");
   const [end, setEnd] = useState<{ status: string; summary?: string } | null>(null);
+  const key = `${base}|${sid}|${task || ""}`;
+  activeKey.current = key;
   const stopTask = async () => {
+    const reqKey = key;
     setAsk(false);
     setNote("Stopping…");
     try {
       const r = await fetch(`${base}/api/bg/stop`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session: sid, task }) });
       const d = await r.json().catch(() => null);
+      if (activeKey.current !== reqKey) return;
       setNote(r.ok ? "Stopped. The agent gets a notice that the command ended." : d?.error || `HTTP ${r.status}`);
     } catch (e) {
-      setNote((e as Error).message);
+      if (activeKey.current === reqKey) setNote((e as Error).message);
     }
   };
   useEffect(() => {
+    setTxt(null);
+    setErr("");
+    setSource("");
+    setRedirectedTo([]);
+    setEnd(null);
+    setAsk(false);
+    setNote("");
     if (!task) return;
     let stop = false;
+    let inFlight = false;
+    let reqGen = 0;
+    let ctrl: AbortController | null = null;
     let stopPoll: (() => void) | null = null;
+    const stopLoop = () => {
+      stop = true;
+      ctrl?.abort();
+      ctrl = null;
+      stopPoll?.();
+      stopPoll = null;
+    };
     const load = async () => {
+      if (stop || inFlight) return;
+      inFlight = true;
+      const gen = ++reqGen;
+      const c = new AbortController();
+      ctrl = c;
       try {
-        const r = await fetch(`${base}/api/bg/output?session=${encodeURIComponent(sid)}&task=${encodeURIComponent(task)}`, { credentials: "same-origin", cache: "no-store" });
+        const r = await fetch(`${base}/api/bg/output?session=${encodeURIComponent(sid)}&task=${encodeURIComponent(task)}`, { credentials: "same-origin", cache: "no-store", signal: c.signal });
         const d = await r.json().catch(() => null);
-        if (stop) return;
-        if (!r.ok) setErr(d?.error || `HTTP ${r.status}`);
-        else {
-          setErr("");
-          setTxt(d.text || "");
-          if (d.done) {
+        if (stop || gen !== reqGen) return;
+        const redirs = Array.isArray(d?.redirectedTo) ? d.redirectedTo.filter((x: unknown): x is string => typeof x === "string") : [];
+        setRedirectedTo(redirs);
+        if (!r.ok) {
+          setErr(d?.error || `HTTP ${r.status}`);
+          if (d?.done) {
             setEnd({ status: d.status || "completed", summary: d.summary });
-            stopPoll?.();
-            stopPoll = null;
+            stopLoop();
+          }
+        } else {
+          setErr("");
+          setTxt(d?.text || "");
+          setSource(typeof d?.source === "string" ? d.source : "");
+          if (d?.done) {
+            setEnd({ status: d.status || "completed", summary: d.summary });
+            stopLoop();
           }
         }
       } catch (e) {
-        if (!stop) setErr((e as Error).message);
+        if (!stop && gen === reqGen && (e as Error).name !== "AbortError") setErr((e as Error).message);
+      } finally {
+        if (ctrl === c) ctrl = null;
+        inFlight = false;
       }
     };
     void load();
     stopPoll = everyVisible(() => void load(), 2_000);
     return () => {
-      stop = true;
-      stopPoll?.();
+      stopLoop();
     };
   }, [sid, task, base]);
   useEffect(() => {
@@ -66,13 +104,33 @@ export function BgOutput({ sid, task, base = "", ended = false }: { sid: string;
     if (el) el.scrollTop = el.scrollHeight;
   }, [txt]);
   if (!task) return <div className="wbg-body"><div className="wbg-out wbg-empty">The agent has not reported this task's id yet, so its output is not available.</div></div>;
-  if (err) return <div className="wbg-body"><div className="wbg-out wbg-empty">{err}</div></div>;
+  if (err) {
+    return (
+      <div className="wbg-body">
+        <div className="wbg-out wbg-empty">
+          {err}
+          {redirectedTo.length > 0 ? ` Redirected to ${redirectedTo.join(", ")}.` : ""}
+        </div>
+        {end && (
+          <div className={end.status === "completed" ? "wbg-end" : "wbg-end wbg-err"} role="status">
+            Ended: {end.status}
+            {end.summary ? ` · ${end.summary}` : ""}
+          </div>
+        )}
+      </div>
+    );
+  }
   if (txt === null) return <div className="wbg-body"><div className="wbg-out wbg-empty">Loading output…</div></div>;
   const canStop = !ended && !end && task.startsWith("b");
+  const trimmed = txt.trim();
+  const emptyText = redirectedTo.length
+    ? `No output yet. Redirected to ${redirectedTo.join(", ")}.`
+    : "No output yet.";
   return (
     <div className="wbg-body">
+      {source && trimmed && <div className="wbg-src">Output from {source}</div>}
       <pre ref={pre} className="wbg-out">
-        {txt.trim() || "No output yet."}
+        {trimmed || emptyText}
       </pre>
       {end && (
         <div className={end.status === "completed" ? "wbg-end" : "wbg-end wbg-err"} role="status">

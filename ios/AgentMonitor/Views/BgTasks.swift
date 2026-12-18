@@ -2,7 +2,9 @@ import SwiftUI
 import UIKit
 
 private struct BgOutputResponse: Decodable {
-    var text: String
+    var text: String?
+    var source: String?
+    var redirectedTo: [String]?
     var done: Bool?
     var status: String?
     var summary: String?
@@ -59,22 +61,40 @@ struct BgOutputView: View {
     let sessionID: String
     let task: String?
     @State private var text: String?
+    @State private var source: String?
+    @State private var redirectedTo: [String] = []
     @State private var error: String?
     @State private var askStop = false
     @State private var stopNote: String?
     @State private var end: (status: String, summary: String)?
+    @State private var activeKey = ""
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var taskKey: String { "\(sessionID)|\(task ?? "")" }
+
+    private var emptyMessage: String {
+        if redirectedTo.isEmpty { return "No output yet." }
+        return "No output yet. Redirected to \(redirectedTo.joined(separator: ", "))."
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if task == nil {
                 note("The agent has not reported this task's id yet, so its output is not available.")
             } else if let error {
-                note(error)
+                note(redirectedTo.isEmpty ? error : "\(error) Redirected to \(redirectedTo.joined(separator: ", ")).")
+                if let end {
+                    Text("Ended: \(end.status)\(end.summary.isEmpty ? "" : " · " + end.summary)")
+                        .font(.caption).foregroundStyle(end.status == "completed" ? Tok.muted : Tok.err)
+                }
             } else if let text {
+                if let source, !source.isEmpty, !text.isEmpty {
+                    Text("Output from \(source)")
+                        .font(.caption).foregroundStyle(Tok.muted)
+                }
                 ScrollViewReader { proxy in
                     ScrollView {
-                        Text(text.isEmpty ? "No output yet." : text)
+                        Text(text.isEmpty ? emptyMessage : text)
                             .font(Typo.mono(11.5)).foregroundStyle(Tok.fg).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Color.clear.frame(height: 1).id("end")
@@ -95,20 +115,50 @@ struct BgOutputView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: task) {
+        .task(id: taskKey) {
+            let currentKey = taskKey
+            activeKey = currentKey
+            text = nil
+            source = nil
+            redirectedTo = []
+            error = nil
+            end = nil
+            askStop = false
+            stopNote = nil
             guard let task else { return }
-            let path = "/api/bg/output?session=\(sessionID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sessionID)&task=\(task)"
+            var comps = URLComponents()
+            comps.path = "/api/bg/output"
+            comps.queryItems = [
+                URLQueryItem(name: "session", value: sessionID),
+                URLQueryItem(name: "task", value: task),
+            ]
+            let path = comps.string ?? "/api/bg/output"
             while !Task.isCancelled {
                 do {
                     let r = try await api.get(path, as: BgOutputResponse.self)
-                    let t = r.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !Task.isCancelled, activeKey == currentKey else { return }
+                    let t = (r.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     if t != text { text = t }
+                    if r.source != source { source = r.source }
+                    let redirs = r.redirectedTo ?? []
+                    if redirs != redirectedTo { redirectedTo = redirs }
                     error = nil
                     if r.done == true {
                         end = (r.status ?? "completed", r.summary ?? "")
                         return
                     }
+                } catch let e as APIError {
+                    guard !Task.isCancelled, activeKey == currentKey else { return }
+                    self.error = e.localizedDescription
+                    if let body = e.rawBody, let d = try? JSONDecoder().decode(BgOutputResponse.self, from: body) {
+                        if let redirs = d.redirectedTo, redirs != redirectedTo { redirectedTo = redirs }
+                        if d.done == true {
+                            end = (d.status ?? "completed", d.summary ?? "")
+                            return
+                        }
+                    }
                 } catch {
+                    guard !Task.isCancelled, activeKey == currentKey else { return }
                     self.error = error.localizedDescription
                 }
                 try? await Task.sleep(for: .seconds(2))
@@ -142,13 +192,16 @@ struct BgOutputView: View {
     }
 
     private func stop() async {
+        let reqKey = taskKey
         askStop = false
         stopNote = "Stopping…"
         do {
             _ = try await api.post("/api/bg/stop", body: ["session": sessionID, "task": task ?? ""])
+            guard activeKey == reqKey else { return }
             stopNote = "Stopped. The agent gets a notice."
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
+            guard activeKey == reqKey else { return }
             stopNote = error.localizedDescription
         }
     }

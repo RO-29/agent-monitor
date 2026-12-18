@@ -32,20 +32,151 @@ type bgState struct {
 	skipFirst bool              // a tail scan starts mid-line
 	ended     []bgEnd           // finished since the last takeBgEnded; old notices on a first scan never count
 	finished  map[string]bgDone // task id to how it ended, so an output view can stop polling
+	meta      map[string]bgMeta // task id to command, cwd and output file path
 	uses      map[string]bgUse  // tool-use id to what started it, for a launch the tool call did not ask for
-	bangCmd   string            // the last ! command line, named by its background notice
+	bangCmd   string            // the last ! command label, named by its background notice
+	bangFull  string            // the last ! command full text, for redirect inspection
+	bangCwd   string            // working directory of the last ! command
 }
 
 // bgUse is an Agent or Bash call seen in the transcript; a background launch result may name it later.
 type bgUse struct {
-	label, tool string
-	at          int64
+	label, tool, command, cwd string
+	at                        int64
+}
+
+// bgMeta keeps the command, cwd and output path of a task for /api/bg/output.
+type bgMeta struct {
+	Command    string
+	Cwd        string
+	OutputPath string
+	StartedAt  int64
+	At         int64
 }
 
 type bgDone struct {
 	Status  string `json:"status"`
 	Summary string `json:"summary,omitempty"`
 	At      int64  `json:"at"`
+}
+
+const bgMetaMaxAge = 24 * time.Hour
+
+func isTerminalTaskStatus(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "completed", "failed", "killed", "stopped", "cancelled", "canceled", "error", "timeout", "timed_out":
+		return true
+	}
+	return false
+}
+
+func taskTypeTool(t string) string {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "local_agent", "remote_agent", "agent", "subagent", "in_process_teammate":
+		return "Agent"
+	default:
+		return "Bash"
+	}
+}
+
+func (st *bgState) setMeta(task string, m bgMeta) {
+	if task == "" {
+		return
+	}
+	if st.meta == nil {
+		st.meta = map[string]bgMeta{}
+	}
+	if len(st.meta) >= 512 {
+		cut := time.Now().Add(-bgMetaMaxAge).UnixMilli()
+		for k, v := range st.meta {
+			if v.At < cut {
+				delete(st.meta, k)
+			}
+		}
+		if len(st.meta) >= 512 {
+			for k := range st.meta {
+				if _, active := st.byTask[k]; !active {
+					delete(st.meta, k)
+				}
+			}
+		}
+	}
+	cur := st.meta[task]
+	newer := cur.At == 0 || m.At == 0 || m.At >= cur.At
+	if m.Command != "" && (newer || cur.Command == "") {
+		cur.Command = m.Command
+	}
+	if m.Cwd != "" && (newer || cur.Cwd == "") {
+		cur.Cwd = m.Cwd
+	}
+	if m.OutputPath != "" && (newer || cur.OutputPath == "") {
+		cur.OutputPath = m.OutputPath
+	}
+	if m.StartedAt > 0 && (cur.StartedAt == 0 || m.StartedAt < cur.StartedAt) {
+		cur.StartedAt = m.StartedAt
+	}
+	if m.At > cur.At {
+		cur.At = m.At
+	}
+	st.meta[task] = cur
+}
+
+// bgTaskInfo returns completion state and metadata for task across the session and subagent transcripts in one scan.
+func bgTaskInfo(path, task string) (bgDone, bool, bgMeta) {
+	if path == "" || task == "" {
+		return bgDone{}, false, bgMeta{}
+	}
+	var done bgDone
+	hasDone := false
+	var merged bgMeta
+	for _, p := range bgTranscripts(path) {
+		runningBg(p)
+		bgScan.Lock()
+		st := bgScan.m[p]
+		var d bgDone
+		dOK := false
+		var m bgMeta
+		mOK := false
+		if st != nil {
+			d, dOK = st.finished[task]
+			if st.meta != nil {
+				m, mOK = st.meta[task]
+			}
+		}
+		bgScan.Unlock()
+		if dOK && (!hasDone || d.At >= done.At) {
+			done, hasDone = d, true
+		}
+		if mOK {
+			newer := merged.At == 0 || m.At >= merged.At
+			if m.Command != "" && (newer || merged.Command == "") {
+				merged.Command = m.Command
+			}
+			if m.Cwd != "" && (newer || merged.Cwd == "") {
+				merged.Cwd = m.Cwd
+			}
+			if m.OutputPath != "" && (newer || merged.OutputPath == "") {
+				merged.OutputPath = m.OutputPath
+			}
+			if m.StartedAt > 0 && (merged.StartedAt == 0 || m.StartedAt < merged.StartedAt) {
+				merged.StartedAt = m.StartedAt
+			}
+			if m.At > merged.At {
+				merged.At = m.At
+			}
+		}
+	}
+	if hasDone {
+		bgSessionDoneRecord(path, map[string]bgDone{task: done})
+	} else if d, ok := bgSessionDoneLookup(path, task); ok {
+		done, hasDone = d, true
+	}
+	return done, hasDone, merged
+}
+
+func bgTaskMeta(path, task string) bgMeta {
+	_, _, meta := bgTaskInfo(path, task)
+	return meta
 }
 
 // finish records how a task ended; the record lives as long as the task could still show.
@@ -67,21 +198,8 @@ func (st *bgState) finish(task, status, summary string, at int64) {
 
 // bgTaskDone reports how a task ended, or false while it runs or when the transcript does not say.
 func bgTaskDone(path, task string) (bgDone, bool) {
-	for _, p := range bgTranscripts(path) {
-		runningBg(p)
-		bgScan.Lock()
-		st := bgScan.m[p]
-		var d bgDone
-		ok := false
-		if st != nil {
-			d, ok = st.finished[task]
-		}
-		bgScan.Unlock()
-		if ok {
-			return d, true
-		}
-	}
-	return bgDone{}, false
+	d, ok, _ := bgTaskInfo(path, task)
+	return d, ok
 }
 
 type bgEnd struct {
@@ -125,9 +243,10 @@ const (
 var (
 	reToolUseID = regexp.MustCompile(`<tool-use-id>([^<]+)</tool-use-id>`)
 	// Wordings seen in real transcripts: run_in_background, a command moved to the background after a timeout or by a message, an async agent.
-	reTaskID   = regexp.MustCompile(`^(?:Command running in background with ID: |Command [^\n]{0,160}?moved to the background \(ID: |Async agent launched[^\n]*\nagentId: )([A-Za-z0-9_-]+)`)
-	reReplTask = regexp.MustCompile(`(?:went on as task|continues as background task) ([A-Za-z0-9_-]+)`)
-	reBangBg   = regexp.MustCompile(`moved to the background \(ID: ([A-Za-z0-9_-]+)\)`)
+	reTaskID         = regexp.MustCompile(`^(?:Command running in background with ID: |Command [^\n]{0,160}?moved to the background \(ID: |Async agent launched[^\n]*\nagentId: )([A-Za-z0-9_-]+)`)
+	reReplTask       = regexp.MustCompile(`(?:went on as task|continues as background task) ([A-Za-z0-9_-]+)`)
+	reBangBg         = regexp.MustCompile(`moved to the background \(ID: ([A-Za-z0-9_-]+)\)`)
+	reBgResultOutput = regexp.MustCompile(`(?:Output is being written to: |writing to )(\S+?\.output)\b`)
 )
 
 func (st *bgState) taskOf(toolUseID string) string {
@@ -140,10 +259,27 @@ func (st *bgState) taskOf(toolUseID string) string {
 }
 
 func (st *bgState) drop(toolUseID string) {
+	if toolUseID == "" {
+		return
+	}
 	delete(st.open, toolUseID)
 	for t, u := range st.byTask {
 		if u == toolUseID {
 			delete(st.byTask, t)
+		}
+	}
+}
+
+func (st *bgState) dropTask(task string) {
+	if task == "" {
+		return
+	}
+	if u, ok := st.byTask[task]; ok {
+		st.drop(u)
+	}
+	for id, r := range st.open {
+		if r.Task == task {
+			st.drop(id)
 		}
 	}
 }
@@ -232,30 +368,96 @@ func bgUseLine(line []byte) bool {
 	return false
 }
 
-func (st *bgState) remember(id, label, tool string, at int64) {
-	if st.uses == nil || len(st.uses) > 512 {
+func (st *bgState) remember(id, label, tool, command, cwd string, at int64) {
+	if st.uses == nil {
 		st.uses = map[string]bgUse{}
+	} else if len(st.uses) > 512 {
+		cut := time.Now().Add(-bgMaxAge).UnixMilli()
+		for k, v := range st.uses {
+			if v.at < cut {
+				delete(st.uses, k)
+			}
+		}
+		if len(st.uses) > 512 {
+			st.uses = map[string]bgUse{}
+		}
 	}
-	st.uses[id] = bgUse{label: label, tool: tool, at: at}
+	st.uses[id] = bgUse{label: label, tool: tool, command: command, cwd: cwd, at: at}
+}
+
+// extractRawTextBlocks reads a JSON string or an array of {"type":"text"} blocks, ignoring tool_result blocks.
+func extractRawTextBlocks(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	if raw[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
+		}
+		return ""
+	}
+	if raw[0] != '[' {
+		return ""
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &parts) != nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, p := range parts {
+		if p.Type == "text" && p.Text != "" {
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(p.Text)
+		}
+	}
+	return b.String()
 }
 
 func bgLine(line []byte, st *bgState) {
-	start := bytes.Contains(line, []byte(`"run_in_background":true`))
+	start := bytes.Contains(line, []byte(`"run_in_background":true`)) || bytes.Contains(line, []byte(`"run_in_background":"true"`))
 	done := bytes.Contains(line, []byte(`<task-notification>`))
 	failed := bytes.Contains(line, []byte(`"is_error":true`))
 	launched := bytes.Contains(line, []byte(`running in background with ID: `)) || bytes.Contains(line, []byte(`agentId: `)) ||
-		bytes.Contains(line, bBgMoved) || bytes.Contains(line, []byte(`went on as task`)) || bytes.Contains(line, bBgWentOn)
+		bytes.Contains(line, bBgMoved) || bytes.Contains(line, []byte(`went on as task`)) || bytes.Contains(line, bBgWentOn) ||
+		bytes.Contains(line, []byte(`"backgroundTaskId"`)) || bytes.Contains(line, []byte(`"async_launched"`)) ||
+		bytes.Contains(line, []byte(`"isAsync":true`))
+	status := bytes.Contains(line, []byte(`"task_status"`))
 	stopped := bytes.Contains(line, []byte(`Successfully stopped task`))
 	use := bgUseLine(line)
 	bang := bytes.Contains(line, bBgBashIn)
-	if !start && !done && !failed && !launched && !stopped && !use && !bang {
+	if !start && !done && !failed && !launched && !status && !stopped && !use && !bang {
 		return
 	}
 	var j struct {
-		Type      string `json:"type"`
-		Timestamp string `json:"timestamp"`
-		Content   string `json:"content"`
-		Message   struct {
+		Type      string          `json:"type"`
+		Timestamp string          `json:"timestamp"`
+		Cwd       string          `json:"cwd"`
+		Content   json.RawMessage `json:"content"`
+		Origin    *struct {
+			Kind string `json:"kind"`
+		} `json:"origin"`
+		Attachment *struct {
+			Type           string          `json:"type"`
+			Prompt         json.RawMessage `json:"prompt"`
+			TaskID         string          `json:"taskId"`
+			TaskType       string          `json:"taskType"`
+			Description    string          `json:"description"`
+			Status         string          `json:"status"`
+			OutputFilePath string          `json:"outputFilePath"`
+			Shell          *struct {
+				Command   string `json:"command"`
+				Kind      string `json:"kind"`
+				ToolUseID string `json:"toolUseId"`
+			} `json:"shell"`
+		} `json:"attachment"`
+		ToolUseResult json.RawMessage `json:"toolUseResult"`
+		Message       struct {
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
@@ -264,37 +466,93 @@ func bgLine(line []byte, st *bgState) {
 		return
 	}
 	ts := time.Now().UnixMilli()
-	if t, err := time.Parse(time.RFC3339Nano, j.Timestamp); err == nil {
-		ts = t.UnixMilli()
+	parsedAt, tsErr := time.Parse(time.RFC3339Nano, j.Timestamp)
+	if tsErr == nil {
+		ts = parsedAt.UnixMilli()
+	}
+	if j.Type == "attachment" && j.Attachment != nil && j.Attachment.Type == "task_status" && j.Attachment.TaskID != "" {
+		a := j.Attachment
+		task := strings.TrimSpace(a.TaskID)
+		cmd, tid := "", ""
+		if a.Shell != nil {
+			cmd, tid = a.Shell.Command, a.Shell.ToolUseID
+		}
+		stName := strings.ToLower(strings.TrimSpace(a.Status))
+		if stName == "running" {
+			if _, finished := st.finished[task]; finished {
+				return
+			}
+			st.setMeta(task, bgMeta{Command: cmd, Cwd: j.Cwd, OutputPath: a.OutputFilePath, StartedAt: ts, At: ts})
+			id := firstOf(st.byTask[task], tid, task)
+			if run, ok := st.open[id]; ok {
+				if run.Task == "" {
+					run.Task = task
+				}
+				if run.Label == "" {
+					run.Label = firstOf(a.Description, firstNonEmptyLine(cmd))
+				}
+				st.open[id] = run
+				st.byTask[task] = id
+			} else if _, known := st.byTask[task]; !known {
+				tool := taskTypeTool(a.TaskType)
+				st.open[id] = BgRun{ID: id, Label: firstOf(a.Description, firstNonEmptyLine(cmd)), Tool: tool, StartedAt: ts, Task: task}
+				st.byTask[task] = id
+			}
+		} else if isTerminalTaskStatus(stName) {
+			if _, already := st.finished[task]; !already {
+				st.setMeta(task, bgMeta{Command: cmd, Cwd: j.Cwd, OutputPath: a.OutputFilePath, At: ts})
+				st.finish(task, stName, a.Description, ts)
+			}
+			st.dropTask(task)
+			st.drop(tid)
+		}
+		return
 	}
 	if done {
-		txt := j.Content
-		if txt == "" {
-			_ = json.Unmarshal(j.Message.Content, &txt)
+		txt := ""
+		isUser := false
+		switch {
+		case j.Type == "queue-operation":
+			txt = extractRawTextBlocks(j.Content)
+		case j.Type == "attachment" && j.Attachment != nil && j.Attachment.Type == "queued_command":
+			txt = extractRawTextBlocks(j.Attachment.Prompt)
+		case (j.Type == "user" || j.Type == "") && j.Message.Role == "user":
+			isUser = true
+			txt = extractRawTextBlocks(j.Message.Content)
 		}
-		if strings.Contains(txt, "<task-notification>") {
-			at, err := time.Parse(time.RFC3339Nano, j.Timestamp)
-			fresh := err == nil && time.Since(at) < 5*time.Minute
+		trimmed := strings.TrimSpace(txt)
+		trustedOrigin := !isUser || (j.Origin != nil && j.Origin.Kind == "task-notification") || strings.HasPrefix(trimmed, "<task-notification>")
+		if trustedOrigin && strings.Contains(txt, "<task-notification>") && strings.Contains(txt, "</task-notification>") {
+			fresh := tsErr == nil && time.Since(parsedAt) < 5*time.Minute
 			for _, part := range strings.Split(txt, "<task-notification>")[1:] {
+				body, _, hasClose := strings.Cut(part, "</task-notification>")
+				if !hasClose || noticeInterim(body) {
+					continue
+				}
 				task, id := "", ""
-				if t := reNoticeTask.FindStringSubmatch(part); t != nil {
+				if t := reNoticeTask.FindStringSubmatch(body); t != nil {
 					task = t[1]
 				}
-				if m := reToolUseID.FindStringSubmatch(part); m != nil {
+				if m := reToolUseID.FindStringSubmatch(body); m != nil {
 					id = m[1]
 				}
 				if u, ok := st.byTask[task]; ok && task != "" {
 					id = u // a repeat notice names the task only, and a ! command's notice names a made-up tool-use id
 				}
-				if (id == "" && task == "") || noticeInterim(part) {
+				if outFile := strings.TrimSpace(extractTagValue(body, "output-file")); task != "" && outFile != "" {
+					st.setMeta(task, bgMeta{OutputPath: outFile, At: ts})
+				}
+				sMatch := reTaskStatus.FindStringSubmatch(body)
+				if (id == "" && task == "") || sMatch == nil {
+					continue
+				}
+				statusText := strings.TrimSpace(sMatch[1])
+				if !isTerminalTaskStatus(statusText) {
 					continue
 				}
 				run, ok := st.open[id]
-				e := bgEnd{Run: run, Status: "completed"}
-				if s := reTaskStatus.FindStringSubmatch(part); s != nil {
-					e.Status = strings.TrimSpace(s[1])
-				}
-				if s := reTaskSummary.FindStringSubmatch(part); s != nil {
+				e := bgEnd{Run: run, Status: statusText}
+				if s := reTaskSummary.FindStringSubmatch(body); s != nil {
 					e.Summary = strings.TrimSpace(s[1])
 				}
 				if task == "" {
@@ -303,18 +561,21 @@ func bgLine(line []byte, st *bgState) {
 				if task == "" {
 					task = st.taskOf(id)
 				}
-				st.finish(task, e.Status, e.Summary, at.UnixMilli())
-				if ok && fresh && at.UnixMilli()-run.StartedAt >= bgNoticeMin.Milliseconds() {
+				st.finish(task, e.Status, e.Summary, ts)
+				if ok && fresh && ts-run.StartedAt >= bgNoticeMin.Milliseconds() {
 					st.ended = append(st.ended, e)
 				}
 				st.drop(id)
+				st.dropTask(task)
 			}
-			return
+			if !isUser || (len(j.Message.Content) > 0 && j.Message.Content[0] != '[') {
+				return
+			}
 		}
 	}
 	var str string
 	if json.Unmarshal(j.Message.Content, &str) == nil {
-		st.bangLine(str, ts)
+		st.bangLine(str, j.Cwd, ts)
 		return
 	}
 	var blocks []struct {
@@ -330,6 +591,23 @@ func bgLine(line []byte, st *bgState) {
 		return
 	}
 	if j.Message.Role == "user" {
+		var tur struct {
+			BackgroundTaskID     string `json:"backgroundTaskId"`
+			BackgroundOutputPath string `json:"backgroundOutputPath"`
+			IsAsync              bool   `json:"isAsync"`
+			Status               string `json:"status"`
+			AgentID              string `json:"agentId"`
+			Description          string `json:"description"`
+			OutputFile           string `json:"outputFile"`
+		}
+		hasTUR := len(j.ToolUseResult) > 0 && j.ToolUseResult[0] == '{' && json.Unmarshal(j.ToolUseResult, &tur) == nil
+		resCount := 0
+		for _, b := range blocks {
+			if b.Type == "tool_result" {
+				resCount++
+			}
+		}
+		useTUR := hasTUR && resCount == 1
 		for _, b := range blocks {
 			if b.Type != "tool_result" {
 				continue
@@ -340,23 +618,64 @@ func bgLine(line []byte, st *bgState) {
 			}
 			txt := strings.TrimSpace(resultText(b.Content))
 			u, seen := st.uses[b.ToolUseID]
-			if _, ok := st.open[b.ToolUseID]; ok || seen {
-				task := ""
+			_, isOpen := st.open[b.ToolUseID]
+			turTask, turOut, turDesc, turAsync := "", "", "", false
+			if useTUR {
+				turAsync = tur.IsAsync || tur.Status == "async_launched"
+				if tur.BackgroundTaskID != "" {
+					turTask = tur.BackgroundTaskID
+				} else if turAsync && tur.AgentID != "" {
+					turTask = tur.AgentID
+				}
+				turOut = firstOf(tur.BackgroundOutputPath, tur.OutputFile)
+				turDesc = tur.Description
+			}
+			if isOpen || seen || turTask != "" {
+				txtTask := ""
 				if m := reTaskID.FindStringSubmatch(txt); m != nil {
-					task = m[1]
+					txtTask = m[1]
 				} else if m := reReplTask.FindStringSubmatch(txt); m != nil && u.tool == "REPL" {
-					task = m[1]
+					txtTask = m[1]
+				}
+				task := txtTask
+				if task == "" {
+					task = turTask
 				}
 				if task == "" {
 					continue
 				}
+				if txtTask != "" && turTask != "" && txtTask != turTask {
+					turOut, turDesc, turAsync = "", "", false
+				}
+				outPath := ""
+				if m := reBgResultOutput.FindStringSubmatch(txt); m != nil {
+					outPath = m[1]
+				}
+				if outPath == "" {
+					outPath = turOut
+				}
 				run, ok := st.open[b.ToolUseID]
 				if !ok { // the call did not ask for a background run: Claude Code moved it, or the agent is async by default
-					run = BgRun{ID: b.ToolUseID, Label: u.label, Tool: u.tool, StartedAt: u.at}
+					tool := u.tool
+					if tool == "" {
+						if turAsync {
+							tool = "Agent"
+						} else {
+							tool = "Bash"
+						}
+					}
+					at := u.at
+					if at == 0 {
+						at = ts
+					}
+					run = BgRun{ID: b.ToolUseID, Label: firstOf(u.label, turDesc), Tool: tool, StartedAt: at}
+				} else if run.Label == "" && turDesc != "" {
+					run.Label = turDesc
 				}
 				st.byTask[task] = b.ToolUseID
 				run.Task = task
 				st.open[b.ToolUseID] = run
+				st.setMeta(task, bgMeta{Command: u.command, Cwd: firstOf(u.cwd, j.Cwd), OutputPath: outPath, StartedAt: run.StartedAt, At: ts})
 				continue
 			}
 			var stop struct {
@@ -364,10 +683,8 @@ func bgLine(line []byte, st *bgState) {
 				TaskID  string `json:"task_id"`
 			}
 			if strings.HasPrefix(txt, `{"message":"Successfully stopped task`) && json.Unmarshal([]byte(txt), &stop) == nil {
-				if u, ok := st.byTask[stop.TaskID]; ok {
-					st.drop(u)
-				}
-				st.finish(stop.TaskID, "killed", "", time.Now().UnixMilli())
+				st.dropTask(stop.TaskID)
+				st.finish(stop.TaskID, "killed", "", ts)
 			}
 		}
 		return
@@ -379,37 +696,48 @@ func bgLine(line []byte, st *bgState) {
 		if b.Type != "tool_use" || b.ID == "" {
 			continue
 		}
+		cmd, _ := b.Input["command"].(string)
 		label, _ := b.Input["description"].(string)
 		if label == "" {
-			c, _ := b.Input["command"].(string)
-			label = firstNonEmptyLine(c)
+			label = firstNonEmptyLine(cmd)
 		}
-		if b.Input["run_in_background"] == true {
+		isBg := b.Input["run_in_background"] == true || b.Input["run_in_background"] == "true"
+		if isBg {
 			st.open[b.ID] = BgRun{ID: b.ID, Label: label, Tool: b.Name, StartedAt: ts}
+			st.remember(b.ID, label, b.Name, cmd, j.Cwd, ts)
 		} else if b.Name == "Agent" || b.Name == "Task" || b.Name == "Bash" || b.Name == "REPL" {
-			st.remember(b.ID, label, b.Name, ts)
+			st.remember(b.ID, label, b.Name, cmd, j.Cwd, ts)
 		}
 	}
 }
 
 // bangLine follows a ! command typed in the session: when it is moved to the background, its task joins the open runs.
-func (st *bgState) bangLine(text string, ts int64) {
+func (st *bgState) bangLine(text, cwd string, ts int64) {
 	t := strings.TrimSpace(text)
 	if strings.HasPrefix(t, "<bash-input>") {
-		st.bangCmd = firstNonEmptyLine(html.UnescapeString(extractTagValue(t, "bash-input")))
+		full := html.UnescapeString(extractTagValue(t, "bash-input"))
+		st.bangFull = full
+		st.bangCmd = firstNonEmptyLine(full)
+		st.bangCwd = cwd
 		return
 	}
 	if !strings.Contains(t, "<bash-stdout>") {
 		return
 	}
-	cmd := st.bangCmd
-	st.bangCmd = ""
-	m := reBangBg.FindStringSubmatch(html.UnescapeString(t))
+	cmd, full, bcwd := st.bangCmd, st.bangFull, st.bangCwd
+	st.bangCmd, st.bangFull, st.bangCwd = "", "", ""
+	unesc := html.UnescapeString(t)
+	m := reBangBg.FindStringSubmatch(unesc)
 	if m == nil {
 		return
 	}
+	outPath := ""
+	if om := reBgResultOutput.FindStringSubmatch(unesc); om != nil {
+		outPath = om[1]
+	}
 	st.open[m[1]] = BgRun{ID: m[1], Label: firstOf(cmd, "! command"), Tool: "Bash", StartedAt: ts, Task: m[1]}
 	st.byTask[m[1]] = m[1]
+	st.setMeta(m[1], bgMeta{Command: full, Cwd: firstOf(bcwd, cwd), OutputPath: outPath, StartedAt: ts, At: ts})
 }
 
 // apiRequestLine: Claude Code 2.1.332+ logs each API request with the whole history in it; replaying it would reopen old work.

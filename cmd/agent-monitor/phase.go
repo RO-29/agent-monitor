@@ -96,7 +96,7 @@ func withPhase(in []*Session) []*Session {
 		cp.Phase = sessionPhase(s, need, today)
 		cp.TranscriptMissing = sessionTranscriptMissing(s)
 		if s.Tool == ToolClaude && s.State != StateCompleted && s.State != StateAbandoned {
-			cp.BgRunning = runningBg(s.TranscriptPath)
+			cp.BgRunning = bgRunsOf(s.TranscriptPath)
 			for _, e := range takeBgEnded(s.TranscriptPath) {
 				notifyBgEnd(s, e)
 			}

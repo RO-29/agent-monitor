@@ -71,9 +71,9 @@ var (
 
 var reANSI = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]`)
 
-// cleanCmdOutput unescapes HTML entities and removes ANSI escapes from recorded terminal output.
+// cleanCmdOutput unescapes HTML entities and removes ANSI escapes and NUL bytes from recorded terminal output.
 func cleanCmdOutput(s string) string {
-	s = reANSI.ReplaceAllString(html.UnescapeString(s), "")
+	s = strings.ReplaceAll(reANSI.ReplaceAllString(html.UnescapeString(s), ""), "\x00", "")
 	s = strings.TrimRight(s, " \n\r\t")
 	if strings.TrimSpace(s) == "(no content)" {
 		return ""
