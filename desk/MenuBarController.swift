@@ -1,5 +1,27 @@
 // Native macOS menu bar item and popover for approvals, stopped sessions, active runs, and bridge health.
+import Carbon
 import Cocoa
+
+private final class MenuBarPopoverPanel: NSPanel {
+    var onClose: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func cancelOperation(_ sender: Any?) { onClose?() }
+
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if e.keyCode == UInt16(kVK_Escape) {
+            onClose?()
+            return true
+        }
+        if mods == .command, e.charactersIgnoringModifiers?.lowercased() == "w" {
+            onClose?()
+            return true
+        }
+        return super.performKeyEquivalent(with: e)
+    }
+}
 
 private final class FlippedStackHost: NSView {
     override var isFlipped: Bool { true }
@@ -40,7 +62,7 @@ private enum MenuBarState {
     case stopped
 }
 
-final class MenuBarController: NSObject, NSPopoverDelegate {
+final class MenuBarController: NSObject, NSWindowDelegate {
     var onOpen: ((String) -> Void)?
     var onOpenMain: (() -> Void)?
     var onQuickSwitcher: (() -> Void)?
@@ -50,8 +72,11 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private let claudeAX: ClaudeAXBridge
     private var statusItem: NSStatusItem?
     private let dotView = NSView()
-    private let popover = NSPopover()
+    private let panel: MenuBarPopoverPanel
     private let popoverVC = MenuBarPopoverViewController()
+    private var globalClickMonitor: Any?
+    private var localClickMonitor: Any?
+    private var spaceObserver: NSObjectProtocol?
 
     private var badgeCount = 0
     private var runningCount = 0
@@ -60,11 +85,22 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private var busyKeys: Set<String> = []
     private var fetchInflight = false
     private var appearanceMode = "dark"
+    private var isPopoverShown: Bool { panel.isVisible }
 
     init(cursorAX: CursorAXBridge, claudeAX: ClaudeAXBridge) {
         self.cursorAX = cursorAX
         self.claudeAX = claudeAX
+        self.panel = MenuBarPopoverPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 344, height: 420),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
         super.init()
+    }
+
+    deinit {
+        removeDismissMonitors()
     }
 
     func start() {
@@ -96,11 +132,19 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             ])
         }
 
-        popover.behavior = .transient
-        popover.animates = true
-        popover.delegate = self
-        popover.contentSize = NSSize(width: 344, height: 420)
-        popover.contentViewController = popoverVC
+        panel.isReleasedWhenClosed = false
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.level = .statusBar
+        // No .stationary: macOS 26 pins stationary panels to Desktop instead of active Spaces.
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.delegate = self
+        panel.onClose = { [weak self] in self?.closePopover() }
+        panel.contentViewController = popoverVC
         popoverVC.onRefreshRequested = { [weak self] in self?.fetchFreshState() }
         popoverVC.onOpenPath = { [weak self] path in
             self?.closePopover()
@@ -141,7 +185,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     func applyAppearance(_ mode: String) {
         appearanceMode = mode
         let app: NSAppearance? = mode == "light" ? NSAppearance(named: .aqua) : mode == "dark" ? NSAppearance(named: .darkAqua) : nil
-        popover.appearance = app
+        panel.appearance = app
         if popoverVC.isViewLoaded { popoverVC.view.appearance = app }
     }
 
@@ -154,7 +198,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         needsYouItems = items
         badgeCount = max(0, count)
         updateStatusButton()
-        if popover.isShown { renderPopover() }
+        if isPopoverShown { renderPopover() }
     }
 
     func updateRunningCount(_ count: Int) {
@@ -163,23 +207,115 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     }
 
     func refreshIfOpen() {
-        if popover.isShown { fetchFreshState() }
+        if isPopoverShown { fetchFreshState() }
     }
 
     @objc private func togglePopover(_ sender: Any?) {
-        if popover.isShown {
+        if isPopoverShown {
             closePopover()
             return
         }
-        guard let button = statusItem?.button else { return }
+        guard statusItem?.button != nil else { return }
         renderPopover()
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.level = .statusBar
+        // Never activate the app: that can switch away from another app's full-screen Space.
+        panel.makeKeyAndOrderFront(nil)
+        installDismissMonitors()
         fetchFreshState()
     }
 
     func closePopover() {
-        if popover.isShown { popover.performClose(nil) }
+        removeDismissMonitors()
+        if panel.isVisible { panel.orderOut(nil) }
+    }
+
+    private func activeScreen() -> NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        if let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
+            return screen
+        }
+        return statusItem?.button?.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func positionPanel(height: CGFloat) {
+        let width: CGFloat = 344
+        guard let screen = activeScreen() else {
+            panel.setContentSize(NSSize(width: width, height: height))
+            return
+        }
+        let barHeight = max(
+            screen.frame.maxY - screen.visibleFrame.maxY,
+            screen.safeAreaInsets.top,
+            NSStatusBar.system.thickness
+        )
+        let maxHeight = max(240, screen.frame.height - barHeight - 20)
+        let clampedH = min(height, maxHeight)
+        var topY = screen.frame.maxY - barHeight - 6
+        var centerX = screen.frame.midX
+        if let button = statusItem?.button, let btnWin = button.window {
+            let btnRect = btnWin.convertToScreen(button.convert(button.bounds, to: nil))
+            if btnRect.width > 0, screen.frame.intersects(btnRect) {
+                centerX = btnRect.midX
+                if btnRect.minY > screen.frame.maxY - 80 {
+                    topY = min(topY, btnRect.minY - 4)
+                }
+            }
+        }
+        let minX = screen.frame.minX + 8
+        let maxX = max(minX, screen.frame.maxX - width - 8)
+        let originX = min(max(centerX - width / 2, minX), maxX).rounded()
+        let originY = max(screen.frame.minY + 8, (topY - clampedH).rounded())
+        panel.setFrame(NSRect(x: originX, y: originY, width: width, height: clampedH), display: true)
+        panel.invalidateShadow()
+    }
+
+    private func installDismissMonitors() {
+        removeDismissMonitors()
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
+            guard let self, self.panel.isVisible else { return }
+            let loc = NSEvent.mouseLocation
+            if self.panel.frame.contains(loc) { return }
+            if let button = self.statusItem?.button, let btnWin = button.window {
+                let btnRect = btnWin.convertToScreen(button.convert(button.bounds, to: nil))
+                if btnRect.contains(loc) { return }
+            }
+            self.closePopover()
+        }
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] event in
+            guard let self, self.panel.isVisible else { return event }
+            if event.window === self.panel || event.window === self.statusItem?.button?.window {
+                return event
+            }
+            self.closePopover()
+            return event
+        }
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.closePopover()
+        }
+    }
+
+    private func removeDismissMonitors() {
+        if let m = globalClickMonitor {
+            NSEvent.removeMonitor(m)
+            globalClickMonitor = nil
+        }
+        if let m = localClickMonitor {
+            NSEvent.removeMonitor(m)
+            localClickMonitor = nil
+        }
+        if let o = spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(o)
+            spaceObserver = nil
+        }
     }
 
     private func currentState() -> MenuBarState {
@@ -247,7 +383,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 self.runningCount = self.runningThreads.count
             }
             self.updateStatusButton()
-            if self.popover.isShown { self.renderPopover() }
+            if self.isPopoverShown { self.renderPopover() }
         }
     }
 
@@ -282,21 +418,21 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             health: bridgeHealthSnapshot()
         )
         let desiredHeight = popoverVC.render(snapshot)
-        popover.contentSize = NSSize(width: 344, height: desiredHeight)
+        positionPanel(height: desiredHeight)
     }
 
     // MARK: Actions
 
     private func markBusy(_ key: String, on: Bool) {
         if on { busyKeys.insert(key) } else { busyKeys.remove(key) }
-        if popover.isShown { renderPopover() }
+        if isPopoverShown { renderPopover() }
     }
 
     private func finishAction(_ key: String, ok: Bool) {
         busyKeys.remove(key)
         if !ok { NSSound.beep() }
         onRefresh?()
-        if popover.isShown { fetchFreshState() }
+        if isPopoverShown { fetchFreshState() }
     }
 
     private func handleAllow(_ row: NeedsYouRow) {
@@ -467,6 +603,12 @@ private final class MenuBarPopoverViewController: NSViewController {
         effectView.material = .popover
         effectView.blendingMode = .behindWindow
         effectView.state = .active
+        effectView.wantsLayer = true
+        effectView.layer?.cornerRadius = 12
+        effectView.layer?.cornerCurve = .continuous
+        effectView.layer?.masksToBounds = true
+        effectView.layer?.borderWidth = 1
+        effectView.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
         effectView.frame = NSRect(x: 0, y: 0, width: 344, height: 420)
         view = effectView
         buildLayout()
