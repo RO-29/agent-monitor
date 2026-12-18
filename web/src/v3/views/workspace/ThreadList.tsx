@@ -626,12 +626,12 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
           aria-label={theme === "dark" ? "Switch to Light theme" : "Switch to Dark theme"}
         >
           {theme === "dark" ? (
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
               <circle cx="8" cy="8" r="3.2" />
               <path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" strokeLinecap="round" />
             </svg>
           ) : (
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
               <path d="M12.6 10.1A5.2 5.2 0 0 1 5.9 3.4a5.4 5.4 0 1 0 6.7 6.7Z" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           )}
@@ -640,22 +640,22 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
       </div>
       <nav className="cn-sb-nav" aria-label="Primary navigation">
         <Link to="/w/new" className={`cn-sb-nav-row${loc.pathname === "/w/new" ? " is-active" : ""}`}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
             <path d="M11.2 2.4 13.6 4.8 6 12.4H3.6V10z" strokeLinejoin="round" />
           </svg>
           <span>New Chat</span>
         </Link>
         <Link to="/now" className="cn-sb-nav-row">
-          <NavIcon name="now" strokeWidth={1.5} />
+          <NavIcon name="now" strokeWidth={1.35} />
           <span>Now</span>
         </Link>
         <Link to="/needs" className="cn-sb-nav-row">
-          <NavIcon name="needs" strokeWidth={1.5} />
+          <NavIcon name="needs" strokeWidth={1.35} />
           <span>Needs you</span>
           {needCount > 0 && <span className="cn-nav-badge">{needCount > 99 ? "99+" : needCount}</span>}
         </Link>
         <Link to="/tasks" className="cn-sb-nav-row">
-          <NavIcon name="tasks" strokeWidth={1.5} />
+          <NavIcon name="tasks" strokeWidth={1.35} />
           <span>Tasks</span>
           {reviewCount > 0 && <span className="cn-nav-badge">{reviewCount > 99 ? "99+" : reviewCount}</span>}
         </Link>
@@ -673,7 +673,7 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
                 title="Filter by machine"
               >
                 <span>{machineLabel}</span>
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
                   <path d="M4.5 6.5 8 10l3.5-3.5" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </button>
@@ -728,14 +728,14 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
             }}
           >
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-              <path d="M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.4 10.4 13.5 13.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              <path d="M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.4 10.4 13.5 13.5" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
             </svg>
           </button>
         </div>
         {(findOpen || q.length > 0) && (
           <div className="sb-find">
             <svg className="sb-find-i" viewBox="0 0 16 16" width="14" height="14" aria-hidden>
-              <path d="M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.4 10.4 13.5 13.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              <path d="M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.4 10.4 13.5 13.5" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
             </svg>
             <input
               ref={findInputRef}

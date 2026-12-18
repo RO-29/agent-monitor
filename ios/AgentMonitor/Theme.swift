@@ -1,47 +1,47 @@
 import SwiftUI
 import UIKit
 
-// Hybrid Glass tokens aligned with web/src/v3/styles/v3.css (light and dark).
+// Neutral light/dark tokens aligned 1:1 with web/src/v3/styles/v3.css.
 enum Tok {
-    static let canvas = Color(light: 0xf9f9fa, dark: 0x191919)
-    static let bg = Color(light: 0xf6f6f7, dark: 0x141414)
-    static let panel = Color(light: 0xffffff, dark: 0x1f1f22)
-    static let panel2 = Color(light: 0xf2f2f4, dark: 0x252529)
-    static let panel3 = Color(light: 0xe8e8eb, dark: 0x2b2b30)
-    static let chipHover = Color(light: 0xf1f1f3, dark: 0x1e1e21)
-    static let chipActive = Color(light: 0xececee, dark: 0x26262a)
-    static let panelFloat = Color(light: 0xffffff, dark: 0x1f1f22)
-    static let bubbleUser = Color(light: 0xececee, dark: 0x26262a)
-    static let codeBg = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.065, da: 0.085)
-    static let lineHair = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.055, da: 0.065)
-    static let line = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.06, da: 0.08)
-    static let line2 = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.12, da: 0.13)
-    static let fg = Color(light: 0x1c1c1e, dark: 0xf5f5f5)
-    static let fg2 = Color(light: 0x3a3a40, dark: 0xc2c2ca)
-    static let muted = Color(light: 0x66666e, dark: 0x92929a)
-    static let accent = Color(light: 0x2563eb, dark: 0x7ea1ff)
-    static let accentSoft = Color(light: 0x2563eb, dark: 0x7ea1ff, la: 0.09, da: 0.14)
-    static let need = Color(light: 0xb4620a, dark: 0xf3b24c)
-    static let needSoft = Color(light: 0xc47814, dark: 0xf3b24c, la: 0.08, da: 0.11)
-    static let run = Color(light: 0x0b849e, dark: 0x4ec9de)
-    static let runSoft = Color(light: 0x0b849e, dark: 0x4ec9de, la: 0.08, da: 0.11)
-    static let ok = Color(light: 0x1f8a52, dark: 0x58cc8e)
-    static let okSoft = Color(light: 0x1f8a52, dark: 0x58cc8e, la: 0.08, da: 0.11)
-    static let err = Color(light: 0xc83730, dark: 0xf2726a)
-    static let errSoft = Color(light: 0xc83730, dark: 0xf2726a, la: 0.07, da: 0.11)
+    static let canvas = Color(light: 0xf9f9f9, dark: 0x191919)
+    static let bg = Color(light: 0xededed, dark: 0x101010)
+    static let panel = Color(light: 0xffffff, dark: 0x1f1f1f)
+    static let panel2 = Color(light: 0xf3f3f3, dark: 0x141414)
+    static let panel3 = Color(light: 0xe7e7e7, dark: 0x262626)
+    static let chipHover = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.04, da: 0.06)
+    static let chipActive = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.08, da: 0.08)
+    static let panelFloat = Color(light: 0xffffff, dark: 0x1f1f1f)
+    static let bubbleUser = Color(light: 0xefefef, dark: 0x262626)
+    static let codeBg = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.08, da: 0.08)
+    static let lineHair = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.06, da: 0.06)
+    static let line = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.08, da: 0.08)
+    static let line2 = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.12, da: 0.12)
+    static let fg = Color(light: 0x1c1c1c, dark: 0xf5f5f5)
+    static let fg2 = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.74, da: 0.74)
+    static let muted = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.66, da: 0.62)
+    static let accent = Color(light: 0x0b6dd3, dark: 0x71aeff)
+    static let accentSoft = Color(light: 0x1680f3, dark: 0x71aeff, la: 0.08, da: 0.14)
+    static let need = Color(light: 0x9a5600, dark: 0xf69f16)
+    static let needSoft = Color(light: 0x9a5600, dark: 0xf69f16, la: 0.09, da: 0.13)
+    static let run = Color(light: 0x1680f3, dark: 0x4cc3d8)
+    static let runSoft = Color(light: 0x1680f3, dark: 0x4cc3d8, la: 0.09, da: 0.11)
+    static let ok = Color(light: 0x00854a, dark: 0x41cb7e)
+    static let okSoft = Color(light: 0x00854a, dark: 0x41cb7e, la: 0.09, da: 0.11)
+    static let err = Color(light: 0xcd2834, dark: 0xff6161)
+    static let errSoft = Color(light: 0xcd2834, dark: 0xff6161, la: 0.08, da: 0.11)
     static let claude = Color(light: 0xb3552f, dark: 0xe08562)
     static let codex = Color(light: 0x1f7f68, dark: 0x4cbf9c)
     static let sub = Color(light: 0x7a58c4, dark: 0xa88cf0)
-    static let subSoft = Color(light: 0x7a58c4, dark: 0xa88cf0, la: 0.07, da: 0.10)
+    static let subSoft = Color(light: 0x7a58c4, dark: 0xa88cf0, la: 0.08, da: 0.10)
     static let opencode = Color(light: 0xb3447a, dark: 0xe57aa8)
     static let gemini = Color(light: 0x5d7f1c, dark: 0xa9cc5c)
-    static let cursor = Color(light: 0x4b5260, dark: 0xb9bfca)
+    static let cursor = Color(light: 0x525252, dark: 0xb9bfca)
     static let pi = Color(light: 0x946800, dark: 0xdeb853)
-    static let idle = Color(light: 0xcdcdd3, dark: 0x46464c)
-    static let read = Color(light: 0x4f7fd6, dark: 0x86a3ff)
+    static let idle = Color(light: 0xbdbdbd, dark: 0x464646)
+    static let read = Color(light: 0x0b6dd3, dark: 0x71aeff)
     static let onOk = Color(light: 0xffffff, dark: 0x0d2316)
     /// Text and icons on the accent or a coloured tile.
-    static let onAccent = Color(light: 0xffffff, dark: 0x14161c)
+    static let onAccent = Color(light: 0xffffff, dark: 0x141414)
 
     /// The agent colour token (--claude, --codex, ...); unknown agents use --muted.
     static func agent(_ a: String) -> Color {
@@ -120,22 +120,22 @@ enum Radius {
     static let card: CGFloat = 14, ask: CGFloat = 14, bubble: CGFloat = 14, composer: CGFloat = 16
 }
 
-/// Translucent Hybrid Glass surface with hairline border and subtle elevation.
+/// Elevated card surface with neutral fill, hairline border, and light shadow.
 struct GlassSurface: ViewModifier {
     var cornerRadius: CGFloat = Radius.card
-    var border: Color = Tok.lineHair
+    var border: Color = Tok.line2
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
-            .background(.ultraThinMaterial, in: shape)
+            .background(Tok.panel, in: shape)
             .overlay(shape.strokeBorder(border, lineWidth: 0.75))
-            .shadow(color: .black.opacity(0.08), radius: 10, x: 0, y: 4)
+            .shadow(color: .black.opacity(0.05), radius: 8, x: 0, y: 3)
     }
 }
 
 extension View {
-    func glassSurface(cornerRadius: CGFloat = Radius.card, border: Color = Tok.lineHair) -> some View {
+    func glassSurface(cornerRadius: CGFloat = Radius.card, border: Color = Tok.line2) -> some View {
         modifier(GlassSurface(cornerRadius: cornerRadius, border: border))
     }
 }

@@ -42,12 +42,12 @@ struct PendingBubble: View {
 /// The line above the first message that arrived since the last visit.
 struct NewLine: View {
     var body: some View {
-        HStack(spacing: 8) {
-            Rectangle().fill(Tok.accent).frame(height: 1)
-            Text("New").font(.caption.weight(.semibold)).foregroundStyle(Tok.accent)
-            Rectangle().fill(Tok.accent).frame(height: 1)
+        HStack(spacing: 12) {
+            Rectangle().fill(Tok.accent.opacity(0.24)).frame(height: 1)
+            Text("New").font(.caption).foregroundStyle(Tok.accent)
+            Rectangle().fill(Tok.accent.opacity(0.24)).frame(height: 1)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
         .accessibilityLabel("New messages start here")
     }
 }
@@ -196,17 +196,17 @@ struct ChatItemView: View {
         case "mcp":
             let parts = name.components(separatedBy: "__")
             let label = parts.count >= 3 && parts[0] == "mcp" ? "\(parts[1]) · \(parts[2...].joined(separator: "__"))" : (name.isEmpty ? "MCP" : name)
-            return item.failed ? (failIcon.0, failIcon.1, label, first, "") : ("◆", Tok.accent, label, first, "")
+            return item.failed ? (failIcon.0, failIcon.1, label, first, "") : ("·", Tok.muted, label, first, "")
         case "web":
             let fetch = name.lowercased().contains("fetch") || first.hasPrefix("http")
-            return (fetch ? "↗" : "⌕", item.failed ? Tok.err : Tok.run, fetch ? "Fetch" : "Web search", first, "")
+            return (fetch ? "↗" : "·", item.failed ? Tok.err : Tok.muted, fetch ? "Fetch" : "Web search", first, "")
         default:
             if running { return ("●", Tok.run, name.isEmpty ? "Step" : name, first, "running") }
             if item.failed { return ("✗", Tok.err, name.isEmpty ? "Step" : name, first, item.status == "declined" ? "declined" : "") }
             switch name {
-            case "Task", "Agent", "spawn_agent": return ("↳", Tok.claude, "Subagent", first, "")
-            case "Read": return ("○", Tok.muted, "Read", first, "")
-            case "Grep", "Glob": return ("⌕", Tok.muted, "Search", first, "")
+            case "Task", "Agent", "spawn_agent": return ("↳", Tok.muted, "Subagent", first, "")
+            case "Read": return ("·", Tok.muted, "Read", first, "")
+            case "Grep", "Glob": return ("·", Tok.muted, "Search", first, "")
             default: return ("·", Tok.muted, name.isEmpty ? "Step" : name, first == name ? "" : first, "")
             }
         }
@@ -267,13 +267,16 @@ struct ChatItemView: View {
         let r = row
         return VStack(alignment: .leading, spacing: 2) {
             Button(action: toggle) {
-                HStack(spacing: 8) {
-                    Text(r.icon).font(.footnote.weight(.bold)).foregroundStyle(r.color).frame(width: 16)
+                HStack(spacing: 6) {
+                    Text(r.icon).font(Typo.ui(12, .regular)).foregroundStyle(r.color).frame(width: 12)
                         .accessibilityHidden(true)
                     HStack(spacing: 5) {
-                        if !r.label.isEmpty { Text(r.label).font(.footnote.weight(.semibold)) }
+                        if !r.label.isEmpty {
+                            Text(r.label).font(Typo.ui(13, .regular)).foregroundStyle(item.failed ? Tok.err : Tok.muted)
+                        }
                         if !r.detail.isEmpty {
-                            Text(r.detail).font(item.kind == "command" || item.kind == "fileChange" ? .footnote.monospaced() : .footnote)
+                            Text(r.detail).font(item.kind == "command" || item.kind == "fileChange" ? Typo.mono(12.5) : Typo.ui(13))
+                                .foregroundStyle(item.failed ? Tok.err : Tok.fg2)
                         }
                     }
                     .lineLimit(1)
@@ -283,13 +286,12 @@ struct ChatItemView: View {
                         Text(r.meta).font(.caption.monospaced()).foregroundStyle(item.failed ? Tok.err : Tok.muted)
                     }
                     Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Tok.muted.opacity(0.7))
+                        .font(.caption2)
+                        .foregroundStyle(Tok.muted)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-                .foregroundStyle(item.failed ? Tok.err : Tok.fg2)
-                .padding(.horizontal, 8)
-                .frame(minHeight: 34)
+                .padding(.horizontal, 4)
+                .frame(minHeight: 36)
                 .contentShape(Rectangle())
             }
             .buttonStyle(RowPress())
@@ -358,19 +360,21 @@ struct ChatItemView: View {
             Button(action: toggle) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if running {
-                        StatusDot(color: Tok.run, size: 6)
+                        StatusDot(color: Tok.run, size: 5)
+                            .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 3.5 }
                     }
-                    (Text(label).foregroundStyle(Tok.fg2)
+                    (Text(label).foregroundStyle(Tok.muted)
                         + Text(expanded || first.isEmpty ? "" : " · \(first)").foregroundStyle(Tok.muted))
-                        .font(Typo.ui(13.5))
+                        .font(Typo.ui(13))
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Tok.muted.opacity(0.65))
+                        .font(.caption2)
+                        .foregroundStyle(Tok.muted)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-                .padding(.vertical, 3)
+                .padding(.vertical, 4)
+                .frame(minHeight: 34)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

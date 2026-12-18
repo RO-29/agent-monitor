@@ -376,15 +376,15 @@ function toolLabel(it: OItem): { icon: string; cls: string; label: string; detai
   const first = (it.text || "").trim().split("\n")[0];
   if (it.kind === "mcp") {
     const m = name.match(/^mcp__(.+?)__(.+)$/);
-    return { icon: "◆", cls: "mcp", label: m ? `${m[1]} · ${m[2]}` : name || "MCP", detail: first };
+    return { icon: "·", cls: "mcp", label: m ? `${m[1]} · ${m[2]}` : name || "MCP", detail: first };
   }
   if (it.kind === "web") {
     const fetch = /fetch/i.test(name) || /^https?:\/\//.test(first);
-    return { icon: fetch ? "↗" : "⌕", cls: "web", label: fetch ? "Fetch" : "Web search", detail: first };
+    return { icon: fetch ? "↗" : "·", cls: "web", label: fetch ? "Fetch" : "Web search", detail: first };
   }
   if (name === "Task" || name === "Agent") return { icon: "↳", cls: "sub", label: "Subagent", detail: first };
-  if (name === "Read") return { icon: "○", cls: "", label: "Read", detail: first };
-  if (name === "Grep" || name === "Glob") return { icon: "⌕", cls: "", label: "Search", detail: first };
+  if (name === "Read") return { icon: "·", cls: "", label: "Read", detail: first };
+  if (name === "Grep" || name === "Glob") return { icon: "·", cls: "", label: "Search", detail: first };
   return { icon: "·", cls: "", label: name || "Step", detail: name && first === name ? "" : first };
 }
 
@@ -727,7 +727,7 @@ function RunBlockImpl({ run, items, now, after, diff, onDiff, idle, boxed }: Run
             {tail}
             <span className="muted"> · {work.length} {work.length === 1 ? "step" : "steps"}</span>
             {cost && <span className="muted"> · {cost}</span>}
-            {!expanded && <TrailBar items={work} now={now} />}
+            {!expanded && <TrailBar items={work} />}
             <span className="wchev">{expanded ? "▾" : "▸"}</span>
           </button>
           {diff && onDiff && (

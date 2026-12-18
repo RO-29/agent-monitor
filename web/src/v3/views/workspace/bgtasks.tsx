@@ -140,23 +140,28 @@ export function BgAll({ rows }: { rows: { id: string; title: string; machine?: s
   return (
     <div className="wbg-all">
       <button className="wbg-all-h" aria-expanded={!hide} onClick={() => setHide(!hide)}>
-        <span className="wic run wpulse">●</span> Background · {all.length} <span aria-hidden>{hide ? "▸" : "▾"}</span>
+        <span className="wbg-all-dot wpulse" aria-hidden="true" />
+        <span>Background</span>
+        <span className="wbg-all-n">{all.length}</span>
+        <span aria-hidden="true">{hide ? "▸" : "▾"}</span>
       </button>
       {!hide &&
         all.map(({ b, sid, thread, title, machine, key }) => (
           <div key={key} className="wbg-all-r">
-            <button className="wbg-t" aria-expanded={open === key} onClick={() => setOpen(open === key ? "" : key)} title="Show its output">
-              {b.label || b.tool} <span className="mute">{fmtAgo(b.startedAt, "")}</span>
-            </button>
-            {thread ? (
-              <Link className="xs muted trunc" to={`/w/${encodeURIComponent(thread)}`}>
-                {title}
-              </Link>
-            ) : (
-              <span className="xs muted trunc">
-                {title} · {machine}
-              </span>
-            )}
+            <div className="wbg-all-line">
+              <button className="wbg-t" aria-expanded={open === key} onClick={() => setOpen(open === key ? "" : key)} title="Show its output">
+                {b.label || b.tool} <span className="mute">{fmtAgo(b.startedAt, "")}</span>
+              </button>
+              {thread ? (
+                <Link className="wbg-all-th" to={`/w/${encodeURIComponent(thread)}`} title={title}>
+                  {title}
+                </Link>
+              ) : (
+                <span className="wbg-all-th" title={`${title} · ${machine}`}>
+                  {title} · {machine}
+                </span>
+              )}
+            </div>
             {open === key && <BgOutput sid={sid} task={b.task} base={machine ? `/api/m/${encodeURIComponent(machine)}` : ""} />}
           </div>
         ))}
@@ -164,12 +169,13 @@ export function BgAll({ rows }: { rows: { id: string; title: string; machine?: s
   );
 }
 
+// Collapsed by default so background jobs do not push active threads down the sidebar.
 function useFoldState(): [boolean, (v: boolean) => void] {
   const [v, setV] = useState(() => {
     try {
-      return localStorage.getItem("am.bgAll.hide") === "1";
+      return localStorage.getItem("am.bgAll.open") !== "1";
     } catch {
-      return false;
+      return true;
     }
   });
   return [
@@ -177,7 +183,7 @@ function useFoldState(): [boolean, (v: boolean) => void] {
     (n: boolean) => {
       setV(n);
       try {
-        localStorage.setItem("am.bgAll.hide", n ? "1" : "0");
+        localStorage.setItem("am.bgAll.open", n ? "0" : "1");
       } catch {
         /* the fold just does not persist */
       }

@@ -521,9 +521,9 @@ struct Composer: View {
                     .disabled(!reachable)
                     .padding(.trailing, 2).padding(.bottom, 1)
             }
-            .background(bashMode ? Tok.needSoft : Tok.panel2.opacity(0.65), in: RoundedRectangle(cornerRadius: Radius.box, style: .continuous))
+            .background(bashMode ? Tok.needSoft : Tok.canvas.opacity(0.55), in: RoundedRectangle(cornerRadius: Radius.box, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Radius.box, style: .continuous)
-                .stroke(bashMode ? Tok.need : focused ? Tok.fg.opacity(0.22) : Tok.line, lineWidth: 1))
+                .stroke(bashMode ? Tok.need : focused ? Tok.accent : Tok.line, lineWidth: 1))
             if canStopNow { stopActionButton }
             primaryActionButton
         }

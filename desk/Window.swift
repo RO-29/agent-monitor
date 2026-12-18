@@ -61,10 +61,11 @@ return await new Promise((resolve) => {
 });
 """
 
+private let kLightCanvas = NSColor(srgbRed: 249.0 / 255.0, green: 249.0 / 255.0, blue: 249.0 / 255.0, alpha: 1)
+private let kDarkCanvas = NSColor(srgbRed: 25.0 / 255.0, green: 25.0 / 255.0, blue: 25.0 / 255.0, alpha: 1)
+
 private let kCanvasBg = NSColor(name: nil) { app in
-    app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        ? NSColor(srgbRed: 0.098, green: 0.098, blue: 0.098, alpha: 1)
-        : NSColor(srgbRed: 0.976, green: 0.976, blue: 0.980, alpha: 1)
+    app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? kDarkCanvas : kLightCanvas
 }
 
 final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate {
@@ -308,9 +309,9 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         window?.appearance = app
         vibrancy.appearance = app
         if mode == "light" {
-            window?.backgroundColor = NSColor(srgbRed: 0.976, green: 0.976, blue: 0.980, alpha: 1)
+            window?.backgroundColor = kLightCanvas
         } else if mode == "dark" {
-            window?.backgroundColor = NSColor(srgbRed: 0.098, green: 0.098, blue: 0.098, alpha: 1)
+            window?.backgroundColor = kDarkCanvas
         } else {
             window?.backgroundColor = kCanvasBg
         }

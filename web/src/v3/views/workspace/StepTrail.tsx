@@ -13,16 +13,16 @@ export const inTrail = (it: OItem) => TRAIL_KINDS.has(it.kind) && it.by !== "use
 
 const failedOf = (it: OItem) => it.status === "failed" || (it.exitCode !== undefined && it.exitCode !== 0);
 
-function kindOf(it: OItem, kids?: OItem[]): { cls: string; label: string } {
+function kindLabel(it: OItem, kids?: OItem[]): string {
   const name = it.command || "";
-  if (kids?.length) return { cls: "scr", label: "Script" };
-  if (it.kind === "command") return { cls: "sh", label: "Bash" };
-  if (it.kind === "fileChange") return { cls: "ed", label: "Edit" };
-  if (it.kind === "mcp") return { cls: "mcp", label: name.match(/^mcp__(.+?)__/)?.[1] || "MCP" };
-  if (it.kind === "web") return { cls: "web", label: "Web" };
-  if (name === "Task" || name === "Agent") return { cls: "sub", label: "Subagent" };
-  if (/^(Read|Grep|Glob|LS)$/.test(name)) return { cls: "rd", label: name === "Read" ? "Read" : "Search" };
-  return { cls: "ot", label: name || "Step" };
+  if (kids?.length) return "Script";
+  if (it.kind === "command") return "Bash";
+  if (it.kind === "fileChange") return "Edit";
+  if (it.kind === "mcp") return name.match(/^mcp__(.+?)__/)?.[1] || "MCP";
+  if (it.kind === "web") return "Web";
+  if (name === "Task" || name === "Agent") return "Subagent";
+  if (/^(Read|Grep|Glob|LS)$/.test(name)) return name === "Read" ? "Read" : "Search";
+  return name || "Step";
 }
 
 const durOf = (it: OItem, now: number) => {
@@ -31,16 +31,15 @@ const durOf = (it: OItem, now: number) => {
   return s && e > s ? e - s : 0;
 };
 
-/** A run of tool calls as one strip: one segment per call, width by time, color by tool. */
+/** A run of tool calls collapsed into one calm inline summary row; click expands every call. */
 export function StepTrail({ items, kids, now, live, row }: { items: OItem[]; kids: Map<string, OItem[]>; now: number; live: boolean; row: (it: OItem) => ReactNode }) {
   const hl = useContext(HitCtx);
   const [all, setAll] = useState<boolean | null>(null);
-  const [pick, setPick] = useState<string | null>(null);
   const counts = new Map<string, number>();
   let failed = 0;
   let ms = 0;
   for (const it of items) {
-    const k = kindOf(it, kids.get(it.id)).label;
+    const k = kindLabel(it, kids.get(it.id));
     counts.set(k, (counts.get(k) || 0) + 1);
     if (failedOf(it) || kids.get(it.id)?.some(failedOf)) failed++;
     ms += durOf(it, now);
@@ -48,42 +47,27 @@ export function StepTrail({ items, kids, now, live, row }: { items: OItem[]; kid
   const top = [...counts.entries()].sort((a, b) => b[1] - a[1]);
   const calls = items.length + items.reduce((n, it) => n + (kids.get(it.id)?.length || 0), 0);
   const last = items[items.length - 1];
+  const running = live && last.status === "started";
   const hit = hl ? items.find((i) => i.id === hl || kids.get(i.id)?.some((k) => k.id === hl)) : undefined;
   const shownAll = all ?? !!hit;
-  const picked = !shownAll ? items.find((i) => i.id === pick) || (live && last.status === "started" ? last : undefined) : undefined;
+  const active = !shownAll && running ? last : undefined;
   return (
     <div className="wtrail">
       <div className="wtrail-h">
-        <div className="wtrail-bar" role="list" aria-label={`${calls} tool calls`}>
-          {items.map((it) => {
-            const k = kindOf(it, kids.get(it.id));
-            const d = durOf(it, now);
-            const bad = failedOf(it) || kids.get(it.id)?.some(failedOf);
-            const first = (it.text || "").trim().split("\n")[0].slice(0, 140);
-            return (
-              <button
-                key={it.id}
-                role="listitem"
-                className={`wtseg t-${k.cls} ${bad ? "bad" : ""} ${it.status === "started" ? "wpulse" : ""} ${pick === it.id ? "on" : ""}`}
-                style={{ flexGrow: 1 + Math.log2(1 + d / 1000) }}
-                title={`${k.label}${d ? ` · ${fmtDuration(d)}` : ""}${bad ? " · failed" : ""}\n${first}`}
-                aria-label={`${k.label}${bad ? ", failed" : ""}: ${first}`}
-                onClick={() => (setAll(false), setPick(pick === it.id ? null : it.id))}
-              />
-            );
-          })}
-        </div>
-        <button className="wtrail-sum" onClick={() => (setPick(null), setAll(!shownAll))} aria-expanded={shownAll}>
+        <button className="wtrail-sum" onClick={() => setAll(!shownAll)} aria-expanded={shownAll}>
+          <span className="wtrail-dot-w" aria-hidden="true">
+            <span className={`wtrail-dot ${running ? "run wpulse" : failed > 0 ? "bad" : ""}`} />
+          </span>
           <span className="wtrail-tx">
             {calls} calls
             {top.slice(0, 3).map(([l, n]) => ` · ${l} ${n}`).join("")}
             {ms > 0 ? ` · ${fmtDuration(ms)}` : ""}
+            {failed > 0 && <span className="wtrail-bad"> · {failed} failed</span>}
+            <span className="wchev">{shownAll ? "▾" : "▸"}</span>
           </span>
-          {failed > 0 && <span className="wtrail-bad"> · {failed} failed</span>}
-          <span className="wchev">{shownAll ? "▾" : "▸"}</span>
         </button>
       </div>
-      {picked && <div className="wtrail-one">{row(picked)}</div>}
+      {active && <div className="wtrail-one">{row(active)}</div>}
       {shownAll && <div className="wcmdg-b">{items.map((it) => <div key={it.id}>{row(it)}</div>)}</div>}
     </div>
   );
@@ -109,15 +93,9 @@ export function trailSegments(items: OItem[]): (OItem | OItem[])[] {
   return out;
 }
 
-/** The trail of a folded turn as a small bar in its summary row; the row opens the steps. */
-export function TrailBar({ items, now }: { items: OItem[]; now: number }) {
-  const calls = items.filter(inTrail);
-  if (calls.length < 2) return null;
-  return (
-    <span className="wtrail-mini" aria-hidden>
-      {calls.slice(-60).map((it) => (
-        <span key={it.id} className={`wtseg t-${kindOf(it).cls} ${failedOf(it) ? "bad" : ""}`} style={{ flexGrow: 1 + Math.log2(1 + durOf(it, now) / 1000) }} />
-      ))}
-    </span>
-  );
+/** Quiet failure notice for a folded turn's summary row; keeps the row calm when all calls pass. */
+export function TrailBar({ items }: { items: OItem[] }) {
+  const failed = items.filter((it) => inTrail(it) && failedOf(it)).length;
+  if (!failed) return null;
+  return <span className="wtrail-mini-bad">· {failed} failed</span>;
 }

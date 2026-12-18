@@ -107,9 +107,17 @@ export function ThreadTabs({
               if (!active) nav(`/w/${encodeURIComponent(tab.id)}`);
             }}
             onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
               if ((e.key === "Enter" || e.key === " ") && !active) {
                 e.preventDefault();
                 nav(`/w/${encodeURIComponent(tab.id)}`);
+              } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                const i = tabs.findIndex((t) => t.id === tab.id);
+                const next = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+                if (next && next.id !== tab.id) {
+                  e.preventDefault();
+                  nav(`/w/${encodeURIComponent(next.id)}`);
+                }
               }
             }}
           >

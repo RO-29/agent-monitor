@@ -281,7 +281,7 @@ struct WorkspaceView: View {
             .filter { $0.state != .completed && $0.state != .abandoned && !($0.bgRunning ?? []).isEmpty }
             .sorted { ($0.bgRunning?.first?.startedAt ?? 0) < ($1.bgRunning?.first?.startedAt ?? 0) }
         if !live.isEmpty || !peerBg.isEmpty {
-            FoldSection("Background", key: "home.bg") {
+            FoldSection("Background", key: "home.bg.v2", foldedByDefault: true) {
                 Text("\(live.reduce(0) { $0 + ($1.bgRunning?.count ?? 0) } + peerBg.reduce(0) { $0 + $1.runs.count })")
             } content: {
                 ForEach(peerBg) { p in
@@ -322,7 +322,7 @@ struct WorkspaceView: View {
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                 ForEach(waiting) { t in row(t, .need) }
             } header: {
-                Text("Needs you · \(n)").font(Typo.ui(13, .medium)).foregroundStyle(Tok.need).textCase(nil)
+                Text("Needs you · \(n)").font(Typo.ui(12, .medium)).foregroundStyle(Tok.need).textCase(nil)
             }
         }
     }
@@ -330,7 +330,7 @@ struct WorkspaceView: View {
     private func row(_ t: V3Thread, _ g: ThreadGroup) -> some View {
         let resume = resumeCommand(tool: t.agent, sessionID: nativeID(t), cwd: t.cwd, configDir: store.claudeDirs[t.profile ?? ""])
         let selected = sizeClass == .regular && store.workspacePath.first == t.id
-        return ThreadRow(t: t, group: g)
+        return ThreadRow(t: t, group: g, selected: selected)
             .background {
                 if sizeClass == .regular { Color.clear } else { NavigationLink(value: t.id) { EmptyView() }.opacity(0) }
             }
@@ -340,7 +340,7 @@ struct WorkspaceView: View {
             .listRowSeparator(.hidden)
             .listRowBackground(
                 Tok.bg.overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(selected ? Tok.chipActive : Color.clear)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 1)
@@ -608,6 +608,7 @@ struct ThreadRow: View {
     @ScaledMetric(relativeTo: .footnote) private var dotBaselineOffset: CGFloat = 4.5
     let t: V3Thread
     let group: ThreadGroup
+    var selected = false
 
     private var dot: Color? {
         switch group {
@@ -664,8 +665,8 @@ struct ThreadRow: View {
                             .accessibilityLabel("Pinned")
                     }
                     Text(t.name)
-                        .font(Typo.ui(13, group == .settled ? .regular : .medium))
-                        .foregroundStyle(group == .settled ? Tok.fg2 : Tok.fg)
+                        .font(Typo.ui(13, group == .need ? .medium : .regular))
+                        .foregroundStyle(selected || group == .need ? Tok.fg : Tok.fg2)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     Spacer(minLength: 4)
                     Text(relativeTime(t.lastAt)).font(Typo.ui(12)).monospacedDigit().foregroundStyle(Tok.muted)

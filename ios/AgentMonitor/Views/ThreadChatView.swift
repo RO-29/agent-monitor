@@ -202,14 +202,25 @@ struct ThreadChatView: View {
                 if openScripts.contains(id) { openScripts.remove(id) } else { openScripts.insert(id) }
             }
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2)
-                Text("Script ran \(kids.count) \(kids.count == 1 ? "tool call" : "tool calls")" + (failed > 0 ? " · \(failed) failed" : ""))
-                    .font(.footnote)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Circle()
+                    .fill(failed > 0 ? Tok.err : Tok.muted)
+                    .frame(width: failed > 0 ? 4 : 3, height: failed > 0 ? 4 : 3)
+                    .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 3.5 }
+                (Text("Script ran \(kids.count) \(kids.count == 1 ? "tool call" : "tool calls")").foregroundStyle(Tok.muted)
+                    + Text(failed > 0 ? " · \(failed) failed" : "").foregroundStyle(Tok.err))
+                    .font(Typo.ui(13))
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(Tok.muted)
             }
-            .foregroundStyle(failed > 0 ? Tok.err : Tok.muted)
+            .padding(.vertical, 4)
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
         .padding(.leading, 12)
         if open {
             VStack(alignment: .leading, spacing: 4) {
@@ -822,7 +833,7 @@ struct ThreadChatView: View {
 
     @ViewBuilder private func chatFooterCards(_ target: ChatTarget) -> some View {
         if running {
-            HStack(spacing: 10) { WorkingPulse(); Text("Working").font(.subheadline) }
+            HStack(spacing: 8) { WorkingPulse(size: 5); Text("Working").font(Typo.ui(13)) }
                 .foregroundStyle(Tok.muted)
                 .padding(.leading, 4)
                 .accessibilityElement(children: .combine)

@@ -1,51 +1,51 @@
-/* agent-monitor v3: Cursor Native unified light/dark tokens on .v3 so legacy UI keeps its own. */
+/* agent-monitor v3: unified neutral light/dark tokens on .v3 so legacy UI keeps its own. */
 .v3 {
-  --canvas:#191919; --sidebar:#141414; --bg:#141414; --panel:#1f1f22; --panel-2:#252529; --panel-3:#2b2b30;
-  --panel-float:rgba(31,31,34,.95); --chrome:rgba(20,20,20,.93); --bubble-user:#26262a;
-  --line:rgba(245,245,245,.08); --line-2:rgba(245,245,245,.13);
-  --fg:#f5f5f5; --fg-2:rgba(245,245,245,.82); --muted:rgba(245,245,245,.58);
-  --accent:#7c9cff; --accent-soft:rgba(124,156,255,.14);
-  --need:#f59e0b; --need-soft:rgba(245,158,11,.13);
+  --canvas:#191919; --sidebar:#101010; --bg:#101010; --panel:#1f1f1f; --panel-2:#141414; --panel-3:#262626;
+  --panel-float:rgba(31,31,31,.96); --chrome:rgba(20,20,20,.94); --bubble-user:#262626;
+  --line:rgba(245,245,245,.08); --line-2:rgba(245,245,245,.12);
+  --fg:#f5f5f5; --fg-2:rgba(245,245,245,.74); --muted:rgba(245,245,245,.62);
+  --accent:#71aeff; --accent-soft:rgba(113,174,255,.14);
+  --need:#f69f16; --need-soft:rgba(246,159,22,.13);
   --run:#4cc3d8; --run-soft:rgba(76,195,216,.11);
-  --ok:#34d399; --ok-soft:rgba(52,211,153,.11);
-  --err:#f87171; --err-soft:rgba(248,113,113,.11);
+  --ok:#41cb7e; --ok-soft:rgba(65,203,126,.11);
+  --err:#ff6161; --err-soft:rgba(255,97,97,.11);
   --claude:#e08562; --codex:#4cbf9c; --sub:#a88cf0; --sub-soft:rgba(168,140,240,.10);
   --opencode:#e57aa8; --gemini:#a9cc5c; --cursor:#b9bfca; --pi:#deb853;
-  --idle:#46464c; --shadow:0 1px 2px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.28);
+  --idle:#464646; --shadow:0 1px 2px rgba(0,0,0,.32),0 6px 18px rgba(0,0,0,.26);
   --shadow-float:0 10px 30px rgba(0,0,0,.44),0 1px 2px rgba(0,0,0,.3);
-  --read:#86a3ff; --on-ok:#0d2316;
-  --cn-hover:#1e1e21; --cn-active:#26262a;
-  --cn-link:#93b4ff; --cn-code-bg:rgba(245,245,245,.085); --cn-code-line:rgba(245,245,245,.09);
-  --cn-border-soft:rgba(245,245,245,.055); --cn-chip-bg:rgba(245,245,245,.055);
-  --cn-tick:rgba(245,245,245,.22); --cn-tick-user:rgba(245,245,245,.36); --cn-tick-active:#f5f5f5;
+  --read:#71aeff; --on-ok:#0d2316;
+  --cn-hover:rgba(245,245,245,.06); --cn-active:rgba(245,245,245,.08);
+  --cn-link:#71aeff; --cn-code-bg:rgba(245,245,245,.08); --cn-code-line:rgba(245,245,245,.08);
+  --cn-border-soft:rgba(245,245,245,.06); --cn-chip-bg:rgba(245,245,245,.06);
+  --cn-tick:rgba(245,245,245,.20); --cn-tick-user:rgba(245,245,245,.36); --cn-tick-active:#f5f5f5;
   --cn-btn-pri:#f5f5f5; --cn-btn-pri-fg:#141414;
   color-scheme:dark;
 }
 :root[data-theme="light"] .v3 {
-  --canvas:#f9f9fa; --sidebar:#f6f6f7; --bg:#f6f6f7; --panel:#ffffff; --panel-2:#f2f2f4; --panel-3:#e8e8eb;
-  --panel-float:rgba(255,255,255,.97); --chrome:rgba(246,246,247,.94); --bubble-user:#ececee;
-  --line:rgba(28,28,28,.06); --line-2:rgba(28,28,28,.12);
-  --fg:#1c1c1e; --fg-2:#3a3a40; --muted:#66666e;
-  --accent:#364fc7; --accent-soft:rgba(54,79,199,.08);
-  --need:#b45309; --need-soft:rgba(217,119,6,.10);
-  --run:#0284c7; --run-soft:rgba(2,132,199,.09);
-  --ok:#15803d; --ok-soft:rgba(21,128,61,.09);
-  --err:#dc2626; --err-soft:rgba(220,38,38,.08);
+  --canvas:#f9f9f9; --sidebar:#ededed; --bg:#ededed; --panel:#ffffff; --panel-2:#f3f3f3; --panel-3:#e7e7e7;
+  --panel-float:rgba(255,255,255,.97); --chrome:rgba(237,237,237,.94); --bubble-user:#efefef;
+  --line:rgba(28,28,28,.08); --line-2:rgba(28,28,28,.12);
+  --fg:#1c1c1c; --fg-2:rgba(28,28,28,.74); --muted:rgba(28,28,28,.66);
+  --accent:#0b6dd3; --accent-soft:rgba(22,128,243,.08);
+  --need:#9a5600; --need-soft:rgba(154,86,0,.09);
+  --run:#1680f3; --run-soft:rgba(22,128,243,.09);
+  --ok:#00854a; --ok-soft:rgba(0,133,74,.09);
+  --err:#cd2834; --err-soft:rgba(205,40,52,.08);
   --claude:#b3552f; --codex:#1f7f68; --sub:#7a58c4; --sub-soft:rgba(122,88,196,.08);
-  --opencode:#b3447a; --gemini:#5d7f1c; --cursor:#4b5260; --pi:#946800;
-  --idle:#c4c4cc; --shadow:0 1px 2px rgba(0,0,0,.03),0 3px 10px rgba(0,0,0,.035);
+  --opencode:#b3447a; --gemini:#5d7f1c; --cursor:#525252; --pi:#946800;
+  --idle:#bdbdbd; --shadow:0 1px 1px rgba(0,0,0,.03),0 3px 9px rgba(0,0,0,.035);
   --shadow-float:0 10px 28px rgba(0,0,0,.10),0 1px 2px rgba(0,0,0,.05);
-  --read:#364fc7; --on-ok:#fff;
-  --cn-hover:#f1f1f3; --cn-active:#ececee;
-  --cn-link:#364fc7; --cn-code-bg:rgba(28,28,28,.065); --cn-code-line:rgba(28,28,28,.08);
-  --cn-border-soft:rgba(28,28,28,.055); --cn-chip-bg:rgba(28,28,28,.04);
-  --cn-tick:rgba(28,28,28,.16); --cn-tick-user:rgba(28,28,28,.30); --cn-tick-active:#1c1c1e;
-  --cn-btn-pri:#1c1c1e; --cn-btn-pri-fg:#ffffff;
+  --read:#0b6dd3; --on-ok:#fff;
+  --cn-hover:rgba(28,28,28,.04); --cn-active:rgba(28,28,28,.08);
+  --cn-link:#0b6dd3; --cn-code-bg:rgba(28,28,28,.08); --cn-code-line:rgba(28,28,28,.08);
+  --cn-border-soft:rgba(28,28,28,.06); --cn-chip-bg:rgba(28,28,28,.05);
+  --cn-tick:rgba(28,28,28,.16); --cn-tick-user:rgba(28,28,28,.30); --cn-tick-active:#1c1c1c;
+  --cn-btn-pri:#1c1c1c; --cn-btn-pri-fg:#ffffff;
   color-scheme:light;
 }
 .v3 {
-  --f-display:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;
-  --f-ui:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;
+  --f-display:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
+  --f-ui:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
   --f-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace;
   /* span families used by the shared ribbon helper */
   --fam-bash:var(--ok); --fam-read:var(--read); --fam-edit:var(--need); --fam-agent:var(--sub); --fam-mcp:var(--run);
@@ -581,9 +581,9 @@
 .v3 .md li.mdtask > .mdtask-b{flex:1;min-width:0}
 .v3 .md li.mdtask > .mdtask-b > :first-child{margin-top:0}
 .v3 .md li.mdtask > .mdtask-b > :last-child{margin-bottom:0}
-.v3 .md a{color:var(--cn-link);text-decoration:none;border-radius:4px;border-bottom:1px solid color-mix(in srgb,var(--cn-link) 28%,transparent);transition:border-color .12s,background-color .12s,color .12s}
-.v3 .md a:hover{text-decoration:none;border-bottom-color:var(--cn-link);background:color-mix(in srgb,var(--cn-link) 8%,transparent)}
-.v3 .md code{font-family:var(--f-mono);background:var(--cn-code-bg);border:0;border-radius:3px;padding:1px 3.5px;font-size:.9em;line-height:inherit;color:var(--fg);box-decoration-break:clone;-webkit-box-decoration-break:clone;overflow-wrap:anywhere;word-break:normal}
+.v3 .md a{color:var(--cn-link);text-decoration:none;border-radius:4px;transition:color .12s}
+.v3 .md a:hover{text-decoration:underline;text-underline-offset:2px}
+.v3 .md code{font-family:var(--f-mono);background:var(--cn-code-bg);border:0;border-radius:4px;padding:1px 4.5px;font-size:.875em;line-height:inherit;color:var(--fg);box-decoration-break:clone;-webkit-box-decoration-break:clone;overflow-wrap:anywhere;word-break:normal}
 .v3 .md a code{background:transparent;padding:0;border-radius:0;color:inherit}
 /* Scroll cue: an edge shadow shows while more code sits past that edge */
 .v3 .md pre.mdcode{overflow-wrap:normal;border:1px solid var(--line);border-radius:10px;padding:10px 12px;overflow-x:auto;max-width:100%;margin:12px 0;font:12.5px/20px var(--f-mono);white-space:pre;background:linear-gradient(90deg,var(--panel-2) 30%,transparent) left/24px 100% no-repeat local,linear-gradient(270deg,var(--panel-2) 30%,transparent) right/24px 100% no-repeat local,radial-gradient(farthest-side at 0 50%,color-mix(in srgb,var(--fg) 24%,transparent),transparent) left/12px 100% no-repeat scroll,radial-gradient(farthest-side at 100% 50%,color-mix(in srgb,var(--fg) 24%,transparent),transparent) right/12px 100% no-repeat scroll,var(--panel-2)}

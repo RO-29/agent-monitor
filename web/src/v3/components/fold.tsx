@@ -32,7 +32,7 @@ export function FoldHead({ closed, onToggle, children, className = "" }: { close
   return (
     <button type="button" className={`fold-h ${className}`} aria-expanded={!closed} onClick={onToggle}>
       <span className={`fold-i ${closed ? "" : "open"}`} aria-hidden>
-        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
           <path d="M6 4.2 10 8l-4 3.8" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </span>
