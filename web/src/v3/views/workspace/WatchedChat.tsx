@@ -72,7 +72,7 @@ import { pollUnlessPushed } from "../../../lib/threadPush";
 import { CodexInlineBar, launchClaudeDesktopDeeplink, TransportPill, useSentTransport, Wave5Drawer } from "./Wave5Controls";
 import { wave5Api } from "../../api/wave5";
 
-export const latestSession = (row: Row) => row.thread?.sessions[row.thread.sessions.length - 1] || row.session?.id || "";
+export const latestSession = (row: Row) => row.thread?.sessions[row.thread.sessions.length - 1] || row.session?.id || row.resolvedSessionId || "";
 
 export interface PaneInfo {
   target?: string; // the id the send route resolves
@@ -239,7 +239,7 @@ function cursorTransportDetails(c: CursorChat): string {
   return parts.join(" · ");
 }
 
-export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, linkedPage, onSplit, isSplit, openTabs, onCloseTab }: { row: Row; feed: WatchedFeedState; onBack?: () => void; onSide?: () => void; tab?: string; onTab?: (id: string) => void; hit?: HitReq | null; kids?: SessionChildren | null; linkedPage?: boolean; onSplit?: () => void; isSplit?: boolean; openTabs?: TabItem[]; onCloseTab?: (id: string) => void }) {
+export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, linkedPage, onSplit, isSplit, openTabs, onCloseTab, externalFocusKey, onExternalFocusHandled }: { row: Row; feed: WatchedFeedState; onBack?: () => void; onSide?: () => void; tab?: string; onTab?: (id: string) => void; hit?: HitReq | null; kids?: SessionChildren | null; linkedPage?: boolean; onSplit?: () => void; isSplit?: boolean; openTabs?: TabItem[]; onCloseTab?: (id: string) => void; externalFocusKey?: string; onExternalFocusHandled?: () => void }) {
   const v = useV3();
   const lv = useLive();
   const orch = useOrch();
@@ -332,7 +332,15 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const kidCtx = useMemo(() => childCtxOf(tab || latestSession(row), kids || null), [tab, row, kids]);
   const [focusKidKey, setFocusKidKey] = useState("");
   const [hasFocusedKid, setHasFocusedKid] = useState(false);
-  const clearFocusKid = useCallback(() => setFocusKidKey(""), []);
+  const clearFocusKid = useCallback(() => {
+    setFocusKidKey("");
+    onExternalFocusHandled?.();
+  }, [onExternalFocusHandled]);
+  useEffect(() => {
+    if (!externalFocusKey) return;
+    setHasFocusedKid(true);
+    setFocusKidKey(externalFocusKey);
+  }, [externalFocusKey]);
   useEffect(() => {
     setFocusKidKey("");
     setHasFocusedKid(false);
@@ -1047,6 +1055,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   return (
     <FillCtx.Provider value={fillBox}>
     <DiffOpenCtx.Provider value={row.cwd ? (file) => void openSessionDiff(file) : null}>
+    <SubagentOpenCtx.Provider value={openSubagent}>
     <section className="wchat" aria-label="Thread">
       <TopReveal />
       <div className="wbar" onMouseDown={onTitlebarMouseDown} onDoubleClick={onTitlebarDoubleClick}>
@@ -1203,7 +1212,6 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         <LinkedPage list={linked} back={`/w/${encodeURIComponent(row.id)}`} />
       ) : (
       <>
-      <SubagentOpenCtx.Provider value={openSubagent}>
       <ChildCtx.Provider value={kidCtx}>
       <SelectCtx.Provider value={sel}>
       <HitCtx.Provider value={hlId}>
@@ -1367,7 +1375,6 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       </HitCtx.Provider>
       </SelectCtx.Provider>
       </ChildCtx.Provider>
-      </SubagentOpenCtx.Provider>
       <SelectBar sel={sel} blocks={blocks} title={title} />
       <div className="wdock">
       {(!oldTab || hasFocusedKid) && (
@@ -1765,6 +1772,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         onReloadCaps={caps.reload}
       />
     </section>
+    </SubagentOpenCtx.Provider>
     </DiffOpenCtx.Provider>
     </FillCtx.Provider>
   );

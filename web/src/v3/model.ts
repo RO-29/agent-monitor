@@ -22,6 +22,7 @@ export interface Row {
   agent: string;
   cwd: string;
   session?: Session; // newest live session
+  resolvedSessionId?: string; // session id for decayed or disk-only resolved transcripts
   approvals: Approval[];
   perms: PermissionRequest[];
   needs: boolean;

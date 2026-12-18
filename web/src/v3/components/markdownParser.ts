@@ -19,7 +19,7 @@ function inlineEmph(s: string): string {
 }
 
 const UUID_TARGET = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SESSION_TARGET = /^(?:cursor|claude|codex|opencode|pi):[A-Za-z0-9._-]+$/i;
+const SESSION_TARGET = /^(?:cursor|cursor-agent|claude|codex|opencode|pi|grok):[A-Za-z0-9._-]+$/i;
 const AGENT_TARGET = /^agent-[A-Za-z0-9._-]+$/i;
 
 export function isSubagentTarget(u: string): boolean {

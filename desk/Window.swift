@@ -146,7 +146,7 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
 
     func go(_ path: String) {
         guard let u = URL(string: kBase + path) else { return }
-        var r = URLRequest(url: u)
+        var r = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
         if !kToken.isEmpty { r.setValue("Bearer " + kToken, forHTTPHeaderField: "Authorization") }
         web.load(r)
     }

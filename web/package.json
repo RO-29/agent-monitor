@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test:insert": "node --experimental-strip-types --no-warnings scripts/insert-test.mjs",
-    "test:markdown": "node --experimental-strip-types --no-warnings scripts/markdown-test.mjs"
+    "test:markdown": "node --experimental-strip-types --no-warnings scripts/markdown-test.mjs",
+    "test:subagent": "node scripts/subagent-link-test.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",

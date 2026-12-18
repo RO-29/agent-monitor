@@ -85,7 +85,7 @@ func cursorHostSessionDir(sessionID string) string {
 		if !ok {
 			return ""
 		}
-		if fi, err := os.Stat(dbPath); err == nil && !fi.IsDir() {
+		if fi, err := os.Stat(dbPath); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
 			return evalDir
 		}
 		return ""
@@ -121,6 +121,74 @@ func cursorHostSessionDir(sessionID string) string {
 
 func cursorHostHasSession(sessionID string) bool {
 	return cursorHostSessionDir(sessionID) != ""
+}
+
+// cursorHostSessionReadable verifies session.sqlite is readable before preferring it over JSONL.
+func cursorHostSessionReadable(sessionID string) bool {
+	dir := cursorHostSessionDir(sessionID)
+	if dir == "" {
+		return false
+	}
+	db, err := openCursorHostDB(filepath.Join(dir, "session.sqlite"))
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	var n int
+	return db.QueryRow(`SELECT 1 FROM sqlite_master WHERE name IN ('ItemTable','cursorDiskKV') LIMIT 1`).Scan(&n) == nil
+}
+
+// cursorHostFirstPrompt returns a bounded title from the first prompt blobs without rebuilding the whole session.
+func cursorHostFirstPrompt(threadID, sessionID string) string {
+	dir := cursorHostSessionDir(sessionID)
+	if dir == "" {
+		return ""
+	}
+	stamp := cursorHostItemsStamp(sessionID)
+	cacheKey := dir + "\x00" + threadID
+	if stamp != "" {
+		cursorHostCache.mu.Lock()
+		if c, ok := cursorHostCache.m[cacheKey]; ok && c.fileStamp == stamp && len(c.runs) > 0 && c.runs[0].Prompt != "" {
+			p := c.runs[0].Prompt
+			cursorHostCache.mu.Unlock()
+			return clipString(cursorPromptTitle(p), 80)
+		}
+		cursorHostCache.mu.Unlock()
+	}
+	db, err := openCursorHostDB(filepath.Join(dir, "session.sqlite"))
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	var order []string
+	rows, err := db.Query(`SELECT value FROM cursorDiskKV WHERE key LIKE 'agentHost:prompt:%' ORDER BY key LIMIT 16`)
+	if err == nil {
+		for rows.Next() {
+			var raw []byte
+			if rows.Scan(&raw) == nil && len(raw) == 32 {
+				order = append(order, hex.EncodeToString(raw))
+			}
+		}
+		_ = rows.Close()
+	}
+	if len(order) == 0 {
+		return ""
+	}
+	blobs := make(map[string][]byte, len(order))
+	for _, hx := range order {
+		var v []byte
+		for _, k := range []string{"agentKv:blob:" + hx, "agentKv:blob:" + strings.ToUpper(hx)} {
+			if db.QueryRow(`SELECT value FROM cursorDiskKV WHERE key=? LIMIT 1`, k).Scan(&v) == nil && len(v) > 0 {
+				blobs[hx] = v
+				break
+			}
+		}
+	}
+	_, runs := cursorBuild(threadID, order, blobs, 0)
+	if len(runs) > 0 && runs[0].Prompt != "" {
+		return clipString(cursorPromptTitle(runs[0].Prompt), 80)
+	}
+	return ""
 }
 
 func cursorHostDirFileStamp(dir string) string {

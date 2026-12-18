@@ -11,9 +11,11 @@ import { DrivenChat, NotFoundChat, useTick } from "./DrivenChat";
 import { NewThread } from "./NewThread";
 import { SetupCard } from "./SetupCard";
 import { buildWRows, peerRows, treeOf, visualOrder } from "./rows";
-import { parsePeerKey, useFleet } from "../../api/fleet";
+import { parsePeerKey, peerKey, useFleet, type PeerThread } from "../../api/fleet";
 import { rowFromSession } from "./handover";
-import { p7, type ResolvedSession } from "../../api/p7";
+import { p7, type ResolvedSession, type SessionChild } from "../../api/p7";
+import { cancelPendingSubagentNav } from "../../lib/subagentLink";
+import type { Tool } from "../../../api/types";
 import type { Row } from "../../model";
 import { DrivenSide, WatchedSide } from "./Side";
 import { latestSession, usePane, WatchedChat, watchedLiveness } from "./WatchedChat";
@@ -27,6 +29,7 @@ import { hitFromParams } from "./hit";
 import { EdgeBtns, ListShowBtn } from "./barToggles";
 import { barForKey, drawer, isSplitKey, setHidden, toggleBar, useLayout, wide } from "../../layout";
 import { showToast } from "../../../app/toast";
+import { firstRealLine } from "../../../lib/format";
 import "../../styles/workspace.css";
 import "../../styles/sidebar.css";
 import "../../styles/p7.css";
@@ -81,19 +84,33 @@ export default function Workspace() {
   const bareSession = sel && !peerSel && !selRow && !orch.threads.has(sel) ? live.sessions.get(sel) : undefined;
   const directWatched =
     peerSel ? undefined : selRow?.mode === "watched" ? selRow.watched : !orch.threads.has(sel || "") ? watchedRows.find((r) => r.id === sel) || (bareSession ? rowFromSession(bareSession) : undefined) : undefined;
-  // Fallback resolve lets links to older or decayed subagent transcripts open instead of NotFound.
+  // Fallback resolve lets links to older or decayed local and peer subagent transcripts open instead of NotFound.
   const [resolved, setResolved] = useState<{ sel: string; data: ResolvedSession | null } | null>(null);
   const [resolvedTitles, setResolvedTitles] = useState<Record<string, string>>({});
-  const needResolve = !!sel && !peerSel && !directWatched && !orch.threads.has(sel);
+  const needLocalResolve = !!sel && !peerSel && !directWatched && !orch.threads.has(sel);
+  const needPeerResolve = !!sel && !!peerSel && !selRow?.peer && !!fleet.at && fleet.machines.some((m) => m.name === peerSel.machine && m.status === "online");
+  const needResolve = needLocalResolve || needPeerResolve;
+  useEffect(() => {
+    cancelPendingSubagentNav();
+  }, [sel]);
   useEffect(() => {
     if (!needResolve || !sel) return;
+    if (resolved?.sel === sel) return;
     let alive = true;
-    void p7.resolveSession(sel).then(
+    const reqId = peerSel ? peerSel.id : sel;
+    const reqMachine = peerSel?.machine;
+    void p7.resolveSession(reqId, undefined, reqMachine).then(
       (r) => {
         if (!alive) return;
         const ok = r.resolved && r.id ? r : null;
+        const canonSel = ok ? (reqMachine ? peerKey(reqMachine, ok.id) : ok.id) : sel;
+        if (ok?.title) setResolvedTitles((prev) => (prev[canonSel] === ok.title ? prev : { ...prev, [canonSel]: ok.title! }));
+        if (ok && canonSel !== sel) {
+          setResolved({ sel: canonSel, data: ok });
+          nav(`/w/${encodeURIComponent(canonSel)}${loc.search}`, { replace: true });
+          return;
+        }
         setResolved({ sel, data: ok });
-        if (ok?.title) setResolvedTitles((prev) => (prev[sel] === ok.title ? prev : { ...prev, [sel]: ok.title! }));
       },
       () => {
         if (alive) setResolved({ sel, data: null });
@@ -102,15 +119,16 @@ export default function Workspace() {
     return () => {
       alive = false;
     };
-  }, [needResolve, sel]);
+  }, [needResolve, sel, peerSel?.id, peerSel?.machine, loc.search, nav, resolved?.sel]);
   const resolvedRow = useMemo<Row | undefined>(() => {
-    if (!needResolve || !sel || resolved?.sel !== sel || !resolved.data?.resolved) return undefined;
+    if (!needLocalResolve || !sel || resolved?.sel !== sel || !resolved.data?.resolved) return undefined;
     const d = resolved.data;
     return {
       id: d.id,
       title: d.title || d.id,
       agent: d.agent,
       cwd: d.cwd || "",
+      resolvedSessionId: d.id,
       approvals: [],
       perms: [],
       needs: false,
@@ -118,22 +136,76 @@ export default function Workspace() {
       lastAt: 0,
       sinceAt: 0,
     };
-  }, [needResolve, sel, resolved]);
+  }, [needLocalResolve, sel, resolved]);
+  const resolvedPeerRow = useMemo(() => {
+    if (!needPeerResolve || !peerSel || !sel || resolved?.sel !== sel || !resolved.data?.resolved) return undefined;
+    const d = resolved.data;
+    const machineMeta = fleet.machines.find((m) => m.name === peerSel.machine);
+    const synth: PeerThread = {
+      id: d.id,
+      title: d.title || d.id,
+      cwd: d.cwd || "",
+      tools: [d.agent as Tool],
+      sessions: [d.id],
+      state: "completed",
+      startedAt: 0,
+      lastAt: 0,
+      tokens: { input: 0, output: 0, cacheRead: 0, cacheCreate: 0 },
+      turns: 0,
+      attention: false,
+      edges: [],
+      segments: 0,
+      compacts: 0,
+      clears: 0,
+      errors: 0,
+      costUsd: 0,
+      costEstimated: false,
+      learnings: 0,
+      outputs: 0,
+      segWeights: [],
+      segKinds: [],
+      sessionSegs: [],
+      machine: peerSel.machine,
+      level: machineMeta?.level || "view",
+    };
+    return peerRows([synth])[0];
+  }, [needPeerResolve, peerSel, sel, resolved, fleet.machines]);
   const resolvingSel = needResolve && resolved?.sel !== sel;
-  const watchedSel = directWatched || resolvedRow;
-  const drivenId = sel && !watchedSel && !peerSel ? sel : undefined;
+  const rawWatchedSel = directWatched || resolvedRow;
+  const drivenId = sel && !rawWatchedSel && !peerSel ? sel : undefined;
   const { detail, status } = useOrchThread(drivenId);
-  const wl = watchedSel ? watchedLiveness(watchedSel, live.connected) : null;
+  const wl = rawWatchedSel ? watchedLiveness(rawWatchedSel, live.connected) : null;
   // Session tab of a watched thread: the one picked, else the hit's session, else the newest.
   const [tab, setTab] = useState("");
   useEffect(() => setTab(""), [sel, hit?.key]);
-  const members = watchedSel?.thread?.sessions || [];
-  const newest = watchedSel ? latestSession(watchedSel) : "";
-  const wpane = usePane(newest, !!watchedSel && !!newest);
+  const members = rawWatchedSel?.thread?.sessions || [];
+  const newest = rawWatchedSel ? latestSession(rawWatchedSel) : "";
+  const wpane = usePane(newest, !!rawWatchedSel && !!newest);
   const tabSid = (tab && members.includes(tab) && tab) || (hit?.session && members.includes(hit.session) && hit.session) || newest;
   const onNewest = tabSid === newest;
-  const wfeed = useWatchedFeed(tabSid, watchedSel?.id || "", onNewest && !!wl?.running, onNewest && !!(wl?.owned || wl?.running || wpane.ok));
-  const kids = useSessionChildren(watchedSel ? tabSid : "", onNewest && !!(wl?.running || wpane.ok));
+  const wfeed = useWatchedFeed(tabSid, rawWatchedSel?.id || "", onNewest && !!wl?.running, onNewest && !!(wl?.owned || wl?.running || wpane.ok));
+  const kids = useSessionChildren(rawWatchedSel ? tabSid : "", onNewest && !!(wl?.running || wpane.ok));
+  const [sideFocusKid, setSideFocusKid] = useState("");
+  useEffect(() => setSideFocusKid(""), [sel, tabSid]);
+  const openSideClaudeChild = (child: SessionChild) => {
+    if (!child.agentId) return false;
+    setSideFocusKid(child.key);
+    return true;
+  };
+  const feedTitle = useMemo(() => {
+    if (!rawWatchedSel || rawWatchedSel.title !== rawWatchedSel.id || !tabSid || wfeed.feed?.sessionId !== tabSid) return "";
+    const p = wfeed.feed?.runs?.[0]?.prompt || wfeed.feed?.items?.find((i) => i.kind === "user" && i.text)?.text || "";
+    const line = p ? firstRealLine(p) : "";
+    return line ? (line.length > 80 ? `${line.slice(0, 79)}…` : line) : "";
+  }, [rawWatchedSel, tabSid, wfeed.feed]);
+  useEffect(() => {
+    if (!rawWatchedSel || !feedTitle) return;
+    setResolvedTitles((prev) => (prev[rawWatchedSel.id] === feedTitle ? prev : { ...prev, [rawWatchedSel.id]: feedTitle }));
+  }, [rawWatchedSel, feedTitle]);
+  const watchedSel = useMemo(
+    () => (rawWatchedSel && feedTitle ? { ...rawWatchedSel, title: feedTitle } : rawWatchedSel),
+    [rawWatchedSel, feedTitle],
+  );
   // Below 1200px the right panel is a drawer opened from the top bar.
   const [sideOpen, setSideOpen] = useState(false);
   useEffect(() => setSideOpen(false), [sel]);
@@ -144,7 +216,7 @@ export default function Workspace() {
     setRightMode("files");
     toggleBar("right");
   };
-  const { tabs, closeTab } = useOpenTabs(sel, rows, live.sessions, resolvedTitles);
+  const { tabs, closeTab } = useOpenTabs(resolvingSel ? undefined : sel, rows, live.sessions, resolvedTitles);
   const hasThreadSide = !!(watchedSel || detail);
   useEffect(() => {
     drawer.open = () => {
@@ -284,17 +356,18 @@ export default function Workspace() {
         </div>
       </section>
     );
-  else if (peerSel)
-    main = selRow?.peer ? (
+  else if (peerSel) {
+    const activePeerRow = selRow?.peer ? selRow : resolvedPeerRow;
+    main = activePeerRow?.peer ? (
       <Suspense fallback={<PageFallback />}>
-        <PeerChat key={selRow.id} row={selRow} onBack={back} />
+        <PeerChat key={activePeerRow.id} row={activePeerRow} onBack={back} />
       </Suspense>
     ) : (
-      <NotFoundChat status={fleet.at ? (fleet.machines.some((m) => m.name === peerSel.machine && m.status === "online") ? "missing" : "error") : "loading"} onBack={back} />
+      <NotFoundChat status={resolvingSel ? "loading" : fleet.at ? (fleet.machines.some((m) => m.name === peerSel.machine && m.status === "online") ? "missing" : "error") : "loading"} onBack={back} />
     );
-  else if (watchedSel) {
-    main = <WatchedChat key={watchedSel.id} row={watchedSel} feed={wfeed} onBack={back} onSide={onSide} onSplit={fits ? toggleSplit : undefined} isSplit={split} tab={tabSid} onTab={setTab} hit={hit && (!hit.session || hit.session === tabSid || !members.includes(hit.session)) ? hit : null} kids={kids.data} linkedPage={linkedPage} openTabs={tabs} onCloseTab={closeTab} />;
-    side = <WatchedSide key={"side:" + watchedSel.id} row={watchedSel} feed={wfeed.feed} onClose={closeRightPanel} sid={tabSid} kids={kids.data} kidsMissing={kids.missing} />;
+  } else if (watchedSel) {
+    main = <WatchedChat key={watchedSel.id} row={watchedSel} feed={wfeed} onBack={back} onSide={onSide} onSplit={fits ? toggleSplit : undefined} isSplit={split} tab={tabSid} onTab={setTab} hit={hit && (!hit.session || hit.session === tabSid || !members.includes(hit.session)) ? hit : null} kids={kids.data} linkedPage={linkedPage} openTabs={tabs} onCloseTab={closeTab} externalFocusKey={sideFocusKid} onExternalFocusHandled={() => setSideFocusKid("")} />;
+    side = <WatchedSide key={"side:" + watchedSel.id} row={watchedSel} feed={wfeed.feed} onClose={closeRightPanel} sid={tabSid} kids={kids.data} kidsMissing={kids.missing} onClaudeChild={openSideClaudeChild} />;
   } else if (detail) {
     main = <DrivenChat key={detail.thread.id} detail={detail} onBack={back} onSide={onSide} onSplit={fits ? toggleSplit : undefined} isSplit={split} hit={hit} linkedPage={linkedPage} tabs={tabs} onCloseTab={closeTab} />;
     side = <DrivenSide key={"side:" + detail.thread.id} detail={detail} onClose={closeRightPanel} />;

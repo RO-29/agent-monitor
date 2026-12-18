@@ -859,7 +859,11 @@ func TestNeedsYouNeverEmitsTerminalPromptForCursorDesktop(t *testing.T) {
 	if got := store.Get(sid(ToolCursor, subJSONLID)).TranscriptPath; got != cursorDeskPrefix+subJSONLID {
 		t.Fatalf("expected scanCursorDesktop to keep cursordb path when bubbles exist, got %q", got)
 	}
-	if got := store.Get(sid(ToolCursor, subHookOnlyID)).TranscriptPath; got != hookOnlyJSONLPath {
+	wantHookJSONL := hookOnlyJSONLPath
+	if eval, err := filepath.EvalSymlinks(hookOnlyJSONLPath); err == nil {
+		wantHookJSONL = eval
+	}
+	if got := store.Get(sid(ToolCursor, subHookOnlyID)).TranscriptPath; got != wantHookJSONL && got != hookOnlyJSONLPath {
 		t.Fatalf("expected scanCursorDesktop to fall back to .jsonl path when DB has no bubbles, got %q", got)
 	}
 	// Remove subHookOnlyID from in-memory cursorSubs to also prove composerHeaders lookup blocks tp:.

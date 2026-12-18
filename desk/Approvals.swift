@@ -185,7 +185,6 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
         setFrame(dark: true)
 
         config.userContentController.add(self, name: "approvals")
-        config.userContentController.add(self, name: "open")
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(spaceChanged), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appActivated), name: NSApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDeactivated), name: NSApplication.didResignActiveNotification, object: nil)
@@ -641,8 +640,6 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
                 // The page drew nothing and the list is empty: nothing is left to answer here.
                 if pageShown == 0 && current.isEmpty && panel.isVisible && !userOpened && hideTimer == nil { scheduleHide() }
             }
-        case "open":
-            if let s = m.body as? String { (NSApp.delegate as? AppDelegate)?.open(s) }
         default: break
         }
     }

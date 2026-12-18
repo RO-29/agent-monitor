@@ -42,7 +42,9 @@ async function onMdClick(
   fill: ((code: string, lang: string) => void) | null,
   openSubagent: ((targetId: string) => void | Promise<void>) | null,
 ) {
-  const sub = (e.target as HTMLElement).closest?.("a.md-subagent[data-subagent-id]") as HTMLAnchorElement | null;
+  const el = e.target instanceof Element ? e.target : (e.target as Node | null)?.parentElement;
+  if (!el) return;
+  const sub = el.closest("a.md-subagent[data-subagent-id]") as HTMLAnchorElement | null;
   if (sub) {
     e.preventDefault();
     e.stopPropagation();
@@ -51,18 +53,18 @@ async function onMdClick(
     if (openSubagent) {
       await openSubagent(id);
     } else {
-      await openSubagentLink(id, { navigate: (p) => window.location.assign(p) });
+      await openSubagentLink(id, {});
     }
     return;
   }
-  const f = (e.target as HTMLElement).closest?.("button.mdfill");
+  const f = el.closest("button.mdfill");
   const fpre = f?.closest(".mdcode-w")?.querySelector("pre.mdcode");
   if (f && fpre && fill) {
     e.stopPropagation();
     fill(fpre.textContent || "", fpre.getAttribute("data-lang") || "");
     return;
   }
-  const b = (e.target as HTMLElement).closest?.("button.mdcpy");
+  const b = el.closest("button.mdcpy");
   const pre = b?.closest(".mdcode-w")?.querySelector("pre.mdcode");
   if (!b || !pre) return;
   e.stopPropagation();

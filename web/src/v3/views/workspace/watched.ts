@@ -10,6 +10,7 @@ import { toMs, type OFile, type OItem, type OItemKind, type ORun } from "../../a
 import { p7, type WatchedItems } from "../../api/p7";
 
 export interface WatchedFeed {
+  sessionId?: string;
   runs: ORun[];
   items: OItem[];
 }
@@ -245,7 +246,10 @@ function useLegacyFeed(sessionId: string, threadId: string, running: boolean): {
     };
   }, [sessionId]);
 
-  const feed = useMemo(() => (detail ? fromDetail(detail, trace, threadId, running) : trace ? fromTrace(trace, threadId, running) : null), [detail, trace, threadId, running]);
+  const feed = useMemo<WatchedFeed | null>(() => {
+    const f = detail ? fromDetail(detail, trace, threadId, running) : trace ? fromTrace(trace, threadId, running) : null;
+    return f ? { ...f, sessionId } : null;
+  }, [detail, trace, threadId, running, sessionId]);
   return { feed, full: !!detail, error, detail };
 }
 
@@ -330,7 +334,7 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
   const [ver, setVer] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const st = useRef({ items: new Map<string, OItem>(), runs: new Map<string, ORun>(), cursor: 0, more: false, earlier: undefined as number | undefined, loaded: false });
+  const st = useRef({ sessionId: "", items: new Map<string, OItem>(), runs: new Map<string, ORun>(), cursor: 0, more: false, earlier: undefined as number | undefined, loaded: false });
   const inflight = useRef(false);
   const again = useRef(false);
   const threadIdRef = useRef(threadId);
@@ -400,12 +404,13 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
       }
     }
     s.cursor = r.cursor;
+    s.sessionId = sessionId;
     s.loaded = true;
     if (changed) setVer((v) => v + 1);
   };
 
   useEffect(() => {
-    st.current = { items: new Map(), runs: new Map(), cursor: 0, more: false, earlier: undefined, loaded: false };
+    st.current = { sessionId: "", items: new Map(), runs: new Map(), cursor: 0, more: false, earlier: undefined, loaded: false };
     setMode("probe");
     setError("");
     setVer((v) => v + 1);
@@ -573,7 +578,7 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
   const feed = useMemo<WatchedFeed | null>(() => {
     const s = st.current;
     if (!s.loaded) return null;
-    return { runs: [...s.runs.values()].sort((a, b) => a.index - b.index), items: [...s.items.values()].sort(byStart) };
+    return { sessionId: s.sessionId, runs: [...s.runs.values()].sort((a, b) => a.index - b.index), items: [...s.items.values()].sort(byStart) };
   }, [ver]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (mode === "legacy") return { feed: legacy.feed, full: legacy.full, error: legacy.error, more: false, earlierBusy: false, source: "legacy" };

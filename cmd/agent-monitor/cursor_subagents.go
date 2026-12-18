@@ -69,36 +69,56 @@ func cursorSubsOf(parent string) []cursorSub {
 	return out
 }
 
+func cursorProjectRoots() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		p = filepath.Clean(p)
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	add(filepath.Join(homeDir(), ".cursor", "projects"))
+	for _, root := range cursorHostRoots() {
+		add(filepath.Join(root, "projects"))
+	}
+	return out
+}
+
 // cursorSubTranscript returns the agent-transcripts file of a composer, or "" when none exists.
 func cursorSubTranscript(id string) string {
-	root := filepath.Join(homeDir(), ".cursor", "projects")
-	rootEval, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return ""
-	}
-	m, _ := filepath.Glob(filepath.Join(root, "*", "agent-transcripts", id, id+".jsonl"))
-	for _, cand := range m {
-		if resolved, ok := isContainedWithin(rootEval, cand); ok {
-			if _, err := os.Stat(resolved); err == nil {
-				return cand
+	for _, root := range cursorProjectRoots() {
+		rootEval, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		m, _ := filepath.Glob(filepath.Join(root, "*", "agent-transcripts", id, id+".jsonl"))
+		for _, cand := range m {
+			if resolved, ok := isContainedWithin(rootEval, cand); ok {
+				if fi, err := os.Stat(resolved); err == nil && fi.Mode().IsRegular() {
+					return resolved
+				}
 			}
 		}
 	}
 	return ""
 }
 
-// cursorSubagentJSONL finds a Cursor subagent JSONL under any parent's subagents directory.
+// cursorSubagentJSONL finds a Cursor or Grok Build subagent JSONL under any parent's subagents directory.
 func cursorSubagentJSONL(id string) string {
-	root := filepath.Join(homeDir(), ".cursor", "projects")
-	rootEval, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return ""
-	}
-	m, _ := filepath.Glob(filepath.Join(root, "*", "agent-transcripts", "*", "subagents", id+".jsonl"))
-	for _, cand := range m {
-		if resolved, ok := isContainedWithin(rootEval, cand); ok {
-			if _, err := os.Stat(resolved); err == nil {
-				return cand
+	for _, root := range cursorProjectRoots() {
+		rootEval, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		m, _ := filepath.Glob(filepath.Join(root, "*", "agent-transcripts", "*", "subagents", id+".jsonl"))
+		for _, cand := range m {
+			if resolved, ok := isContainedWithin(rootEval, cand); ok {
+				if fi, err := os.Stat(resolved); err == nil && fi.Mode().IsRegular() {
+					return resolved
+				}
 			}
 		}
 	}
@@ -731,51 +751,64 @@ func cursorScanSubDirs(s *Store, parent string) {
 	if parent == "" {
 		parent = "*"
 	}
-	files, _ := filepath.Glob(filepath.Join(homeDir(), ".cursor", "projects", "*", "agent-transcripts", parent, "subagents", "*.jsonl"))
 	now := time.Now().UnixMilli()
-	for _, f := range files {
-		id := strings.TrimSuffix(filepath.Base(f), ".jsonl")
-		par := filepath.Base(filepath.Dir(filepath.Dir(f)))
-		cursorSubs.mu.Lock()
-		prev, known := cursorSubs.byChild[id]
-		cursorSubs.mu.Unlock()
-		if known && prev.Path == "" {
-			continue // the desktop scan owns this one
-		}
-		st, err := os.Stat(f)
+	for _, root := range cursorProjectRoots() {
+		rootEval, err := filepath.EvalSymlinks(root)
 		if err != nil {
 			continue
 		}
-		stamp := fmt.Sprintf("%d/%d", st.Size(), st.ModTime().UnixNano())
-		cursorSubScan.mu.Lock()
-		same := cursorSubScan.stamps[f] == stamp
-		cursorSubScan.mu.Unlock()
-		if same && known && s.Get(sid(ToolCursor, id)) != nil {
-			continue
+		files, _ := filepath.Glob(filepath.Join(root, "*", "agent-transcripts", parent, "subagents", "*.jsonl"))
+		for _, f := range files {
+			resolved, ok := isContainedWithin(rootEval, f)
+			if !ok {
+				continue
+			}
+			id := strings.TrimSuffix(filepath.Base(f), ".jsonl")
+			par := filepath.Base(filepath.Dir(filepath.Dir(f)))
+			if cursorHostSessionReadable(id) {
+				continue
+			}
+			cursorSubs.mu.Lock()
+			prev, known := cursorSubs.byChild[id]
+			cursorSubs.mu.Unlock()
+			if known && prev.Path == "" {
+				continue // the desktop scan owns this one
+			}
+			st, err := os.Stat(resolved)
+			if err != nil || !st.Mode().IsRegular() {
+				continue
+			}
+			stamp := fmt.Sprintf("%d/%d", st.Size(), st.ModTime().UnixNano())
+			cursorSubScan.mu.Lock()
+			same := cursorSubScan.stamps[resolved] == stamp
+			cursorSubScan.mu.Unlock()
+			if same && known && s.Get(sid(ToolCursor, id)) != nil {
+				continue
+			}
+			items, runs, err := cursorTranscriptItems(sid(ToolCursor, id), resolved)
+			if err != nil {
+				continue
+			}
+			c := cursorSub{ID: id, Parent: par, Started: st.ModTime().UnixMilli(), Path: resolved}
+			if len(runs) > 0 {
+				c.Prompt, c.Started = runs[0].Prompt, runs[0].StartedAt
+			}
+			c.Name = clipString(cursorPromptTitle(c.Prompt), 80)
+			cursorRecordSub(c)
+			state := ClassifyAge(now - st.ModTime().UnixMilli())
+			in := UpsertInput{Tool: ToolCursor, SessionID: id, State: state, HasState: true, EventKind: "cursor-subagent",
+				TranscriptPath: resolved, HasTranscript: true, StartedAtOverride: c.Started, LastActivityAtOverride: st.ModTime().UnixMilli(),
+				MessageCountSet: len(items), HasMessageCount: true}
+			if c.Name != "" {
+				in.Title, in.HasTitle = c.Name, true
+			}
+			if ps := s.Get(sid(ToolCursor, par)); ps != nil && ps.Cwd != "" {
+				in.Cwd, in.HasCwd = ps.Cwd, true
+			}
+			s.Upsert(in)
+			cursorSubScan.mu.Lock()
+			cursorSubScan.stamps[resolved] = stamp
+			cursorSubScan.mu.Unlock()
 		}
-		items, runs, err := cursorTranscriptItems(sid(ToolCursor, id), f)
-		if err != nil {
-			continue
-		}
-		c := cursorSub{ID: id, Parent: par, Started: st.ModTime().UnixMilli(), Path: f}
-		if len(runs) > 0 {
-			c.Prompt, c.Started = runs[0].Prompt, runs[0].StartedAt
-		}
-		c.Name = clipString(cursorPromptTitle(c.Prompt), 80)
-		cursorRecordSub(c)
-		state := ClassifyAge(now - st.ModTime().UnixMilli())
-		in := UpsertInput{Tool: ToolCursor, SessionID: id, State: state, HasState: true, EventKind: "cursor-subagent",
-			TranscriptPath: f, HasTranscript: true, StartedAtOverride: c.Started, LastActivityAtOverride: st.ModTime().UnixMilli(),
-			MessageCountSet: len(items), HasMessageCount: true}
-		if c.Name != "" {
-			in.Title, in.HasTitle = c.Name, true
-		}
-		if ps := s.Get(sid(ToolCursor, par)); ps != nil && ps.Cwd != "" {
-			in.Cwd, in.HasCwd = ps.Cwd, true
-		}
-		s.Upsert(in)
-		cursorSubScan.mu.Lock()
-		cursorSubScan.stamps[f] = stamp
-		cursorSubScan.mu.Unlock()
 	}
 }

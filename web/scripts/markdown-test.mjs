@@ -186,8 +186,10 @@ test("subagent UUID and explicit session links render as safe clickable in-app l
   assert.ok(!s1.includes('target="_blank"'), "subagent link must stay in-app");
   assert.ok(!s1.includes("data-url="), "subagent link must not emit external data-url");
 
-  const s2 = inline(`Also [Check](cursor:${uuid}), [Run](claude:abc_123), and [Fork](agent-afork001).`);
+  const s2 = inline(`Also [Check](cursor:${uuid}), [Host](cursor-agent:${uuid}), [Grok](grok:${uuid}), [Run](claude:abc_123), and [Fork](agent-afork001).`);
   assert.ok(s2.includes(`data-subagent-id="cursor:${uuid}"`));
+  assert.ok(s2.includes(`data-subagent-id="cursor-agent:${uuid}"`));
+  assert.ok(s2.includes(`data-subagent-id="grok:${uuid}"`));
   assert.ok(s2.includes('data-subagent-id="claude:abc_123"'));
   assert.ok(s2.includes('data-subagent-id="agent-afork001"'));
 

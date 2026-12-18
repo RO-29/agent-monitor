@@ -83,6 +83,8 @@ struct RunningWorkBar: View {
     let bgRuns: [BgRun]
     var waitingParent = false
     var onStopAll: (() -> Void)? = nil
+    var onSubagentURL: ((URL, @escaping () -> Void) -> OpenURLAction.Result)? = nil
+    var onSheetDismiss: (() -> Void)? = nil
     let openThread: (String) -> Void
 
     @State private var showList = false
@@ -107,8 +109,11 @@ struct RunningWorkBar: View {
         Group {
             if !live.isEmpty { pill(live) }
         }
-        .sheet(isPresented: $showList) {
+        .sheet(isPresented: $showList, onDismiss: onSheetDismiss) {
             RunningWorkSheet(api: api, sessionID: sessionID, items: all, openThread: openThread)
+                .environment(\.openURL, OpenURLAction { url in
+                    onSubagentURL?(url) { showList = false } ?? .systemAction
+                })
                 .presentationDetents([.medium, .large])
                 .amSheet()
         }

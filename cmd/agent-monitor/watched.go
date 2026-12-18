@@ -43,8 +43,8 @@ func resolveDiskForTool(t Tool, raws []string) (watchedRef, bool) {
 			if p := codexRolloutPath(r); p != "" {
 				return watchedRef{ID: sid(ToolCodex, r), Tool: ToolCodex, RawID: r, Path: p, Resolved: true}, true
 			}
-		case ToolCursor, ToolCursorAgent:
-			if cursorHostHasSession(r) {
+		case ToolCursor, ToolCursorAgent, ToolGrok:
+			if cursorHostSessionReadable(r) {
 				return watchedRef{ID: sid(ToolCursor, r), Tool: ToolCursor, RawID: r, Path: cursorHostPrefix + r, Resolved: true}, true
 			}
 			if p := cursorSubTranscript(r); p != "" {
@@ -147,10 +147,29 @@ func serveSessionResolve(w http.ResponseWriter, r *http.Request, id string) {
 				cwd = firstOf(s.Cwd, cwd)
 			}
 		}
-		if title == "" && ref.Tool == ToolCursor && strings.HasPrefix(ref.Path, cursorHostPrefix) {
-			if _, hostTitle, ok := cursorHostSessionParent(ref.RawID); ok && hostTitle != "" {
-				title = hostTitle
+		if ref.Tool == ToolCursor && strings.HasPrefix(ref.Path, cursorHostPrefix) {
+			if title == "" {
+				if _, hostTitle, ok := cursorHostSessionParent(ref.RawID); ok && hostTitle != "" {
+					title = hostTitle
+				}
 			}
+			if title == "" || cwd == "" {
+				if dir := cursorHostSessionDir(ref.RawID); dir != "" {
+					if dm, ok := readCursorHostDiskMeta(dir); ok {
+						if title == "" {
+							title = strings.TrimSpace(dm.Title)
+						}
+						if cwd == "" && len(dm.WorkspacePaths) > 0 {
+							cwd = strings.TrimSpace(dm.WorkspacePaths[0])
+						}
+					}
+				}
+			}
+			if title == "" {
+				title = cursorHostFirstPrompt(ref.ID, ref.RawID)
+			}
+		} else if title == "" && ref.Tool == ToolCursor && ref.Path != "" {
+			title = cursorTranscriptFirstPrompt(ref.Path)
 		}
 		writeJSON(w, map[string]any{
 			"resolved": true,

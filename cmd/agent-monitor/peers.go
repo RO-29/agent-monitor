@@ -163,7 +163,7 @@ var peerRoutes = []struct {
 	re     *regexp.Regexp
 }{
 	{"GET", regexp.MustCompile(`^(needs-you|sessions|health|usage/limits|v3/threads|orch/threads|bg/running|bg/output)$`)},
-	{"GET", regexp.MustCompile(`^session/[A-Za-z0-9:._-]{1,120}/(items|place|cli-queue|children|question)$`)},
+	{"GET", regexp.MustCompile(`^session/[A-Za-z0-9:._-]{1,120}/(items|place|cli-queue|children|question|resolve)$`)},
 	{"GET", regexp.MustCompile(`^session/[A-Za-z0-9:._-]{1,120}/children/[A-Za-z0-9:._-]{1,120}/items$`)},
 	{"GET", regexp.MustCompile(`^(queue|orch/threads)/[A-Za-z0-9:._-]{1,120}$`)},
 	{"GET", regexp.MustCompile(`^orch/threads/[A-Za-z0-9:._-]{1,120}/messages$`)},

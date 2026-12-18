@@ -195,6 +195,7 @@ var accessRules = []accessRule{
 	{"GET HEAD", "/api/session/", "/items", LevelControl},
 	{"GET HEAD", "/api/session/", "/full", LevelControl},
 	{"GET HEAD", "/api/session/", "/files", LevelControl},
+	{"GET HEAD", "/api/session/", "/resolve", LevelControl},
 	{"GET HEAD", "/api/thread/", "", LevelControl},
 	{"GET HEAD", "/api/v3/thread/", "", LevelControl},
 	{"GET HEAD", "/api/v3/trace/", "", LevelControl},

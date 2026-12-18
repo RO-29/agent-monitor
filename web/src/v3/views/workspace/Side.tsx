@@ -1,11 +1,13 @@
 import { drivenNeedIds, useNeedsYou } from "../../api/needsYou";
 // Right panel: workspace, changes, checkpoints, lineage and spend, for driven and watched threads.
-import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { showToast } from "../../../app/toast";
 import { fmtAgo, fmtDuration, fmtTok, fmtUsd, modelShort, shortCwd } from "../../../lib/format";
 import { agentCls, agentLabel, allowOnce, toMs, useOrch, type ODetail, type OSpendStatus, type OThread } from "../../api/orch";
 import { useApi, v3 } from "../../api/client";
+import { SubagentOpenCtx } from "../../components/Markdown";
+import { openSubagentLink } from "../../lib/subagentLink";
 import { agentName, useV3 } from "../../live";
 import type { Row } from "../../model";
 import { childMap, drivenThreads, permModeLabel, WORKSPACE_LABEL, workspaceOf } from "./rows";
@@ -16,7 +18,7 @@ import type { WatchedFeed } from "./watched";
 import { ChildrenBox } from "./children";
 import { latestSession, usePane, watchedLiveness } from "./WatchedChat";
 import { useLive } from "../../../lib/ws";
-import type { SessionChildren } from "../../api/p7";
+import type { SessionChild, SessionChildren } from "../../api/p7";
 import { settingsApi } from "../../api/settings";
 import { SpendBar } from "../../components/Spend";
 import { FoldBox } from "../../components/fold";
@@ -287,10 +289,29 @@ function TermKV({ row }: { row: Row }) {
   );
 }
 
-export function WatchedSide({ row, feed, onClose, sid, kids: sessionKids, kidsMissing }: { row: Row; feed: WatchedFeed | null; onClose?: () => void; sid?: string; kids?: SessionChildren | null; kidsMissing?: boolean }) {
+export function WatchedSide({ row, feed, onClose, sid, kids: sessionKids, kidsMissing, onClaudeChild }: { row: Row; feed: WatchedFeed | null; onClose?: () => void; sid?: string; kids?: SessionChildren | null; kidsMissing?: boolean; onClaudeChild?: (child: SessionChild) => boolean }) {
   const t = row.thread;
+  const lv = useLive();
+  const v = useV3();
+  const orch = useOrch();
+  const nav = useNavigate();
   const caps = useThreadCapabilities(row.id, true, sid);
   const { open: openDiff } = useDiffNav();
+  const subCtxRef = useRef({ agent: row.agent, kids: sessionKids?.children, lv, v, orch, nav, onClaudeChild });
+  subCtxRef.current = { agent: row.agent, kids: sessionKids?.children, lv, v, orch, nav, onClaudeChild };
+  const openSubagent = useCallback((targetId: string) => {
+    const cur = subCtxRef.current;
+    return openSubagentLink(targetId, {
+      preferredAgent: cur.agent,
+      kids: cur.kids,
+      sessions: cur.lv.sessions,
+      threads: cur.v.threads,
+      threadOf: cur.v.threadOf,
+      orchThreads: cur.orch.threads,
+      navigate: (p) => cur.nav(p),
+      onClaudeChild: cur.onClaudeChild,
+    });
+  }, []);
   // An older daemon has no per-session children route; the thread lineage stands in.
   const kids = useApi(() => v3.children(row.id), [row.id, kidsMissing], { poll: 60_000, skip: !kidsMissing });
   const files = useMemo(() => filesOf(feed?.items || []), [feed]);
@@ -298,6 +319,7 @@ export function WatchedSide({ row, feed, onClose, sid, kids: sessionKids, kidsMi
   const del = files.reduce((n, f) => n + f.del, 0);
   const list = kids.data?.children || [];
   return (
+    <SubagentOpenCtx.Provider value={openSubagent}>
     <aside className="wside" aria-label="Thread details">
       <SideClose onClose={onClose} />
       <FoldBox id="workspace" title="Workspace" summary={shortCwd(row.cwd)}>
@@ -368,6 +390,7 @@ export function WatchedSide({ row, feed, onClose, sid, kids: sessionKids, kidsMi
         liveStatus={row.session?.liveStatus || t?.liveStatus}
       />
     </aside>
+    </SubagentOpenCtx.Provider>
   );
 }
 

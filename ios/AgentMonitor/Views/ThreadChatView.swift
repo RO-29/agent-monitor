@@ -44,6 +44,7 @@ struct ThreadChatView: View {
     @State private var jump: SearchJump?
     @State private var kids: [SessionChild] = []
     @State private var openedClaudeChild: SessionChild?
+    @State private var pendingClaudeChild: SessionChild?
     @State private var driven: ODriven?
     @State private var drivenKids: [ODriven] = []
     @State private var drivenStreamTask: Task<Bool, Error>?
@@ -123,7 +124,11 @@ struct ThreadChatView: View {
         return folder.isEmpty ? "Starting \(who)" : "\(who) in \(folder)"
     }
     private var title: String { renamed ?? thread?.name ?? driven?.title ?? session?.headline ?? store.resolvedTitles[threadID] ?? (hostID != nil ? hostTitle : "Thread") }
-    private var agent: String { thread?.agent ?? driven?.agent ?? session?.tool ?? "claude" }
+    private var agent: String {
+        thread?.agent ?? driven?.agent ?? session?.tool
+            ?? parsedPeerID.map { agentKey($0.id) }
+            ?? (threadID.contains(":") ? agentKey(threadID) : "claude")
+    }
     private var isCursorSubagentThread: Bool {
         if let p = thread?.parentThread, !p.isEmpty { return true }
         if let sid = sessionID, store.cachedCursorChat(sid)?.isSubagent == true { return true }
@@ -313,11 +318,12 @@ struct ThreadChatView: View {
             ThreadDetailsSheet(thread: thread, session: session, sessionID: sessionID, edited: editedFiles,
                                linkedCount: linked.count, actions: threadActions, pushed: true) { openLinkedPage() }
         }
-        .sheet(isPresented: $showLinked) {
+        .sheet(isPresented: $showLinked, onDismiss: flushPendingClaudeChild) {
             LinkedAgentsSheet(thread: thread, sessionID: drivenID == nil ? sessionID : nil,
                               drivenChildren: driven?.children ?? [], drivenParent: driven?.parentId, kids: kids) { id in
                 store.workspacePath.append(store.resolveThreadID(id))
             } onOpenPage: { openLinkedPage() }
+            .environment(\.openURL, OpenURLAction { handleSubagentURL($0, beforeThread: { showLinked = false }, beforeChild: { showLinked = false }) })
             .presentationDetents([.medium, .large])
             .amSheet()
         }
@@ -350,30 +356,12 @@ struct ThreadChatView: View {
                     SubagentTranscriptView(api: api, sessionID: sid, child: child)
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { openedClaudeChild = nil } } }
                 }
+                .environment(\.openURL, OpenURLAction { handleSubagentURL($0, beforeThread: { openedClaudeChild = nil }) })
                 .presentationDetents([.medium, .large])
                 .amSheet()
             }
         }
-        .environment(\.openURL, OpenURLAction { url in
-            guard let targetID = MDParser.subagentTarget(from: url) else { return .systemAction }
-            let seq = store.nextSubagentNavSeq()
-            Task {
-                guard let dest = await store.resolveSubagentTarget(targetID, preferredAgent: agent, kids: kids, peer: peer, api: api) else {
-                    if store.isLatestSubagentNavSeq(seq) {
-                        ToastCenter.shared.show("Subagent not found", icon: "exclamationmark.circle")
-                    }
-                    return
-                }
-                guard store.isLatestSubagentNavSeq(seq) else { return }
-                switch dest {
-                case .thread(let tid):
-                    if store.workspacePath.last != tid { store.workspacePath.append(tid) }
-                case .claudeChild(let child):
-                    openedClaudeChild = child
-                }
-            }
-            return .handled
-        })
+        .environment(\.openURL, OpenURLAction { handleSubagentURL($0) })
         .task(id: sessionID) { await kidsLoop() }
         .modifier(ViewingReport(api: .shared, ids: [threadID, sessionID].compactMap { $0 }.map { api.pushKey($0) }, local: true))
         #if DEBUG
@@ -389,6 +377,40 @@ struct ThreadChatView: View {
             }
         }
         #endif
+    }
+
+    private func handleSubagentURL(_ url: URL, beforeThread: (() -> Void)? = nil, beforeChild: (() -> Void)? = nil) -> OpenURLAction.Result {
+        guard let targetID = MDParser.subagentTarget(from: url) else { return .systemAction }
+        let seq = store.nextSubagentNavSeq()
+        Task {
+            guard let dest = await store.resolveSubagentTarget(targetID, preferredAgent: agent, kids: kids, peer: peer, api: api) else {
+                if store.isLatestSubagentNavSeq(seq) {
+                    ToastCenter.shared.show("Subagent not found", icon: "exclamationmark.circle")
+                }
+                return
+            }
+            guard store.isLatestSubagentNavSeq(seq) else { return }
+            switch dest {
+            case .thread(let tid):
+                pendingClaudeChild = nil
+                beforeThread?()
+                if store.workspacePath.last != tid { store.workspacePath.append(tid) }
+            case .claudeChild(let child):
+                if let beforeChild {
+                    pendingClaudeChild = child
+                    beforeChild()
+                } else {
+                    openedClaudeChild = child
+                }
+            }
+        }
+        return .handled
+    }
+
+    private func flushPendingClaudeChild() {
+        guard let next = pendingClaudeChild else { return }
+        pendingClaudeChild = nil
+        openedClaudeChild = next
     }
 
     private var runningBg: [BgRun] {
@@ -999,7 +1021,11 @@ struct ThreadChatView: View {
                                            }
                                        }
                                    }
-                               } : nil)) { id in
+                               } : nil),
+                               onSubagentURL: { url, dismissSheet in
+                                   handleSubagentURL(url, beforeThread: dismissSheet, beforeChild: dismissSheet)
+                               },
+                               onSheetDismiss: flushPendingClaudeChild) { id in
                     let dest = id.contains(":") ? id : store.resolveThreadID(id)
                     if store.workspacePath.last != dest { store.workspacePath.append(dest) }
                 }

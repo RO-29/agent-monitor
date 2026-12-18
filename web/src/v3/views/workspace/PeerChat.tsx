@@ -1,12 +1,15 @@
 // A thread on another machine, in the same conversation view; the grant there decides what works.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { showToast } from "../../../app/toast";
 import { useDraft, clearSent } from "../../../lib/draft";
-import { canAct, levelText, machineBase, peerKey } from "../../api/fleet";
+import { canAct, levelText, machineBase, peerKey, useFleet } from "../../api/fleet";
 import { useViewing } from "../../../lib/viewing";
 import { req } from "../../api/orch";
 import { agentName } from "../../live";
 import { Boundary } from "../../components/Boundary";
+import { SubagentOpenCtx } from "../../components/Markdown";
+import { openSubagentLink } from "../../lib/subagentLink";
 import { blocksOf, RunBlock, useTick } from "./DrivenChat";
 import { scrollFeedToBottom, syncFeedTopAttr, useKeepPlace, useStickBottom } from "./ScrollJump";
 import { Composer } from "./Composer";
@@ -21,7 +24,20 @@ const enc = encodeURIComponent;
 export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
   const t = row.peer!;
   const machine = row.machine!;
+  const nav = useNavigate();
+  const fleet = useFleet();
   const act = canAct(row.level);
+  const subCtxRef = useRef({ agent: row.agent, machine, peerThreads: fleet.threads, nav });
+  subCtxRef.current = { agent: row.agent, machine, peerThreads: fleet.threads, nav };
+  const openSubagent = useCallback((targetId: string) => {
+    const cur = subCtxRef.current;
+    return openSubagentLink(targetId, {
+      preferredAgent: cur.agent,
+      peer: cur.machine,
+      peerThreads: cur.peerThreads,
+      navigate: (p) => cur.nav(p),
+    });
+  }, []);
   const sid = t.sessions?.[t.sessions.length - 1] || t.id;
   const running = t.state === "running";
   const feed = useWatchedFeed(sid, t.id, running, true, machine);
@@ -59,6 +75,7 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
   };
 
   return (
+    <SubagentOpenCtx.Provider value={openSubagent}>
     <section className="wchat" aria-label="Thread">
       <TopReveal />
       <div className="wbar">
@@ -125,5 +142,6 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
         <div className="wviewonly">View only on {machine}. Ask its owner for Full access to answer or send.</div>
       )}
     </section>
+    </SubagentOpenCtx.Provider>
   );
 }

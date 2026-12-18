@@ -92,11 +92,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func applicationDidFinishLaunching(_ n: Notification) {
         buildMenu()
-        // Sync layout, theme, frameless titlebar drags, and Accessibility prompts from the web page.
+        // Sync layout, theme, frameless titlebar drags, open links, and Accessibility prompts.
         config.userContentController.add(self, name: "layout")
         config.userContentController.add(self, name: "theme")
         config.userContentController.add(self, name: "amDrag")
         config.userContentController.add(self, name: "amAccessibility")
+        config.userContentController.add(self, name: "open")
         restoreSession()
         approvals.onNeedsYou = { [weak self] items, count in
             self?.menuBar.updateNeedsYou(items: items, count: count)
@@ -213,15 +214,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     var front: WebWindow? { windows.first { $0.window?.isKeyWindow == true } ?? windows.first { $0.window?.isMainWindow == true } ?? windows.last }
 
-    // open shows a daemon path (or a daemon URL) in the front window; other URLs go to the browser.
-    func open(_ link: String) {
+    // open shows a daemon path (or daemon URL) in the target or front window; other URLs go to the browser.
+    func open(_ link: String, in target: WebWindow? = nil) {
         var path = link
         if let u = URL(string: link), u.scheme != nil {
             guard isDaemon(u) else { openExternal(u); return }
             path = daemonPath(u)
         }
         if !path.hasPrefix("/") { path = "/" + path }
-        if let w = front { w.go(path); w.window?.makeKeyAndOrderFront(nil) } else { newWindow(path: path, tabOf: nil, autosave: "AgentMonitorMain") }
+        let liveTarget = target.flatMap { t in windows.contains(where: { $0 === t }) ? t : nil }
+        if let w = liveTarget ?? front { w.go(path); w.window?.makeKeyAndOrderFront(nil) } else { newWindow(path: path, tabOf: nil, autosave: "AgentMonitorMain") }
         activateSelf()
     }
 
@@ -324,6 +326,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if act == "zoom" { target?.zoomWindow() } else { target?.startWindowDrag() }
         }
         else if m.name == "amAccessibility" { DispatchQueue.main.async { CursorAXBridge.promptAccessibility() } }
+        else if m.name == "open", let s = m.body as? String {
+            let sender = windows.first { $0.web === m.webView }
+            DispatchQueue.main.async { self.open(s, in: sender) }
+        }
     }
     func barTitle(_ k: String) -> String {
         let name = k == "left" ? "Thread List" : k == "right" ? "Details" : "Top Bar"

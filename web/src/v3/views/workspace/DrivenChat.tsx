@@ -1,5 +1,5 @@
 // Chat for a driven (orchestrator) thread: items grouped per run, inline approvals, composer.
-import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { showToast } from "../../../app/toast";
 import { clearSent, useDraft } from "../../../lib/draft";
@@ -17,7 +17,8 @@ import { queueApi, useQueue } from "../../api/queue";
 import { Boundary } from "../../components/Boundary";
 import { copyWithToast } from "../../components/CopyBtn";
 import { EditTitle, PaneCtx, startRename } from "../../components/EditTitle";
-import { FillCtx } from "../../components/Markdown";
+import { FillCtx, SubagentOpenCtx } from "../../components/Markdown";
+import { openSubagentLink } from "../../lib/subagentLink";
 import { usd } from "../../components/Spend";
 import { CostBadge } from "../../components/SpendBits";
 import { useShell } from "../../ctx";
@@ -473,11 +474,25 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
   const openDiffFor = (file?: string) => dnav.open({ from: "base", to: "worktree", label: "Thread", file });
   const [trayCollapsed, setTrayCollapsed] = useState(false);
   useRegisterDiffHandler(pane === "main" && !noGit ? () => openDiffFor() : null);
+  const subCtxRef = useRef({ agent: t.agent, lv, v, orch, nav });
+  subCtxRef.current = { agent: t.agent, lv, v, orch, nav };
+  const openSubagent = useCallback((targetId: string) => {
+    const cur = subCtxRef.current;
+    return openSubagentLink(targetId, {
+      preferredAgent: cur.agent,
+      sessions: cur.lv.sessions,
+      threads: cur.v.threads,
+      threadOf: cur.v.threadOf,
+      orchThreads: cur.orch.threads,
+      navigate: (p) => cur.nav(p),
+    });
+  }, []);
   const showTabs = pane === "main" && !!tabs && !!onCloseTab;
   const repoLabel = t.repo || shortCwd(t.cwd);
   return (
     <FillCtx.Provider value={fillBox}>
     <DiffOpenCtx.Provider value={noGit ? null : openDiffFor}>
+    <SubagentOpenCtx.Provider value={openSubagent}>
     <section className="wchat" aria-label="Thread">
       <TopReveal />
       <div className="wbar" onMouseDown={onTitlebarMouseDown} onDoubleClick={onTitlebarDoubleClick}>
@@ -905,6 +920,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
         onReloadCaps={caps.reload}
       />
     </section>
+    </SubagentOpenCtx.Provider>
     </DiffOpenCtx.Provider>
     </FillCtx.Provider>
   );

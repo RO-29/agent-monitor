@@ -5,6 +5,7 @@ import { LoginCards } from "./LoginCards";
 import { SecretCards } from "./SecretCards";
 import { settleThread } from "../api/orch";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { setTheme, useTheme } from "../../app/prefs";
 import { showToast } from "../../app/toast";
 import { api } from "../../api/client";
@@ -329,7 +330,7 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
         {!embedded && <LoginCards />}
         {ny.error && <div className="apv-warn xs">{ny.status === "ok" ? "Showing the last list; the daemon did not answer" : "Could not read the list"}: {ny.error}</div>}
         {cur && curId ? (
-          <Focus key={curId} req={cur} title={titleOf(cur)} pos={shown.indexOf(cur) + 1} total={shown.length} commit={commitFor(cur)} acts={acts} error={failed[curId]} />
+          <Focus key={curId} req={cur} title={titleOf(cur)} pos={shown.indexOf(cur) + 1} total={shown.length} commit={commitFor(cur)} acts={acts} error={failed[curId]} embedded={embedded} />
         ) : embedded && !loading && (!showEmpty || hasPeerNeeds || !!ny.error) ? null : (
           <div className="apv-empty">
             <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -455,8 +456,8 @@ function useArm() {
   return { armed, guard: (fn: () => void) => (armed ? (setArmed(false), fn()) : setArmed(true)) };
 }
 
-function Focus({ req, title, pos, total, commit, acts, error }: { req: Req; title: string; pos: number; total: number; commit: Commit; acts: React.MutableRefObject<Acts>; error?: string }) {
-  const p = { title, pos, total, commit, acts };
+function Focus({ req, title, pos, total, commit, acts, error, embedded }: { req: Req; title: string; pos: number; total: number; commit: Commit; acts: React.MutableRefObject<Acts>; error?: string; embedded?: boolean }) {
+  const p = { title, pos, total, commit, acts, embedded };
   return (
     <article className="apv-focus" aria-label="Request">
       {req.type === "term" ? <TermFocus req={req} {...p} /> : req.type === "prompt" ? <PromptFocus req={req} {...p} /> : req.type === "error" ? <ErrorFocus req={req} {...p} /> : req.type === "perm" ? <PermFocus req={req} {...p} /> : <ApprFocus req={req} {...p} />}
@@ -465,7 +466,7 @@ function Focus({ req, title, pos, total, commit, acts, error }: { req: Req; titl
   );
 }
 
-type FocusProps<T> = { req: T; title: string; pos: number; total: number; commit: Commit; acts: React.MutableRefObject<Acts> };
+type FocusProps<T> = { req: T; title: string; pos: number; total: number; commit: Commit; acts: React.MutableRefObject<Acts>; embedded?: boolean };
 
 function ApprFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<Req, { type: "appr" }>>) {
   const { a, ask } = req;
@@ -630,14 +631,16 @@ function TermFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<
 }
 
 // Claude Code and Codex both take "1" for yes and Escape for no on their permission prompts.
-function ErrorFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<Req, { type: "error" }>>) {
+function ErrorFocus({ req, title, pos, total, commit, acts, embedded }: FocusProps<Extract<Req, { type: "error" }>>) {
   const { it, tid } = req;
+  const nav = useNavigate();
   const cursorResume = !!it.promptKey?.startsWith("cursor-resume:") && !!it.sessionId;
   const [cause, ...more] = (it.message || "").split("\n");
   const rest = more.join("\n").trim();
   const open = () => {
     const path = `/w/${encodeURIComponent(tid)}`;
-    if (handler("open")) native("open", path);
+    if (embedded) nav(path);
+    else if (handler("open")) native("open", path);
     else window.open(path, "_blank");
   };
   const resume = () =>

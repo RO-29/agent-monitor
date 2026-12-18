@@ -349,3 +349,133 @@ func TestSessionResolveEndpointAndCursorFallback(t *testing.T) {
 		t.Fatalf("expected 404 for unknown session, got %d: %s", rec3.Code, rec3.Body.String())
 	}
 }
+
+func TestGrokHostProjectsAndResolveMetadata(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	hostRoot := filepath.Join(fakeHome, ".grok", "agent-host-daemon")
+	t.Setenv("CURSOR_AGENT_HOST_DIR", hostRoot)
+
+	oldStore := store
+	store = NewStore()
+	t.Cleanup(func() { store = oldStore })
+
+	// 1. Subagent JSONL under ~/.grok/agent-host-daemon/projects resolves and extracts prompt title.
+	subUUID := "66778899-1122-3344-5566-778899aabbcc"
+	subDir := filepath.Join(hostRoot, "projects", "Users-test-proj", "agent-transcripts", "parent-uuid", "subagents")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	subPath := filepath.Join(subDir, subUUID+".jsonl")
+	jsonl := `{"role":"user","message":{"content":[{"type":"text","text":"Inspect Mac Desk WKWebView open handler"}]}}` + "\n" +
+		`{"role":"assistant","message":{"content":[{"type":"text","text":"Found shared configuration bug."}]}}` + "\n"
+	if err := os.WriteFile(subPath, []byte(jsonl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/session/"+subUUID+"/resolve?prefer=cursor", nil)
+	rec := httptest.NewRecorder()
+	watchedSessionRoute(rec, req, subUUID+"/resolve")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("grok projects subagent resolve status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Resolved bool   `json:"resolved"`
+		ID       string `json:"id"`
+		Agent    string `json:"agent"`
+		Title    string `json:"title"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode resolve body: %v", err)
+	}
+	if !body.Resolved || body.ID != "cursor:"+subUUID || body.Agent != "cursor" {
+		t.Fatalf("unexpected grok subagent resolve body: %+v", body)
+	}
+	if !strings.Contains(body.Title, "Inspect Mac Desk") {
+		t.Fatalf("expected prompt-derived title, got %q", body.Title)
+	}
+
+	// Explicit grok:<uuid> and cursor-agent:<uuid> prefixes must also resolve.
+	for _, pref := range []string{"grok:", "cursor-agent:"} {
+		reqP := httptest.NewRequest(http.MethodGet, "/api/session/"+pref+subUUID+"/resolve", nil)
+		recP := httptest.NewRecorder()
+		watchedSessionRoute(recP, reqP, pref+subUUID+"/resolve")
+		if recP.Code != http.StatusOK {
+			t.Fatalf("%s resolve status = %d, want 200: %s", pref, recP.Code, recP.Body.String())
+		}
+	}
+
+	// 2. Symlink escaping hostRoot/projects must be rejected.
+	outside := filepath.Join(t.TempDir(), "escape.jsonl")
+	_ = os.WriteFile(outside, []byte("{}\n"), 0o644)
+	symUUID := "11223344-5566-7788-99aa-bbccddeeff00"
+	symPath := filepath.Join(subDir, symUUID+".jsonl")
+	if err := os.Symlink(outside, symPath); err == nil {
+		if got := cursorSubagentJSONL(symUUID); got != "" {
+			t.Fatalf("symlink outside host projects root was accepted: %q", got)
+		}
+	}
+
+	// 3. Decayed Grok Build session.sqlite with meta.json missing title resolves cwd + prompt title.
+	hostUUID := "167c0a61-6c7d-4f95-899b-f76882640070"
+	sdir := filepath.Join(hostRoot, "sessions", hostUUID)
+	uHex := strings.Repeat("22", 32)
+	createTestCursorHostSessionDB(t, sdir, hostUUID, map[string]string{
+		uHex: `{"role":"user","content":"Verify subagent click in Mac Desk"}`,
+	}, []string{uHex})
+	metaJSON := `{"workspacePaths":["/Users/rohit/agent-monitor"],"isSubagent":true}`
+	if err := os.WriteFile(filepath.Join(sdir, "meta.json"), []byte(metaJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/session/"+hostUUID+"/resolve?prefer=cursor", nil)
+	rec2 := httptest.NewRecorder()
+	watchedSessionRoute(rec2, req2, hostUUID+"/resolve")
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("grok host session resolve status = %d, want 200: %s", rec2.Code, rec2.Body.String())
+	}
+	var hostBody struct {
+		Resolved bool   `json:"resolved"`
+		ID       string `json:"id"`
+		Agent    string `json:"agent"`
+		Title    string `json:"title"`
+		CWD      string `json:"cwd"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &hostBody); err != nil {
+		t.Fatalf("decode host resolve body: %v", err)
+	}
+	if !hostBody.Resolved || hostBody.ID != "cursor:"+hostUUID || hostBody.Agent != "cursor" {
+		t.Fatalf("unexpected host resolve body: %+v", hostBody)
+	}
+	if hostBody.CWD != "/Users/rohit/agent-monitor" {
+		t.Fatalf("expected cwd from meta.json, got %q", hostBody.CWD)
+	}
+	if !strings.Contains(hostBody.Title, "Verify subagent click") {
+		t.Fatalf("expected prompt title fallback for decayed host session, got %q", hostBody.Title)
+	}
+
+	// 4. Corrupt session.sqlite must not hide a valid JSONL transcript.
+	corruptUUID := "778899aa-bbcc-ddee-ff00-112233445566"
+	corruptDir := filepath.Join(hostRoot, "sessions", corruptUUID)
+	if err := os.MkdirAll(corruptDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corruptDir, "session.sqlite"), []byte("not a sqlite file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, corruptUUID+".jsonl"), []byte(jsonl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ref := resolveWatchedWithPrefer(corruptUUID, ToolCursor, false)
+	if !ref.Resolved || !strings.HasSuffix(ref.Path, corruptUUID+".jsonl") {
+		t.Fatalf("corrupt sqlite hid valid JSONL fallback: %+v", ref)
+	}
+
+	// 5. Authorization: /resolve requires LevelControl and is allowed through peer proxy.
+	if lvl := routeLevel(http.MethodGet, "/api/session/"+hostUUID+"/resolve"); lvl != LevelControl {
+		t.Fatalf("routeLevel(/resolve) = %v, want LevelControl", lvl)
+	}
+	if !peerRouteAllowed(http.MethodGet, "session/"+hostUUID+"/resolve") {
+		t.Fatal("peerRouteAllowed rejected session/{id}/resolve")
+	}
+}

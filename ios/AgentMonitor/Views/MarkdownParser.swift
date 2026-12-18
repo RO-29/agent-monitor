@@ -465,7 +465,7 @@ enum MDParser {
     private static let reHoldAuto = try! NSRegularExpression(pattern: #"<(?:https?://|mailto:)[^>\s]+>"#)
     private static let reBareURL = try! NSRegularExpression(pattern: #"(?<!\]\()(?<![<\u0000])\b(https?://[^\s<>\u0000]+)"#)
     private static let reUUIDTarget = try! NSRegularExpression(pattern: #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"#)
-    private static let reSessionTarget = try! NSRegularExpression(pattern: #"^(?:cursor|claude|codex|opencode|pi):[A-Za-z0-9._-]+$"#, options: [.caseInsensitive])
+    private static let reSessionTarget = try! NSRegularExpression(pattern: #"^(?:cursor|cursor-agent|claude|codex|opencode|pi|grok):[A-Za-z0-9._-]+$"#, options: [.caseInsensitive])
     private static let reAgentTarget = try! NSRegularExpression(pattern: #"^agent-[A-Za-z0-9._-]+$"#, options: [.caseInsensitive])
     private static let reUnsafeScheme = try! NSRegularExpression(pattern: #"^(?:javascript|data|vbscript):"#, options: [.caseInsensitive])
     private static let reMdLinkParts = try! NSRegularExpression(pattern: #"^(!?)\[((?:[^\[\]]|\[[^\]]*\])*)\]\((.+)\)$"#)

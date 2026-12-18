@@ -37,6 +37,34 @@ func isCursorTranscript(path string) bool {
 }
 
 // cursorTranscriptItems reads a Cursor agent transcript into items and runs; cached until the file changes.
+// cursorTranscriptFirstPrompt reads a bounded prefix of a JSONL transcript to derive a short title.
+func cursorTranscriptFirstPrompt(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 16<<10), 256<<10)
+	for lines := 0; lines < 200 && sc.Scan(); lines++ {
+		var l cursorTLine
+		if json.Unmarshal(sc.Bytes(), &l) != nil || l.Message == nil || l.Role != "user" {
+			continue
+		}
+		var rawText string
+		for _, p := range l.Message.Content {
+			if p.Type == "text" {
+				rawText += p.Text
+			}
+		}
+		q, isSystemNotice := cleanCursorUserText(rawText)
+		if q != "" && !isSystemNotice {
+			return clipString(cursorPromptTitle(q), 80)
+		}
+	}
+	return ""
+}
+
 func cursorTranscriptItems(threadID, path string) ([]*OItem, []*ORun, error) {
 	st, err := os.Stat(path)
 	if err != nil {
