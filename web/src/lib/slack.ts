@@ -45,9 +45,10 @@ export function toSlack(md: string): string {
     const l = src[i];
     const f = FENCE.exec(l);
     if (f) {
+      const closeRe = new RegExp(`^\\s*${f[1][0]}{${f[1].length},}\\s*$`);
       const body: string[] = [];
       let j = i + 1;
-      while (j < src.length && !src[j].trim().startsWith(f[1])) body.push(src[j++]);
+      while (j < src.length && !closeRe.test(src[j])) body.push(src[j++]);
       out.push("```\n" + body.join("\n") + "\n```");
       i = j;
       continue;

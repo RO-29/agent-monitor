@@ -1,9 +1,9 @@
 /* agent-monitor v3: Cursor Native unified light/dark tokens on .v3 so legacy UI keeps its own. */
 .v3 {
-  --canvas:#111112; --sidebar:#161618; --bg:#111112; --panel:#1b1b1f; --panel-2:#222227; --panel-3:#26262c;
-  --panel-float:rgba(27,27,31,.94); --chrome:rgba(22,22,24,.92); --bubble-user:#202024;
-  --line:rgba(255,255,255,.07); --line-2:rgba(255,255,255,.12);
-  --fg:#ececef; --fg-2:#a1a1aa; --muted:#71717a;
+  --canvas:#191919; --sidebar:#141414; --bg:#141414; --panel:#1f1f22; --panel-2:#252529; --panel-3:#2b2b30;
+  --panel-float:rgba(31,31,34,.95); --chrome:rgba(20,20,20,.93); --bubble-user:#26262a;
+  --line:rgba(245,245,245,.08); --line-2:rgba(245,245,245,.13);
+  --fg:#f5f5f5; --fg-2:rgba(245,245,245,.76); --muted:rgba(245,245,245,.58);
   --accent:#7c9cff; --accent-soft:rgba(124,156,255,.14);
   --need:#f59e0b; --need-soft:rgba(245,158,11,.13);
   --run:#4cc3d8; --run-soft:rgba(76,195,216,.11);
@@ -14,18 +14,18 @@
   --idle:#46464c; --shadow:0 1px 2px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.28);
   --shadow-float:0 10px 30px rgba(0,0,0,.44),0 1px 2px rgba(0,0,0,.3);
   --read:#86a3ff; --on-ok:#0d2316;
-  --cn-hover:rgba(255,255,255,.055); --cn-active:rgba(255,255,255,.085);
-  --cn-link:#93b4ff; --cn-code-bg:rgba(255,255,255,.085); --cn-code-line:rgba(255,255,255,.09);
-  --cn-border-soft:rgba(255,255,255,.07); --cn-chip-bg:rgba(255,255,255,.06);
-  --cn-tick:rgba(255,255,255,.22); --cn-tick-user:rgba(255,255,255,.36); --cn-tick-active:#f4f4f5;
-  --cn-btn-pri:#f4f4f5; --cn-btn-pri-fg:#111112;
+  --cn-hover:rgba(245,245,245,.055); --cn-active:rgba(245,245,245,.085);
+  --cn-link:#93b4ff; --cn-code-bg:rgba(245,245,245,.085); --cn-code-line:rgba(245,245,245,.09);
+  --cn-border-soft:rgba(245,245,245,.07); --cn-chip-bg:rgba(245,245,245,.06);
+  --cn-tick:rgba(245,245,245,.22); --cn-tick-user:rgba(245,245,245,.36); --cn-tick-active:#f5f5f5;
+  --cn-btn-pri:#f5f5f5; --cn-btn-pri-fg:#141414;
   color-scheme:dark;
 }
 :root[data-theme="light"] .v3 {
-  --canvas:#ffffff; --sidebar:#f7f7f7; --bg:#ffffff; --panel:#ffffff; --panel-2:#f4f4f5; --panel-3:#eaeae8;
-  --panel-float:rgba(255,255,255,.96); --chrome:rgba(247,247,247,.94); --bubble-user:#f4f4f5;
-  --line:rgba(0,0,0,.06); --line-2:rgba(0,0,0,.10);
-  --fg:#171719; --fg-2:#52525b; --muted:#8c8c96;
+  --canvas:#f9f9fa; --sidebar:#f2f2f3; --bg:#f2f2f3; --panel:#ffffff; --panel-2:#f2f2f4; --panel-3:#e8e8eb;
+  --panel-float:rgba(255,255,255,.97); --chrome:rgba(242,242,243,.94); --bubble-user:#ececee;
+  --line:rgba(28,28,28,.075); --line-2:rgba(28,28,28,.13);
+  --fg:#1c1c1e; --fg-2:#525258; --muted:#64646c;
   --accent:#364fc7; --accent-soft:rgba(54,79,199,.08);
   --need:#b45309; --need-soft:rgba(217,119,6,.10);
   --run:#0284c7; --run-soft:rgba(2,132,199,.09);
@@ -33,19 +33,19 @@
   --err:#dc2626; --err-soft:rgba(220,38,38,.08);
   --claude:#b3552f; --codex:#1f7f68; --sub:#7a58c4; --sub-soft:rgba(122,88,196,.08);
   --opencode:#b3447a; --gemini:#5d7f1c; --cursor:#4b5260; --pi:#946800;
-  --idle:#c4c4cc; --shadow:0 1px 2px rgba(0,0,0,.03),0 4px 14px rgba(0,0,0,.04);
+  --idle:#c4c4cc; --shadow:0 1px 2px rgba(0,0,0,.03),0 3px 10px rgba(0,0,0,.035);
   --shadow-float:0 10px 28px rgba(0,0,0,.10),0 1px 2px rgba(0,0,0,.05);
   --read:#364fc7; --on-ok:#fff;
-  --cn-hover:rgba(0,0,0,.042); --cn-active:#eaeae8;
-  --cn-link:#364fc7; --cn-code-bg:rgba(0,0,0,.07); --cn-code-line:rgba(0,0,0,.07);
-  --cn-border-soft:rgba(0,0,0,.06); --cn-chip-bg:rgba(0,0,0,.045);
-  --cn-tick:rgba(0,0,0,.16); --cn-tick-user:rgba(0,0,0,.30); --cn-tick-active:#171719;
-  --cn-btn-pri:#171719; --cn-btn-pri-fg:#ffffff;
+  --cn-hover:rgba(28,28,28,.048); --cn-active:rgba(28,28,28,.08);
+  --cn-link:#364fc7; --cn-code-bg:rgba(28,28,28,.065); --cn-code-line:rgba(28,28,28,.08);
+  --cn-border-soft:rgba(28,28,28,.07); --cn-chip-bg:rgba(28,28,28,.045);
+  --cn-tick:rgba(28,28,28,.16); --cn-tick-user:rgba(28,28,28,.30); --cn-tick-active:#1c1c1e;
+  --cn-btn-pri:#1c1c1e; --cn-btn-pri-fg:#ffffff;
   color-scheme:light;
 }
 .v3 {
-  --f-display:-apple-system,BlinkMacSystemFont,"SF Pro Display","Inter","Segoe UI",system-ui,sans-serif;
-  --f-ui:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",system-ui,sans-serif;
+  --f-display:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;
+  --f-ui:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;
   --f-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace;
   /* span families used by the shared ribbon helper */
   --fam-bash:var(--ok); --fam-read:var(--read); --fam-edit:var(--need); --fam-agent:var(--sub); --fam-mcp:var(--run);
@@ -553,43 +553,52 @@
 .v3 .md > div{min-width:0;max-width:100%}
 .v3 .md > div > :first-child{margin-top:0}
 .v3 .md > div > :last-child{margin-bottom:0}
-.v3 .md p{margin:0 0 12px;word-break:break-word}
+.v3 .md p{margin:0 0 10px;word-break:break-word}
 .v3 .md strong{font-weight:600}
-.v3 .md .mdh{font-family:var(--f-ui);font-weight:600;color:var(--fg);line-height:1.42;letter-spacing:normal;margin:20px 0 6px;font-size:1em;text-wrap:pretty}
-.v3 .md h3.mdh{font-size:1.466em;line-height:1.28;letter-spacing:normal;margin:28px 0 12px}
-.v3 .md h4.mdh{font-size:1.267em;line-height:1.37;letter-spacing:normal;margin:24px 0 12px}
-.v3 .md h5.mdh{font-size:1.133em;line-height:1.41;letter-spacing:normal;margin:24px 0 6px}
-.v3 .md h6.mdh{font-size:1em;line-height:24px;letter-spacing:normal;margin:24px 0 6px}
-.v3 .md h6.mdh-5{font-size:.867em;line-height:1.45;letter-spacing:normal;margin:24px 0 6px;color:var(--fg-2)}
-.v3 .md h6.mdh-6{font-size:.8em;line-height:1.45;letter-spacing:normal;margin:16px 0 4px;color:var(--fg-2)}
-.v3 .md ul{list-style-type:disc;display:flex;flex-direction:column;gap:6px;margin:12px 0;padding-left:24px}
-.v3 .md ol{list-style-type:decimal;display:flex;flex-direction:column;gap:6px;margin:12px 0;padding-left:24px}
+.v3 .md .mdh{font-family:var(--f-ui);font-weight:600;color:var(--fg);line-height:1.42;letter-spacing:normal;margin:16px 0 6px;font-size:1em;text-wrap:pretty}
+.v3 .md h3.mdh{font-size:1.4em;line-height:1.3;letter-spacing:-.01em;margin:20px 0 8px}
+.v3 .md h4.mdh{font-size:1.2em;line-height:1.35;letter-spacing:-.005em;margin:17px 0 6px}
+.v3 .md h5.mdh{font-size:1.067em;line-height:1.4;letter-spacing:normal;margin:14px 0 5px}
+.v3 .md h6.mdh{font-size:1em;line-height:22px;letter-spacing:normal;margin:12px 0 4px}
+.v3 .md h6.mdh-5{font-size:.9em;line-height:1.45;letter-spacing:normal;margin:12px 0 4px;color:var(--fg-2)}
+.v3 .md h6.mdh-6{font-size:.82em;line-height:1.45;letter-spacing:normal;margin:10px 0 4px;color:var(--fg-2)}
+.v3 .md ul{list-style-type:disc;display:flex;flex-direction:column;gap:6px;margin:12px 0;padding-left:24px;min-width:0;max-width:100%}
+.v3 .md ol{list-style-type:decimal;display:flex;flex-direction:column;gap:6px;margin:12px 0;padding-left:24px;min-width:0;max-width:100%}
 .v3 .md ul ul{list-style-type:circle}
 .v3 .md ul ul ul{list-style-type:square}
 .v3 .md ol ol{list-style-type:lower-alpha}
 .v3 .md ol ol ol{list-style-type:lower-roman}
-.v3 .md li{margin:0;padding:0;word-break:break-word}
+.v3 .md li{margin:0;padding:0;word-break:break-word;min-width:0;max-width:100%}
 .v3 .md li::marker{color:var(--fg);font-variant-numeric:tabular-nums}
 .v3 .md li > ul,.v3 .md li > ol{margin:6px 0 2px;padding-left:24px;gap:6px}
 .v3 .md li > p{margin:0 0 6px}
 .v3 .md li > p:last-child{margin-bottom:0}
+.v3 .md li > .mdcode-w,.v3 .md li > .mdtable{margin:8px 0 4px}
+.v3 .md li > .mdcode-w:last-child,.v3 .md li > .mdtable:last-child{margin-bottom:0}
+.v3 .md li.mdtask{list-style:none;display:flex;align-items:flex-start;gap:8px;margin-left:-14px}
+.v3 .md li.mdtask > .mdchk{flex:none;width:14px;height:14px;margin-top:5px;border:1.5px solid var(--line-2);border-radius:4px;display:inline-grid;place-items:center;font-size:9px;font-weight:700;line-height:1;background:var(--panel)}
+.v3 .md li.mdtask > .mdchk.on{background:var(--ok);border-color:var(--ok);color:var(--panel)}
+.v3 .md li.mdtask > .mdtask-b{flex:1;min-width:0}
+.v3 .md li.mdtask > .mdtask-b > :first-child{margin-top:0}
+.v3 .md li.mdtask > .mdtask-b > :last-child{margin-bottom:0}
 .v3 .md a{color:var(--cn-link);text-decoration:none;border-radius:4px;border-bottom:1px solid color-mix(in srgb,var(--cn-link) 28%,transparent);transition:border-color .12s,background-color .12s,color .12s}
 .v3 .md a:hover{text-decoration:none;border-bottom-color:var(--cn-link);background:color-mix(in srgb,var(--cn-link) 8%,transparent)}
 .v3 .md code{font-family:var(--f-mono);background:var(--cn-code-bg);border:0;border-radius:3px;padding:1px 3.5px;font-size:.9em;line-height:inherit;color:var(--fg);box-decoration-break:clone;-webkit-box-decoration-break:clone;overflow-wrap:break-word;word-break:normal}
 .v3 .md a code{background:transparent;padding:0;border-radius:0;color:inherit}
 /* Scroll cue: an edge shadow shows while more code sits past that edge */
-.v3 .md pre.mdcode{border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto;max-width:100%;margin:18px 0;font:12.5px/20px var(--f-mono);white-space:pre;background:linear-gradient(90deg,var(--panel-2) 30%,transparent) left/24px 100% no-repeat local,linear-gradient(270deg,var(--panel-2) 30%,transparent) right/24px 100% no-repeat local,radial-gradient(farthest-side at 0 50%,color-mix(in srgb,var(--fg) 24%,transparent),transparent) left/12px 100% no-repeat scroll,radial-gradient(farthest-side at 100% 50%,color-mix(in srgb,var(--fg) 24%,transparent),transparent) right/12px 100% no-repeat scroll,var(--panel-2)}
+.v3 .md pre.mdcode{border:1px solid var(--line);border-radius:10px;padding:10px 12px;overflow-x:auto;max-width:100%;margin:12px 0;font:12.5px/20px var(--f-mono);white-space:pre;background:linear-gradient(90deg,var(--panel-2) 30%,transparent) left/24px 100% no-repeat local,linear-gradient(270deg,var(--panel-2) 30%,transparent) right/24px 100% no-repeat local,radial-gradient(farthest-side at 0 50%,color-mix(in srgb,var(--fg) 24%,transparent),transparent) left/12px 100% no-repeat scroll,radial-gradient(farthest-side at 100% 50%,color-mix(in srgb,var(--fg) 24%,transparent),transparent) right/12px 100% no-repeat scroll,var(--panel-2)}
 .v3 .md pre.mdcode code{background:none;border:0;padding:0;border-radius:0;font-size:inherit;line-height:inherit;color:inherit}
 .v3 .md .mdtable{overflow-x:auto;max-width:100%;margin:16px 0;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
 .v3 .md table{border-collapse:separate;border-spacing:0;font-size:14.5px;line-height:22px;letter-spacing:normal;min-width:min(460px,100%);width:100%}
 /* "anywhere" from chat text lets a column shrink to one letter; cells break only between words. */
 .v3 .md th,.v3 .md td{border-bottom:1px solid var(--line);padding:8px 12px;text-align:left;vertical-align:top;overflow-wrap:normal;word-break:normal;hyphens:manual}
+.v3 .md th:not(:last-child),.v3 .md td:not(:last-child){border-right:1px solid var(--line)}
 .v3 .md th{font-weight:500;color:var(--fg-2);font-size:13.5px;line-height:20px;white-space:nowrap;border-bottom-color:var(--line-2);background:color-mix(in srgb,var(--fg) 3%,transparent)}
 .v3 .md td{min-width:3ch}
 .v3 .md th:last-child,.v3 .md td:last-child{padding-right:12px}
 .v3 .md tbody tr:last-child td{border-bottom:0}
-.v3 .md td code{overflow-wrap:break-word;word-break:normal;font-size:.88em}
-.v3 .md blockquote{position:relative;margin:12px 0;padding:2px 0 2px 16px;color:var(--fg-2)}
+.v3 .md td code{overflow-wrap:anywhere;word-break:normal;font-size:.88em}
+.v3 .md blockquote{position:relative;margin:12px 0;padding:2px 0 2px 16px;color:var(--fg-2);min-width:0;max-width:100%}
 .v3 .md blockquote::before{content:"";position:absolute;left:0;top:2px;bottom:2px;width:3px;border-radius:999px;background:var(--line-2)}
 .v3 .md blockquote > :first-child{margin-top:0}
 .v3 .md blockquote > :last-child{margin-bottom:0}

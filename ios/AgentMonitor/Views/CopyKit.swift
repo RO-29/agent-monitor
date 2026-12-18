@@ -86,9 +86,15 @@ enum SlackFormat {
         while i < src.count {
             let l = src[i]
             if let f = first(l, #"^\s*(`{3,}|~{3,})"#) {
+                let ch = f[1].first ?? "`"
+                let minLen = f[1].count
                 var body: [String] = []
                 var j = i + 1
-                while j < src.count && !src[j].trimmingCharacters(in: .whitespaces).hasPrefix(f[1]) { body.append(src[j]); j += 1 }
+                while j < src.count {
+                    let t = src[j].trimmingCharacters(in: .whitespaces)
+                    if t.count >= minLen && t.allSatisfy({ $0 == ch }) { break }
+                    body.append(src[j]); j += 1
+                }
                 out.append("```\n" + body.joined(separator: "\n") + "\n```")
                 i = j + 1
                 continue

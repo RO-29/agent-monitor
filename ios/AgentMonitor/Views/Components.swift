@@ -387,15 +387,22 @@ private let mdCache: NSCache<NSString, MDBox> = { let c = NSCache<NSString, MDBo
 
 private func parseMarkdown(_ s: String, size: CGFloat) -> AttributedString {
     let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    let src = s.contains("`") ? s : SlackFormat.sub(s, #"(?<![\(<\[])\b(https?://[^\s)<>\]]+[^\s)<>\].,;:!?])"#) { "<\($0[1])>" }
+    let src = MDParser.linkifyBareURLs(s)
     var a = (try? AttributedString(markdown: src, options: opts)) ?? AttributedString(s)
     for run in a.runs {
         let intent = run.inlinePresentationIntent ?? []
         if intent.contains(.code) {
             a[run.range].backgroundColor = run.link == nil ? Tok.codeBg : nil
             a[run.range].font = Typo.mono(size * 0.87, intent.contains(.stronglyEmphasized) ? .semibold : .regular)
-        } else if intent.contains(.stronglyEmphasized), !intent.contains(.emphasized) {
+        } else if intent.contains(.stronglyEmphasized) && intent.contains(.emphasized) {
+            a[run.range].font = Typo.ui(size, .semibold).italic()
+        } else if intent.contains(.stronglyEmphasized) {
             a[run.range].font = Typo.ui(size, .semibold)
+        } else if intent.contains(.emphasized) {
+            a[run.range].font = Typo.ui(size).italic()
+        }
+        if intent.contains(.strikethrough) {
+            a[run.range].strikethroughStyle = .single
         }
         if run.link != nil {
             a[run.range].foregroundColor = Tok.accent
@@ -407,26 +414,10 @@ private func parseMarkdown(_ s: String, size: CGFloat) -> AttributedString {
 /// Block markdown for agent prose (`.wagent`): headings, nested lists, quotes, tables and code fences.
 struct Prose: View {
     let text: String
-    var size: CGFloat = 14
+    var size: CGFloat = 15
     var color: Color = Tok.fg
 
-    enum Block: Hashable {
-        case para(String), heading(String, Int), bullet(String, String, Int), code(String, String), rule, quote(String), table([[String]])
-
-        var kind: String {
-            switch self {
-            case .para: return "p"
-            case .heading: return "h"
-            case .bullet: return "b"
-            case .code: return "c"
-            case .rule: return "r"
-            case .quote: return "q"
-            case .table: return "t"
-            }
-        }
-    }
-
-    private struct IdentifiedBlock: Identifiable { let id: String; let block: Block; let prev: Block? }
+    typealias Block = MDBlock
 
     private final class Box { let blocks: [Block]; init(_ b: [Block]) { blocks = b } }
     private static let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 300; return c }()
@@ -435,175 +426,120 @@ struct Prose: View {
     static func cachedBlocks(_ text: String) -> [Block] {
         let key = text as NSString
         if let hit = cache.object(forKey: key) { return hit.blocks }
-        let b = blocks(text)
+        let b = MDParser.blocks(text)
         cache.setObject(Box(b), forKey: key)
         return b
     }
 
+    static func blocks(_ text: String) -> [Block] {
+        MDParser.blocks(text)
+    }
+
+    var body: some View {
+        ProseBlocks(blocks: Self.cachedBlocks(text), size: size, color: color, depth: 0)
+            .foregroundStyle(color)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct ProseBlocks: View {
+    let blocks: [MDBlock]
+    let size: CGFloat
+    let color: Color
+    let depth: Int
+
+    private struct IdentifiedBlock: Identifiable { let id: String; let block: MDBlock; let prev: MDBlock? }
+
     private func headingSize(_ level: Int) -> CGFloat {
         switch level {
-        case 1: return size * 1.5
-        case 2: return size * 1.26
-        case 3: return size * 1.13
+        case 1: return size * 1.4
+        case 2: return size * 1.2
+        case 3: return size * 1.07
         case 4: return size
-        case 5: return size * 0.87
-        default: return size * 0.8
+        case 5: return size * 0.9
+        default: return size * 0.83
         }
     }
 
     // Matches Cursor Glass block rhythm scaled to body size.
-    private func topGap(prev: Block?, cur: Block) -> CGFloat {
+    private func topGap(prev: MDBlock?, cur: MDBlock) -> CGFloat {
         guard let prev else { return 0 }
         switch cur {
         case .heading(_, let level):
-            return level == 1 ? size * 1.65 : level <= 3 ? size * 1.4 : size * 1.15
-        case .bullet(_, _, let level):
-            if case .heading(_, let hl) = prev { return hl <= 2 ? size * 0.65 : size * 0.4 }
-            if case .bullet = prev { return level > 0 ? size * 0.4 : size * 0.55 }
-            return size * 0.55
+            return level == 1 ? size * 1.35 : level <= 3 ? size * 1.15 : size * 0.95
+        case .list:
+            if case .heading(_, let hl) = prev { return hl <= 2 ? size * 0.5 : size * 0.35 }
+            return depth > 0 ? size * 0.4 : size * 0.5
         case .rule:
-            return size * 1.2
+            return size * 1.0
         case .code, .table:
-            if case .heading(_, let hl) = prev { return hl <= 2 ? size * 0.7 : size * 0.45 }
-            return size * 0.8
+            if case .heading(_, let hl) = prev { return hl <= 2 ? size * 0.55 : size * 0.4 }
+            return depth > 0 ? size * 0.45 : size * 0.72
         case .quote:
-            return size * 0.8
+            return size * 0.72
         case .para:
-            if case .heading(_, let hl) = prev { return hl <= 2 ? size * 0.65 : size * 0.4 }
-            if case .bullet = prev { return size * 0.9 }
-            if case .rule = prev { return size * 1.0 }
-            return size * 0.8
+            if case .heading(_, let hl) = prev { return hl <= 2 ? size * 0.5 : size * 0.35 }
+            if case .list = prev { return size * 0.75 }
+            if case .rule = prev { return size * 0.85 }
+            return size * 0.65
         }
     }
 
     var body: some View {
-        let list = Self.cachedBlocks(text)
-        let rows = list.enumerated().map { idx, blk in
-            IdentifiedBlock(id: "\(blk.kind)\(idx)", block: blk, prev: idx > 0 ? list[idx - 1] : nil)
+        let rows = blocks.enumerated().map { idx, blk in
+            IdentifiedBlock(id: "\(blk.kindTag)\(idx)", block: blk, prev: idx > 0 ? blocks[idx - 1] : nil)
         }
         VStack(alignment: .leading, spacing: 0) {
             ForEach(rows) { ib in
-                let b = ib.block
-                Group {
-                    switch b {
-                    case .para(let s):
-                        Text(markdown(s, size: size)).font(Typo.ui(size)).lineSpacing(size * 0.36)
-                    case .heading(let s, let level):
-                        let hs = headingSize(level)
-                        Text(markdown(s, size: hs))
-                            .font(Typo.ui(hs, .semibold))
-                            .foregroundStyle(level >= 5 ? Tok.fg2 : color)
-                            .lineSpacing(hs * 0.2)
-                            .accessibilityAddTraits(.isHeader)
-                    case .bullet(let mark, let s, let level):
-                        HStack(alignment: .firstTextBaseline, spacing: Tok.s2) {
-                            Text(mark).font(Typo.ui(size, mark.count > 1 ? .medium : .regular))
-                                .foregroundStyle(level == 0 ? Tok.fg2 : Tok.muted)
-                                .frame(minWidth: 16, alignment: .trailing)
-                            Text(markdown(s, size: size)).font(Typo.ui(size)).lineSpacing(size * 0.36)
+                blockView(ib.block)
+                    .padding(.top, topGap(prev: ib.prev, cur: ib.block))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func blockView(_ b: MDBlock) -> some View {
+        switch b {
+        case .para(let s):
+            Text(markdown(s, size: size)).font(Typo.ui(size)).lineSpacing(size * 0.36)
+        case .heading(let s, let level):
+            let hs = headingSize(level)
+            Text(markdown(s, size: hs))
+                .font(Typo.ui(hs, .semibold))
+                .foregroundStyle(level >= 5 ? Tok.fg2 : color)
+                .lineSpacing(hs * 0.2)
+                .accessibilityAddTraits(.isHeader)
+        case .list(let ordered, let items):
+            VStack(alignment: .leading, spacing: depth > 0 ? size * 0.35 : size * 0.45) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    let mark = (ordered || item.isTask) ? item.mark : (depth == 0 ? "•" : depth == 1 ? "◦" : "▪")
+                    HStack(alignment: .firstTextBaseline, spacing: Tok.s2) {
+                        Text(mark)
+                            .font(Typo.ui(size, mark.count > 1 ? .medium : .regular))
+                            .foregroundStyle(depth == 0 ? Tok.fg2 : Tok.muted)
+                            .frame(minWidth: ordered ? 20 : 14, alignment: ordered ? .trailing : .center)
+                        if !item.blocks.isEmpty {
+                            ProseBlocks(blocks: item.blocks, size: size, color: color, depth: min(depth + 1, 4))
                         }
-                        .padding(.leading, CGFloat(level) * 20)
-                    case .quote(let s):
-                        Text(markdown(s, size: size)).font(Typo.ui(size)).foregroundStyle(Tok.fg2).lineSpacing(size * 0.36)
-                            .padding(.leading, 14)
-                            .overlay(alignment: .leading) { Capsule().fill(Tok.line2).frame(width: 3) }
-                    case .code(let lang, let s):
-                        CodeFence(lang: lang, code: s)
-                    case .table(let rows):
-                        MarkdownTable(rows: rows, size: size)
-                    case .rule:
-                        Rectangle().fill(Tok.line).frame(height: 1).padding(.vertical, Tok.s1)
                     }
                 }
-                .padding(.top, topGap(prev: ib.prev, cur: b))
             }
+        case .quote(let children):
+            ProseBlocks(blocks: children, size: size, color: Tok.fg2, depth: depth)
+                .padding(.leading, 14)
+                .overlay(alignment: .leading) { Capsule().fill(Tok.line2).frame(width: 3) }
+        case .code(let lang, let s):
+            if let spec = DiagramSpec.parse(lang: lang, source: s) {
+                AnimatedDiagramView(spec: spec, raw: s, lang: lang)
+            } else {
+                CodeFence(lang: lang, code: s)
+            }
+        case .table(let headers, let align, let rows):
+            MarkdownTable(headers: headers, align: align, rows: rows, size: size)
+        case .rule:
+            Rectangle().fill(Tok.line).frame(height: 1).padding(.vertical, Tok.s1)
         }
-        .foregroundStyle(color)
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    static func blocks(_ text: String) -> [Block] {
-        var out: [Block] = []
-        var para: [String] = []
-        var code: [String]? = nil
-        var lang = ""
-        var fence = "```"
-        func flush() {
-            if !para.isEmpty { out.append(.para(para.joined(separator: "\n"))); para = [] }
-        }
-        let lines = text.components(separatedBy: "\n")
-        var i = 0
-        while i < lines.count {
-            let raw = lines[i]
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            i += 1
-            if code != nil {
-                if line.hasPrefix(fence) { out.append(.code(lang, code!.joined(separator: "\n"))); code = nil } else { code?.append(raw) }
-                continue
-            }
-            if line.hasPrefix("```") || line.hasPrefix("~~~") {
-                flush()
-                fence = String(line.prefix(3))
-                lang = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                code = []
-                continue
-            }
-            if line.isEmpty { flush(); continue }
-            if line.contains("|"), i < lines.count, SlackFormat.first(lines[i], SlackFormat.tableSep) != nil, lines[i].contains("-") {
-                flush()
-                var rows = [tableCells(line)]
-                i += 1
-                while i < lines.count, lines[i].contains("|"), !lines[i].trimmingCharacters(in: .whitespaces).isEmpty {
-                    rows.append(tableCells(lines[i])); i += 1
-                }
-                out.append(.table(rows))
-                continue
-            }
-            if line == "---" || line == "***" || line == "___" { flush(); out.append(.rule); continue }
-            if let h = line.firstIndex(where: { $0 != "#" }), line.hasPrefix("#"), line[h] == " " {
-                flush()
-                out.append(.heading(String(line[h...]).trimmingCharacters(in: .whitespaces), line.distance(from: line.startIndex, to: h)))
-                continue
-            }
-            if line.hasPrefix(">") {
-                flush()
-                var q = [String(line.dropFirst()).trimmingCharacters(in: .whitespaces)]
-                while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).hasPrefix(">") {
-                    q.append(String(lines[i].trimmingCharacters(in: .whitespaces).dropFirst()).trimmingCharacters(in: .whitespaces)); i += 1
-                }
-                out.append(.quote(q.joined(separator: "\n")))
-                continue
-            }
-            let indent = raw.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
-            let level = min(indent / 2, 4)
-            if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ") {
-                flush()
-                var body = String(line.dropFirst(2))
-                var mark = level == 0 ? "•" : level == 1 ? "◦" : "▪"
-                if body.hasPrefix("[ ] ") { mark = "☐"; body = String(body.dropFirst(4)) }
-                if body.lowercased().hasPrefix("[x] ") { mark = "☑"; body = String(body.dropFirst(4)) }
-                out.append(.bullet(mark, body, level))
-                continue
-            }
-            if let dot = line.firstIndex(where: { $0 == "." || $0 == ")" }), dot > line.startIndex,
-               line[..<dot].allSatisfy(\.isNumber), line[line.index(after: dot)...].hasPrefix(" ") {
-                flush()
-                out.append(.bullet(String(line[...dot]), String(line[line.index(dot, offsetBy: 2)...]), level))
-                continue
-            }
-            para.append(raw)
-        }
-        if let c = code { out.append(.code(lang, c.joined(separator: "\n"))) }
-        flush()
-        return out
-    }
-
-    private static func tableCells(_ l: String) -> [String] {
-        var t = l.trimmingCharacters(in: .whitespaces)
-        if t.hasPrefix("|") { t.removeFirst() }
-        if t.hasSuffix("|") { t.removeLast() }
-        return t.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
     }
 }
 
@@ -623,15 +559,19 @@ extension EnvironmentValues {
 
 
 
-/// A fenced code block: a header row with the language and a copy control, then code that scrolls sideways.
+/// A fenced code block: a header row with language (when present) and copy control, line numbers, and scrollable code.
 struct CodeFence: View {
     let lang: String
     let code: String
     @Environment(\.canFillComposer) private var canFill
     var body: some View {
+        let lines = code.isEmpty ? [] : code.split(separator: "\n", omittingEmptySubsequences: false)
+        let lineNums = lines.count <= 500 && !lines.isEmpty ? (1...lines.count).map(String.init).joined(separator: "\n") : ""
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Text(lang.isEmpty ? "code" : lang).font(Typo.mono(11.5, .medium)).foregroundStyle(Tok.muted)
+                if !lang.isEmpty {
+                    Text(lang).font(Typo.mono(11.5, .medium)).foregroundStyle(Tok.muted)
+                }
                 Spacer()
                 if canFill {
                     Button("Insert") {
@@ -643,16 +583,33 @@ struct CodeFence: View {
                 CopyButton(markdown: cleanCommand(code), isCode: true)
             }
             .padding(.leading, Tok.s3).padding(.trailing, Tok.s1)
-            .frame(minHeight: 34)
-            .background(Tok.panel3.opacity(0.6))
+            .frame(minHeight: 31)
+            .background(Tok.panel2.opacity(0.65))
             Rectangle().fill(Tok.line).frame(height: 1)
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(code).font(Typo.mono(13)).foregroundStyle(Tok.fg)
-                    .padding(.horizontal, Tok.s3).padding(.vertical, 10)
+            HStack(alignment: .top, spacing: 0) {
+                if !lineNums.isEmpty {
+                    Text(lineNums)
+                        .font(Typo.mono(13))
+                        .lineSpacing(3)
+                        .foregroundStyle(Tok.muted.opacity(0.65))
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 9).padding(.vertical, 10)
+                        .overlay(alignment: .trailing) { Rectangle().fill(Tok.line).frame(width: 1) }
+                        .accessibilityHidden(true)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(code)
+                        .font(Typo.mono(13))
+                        .lineSpacing(3)
+                        .foregroundStyle(Tok.fg)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, Tok.s3).padding(.vertical, 10)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Tok.panel2, in: RoundedRectangle(cornerRadius: Radius.box))
+        .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.box))
         .clipShape(RoundedRectangle(cornerRadius: Radius.box))
         .overlay(RoundedRectangle(cornerRadius: Radius.box).stroke(Tok.line, lineWidth: 1))
         .contextMenu { CopyMenuItems(markdown: cleanCommand(code), isCode: true) }
@@ -661,42 +618,67 @@ struct CodeFence: View {
 
 /// A markdown table in a grid that scrolls sideways; the first row is the header.
 struct MarkdownTable: View {
+    let headers: [String]
+    var align: [MDTableAlign] = []
     let rows: [[String]]
     var size: CGFloat = 15
-    /// One fixed width per column from its longest cell, so wrapped rows are measured at the width they are drawn.
-    private func widths(_ n: Int) -> [CGFloat] {
+
+    /// One fixed width per column from visible cell text, so wrapped rows match drawn widths.
+    private func widths(_ n: Int, allRows: [[String]]) -> [CGFloat] {
         let ch = (size - 2) * 0.55
         return (0..<n).map { c in
-            let cells = rows.map { c < $0.count ? $0[c] : "" }
+            let cells = allRows.map { c < $0.count ? MDParser.visibleCellText($0[c]) : "" }
             let longest = cells.map(\.count).max() ?? 0
-            // Never narrower than the longest word: a word never splits ("Medi um").
-            let word = cells.flatMap { $0.split(whereSeparator: \.isWhitespace) }.map(\.count).max() ?? 0
-            return max(min(260, max(70, CGFloat(longest) * ch + 20)), min(320, CGFloat(word) * ch * 1.1 + 24))
+            // Never narrower than the longest unbreakable segment (whitespace and "/" wrap in SwiftUI Text).
+            let word = cells.flatMap { $0.split(whereSeparator: { $0.isWhitespace || $0 == "/" }) }.map(\.count).max() ?? 0
+            return max(min(260, max(44, CGFloat(longest) * ch + 22)), min(300, CGFloat(word) * ch * 1.1 + 24))
+        }
+    }
+
+    private func textAlignment(_ a: MDTableAlign) -> TextAlignment {
+        switch a {
+        case .left: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+
+    private func frameAlignment(_ a: MDTableAlign) -> Alignment {
+        switch a {
+        case .left: return .topLeading
+        case .center: return .top
+        case .right: return .topTrailing
         }
     }
 
     var body: some View {
-        let n = rows.map(\.count).max() ?? 0
-        let w = widths(n)
+        let allRows = [headers] + rows
+        let n = headers.count
+        let w = widths(n, allRows: allRows)
         ScrollView(.horizontal, showsIndicators: true) {
             Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { r, row in
+                ForEach(Array(allRows.enumerated()), id: \.offset) { r, row in
                     GridRow {
                         ForEach(0..<n, id: \.self) { c in
+                            let colAlign: MDTableAlign = c < align.count ? align[c] : .left
                             Text(markdown(c < row.count ? row[c] : "", size: max(12, size - 2)))
                                 .font(Typo.ui(max(12, size - 2), r == 0 ? .semibold : .regular))
                                 .foregroundStyle(r == 0 ? Tok.fg2 : Tok.fg)
                                 .lineSpacing(3)
+                                .multilineTextAlignment(textAlignment(colAlign))
                                 .fixedSize(horizontal: false, vertical: true)
-                                .frame(width: w[c] - 22, alignment: .topLeading)
+                                .frame(width: max(20, w[c] - 22), alignment: frameAlignment(colAlign))
                                 .padding(.horizontal, 11).padding(.vertical, 8)
-                                .frame(maxHeight: .infinity, alignment: .topLeading)
+                                .frame(maxHeight: .infinity, alignment: frameAlignment(colAlign))
                                 .background(r == 0 ? Tok.panel2.opacity(0.65) : Color.clear)
+                                .overlay(alignment: .trailing) {
+                                    if c < n - 1 { Rectangle().fill(Tok.line).frame(width: 1) }
+                                }
                         }
                     }
                     if r == 0 {
                         Rectangle().fill(Tok.line2).frame(height: 1).gridCellColumns(n)
-                    } else if r < rows.count - 1 {
+                    } else if r < allRows.count - 1 {
                         Rectangle().fill(Tok.line).frame(height: 1).gridCellColumns(n)
                     }
                 }
@@ -705,8 +687,16 @@ struct MarkdownTable: View {
             .clipShape(RoundedRectangle(cornerRadius: Radius.row))
         }
         .contextMenu {
-            let md = rows.map { "| " + $0.joined(separator: " | ") + " |" }
-            let all = ([md[0], "|" + String(repeating: " --- |", count: n)] + md.dropFirst()).joined(separator: "\n")
+            let escCell: (String) -> String = { $0.replacingOccurrences(of: "|", with: "\\|") }
+            let sep = "|" + (0..<n).map { c in
+                switch c < align.count ? align[c] : .left {
+                case .left: return " --- |"
+                case .center: return " :---: |"
+                case .right: return " ---: |"
+                }
+            }.joined()
+            let md = allRows.map { r in "| " + (0..<n).map { c in escCell(c < r.count ? r[c] : "") }.joined(separator: " | ") + " |" }
+            let all = ([md[0], sep] + md.dropFirst()).joined(separator: "\n")
             CopyMenuItems(markdown: all, label: "Copy Table")
         }
     }
@@ -715,7 +705,7 @@ struct MarkdownTable: View {
 /// Long prose folds to a fixed height with Show more; short prose renders as is.
 struct FoldedProse: View {
     let text: String
-    var size: CGFloat = 17
+    var size: CGFloat = 15
     @State private var open = false
     private var long: Bool { text.count > 1800 || text.components(separatedBy: "\n").count > 40 }
 

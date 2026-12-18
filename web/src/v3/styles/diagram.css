@@ -1,0 +1,190 @@
+/* Animated diagram cards inside Markdown replies (.v3 .am-diag-*). */
+.v3 .md .am-diag-seg > :first-child {
+  margin-top: 0;
+}
+.v3 .md .am-diag-seg > :last-child {
+  margin-bottom: 0;
+}
+.v3 .am-diag-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin: 12px 0;
+  overflow: hidden;
+  max-width: 100%;
+  min-width: 0;
+  background: var(--panel);
+}
+.v3 .am-diag-hd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 29px;
+  padding: 3px 8px 3px 12px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel-2) 60%, var(--panel));
+  font: 11.5px var(--f-mono);
+  color: var(--muted);
+}
+.v3 .am-diag-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.v3 .am-diag-btn {
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  font: 500 11.5px/1 var(--f-ui);
+  padding: 3px 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+.v3 .am-diag-btn:hover,
+.v3 .am-diag-btn.is-on {
+  border-color: var(--line-2);
+  background: var(--panel);
+  color: var(--fg);
+}
+.v3 .am-diag-stage {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 12px 14px;
+  background: var(--panel);
+}
+.v3 .am-diag-svg {
+  display: block;
+  margin: 0 auto;
+  max-width: none;
+  font-family: var(--f-ui);
+}
+.v3 .am-diag-sub-bg {
+  fill: color-mix(in srgb, var(--panel-2) 65%, transparent);
+  stroke: var(--line);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+.v3 .am-diag-sub-lbl {
+  fill: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.v3 .am-diag-node {
+  opacity: 0;
+  transform: translateY(4px);
+  animation: amDiagNodeIn 320ms cubic-bezier(.22, 1, .36, 1) forwards;
+}
+.v3 .am-diag-box {
+  fill: var(--panel);
+  stroke: var(--line-2);
+  stroke-width: 1.15;
+}
+.v3 .am-diag-box.is-term {
+  fill: color-mix(in srgb, var(--panel-2) 78%, var(--panel));
+}
+.v3 .am-diag-box.is-dec {
+  fill: color-mix(in srgb, var(--accent-soft) 55%, var(--panel));
+  stroke: color-mix(in srgb, var(--accent) 45%, var(--line-2));
+}
+.v3 .am-diag-lbl {
+  fill: var(--fg);
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.v3 .am-diag-det {
+  fill: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+.v3 .am-diag-edge-path {
+  fill: none;
+  stroke: var(--fg-2);
+  stroke-opacity: .68;
+  stroke-width: 1.45;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.v3 .am-diag-edge-path.is-thick {
+  stroke: var(--accent);
+  stroke-opacity: .88;
+  stroke-width: 2;
+}
+.v3 .am-diag-edge-mask {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 6;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: amDiagEdgeDraw 460ms cubic-bezier(.22, 1, .36, 1) forwards;
+}
+.v3 .am-diag-edge-solid {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: amDiagEdgeDraw 460ms cubic-bezier(.22, 1, .36, 1) forwards;
+}
+.v3 .am-diag-edge-head,
+.v3 .am-diag-elbl {
+  opacity: 0;
+  animation: amDiagFade 220ms ease-out forwards;
+}
+.v3 .am-diag-elbl-bg {
+  fill: var(--panel);
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.v3 .am-diag-elbl-tx {
+  fill: var(--fg-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+.v3 .am-diag-seq-line {
+  stroke: var(--line-2);
+  stroke-width: 1.1;
+  stroke-dasharray: 4 3;
+}
+.v3 .am-diag-src {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font: 12px/1.55 var(--f-mono);
+  color: var(--fg-2);
+  background: color-mix(in srgb, var(--panel-2) 55%, var(--panel));
+  white-space: pre;
+}
+
+@keyframes amDiagNodeIn {
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes amDiagEdgeDraw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes amDiagFade {
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .v3 .am-diag-node,
+  .v3 .am-diag-edge-head,
+  .v3 .am-diag-elbl {
+    opacity: 1;
+    transform: none;
+    animation: none;
+  }
+  .v3 .am-diag-edge-solid,
+  .v3 .am-diag-edge-mask {
+    stroke-dasharray: none;
+    stroke-dashoffset: 0;
+    animation: none;
+  }
+}
