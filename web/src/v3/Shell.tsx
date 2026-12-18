@@ -162,12 +162,12 @@ function UrlHoverToast() {
 
 function ThemeGlyph({ dark }: { dark: boolean }) {
   return dark ? (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
       <circle cx="8" cy="8" r="3.2" />
       <path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" strokeLinecap="round" />
     </svg>
   ) : (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
       <path d="M12.6 10.1A5.2 5.2 0 0 1 5.9 3.4a5.4 5.4 0 1 0 6.7 6.7Z" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );

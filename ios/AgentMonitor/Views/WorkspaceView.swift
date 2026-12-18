@@ -322,13 +322,14 @@ struct WorkspaceView: View {
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                 ForEach(waiting) { t in row(t, .need) }
             } header: {
-                Text("Needs you · \(n)").font(.subheadline.weight(.semibold)).foregroundStyle(Tok.need).textCase(nil)
+                Text("Needs you · \(n)").font(Typo.ui(13, .medium)).foregroundStyle(Tok.need).textCase(nil)
             }
         }
     }
 
     private func row(_ t: V3Thread, _ g: ThreadGroup) -> some View {
         let resume = resumeCommand(tool: t.agent, sessionID: nativeID(t), cwd: t.cwd, configDir: store.claudeDirs[t.profile ?? ""])
+        let selected = sizeClass == .regular && store.workspacePath.first == t.id
         return ThreadRow(t: t, group: g)
             .background {
                 if sizeClass == .regular { Color.clear } else { NavigationLink(value: t.id) { EmptyView() }.opacity(0) }
@@ -336,9 +337,16 @@ struct WorkspaceView: View {
             .contentShape(Rectangle())
             .simultaneousGesture(TapGesture().onEnded { store.workspacePath = [t.id] }, including: sizeClass == .regular ? .all : .subviews)
             .hoverEffect(.highlight)
-            .listRowBackground(sizeClass == .regular && store.workspacePath.first == t.id ? Tok.panel3.opacity(0.65) : Tok.bg)
-            .listRowSeparatorTint(Tok.line)
-            .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 16))
+            .listRowSeparator(.hidden)
+            .listRowBackground(
+                Tok.bg.overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(selected ? Tok.chipActive : Color.clear)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 1)
+                )
+            )
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             .swipeActions(edge: .trailing) {
                 if t.machine == nil {
                     if g == .working {
@@ -596,6 +604,8 @@ struct InlineError: View {
 
 struct ThreadRow: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .footnote) private var dotBaselineOffset: CGFloat = 4.5
     let t: V3Thread
     let group: ThreadGroup
 
@@ -639,23 +649,24 @@ struct ThreadRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 9) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             ZStack {
                 if let dot {
-                    if group == .working { WorkingPulse() } else { StatusDot(color: dot, size: group == .settled ? 6 : 7) }
+                    if group == .working { WorkingPulse(size: 5) } else { StatusDot(color: dot, size: 5) }
                 }
             }
-            .frame(width: 10)
-            VStack(alignment: .leading, spacing: 3) {
+            .frame(width: 8)
+            .alignmentGuide(.firstTextBaseline) { $0.height / 2 + dotBaselineOffset }
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if t.isPinned {
                         Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Tok.accent)
                             .accessibilityLabel("Pinned")
                     }
                     Text(t.name)
-                        .font(Typo.ui(14, group == .settled ? .regular : .medium))
+                        .font(Typo.ui(13, group == .settled ? .regular : .medium))
                         .foregroundStyle(group == .settled ? Tok.fg2 : Tok.fg)
-                        .lineLimit(2)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     Spacer(minLength: 4)
                     Text(relativeTime(t.lastAt)).font(Typo.ui(12)).monospacedDigit().foregroundStyle(Tok.muted)
                 }
@@ -690,8 +701,8 @@ struct ThreadRow: View {
                 .lineLimit(1)
             }
         }
-        .padding(.vertical, 7)
-        .frame(minHeight: 48)
+        .padding(.vertical, 4)
+        .frame(minHeight: 36)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityValue(group.label)

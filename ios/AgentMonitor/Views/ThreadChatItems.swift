@@ -54,9 +54,10 @@ struct NewLine: View {
 
 /// Pulsing run dot (`.d-run`).
 struct WorkingPulse: View {
+    var size: CGFloat = 7
     @State private var on = false
     var body: some View {
-        StatusDot(color: Tok.run, size: 7)
+        StatusDot(color: Tok.run, size: size)
             .background(Circle().fill(Tok.runSoft).scaleEffect(on ? 2.2 : 1.2))
             .onAppear { withAnimation(.easeInOut(duration: 0.8).repeatForever()) { on = true } }
     }

@@ -86,7 +86,7 @@ export function UtilityRailToggle() {
       aria-label={open ? "Hide utility rail" : "Show utility rail"}
       aria-pressed={open}
     >
-      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
         <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2" />
         <path d="M10.5 3v10" />
       </svg>
@@ -131,7 +131,7 @@ export function RightUtilityRail({
       <div className="cn-rail-list">
         {hasFiles && (
           <button type="button" className={`cn-rail-item${filesOpen ? " is-active" : ""}`} onClick={onFiles} aria-pressed={filesOpen}>
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
               <path d="M3.5 2.5h5.2L12.5 6.3v7.2h-9z" strokeLinejoin="round" />
               <path d="M8.5 2.5v4h4" strokeLinejoin="round" />
             </svg>
@@ -139,13 +139,13 @@ export function RightUtilityRail({
           </button>
         )}
         <button type="button" className="cn-rail-item" disabled={!openDiff} onClick={() => openDiff?.()} title={openDiff ? "Open diff review drawer" : "No Git diff available for this thread"}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
             <path d="M8 3.2v9.6M3.2 8h9.6" strokeLinecap="round" />
           </svg>
           <span>Changes</span>
         </button>
         <button type="button" className={`cn-rail-item${approvalsOpen ? " is-active" : ""}`} onClick={onApprovals} aria-pressed={approvalsOpen}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
             <path d="M2.5 9.2 4.2 3.5h7.6l1.7 5.7v3.3h-11z" strokeLinejoin="round" />
             <path d="M2.5 9.2h3.1l.9 1.6h3l.9-1.6h3.1" strokeLinejoin="round" />
           </svg>
@@ -153,7 +153,7 @@ export function RightUtilityRail({
           {ny.count > 0 && <span className="cn-nav-badge">{ny.count > 99 ? "99+" : ny.count}</span>}
         </button>
         <button type="button" className={`cn-rail-item${termOpen && hasTerminal ? " is-active" : ""}`} disabled={!hasTerminal} onClick={toggleTerm} aria-pressed={termOpen && hasTerminal} title={hasTerminal ? "Toggle terminal (ctrl+`)" : "Select a thread with a folder to open terminal"}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
             <rect x="2" y="3" width="12" height="10" rx="1.8" />
             <path d="M4.8 6.4 6.8 8 4.8 9.6M8.2 9.8h3" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
@@ -161,7 +161,7 @@ export function RightUtilityRail({
         </button>
         {canSplit && onSplit && (
           <button type="button" className={`cn-rail-item${isSplit ? " is-active" : ""}`} onClick={onSplit} aria-pressed={isSplit} title="Toggle split view (⇧⌘D)">
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
               <rect x="2" y="3" width="12" height="10" rx="1.8" />
               <path d="M8 3v10" />
             </svg>

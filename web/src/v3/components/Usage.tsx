@@ -184,15 +184,15 @@ export function UsageMini({ focus }: { focus?: string }) {
         <span className={`cn-live-dot ${live.connected ? "ok" : "warn"}`} aria-hidden="true" />
         <span className="cn-usage-lbl">{primaryLabel}</span>
         {extraCount > 0 && <span className="cn-usage-ext">+{extraCount}</span>}
-        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
           <path d="M4.5 9.5 8 6l3.5 3.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </button>
       <Link to="/w/search" className="cn-icon-btn" title="Full transcript search" aria-label="Full transcript search">
-        <NavIcon name="search" />
+        <NavIcon name="search" strokeWidth={1.5} />
       </Link>
       <Link to="/settings" className="cn-icon-btn" title="Settings" aria-label="Settings">
-        <NavIcon name="settings" />
+        <NavIcon name="settings" strokeWidth={1.5} />
       </Link>
     </div>
   );

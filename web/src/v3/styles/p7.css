@@ -138,7 +138,7 @@
 .v3 .ws .wu-att .wu-file b{font:600 9.5px/22px var(--mono,ui-monospace,monospace);background:var(--panel-3);color:var(--muted);border-radius:4px;padding:0 4px}
 /* Linked chip in the thread header */
 .v3 .ws .wlnk{position:relative;flex:none}
-.v3 .ws .wlnk-b{display:inline-flex;align-items:center;gap:6px;max-width:260px;height:26px;padding:0 9px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel-2);color:var(--fg);font-size:12.5px;cursor:pointer;white-space:nowrap}
+.v3 .ws .wlnk-b{display:inline-flex;align-items:center;gap:6px;max-width:260px;height:26px;padding:0 9px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel-2);color:var(--fg);font-size:12px;cursor:pointer;white-space:nowrap}
 .v3 .ws .wlnk-b:hover{background:var(--panel-3)}
 .v3 .ws .wlnk-b .wchev{color:var(--muted);font-size:10px}
 .v3 .ws .wlnk-p{position:absolute;left:0;top:calc(100% + 6px);z-index:30;width:min(420px,calc(100vw - 32px));max-height:min(70vh,560px);overflow:auto;background:var(--panel);border:1px solid var(--line-2);border-radius:8px;box-shadow:var(--shadow);padding:6px 6px 8px}

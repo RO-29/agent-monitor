@@ -70,7 +70,7 @@
   align-items: center;
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.01em;
   border: 1px solid color-mix(in srgb, var(--accent, #60a5fa) 35%, var(--line-2, transparent));
@@ -130,7 +130,7 @@
   gap: 3px;
 }
 .w5-phase-name {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--fg, inherit);
 }
@@ -145,7 +145,7 @@
 }
 .w5-phase-status {
   margin-left: 6px;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--muted, #888);
 }
 
@@ -198,7 +198,7 @@
   border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.1));
 }
 .w5-modal-title {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
 }
 .w5-modal-body {
@@ -323,7 +323,7 @@
   }
 }
 .w5-err {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--err, #f87171);
 }
 .w5-select {
@@ -333,7 +333,7 @@
   border: 1px solid var(--line-2, rgba(255, 255, 255, 0.14));
   background: var(--bg, rgba(0, 0, 0, 0.2));
   color: var(--fg, inherit);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .w5-side-kv {
   display: flex;

@@ -34,27 +34,38 @@ return false;
 """
 
 private let kFocusSearch = """
-(() => {
+const ws = document.querySelector('.ws');
+if (!ws) return false;
+if (window.matchMedia('(max-width:760px)').matches && ws.classList.contains('has-sel')) return false;
+if (ws.classList.contains('lay-l') && window.matchMedia('(min-width:761px)').matches && window.__amLayout?.().left && window.__amToggle) {
+  window.__amToggle('left');
+}
+const list = ws.querySelector('.wlist-col');
+const tryFocus = () => {
+  if (!list || getComputedStyle(list).display === 'none' || getComputedStyle(list).visibility === 'hidden') return false;
   const inp = document.querySelector('.sb-find-in');
   if (!inp) return false;
-  const visible = () => {
-    const r = inp.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 && getComputedStyle(inp).visibility !== 'hidden';
-  };
-  if (!visible()) {
-    const ws = document.querySelector('.ws.lay-l');
-    if (ws && window.matchMedia('(min-width:761px)').matches && window.__amLayout?.().left && window.__amToggle) {
-      window.__amToggle('left');
-      requestAnimationFrame(() => requestAnimationFrame(() => { inp.focus(); inp.select(); }));
-      return true;
-    }
-    return false;
-  }
+  const r = inp.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return false;
   inp.focus();
   inp.select();
   return document.activeElement === inp;
-})();
+};
+if (!document.querySelector('.sb-find-in')) {
+  const tog = document.querySelector('[data-sb-find-toggle]');
+  if (!tog) return false;
+  tog.click();
+}
+return await new Promise((resolve) => {
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve(tryFocus())));
+});
 """
+
+private let kCanvasBg = NSColor(name: nil) { app in
+    app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        ? NSColor(srgbRed: 0.098, green: 0.098, blue: 0.098, alpha: 1)
+        : NSColor(srgbRed: 0.976, green: 0.976, blue: 0.980, alpha: 1)
+}
 
 final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate {
     let web: WKWebView
@@ -91,8 +102,9 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         vibrancy.frame = win.contentView?.bounds ?? NSRect(x: 0, y: 0, width: 1360, height: 860)
         vibrancy.material = .windowBackground
         vibrancy.blendingMode = .withinWindow
-        vibrancy.state = .followsWindowActiveState
+        vibrancy.state = .active
         vibrancy.autoresizingMask = [.width, .height]
+        win.backgroundColor = kCanvasBg
         win.contentView = vibrancy
 
         web.translatesAutoresizingMaskIntoConstraints = false
@@ -226,8 +238,8 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         window?.performZoom(nil)
     }
     func focusSearch() {
-        web.evaluateJavaScript(kFocusSearch) { [weak self] r, _ in
-            if (r as? Bool) != true { self?.go("/w/search") }
+        web.callAsyncJavaScript(kFocusSearch, arguments: [:], in: nil, in: .page) { [weak self] r in
+            if (try? r.get() as? Bool) != true { self?.go("/w/search") }
         }
     }
 
@@ -300,7 +312,7 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         } else if mode == "dark" {
             window?.backgroundColor = NSColor(srgbRed: 0.098, green: 0.098, blue: 0.098, alpha: 1)
         } else {
-            window?.backgroundColor = .windowBackgroundColor
+            window?.backgroundColor = kCanvasBg
         }
     }
 

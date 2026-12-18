@@ -15,7 +15,7 @@ const PATHS: Record<string, string> = {
 export function NavIcon({ name, strokeWidth }: { name: keyof typeof PATHS | string; strokeWidth?: number }) {
   return (
     <svg className="navico" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-      <path d={PATHS[name] || ""} fill="none" stroke="currentColor" strokeWidth={name === "more" ? 3 : (strokeWidth ?? 1.6)} strokeLinecap="round" strokeLinejoin="round" />
+      <path d={PATHS[name] || ""} fill="none" stroke="currentColor" strokeWidth={name === "more" ? 3 : (strokeWidth ?? 1.5)} strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -24,7 +24,7 @@ export function NavIcon({ name, strokeWidth }: { name: keyof typeof PATHS | stri
 export function Glyph({ name, size = 14 }: { name: string; size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" style={{ display: "block" }}>
-      <path d={PATHS[name] || ""} fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+      <path d={PATHS[name] || ""} fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

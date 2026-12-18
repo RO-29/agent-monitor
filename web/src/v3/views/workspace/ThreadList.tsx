@@ -104,7 +104,7 @@ const settleLabel = (r: WRow) => (r.group === "settled" && !r.snoozedUntil && !(
 
 function PinIcon() {
   return (
-    <svg className="wpin" viewBox="0 0 16 16" width="11" height="11" aria-label="Pinned" role="img">
+    <svg className="wpin" viewBox="0 0 16 16" width="12" height="12" aria-label="Pinned" role="img">
       <path d="M10.5 1.5 14.5 5.5 12 6.5 9.5 9 9.8 12.2 8.6 13.4 5.8 10.2 2.5 13.5 2.5 13.5 5.8 10.2 2.6 7.4 3.8 6.2 7 6.5 9.5 4z" fill="currentColor" />
     </svg>
   );
@@ -235,7 +235,7 @@ function RowBtn({ r, sel, child, inProj, onMenu }: { r: WRow; sel: boolean; chil
       <Link to={to} className={`sb-row ${child ? "child" : ""} ${r.group === "need" ? "need" : ""}`} role="option" aria-selected={sel} data-id={r.id} onContextMenu={ctx} onClick={(e) => e.altKey && openBeside(rid) && e.preventDefault()} title={tipParts.join(" · ")}>
         <span className={`sb-dot ${dc} ${dc === "run" ? "wpulse" : ""}`} role="img" title={DOT_LABEL[dc]} aria-label={DOT_LABEL[dc]} />
         <span className="sb-ti">
-          {child && <AgentIcon agent={r.agent} size={12} />}
+          {child && <AgentIcon agent={r.agent} size={14} />}
           {r.pinned && <PinIcon />}
           <span className="sb-ti-t">{r.title}</span>
         </span>
@@ -482,6 +482,12 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
   const [menu, setMenu] = useState<{ r: WRow; x: number; y: number; anchor?: HTMLElement } | null>(null);
   const [open, setOpenSet] = useState<Set<string>>(new Set());
   const [q, setQ] = useState("");
+  const [findOpen, setFindOpen] = useState(false);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const findToggleRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (findOpen) requestAnimationFrame(() => findInputRef.current?.focus());
+  }, [findOpen]);
   const demo = import.meta.env.DEV && new URLSearchParams(window.location.search).get("sbdemo") === "1";
   const [settledShown, setSettledShown] = useState(demo ? 3 : SETTLED_SHOWN);
   const fleet = useFleet();
@@ -620,12 +626,12 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
           aria-label={theme === "dark" ? "Switch to Light theme" : "Switch to Dark theme"}
         >
           {theme === "dark" ? (
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
               <circle cx="8" cy="8" r="3.2" />
               <path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" strokeLinecap="round" />
             </svg>
           ) : (
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
               <path d="M12.6 10.1A5.2 5.2 0 0 1 5.9 3.4a5.4 5.4 0 1 0 6.7 6.7Z" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           )}
@@ -634,63 +640,27 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
       </div>
       <nav className="cn-sb-nav" aria-label="Primary navigation">
         <Link to="/w/new" className={`cn-sb-nav-row${loc.pathname === "/w/new" ? " is-active" : ""}`}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
             <path d="M11.2 2.4 13.6 4.8 6 12.4H3.6V10z" strokeLinejoin="round" />
           </svg>
           <span>New Chat</span>
         </Link>
         <Link to="/now" className="cn-sb-nav-row">
-          <NavIcon name="now" strokeWidth={1.85} />
+          <NavIcon name="now" strokeWidth={1.5} />
           <span>Now</span>
         </Link>
         <Link to="/needs" className="cn-sb-nav-row">
-          <NavIcon name="needs" strokeWidth={1.85} />
+          <NavIcon name="needs" strokeWidth={1.5} />
           <span>Needs you</span>
           {needCount > 0 && <span className="cn-nav-badge">{needCount > 99 ? "99+" : needCount}</span>}
         </Link>
         <Link to="/tasks" className="cn-sb-nav-row">
-          <NavIcon name="tasks" strokeWidth={1.85} />
+          <NavIcon name="tasks" strokeWidth={1.5} />
           <span>Tasks</span>
           {reviewCount > 0 && <span className="cn-nav-badge">{reviewCount > 99 ? "99+" : reviewCount}</span>}
         </Link>
       </nav>
       <div className="sb-top">
-        <div className="sb-find">
-          <svg className="sb-find-i" viewBox="0 0 16 16" width="13" height="13" aria-hidden>
-            <path d="M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.4 10.4 13.5 13.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          </svg>
-          <input
-            className="sb-find-in"
-            type="search"
-            value={q}
-            placeholder="Filter threads..."
-            aria-label="Filter this list"
-            onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                setQ("");
-                e.currentTarget.blur();
-              } else if (e.key === "Enter" && q.trim()) {
-                e.preventDefault();
-                const first = GROUPS.map((g) => (shown.top.get(g.key) || [])[0]).find(Boolean);
-                if (first && withoutChips(q)) nav(`/w/${encodeURIComponent(first.id)}`);
-                else if (groups[0] && ts.q === q.trim() && !ts.loading) nav(hrefOf(groups[0]));
-                else if (first) nav(`/w/${encodeURIComponent(first.id)}`);
-              }
-            }}
-          />
-          {q ? (
-            <button type="button" className="sb-find-x" aria-label="Clear the filter" title="Clear the filter (Esc)" onClick={() => setQ("")}>
-              <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden>
-                <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-              </svg>
-            </button>
-          ) : (
-            <button type="button" className="cn-kbd-btn" onClick={() => shell.openPalette()} title="Quick search everything (⌘K)">
-              ⌘K
-            </button>
-          )}
-        </div>
         <div className="cn-sb-filters">
           {fleet.machines.length > 1 ? (
             <div className="cn-filter-wrap" ref={mRef}>
@@ -703,7 +673,7 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
                 title="Filter by machine"
               >
                 <span>{machineLabel}</span>
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
                   <path d="M4.5 6.5 8 10l3.5-3.5" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </button>
@@ -740,7 +710,69 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
           >
             {groupBy === "state" ? "By state" : "By project"}
           </button>
+          <button
+            ref={findToggleRef}
+            type="button"
+            data-sb-find-toggle=""
+            className={`sb-find-tog${findOpen || q ? " is-active" : ""}`}
+            aria-label={q ? "Clear and hide thread filter" : findOpen ? "Hide thread filter" : "Filter threads"}
+            aria-expanded={findOpen || !!q}
+            title={q ? "Clear and hide thread filter" : findOpen ? "Hide thread filter" : "Filter threads"}
+            onClick={() => {
+              if (findOpen || q) {
+                setQ("");
+                setFindOpen(false);
+              } else {
+                setFindOpen(true);
+              }
+            }}
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+              <path d="M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.4 10.4 13.5 13.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </button>
         </div>
+        {(findOpen || q.length > 0) && (
+          <div className="sb-find">
+            <svg className="sb-find-i" viewBox="0 0 16 16" width="14" height="14" aria-hidden>
+              <path d="M7 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.4 10.4 13.5 13.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+            <input
+              ref={findInputRef}
+              className="sb-find-in"
+              type="search"
+              value={q}
+              placeholder="Filter threads..."
+              aria-label="Filter this list"
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setQ("");
+                  setFindOpen(false);
+                  requestAnimationFrame(() => findToggleRef.current?.focus());
+                } else if (e.key === "Enter" && q.trim()) {
+                  e.preventDefault();
+                  const first = GROUPS.map((g) => (shown.top.get(g.key) || [])[0]).find(Boolean);
+                  if (first && withoutChips(q)) nav(`/w/${encodeURIComponent(first.id)}`);
+                  else if (groups[0] && ts.q === q.trim() && !ts.loading) nav(hrefOf(groups[0]));
+                  else if (first) nav(`/w/${encodeURIComponent(first.id)}`);
+                }
+              }}
+            />
+            {q ? (
+              <button type="button" className="sb-find-x" aria-label="Clear the filter" title="Clear the filter (Esc)" onClick={() => setQ("")}>
+                <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden>
+                  <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              </button>
+            ) : (
+              <button type="button" className="cn-kbd-btn" onClick={() => shell.openPalette()} title="Quick search everything (⌘K)">
+                ⌘K
+              </button>
+            )}
+          </div>
+        )}
       </div>
       {notice}
       <BgAll rows={rows} />

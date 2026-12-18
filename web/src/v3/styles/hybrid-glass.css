@@ -1,7 +1,7 @@
 /* Hybrid Glass components: every class is flat .v3 .hg-* with zero nested class leaks. */
 
 /* Context ring gauge & unified composer pills */
-.v3 .hg-ctx{display:inline-flex;align-items:center;gap:5px;padding:2px 8px 2px 5px;border:1px solid var(--line);border-radius:999px;background:var(--panel-2);font:500 11.5px var(--f-mono);color:var(--fg-2);white-space:nowrap;flex:none;font-variant-numeric:tabular-nums}
+.v3 .hg-ctx{display:inline-flex;align-items:center;gap:5px;padding:2px 8px 2px 5px;border:1px solid var(--line);border-radius:999px;background:var(--panel-2);font:500 12px var(--f-mono);color:var(--fg-2);white-space:nowrap;flex:none;font-variant-numeric:tabular-nums}
 .v3 .hg-ctx.warn{border-color:color-mix(in srgb,var(--need) 45%,var(--line));color:var(--need)}
 .v3 .hg-ctx.err{border-color:color-mix(in srgb,var(--err) 45%,var(--line));color:var(--err)}
 .v3 .hg-ctx-svg{display:block;flex:none;transform:rotate(-90deg)}
@@ -16,9 +16,9 @@
 .v3 .hg-pill-lbl{font-size:11px;color:var(--muted)}
 .v3 .hg-pill-val{color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-.v3 .hg-bar-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--fg-2);font:500 11.5px var(--f-ui);cursor:pointer;white-space:nowrap;flex:none}
-.v3 .hg-bar-pill:hover{border-color:var(--line-2);color:var(--fg);background:var(--cn-hover)}
-.v3 .hg-bar-pill.on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.v3 .hg-bar-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 7px;border:0;border-radius:6px;background:transparent;color:var(--fg-2);font:500 12px var(--f-ui);cursor:pointer;white-space:nowrap;flex:none}
+.v3 .hg-bar-pill:hover{color:var(--fg);background:var(--cn-hover)}
+.v3 .hg-bar-pill.on{color:var(--fg);background:var(--cn-active)}
 .v3 .hg-bar-add{color:var(--ok)}
 .v3 .hg-bar-del{color:var(--err)}
 
@@ -39,21 +39,21 @@
 
 /* Inline edit card inside chat feed */
 .v3 .hg-edit{border:1px solid var(--line);border-radius:12px;background:var(--panel-2);overflow:hidden;margin:2px 0}
-.v3 .hg-edit-hd{display:flex;align-items:center;gap:8px;padding:7px 11px;min-width:0;font-size:12.5px}
+.v3 .hg-edit-hd{display:flex;align-items:center;gap:8px;padding:7px 11px;min-width:0;font-size:12px}
 .v3 .hg-edit-tog{display:flex;align-items:center;gap:8px;flex:1;min-width:0;border:0;background:none;padding:0;text-align:left;color:var(--fg);font:inherit;cursor:pointer}
 .v3 .hg-edit-tog:hover{color:var(--accent)}
-.v3 .hg-edit-st{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:5px;font:700 10.5px var(--f-mono);flex:none;background:var(--panel-3);color:var(--fg-2)}
+.v3 .hg-edit-st{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:5px;font:700 11px var(--f-mono);flex:none;background:var(--panel-3);color:var(--fg-2)}
 .v3 .hg-edit-st.add{background:var(--ok-soft);color:var(--ok)}
 .v3 .hg-edit-st.del{background:var(--err-soft);color:var(--err)}
 .v3 .hg-edit-st.mod{background:var(--need-soft);color:var(--need)}
-.v3 .hg-edit-path{font:500 12.5px var(--f-mono);color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
-.v3 .hg-edit-stat{display:inline-flex;align-items:center;gap:6px;font:500 11.5px var(--f-mono);font-variant-numeric:tabular-nums;flex:none}
-.v3 .hg-edit-open{border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg-2);padding:3px 9px;font:500 11.5px var(--f-ui);cursor:pointer;white-space:nowrap;flex:none}
+.v3 .hg-edit-path{font:500 12px var(--f-mono);color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+.v3 .hg-edit-stat{display:inline-flex;align-items:center;gap:6px;font:500 12px var(--f-mono);font-variant-numeric:tabular-nums;flex:none}
+.v3 .hg-edit-open{border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg-2);padding:3px 9px;font:500 12px var(--f-ui);cursor:pointer;white-space:nowrap;flex:none}
 .v3 .hg-edit-open:hover{border-color:var(--line-2);color:var(--fg)}
 .v3 .hg-edit-files{border-top:1px solid var(--line);padding:6px 10px;display:flex;flex-direction:column;gap:2px}
 .v3 .hg-edit-frow{display:flex;align-items:center;gap:8px;width:100%;border:0;background:none;padding:4px 6px;border-radius:6px;text-align:left;font:12px var(--f-mono);color:var(--fg-2);cursor:pointer;min-width:0}
 .v3 .hg-edit-frow:hover{background:color-mix(in srgb,var(--fg) 5%,transparent);color:var(--fg)}
-.v3 .hg-edit-pre{border-top:1px solid var(--line);background:var(--canvas);max-height:260px;overflow:auto;font:11.5px/1.5 var(--f-mono);padding:6px 0}
+.v3 .hg-edit-pre{border-top:1px solid var(--line);background:var(--canvas);max-height:260px;overflow:auto;font:12px/1.5 var(--f-mono);padding:6px 0}
 .v3 .hg-dl{padding:0 12px;white-space:pre-wrap;word-break:break-word;color:var(--fg-2)}
 .v3 .hg-dl.add{background:var(--ok-soft);color:var(--fg)}
 .v3 .hg-dl.del{background:var(--err-soft);color:var(--fg)}

@@ -1,5 +1,5 @@
 // Whisper-quiet 38px top tab strip tracking open/recent threads like Cursor.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { WRow } from "./rows";
 import { rowThreadStatus, STATUS_META } from "./threadStatus";
@@ -83,6 +83,13 @@ export function ThreadTabs({
   onClose: (id: string) => void;
 }) {
   const nav = useNavigate();
+  const activeTabRef = useRef<HTMLDivElement | null>(null);
+  const hasActiveTab = !!activeId && tabs.some((tab) => tab.id === activeId);
+
+  useEffect(() => {
+    if (hasActiveTab) activeTabRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeId, hasActiveTab]);
+
   return (
     <div className="cn-tabs" role="tablist" aria-label="Open threads">
       {tabs.map((tab) => {
@@ -90,6 +97,7 @@ export function ThreadTabs({
         return (
           <div
             key={tab.id}
+            ref={active ? activeTabRef : undefined}
             role="tab"
             aria-selected={active}
             tabIndex={active ? 0 : -1}
