@@ -322,7 +322,10 @@ struct WorkspaceView: View {
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                 ForEach(waiting) { t in row(t, .need) }
             } header: {
-                Text("Needs you · \(n)").font(Typo.ui(12, .medium)).foregroundStyle(Tok.need).textCase(nil)
+                Text("Needs you · \(n)")
+                    .font(Typo.ui(sizeClass, compact: 14, regular: 12, sizeClass == .compact ? .semibold : .medium))
+                    .foregroundStyle(Tok.need)
+                    .textCase(nil)
             }
         }
     }
@@ -605,10 +608,14 @@ struct InlineError: View {
 struct ThreadRow: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @ScaledMetric(relativeTo: .footnote) private var dotBaselineOffset: CGFloat = 4.5
+    @ScaledMetric(relativeTo: .callout) private var compactDotBaselineOffset: CGFloat = 5.5
+    @ScaledMetric(relativeTo: .body) private var compactDotWidth: CGFloat = 10
     let t: V3Thread
     let group: ThreadGroup
     var selected = false
+    private var isCompact: Bool { sizeClass == .compact }
 
     private var dot: Color? {
         switch group {
@@ -653,11 +660,12 @@ struct ThreadRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             ZStack {
                 if let dot {
-                    if group == .working { WorkingPulse(size: 5) } else { StatusDot(color: dot, size: 5) }
+                    let dotSize: CGFloat = isCompact ? 7 : 5
+                    if group == .working { WorkingPulse(size: dotSize) } else { StatusDot(color: dot, size: dotSize) }
                 }
             }
-            .frame(width: 8)
-            .alignmentGuide(.firstTextBaseline) { $0.height / 2 + dotBaselineOffset }
+            .frame(width: isCompact ? compactDotWidth : 8)
+            .alignmentGuide(.firstTextBaseline) { $0.height / 2 + (isCompact ? compactDotBaselineOffset : dotBaselineOffset) }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if t.isPinned {
@@ -665,15 +673,19 @@ struct ThreadRow: View {
                             .accessibilityLabel("Pinned")
                     }
                     Text(t.name)
-                        .font(Typo.ui(13, group == .need ? .medium : .regular))
+                        .font(isCompact
+                              ? Typo.ui(16, group == .settled ? .regular : .medium)
+                              : Typo.ui(13, group == .need ? .medium : .regular))
                         .foregroundStyle(selected || group == .need ? Tok.fg : Tok.fg2)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .lineLimit(isCompact
+                                   ? (dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                                   : (dynamicTypeSize.isAccessibilitySize ? 2 : 1))
                     Spacer(minLength: 4)
-                    Text(relativeTime(t.lastAt)).font(Typo.ui(12)).monospacedDigit().foregroundStyle(Tok.muted)
+                    Text(relativeTime(t.lastAt)).font(Typo.ui(sizeClass, compact: 14, regular: 12)).monospacedDigit().foregroundStyle(Tok.muted)
                 }
                 HStack(spacing: 5) {
-                    AgentGlyph(agent: t.agent, size: 12)
-                    ProjectGlyph(name: t.repoName, cwd: t.machine == nil ? t.cwd : nil, size: 12)
+                    AgentGlyph(agent: t.agent, size: isCompact ? 14 : 12)
+                    ProjectGlyph(name: t.repoName, cwd: t.machine == nil ? t.cwd : nil, size: isCompact ? 14 : 12)
                     if let m = t.machine {
                         Text(m)
                             .font(.caption2.weight(.semibold))
@@ -696,14 +708,14 @@ struct ThreadRow: View {
                     }
                     Text(subtitle)
                         .foregroundStyle(group == .need ? Tok.need : group == .working ? Tok.fg2 : Tok.muted)
-                        .lineLimit(1)
+                        .lineLimit(isCompact && dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 }
-                .font(Typo.ui(12))
-                .lineLimit(1)
+                .font(Typo.ui(sizeClass, compact: 14, regular: 12))
+                .lineLimit(isCompact && dynamicTypeSize.isAccessibilitySize ? nil : 1)
             }
         }
-        .padding(.vertical, 4)
-        .frame(minHeight: 36)
+        .padding(.vertical, isCompact ? 10 : 4)
+        .frame(minHeight: isCompact ? 56 : 36)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityValue(group.label)

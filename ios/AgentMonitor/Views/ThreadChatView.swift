@@ -10,7 +10,10 @@ enum ChatTarget: Hashable {
 // /api/orch/stream after one GET /api/orch/threads/{id}. Pending approvals, a terminal question and the message box follow.
 struct ThreadChatView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @ScaledMetric(relativeTo: .subheadline) private var compactDotBaseline: CGFloat = 4.5
     let threadID: String
+    private var isCompact: Bool { sizeClass == .compact }
     private var fullscreen: Bool { store.chatFullscreen }
 
     @State private var items: [String: WItem] = [:]
@@ -206,17 +209,17 @@ struct ThreadChatView: View {
                 Circle()
                     .fill(failed > 0 ? Tok.err : Tok.muted)
                     .frame(width: failed > 0 ? 4 : 3, height: failed > 0 ? 4 : 3)
-                    .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 3.5 }
+                    .alignmentGuide(.firstTextBaseline) { $0.height / 2 + (isCompact ? compactDotBaseline : 3.5) }
                 (Text("Script ran \(kids.count) \(kids.count == 1 ? "tool call" : "tool calls")").foregroundStyle(Tok.muted)
                     + Text(failed > 0 ? " · \(failed) failed" : "").foregroundStyle(Tok.err))
-                    .font(Typo.ui(13))
+                    .font(Typo.ui(sizeClass, compact: 14.5, regular: 13))
                     .fixedSize(horizontal: false, vertical: true)
                 Image(systemName: open ? "chevron.down" : "chevron.right")
                     .font(.caption2)
                     .foregroundStyle(Tok.muted)
             }
             .padding(.vertical, 4)
-            .frame(minHeight: 36)
+            .frame(minHeight: isCompact ? 44 : 36)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -753,7 +756,7 @@ struct ThreadChatView: View {
     }
 
     @ViewBuilder private func chatItemsStack(_ target: ChatTarget) -> some View {
-        LazyVStack(alignment: .leading, spacing: 11) {
+        LazyVStack(alignment: .leading, spacing: isCompact ? 14 : 11) {
             Color.clear.frame(height: 1).id("top")
                 .onAppear { atTop = true }
                 .onDisappear { atTop = false }
@@ -796,7 +799,7 @@ struct ThreadChatView: View {
                 }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.vertical, isCompact ? 16 : 14)
     }
 
     @ViewBuilder private var chatItemRows: some View {
@@ -833,7 +836,7 @@ struct ThreadChatView: View {
 
     @ViewBuilder private func chatFooterCards(_ target: ChatTarget) -> some View {
         if running {
-            HStack(spacing: 8) { WorkingPulse(size: 5); Text("Working").font(Typo.ui(13)) }
+            HStack(spacing: 8) { WorkingPulse(size: isCompact ? 7 : 5); Text("Working").font(Typo.ui(sizeClass, compact: 15, regular: 13)) }
                 .foregroundStyle(Tok.muted)
                 .padding(.leading, 4)
                 .accessibilityElement(children: .combine)
@@ -991,7 +994,7 @@ struct ThreadChatView: View {
     }
 
     @ViewBuilder private func turnScrubberOverlay(_ proxy: ScrollViewProxy) -> some View {
-        if loaded && !finding && !selecting {
+        if sizeClass == .regular && loaded && !finding && !selecting {
             let visiblePrompts = asks.isEmpty
                 ? sessionPrompts
                 : sessionPrompts.filter {

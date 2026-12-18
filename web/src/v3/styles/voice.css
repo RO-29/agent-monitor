@@ -35,3 +35,11 @@
 .v3 .ws .whist-x.bad{color:var(--err)}
 .v3 .ws .whist-r .btn{flex:none}
 .v3 .ws .whist-e{padding:6px 8px 8px;font-size:12.5px;color:var(--muted)}
+@media (pointer:coarse){
+  .v3 .ws .wcomp.wbash textarea{font-size:15px;line-height:1.5}
+  .v3 .ws .wbash-p{font-size:15px}
+}
+@media (max-width:760px){
+  .v3 .ws .wcomp.wbash textarea{font-size:15px;line-height:1.5}
+  .v3 .ws .wbash-p{font-size:15px}
+}

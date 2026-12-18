@@ -245,16 +245,20 @@
   .v3 .ws .wside{display:none}
 }
 @media (max-width:760px){
-  .v3 .ws,.v3 .ws.no-side{grid-template-columns:minmax(0,1fr);--wpad-l:14px;--wpad-r:14px}
+  .v3 .ws,.v3 .ws.no-side{grid-template-columns:minmax(0,1fr);--wpad-l:12px;--wpad-r:12px}
   .v3 .ws.has-sel > .wlist-col{display:none}
   .v3 .ws:not(.has-sel) > .wchat{display:none}
   .v3 .ws .wlist-col{border-right:0}
-  .v3 .ws .wback{display:inline-flex}
-  .v3 .ws .wbar{padding:6px 10px 6px calc(10px + var(--mac-tl-pad,0px));gap:8px}
-  .v3 .ws .wfeed{padding:16px 14px 60px;scrollbar-gutter:auto}
-  .v3 .ws .wagent{font-size:14.5px;line-height:23px}
-  .v3 .ws .wcomp{margin:6px 10px 10px}
-  .v3 .ws .wchat > .wcomp{width:calc(100% - 28px);margin:6px 14px 10px}
+  .v3 .ws .wback{display:inline-flex;min-width:36px;height:36px;font-size:24px;align-items:center;justify-content:center}
+  .v3 .ws .wbar{height:46px;min-height:46px;padding:4px 8px 4px calc(8px + var(--mac-tl-pad,0px));gap:8px}
+  .v3 .ws .wfeed{gap:16px;padding:14px 12px 64px;scrollbar-gutter:auto}
+  .v3 .ws .wu{font-size:15.5px;line-height:23px;padding:10px 14px;max-width:90%}
+  .v3 .ws .wagent{font-size:16px;line-height:25px}
+  .v3 .ws .wout,.v3 .ws .wfiles{margin-left:8px;max-width:calc(100% - 8px);font-size:13px;line-height:1.5}
+  .v3 .ws .wcomp{margin:6px 12px 10px}
+  .v3 .ws .wchat > .wcomp{width:calc(100% - 24px);margin:6px 12px 10px}
+  .v3 .ws .wchip{font-size:13px}
+  .v3 .ws .wsend{width:34px;height:34px}
   .v3 .wask .btns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .v3 .wask .btns .btn{justify-content:center;padding:12px;font-size:14px}
   .v3 .wask .btns .btn:only-child{grid-column:1/-1}
@@ -949,7 +953,23 @@
 .v3 .ws .wdock > *{width:100%;max-width:none;margin:0;box-sizing:border-box}
 @media (max-width:760px){
   .v3 .ws .wbar.wbar-dup{display:none}
-  .v3 .ws .wdock{width:calc(100% - 28px);margin:0 14px 10px}
+  .v3 .ws .wdock{width:calc(100% - 24px);margin:0 12px 10px}
+  .v3 .ws .wfeed > .wrun{gap:14px}
+  .v3 .ws .worked,.v3 .ws .worked-row .worked,.v3 .ws .wactivity,.v3 .ws .wtrail-sum{font-size:14.5px;line-height:22px;min-height:38px;padding:6px 4px}
+  .v3 .ws .wactivity.wbg,.v3 .ws .wbg-hd > .wic,.v3 .ws .wbg-hd-tx{line-height:22px}
+  .v3 .ws .wtrail-dot-w{height:22px}
+  .v3 .ws .wih,.v3 .ws .witem .wih,.v3 .ws .wcmdg-h{font-size:14.5px;line-height:22px;min-height:38px;padding:6px 4px}
+  .v3 .ws .wtl{font-size:14.5px;line-height:22px}
+  .v3 .ws .wih code{font-size:13.5px}
+  .v3 .ws .wthink .wih{font-size:14.5px;line-height:22px;min-height:38px;padding:6px 0}
+  .v3 .ws .wthink-b{font-size:14.5px;line-height:22.5px}
+  .v3 .ws .wcmd-c,.v3 .ws .wcmd-o{margin-left:8px;max-width:calc(100% - 8px);font-size:13px;line-height:1.5}
+  .v3 .ws .wask .wfiles{margin:0;max-width:100%;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+  .v3 .ws .wthink-dot{margin-top:8.5px}
+  .v3 .ws .wdraft{margin:0 12px 6px}
+  .v3 .ws .wdock > .wdraft{margin:0 0 6px}
+  .v3 .ws .wcomp textarea,.v3 .ws .wcomp-hint{font-size:16px;line-height:1.5}
+  .v3 .ws .wcomp.wbash .wcomp-hint{font-size:15px;line-height:1.5}
 }
 .v3 .ws .wcur{display:flex;flex-direction:column;gap:6px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel-2);font-size:12px;color:var(--fg-2);max-height:min(180px,26vh);overflow-y:auto;overscroll-behavior:contain}
 .v3 .ws .wcur.wcur-warn{border-color:color-mix(in srgb,var(--need) 40%,var(--line));background:var(--need-soft)}
@@ -968,8 +988,10 @@
 .v3 .ws .wcur-qa{flex:none;display:inline-flex;align-items:center;gap:2px}
 @media (pointer:coarse){
   .v3 .ws .wsend,.v3 .ws .wclip{min-width:36px;min-height:36px}
+  .v3 .ws .wcomp textarea,.v3 .ws .wcomp-hint{font-size:16px;line-height:1.5}
+  .v3 .ws .wcomp.wbash .wcomp-hint{font-size:15px;line-height:1.5}
 }
-@media (max-width:640px){.v3 .ws .wchat > .wstatus{width:calc(100% - 28px);margin-left:14px;margin-right:14px;padding:0 12px}}
+@media (max-width:640px){.v3 .ws .wchat > .wstatus{width:calc(100% - 24px);margin-left:12px;margin-right:12px;padding:0 12px}.v3 .ws .wdock > .wstatus{padding:0 12px}}
 
 /* Question previews, plan modes, input editor, terminal prompt reply, interactive pickers and alert bell. */
 .v3 .wq-prev{margin-top:4px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel);font-size:12px;color:var(--fg-2);max-height:140px;overflow:auto}

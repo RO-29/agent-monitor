@@ -25,6 +25,8 @@ struct Composer: View {
     var api: APIClient = .shared
     @Environment(AppStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var isCompact: Bool { sizeClass == .compact }
 
     @State private var text = ""
     @State private var sending = false
@@ -502,24 +504,24 @@ struct Composer: View {
             }
             HStack(alignment: .bottom, spacing: 0) {
                 TextField(placeholder, text: $text, axis: .vertical)
-                    .font(bashMode ? Typo.mono(14.5) : Typo.ui(15))
+                    .font(bashMode ? Typo.mono(sizeClass, compact: 16, regular: 14.5) : Typo.ui(sizeClass, compact: 17, regular: 15))
                     .foregroundStyle(Tok.fg)
                     .lineLimit(1...(typeSize.isAccessibilitySize ? 3 : 6))
                     .focused($focused)
                     .disabled(!reachable)
-                    .padding(.leading, 13).padding(.vertical, 9)
-                    .frame(minHeight: 42)
+                    .padding(.leading, isCompact ? 14 : 13).padding(.vertical, isCompact ? 10 : 9)
+                    .frame(minHeight: isCompact ? 46 : 42)
                 if reachable && (focused || !text.isEmpty) {
                     Button { focused = false; fullEditor = true } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right").amIcon(14, .semibold)
-                            .foregroundStyle(Tok.fg2).frame(width: 32, height: 42).contentShape(Rectangle())
+                            .foregroundStyle(Tok.fg2).frame(width: isCompact ? 44 : 32, height: isCompact ? 46 : 42).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open full editor")
                 }
                 MicButton(dictation: dictation, text: $text, size: 40)
                     .disabled(!reachable)
-                    .padding(.trailing, 2).padding(.bottom, 1)
+                    .padding(.trailing, 2).padding(.bottom, isCompact ? 3 : 1)
             }
             .background(bashMode ? Tok.needSoft : Tok.canvas.opacity(0.55), in: RoundedRectangle(cornerRadius: Radius.box, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Radius.box, style: .continuous)
@@ -844,7 +846,7 @@ struct Composer: View {
                             .foregroundStyle(canSend ? Tok.panel : Tok.muted)
                     }
                 }
-                .frame(width: 34, height: 34)
+                .frame(width: isCompact ? 36 : 34, height: isCompact ? 36 : 34)
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
             }

@@ -244,3 +244,10 @@
   .v3 .hg-degraded,.v3 .hg-tray{width:calc(100% - 28px);margin-left:14px;margin-right:14px}
   .v3 .hg-now{padding:16px 14px 28px}
 }
+@media (max-width:760px){
+  .v3 .hg-pill{min-height:34px;height:auto;font-size:13.5px;padding:4px 10px}
+  .v3 .hg-pill select{font-size:16px;min-width:0;max-width:155px}
+  .v3 .hg-bar-pill{height:32px;font-size:13px}
+  .v3 .hg-edit-hd{padding:8px 11px;font-size:13.5px}
+  .v3 .hg-edit-path{font-size:13px}
+}

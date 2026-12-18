@@ -415,7 +415,7 @@ export function MessageJumpRail({
         const pl = Number.parseFloat(cs.paddingLeft) || 0;
         const pr = Number.parseFloat(cs.paddingRight) || 0;
         const inner = Math.max(0, stageRect.width - pl - pr);
-        gutter = Math.round(pl + Math.max(0, (inner - 796) / 2));
+        gutter = Math.round(pl + Math.max(0, (inner - 740) / 2));
       }
       setTight((prev) => (prev ? gutter < 56 : gutter < 52));
     };

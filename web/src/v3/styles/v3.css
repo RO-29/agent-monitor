@@ -631,7 +631,8 @@
   .v3 .tdoc h1.ttl{font-size:22px}
   .v3 .tdesk .composer{padding:8px 16px 12px}
   .v3 .tdesk .stream{padding:12px 16px}
-  .v3 .ans{font-size:14.5px;line-height:23px}
+  .v3 .ans{font-size:16px;line-height:25px}
+  .v3 .md pre.mdcode{font-size:13.5px;line-height:21px}
 }
 
 /* rail and tab bar: a dot, not a count, when threads wait on you */

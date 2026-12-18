@@ -163,6 +163,12 @@
 @media (max-width:760px){
   .v3 .cn-jump-rail,.v3 .cn-jump-prev-pos{display:none}
   .v3 .cn-pagebar{display:none}
+  .v3 .cn-tab{min-width:88px;max-width:200px;flex:0 1 auto;height:34px;font-size:14px}
+  .v3 .cn-icon-btn{width:34px;height:34px}
+  .v3 .cn-sb-nav-row{min-height:42px;height:auto;font-size:15px}
+  .v3 .cn-filter-btn,.v3 .cn-group-btn{height:34px;font-size:13.5px}
+  .v3 .cn-sb-foot{height:46px;font-size:14px}
+  .v3 .cn-usage-btn{height:36px;font-size:14px}
   .v3 .cn-url-toast{bottom:calc(64px + env(safe-area-inset-bottom,0px))}
 }
 @media (prefers-reduced-motion:reduce){

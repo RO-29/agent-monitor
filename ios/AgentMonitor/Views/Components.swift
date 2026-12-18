@@ -444,6 +444,7 @@ struct Prose: View {
 }
 
 private struct ProseBlocks: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let blocks: [MDBlock]
     let size: CGFloat
     let color: Color
@@ -453,7 +454,7 @@ private struct ProseBlocks: View {
 
     private func headingSize(_ level: Int) -> CGFloat {
         switch level {
-        case 1: return size * 1.4
+        case 1: return size * (sizeClass == .compact ? 1.5 : 1.4)
         case 2: return size * 1.2
         case 3: return size * 1.07
         case 4: return size
@@ -564,7 +565,9 @@ struct CodeFence: View {
     let lang: String
     let code: String
     @Environment(\.canFillComposer) private var canFill
+    @Environment(\.horizontalSizeClass) private var sizeClass
     var body: some View {
+        let isCompact = sizeClass == .compact
         let lines = code.isEmpty ? [] : code.split(separator: "\n", omittingEmptySubsequences: false)
         let lineNums = lines.count <= 500 && !lines.isEmpty ? (1...lines.count).map(String.init).joined(separator: "\n") : ""
         VStack(alignment: .leading, spacing: 0) {
@@ -583,11 +586,11 @@ struct CodeFence: View {
                 CopyButton(markdown: cleanCommand(code), isCode: true)
             }
             .padding(.leading, Tok.s3).padding(.trailing, Tok.s1)
-            .frame(minHeight: 31)
+            .frame(minHeight: isCompact ? 36 : 31)
             .background(Tok.panel2.opacity(0.65))
             Rectangle().fill(Tok.line).frame(height: 1)
             HStack(alignment: .top, spacing: 0) {
-                if !lineNums.isEmpty {
+                if !isCompact && !lineNums.isEmpty {
                     Text(lineNums)
                         .font(Typo.mono(13))
                         .lineSpacing(3)
@@ -600,7 +603,7 @@ struct CodeFence: View {
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(code)
-                        .font(Typo.mono(13))
+                        .font(Typo.mono(sizeClass, compact: 14, regular: 13))
                         .lineSpacing(3)
                         .foregroundStyle(Tok.fg)
                         .fixedSize(horizontal: true, vertical: false)
@@ -618,6 +621,8 @@ struct CodeFence: View {
 
 /// A markdown table in a grid that scrolls sideways; the first row is the header.
 struct MarkdownTable: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @ScaledMetric(relativeTo: .subheadline) private var compactScale: CGFloat = 1
     let headers: [String]
     var align: [MDTableAlign] = []
     let rows: [[String]]
@@ -625,13 +630,14 @@ struct MarkdownTable: View {
 
     /// One fixed width per column from visible cell text, so wrapped rows match drawn widths.
     private func widths(_ n: Int, allRows: [[String]]) -> [CGFloat] {
-        let ch = (size - 2) * 0.55
+        let scale: CGFloat = sizeClass == .compact ? compactScale : 1
+        let ch = (size - 2) * 0.55 * scale
         return (0..<n).map { c in
             let cells = allRows.map { c < $0.count ? MDParser.visibleCellText($0[c]) : "" }
             let longest = cells.map(\.count).max() ?? 0
             // Never narrower than the longest unbreakable segment (whitespace and "/" wrap in SwiftUI Text).
             let word = cells.flatMap { $0.split(whereSeparator: { $0.isWhitespace || $0 == "/" }) }.map(\.count).max() ?? 0
-            return max(min(260, max(44, CGFloat(longest) * ch + 22)), min(300, CGFloat(word) * ch * 1.1 + 24))
+            return max(min(260 * scale, max(44 * scale, CGFloat(longest) * ch + 22)), min(300 * scale, CGFloat(word) * ch * 1.1 + 24))
         }
     }
 
@@ -748,6 +754,7 @@ func riskColor(_ risk: String) -> Color {
 
 /// One answer option (`.wq-o`): radio or square box, label and description; accent ring when picked.
 struct AskOption: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let label: String
     var detail: String?
     var preview: String? = nil
@@ -774,7 +781,7 @@ struct AskOption: View {
                     Text(d).font(.subheadline).foregroundStyle(Tok.fg2).lineSpacing(1)
                 }
                 if let p = preview, !p.isEmpty {
-                    Prose(text: p, size: 12.5)
+                    Prose(text: p, size: sizeClass == .compact ? 14 : 12.5)
                         .padding(.horizontal, 8).padding(.vertical, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 6))
@@ -796,10 +803,11 @@ struct AskOption: View {
 
 /// `.wplan`: a plan in prose on a panel box, scrolling past 420 pt.
 struct PlanBox: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let text: String
     var body: some View {
         ScrollView {
-            Prose(text: text, size: 13.5).padding(.horizontal, 14).padding(.vertical, 10)
+            Prose(text: text, size: sizeClass == .compact ? 15 : 13.5).padding(.horizontal, 14).padding(.vertical, 10)
         }
         .frame(maxHeight: 420)
         .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))

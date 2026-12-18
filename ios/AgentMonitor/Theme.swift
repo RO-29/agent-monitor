@@ -62,6 +62,17 @@ enum Typo {
     static func ui(_ size: CGFloat, _ w: Font.Weight = .regular) -> Font { .system(style(size), weight: w) }
     static func mono(_ size: CGFloat, _ w: Font.Weight = .regular) -> Font { .system(style(size), design: .monospaced, weight: w) }
     static func serif(_ size: CGFloat, _ w: Font.Weight = .semibold) -> Font { .system(style(size), weight: w) } // sans since the refine; the name stays for callers
+
+    // Compact-aware helpers keep iPad (.regular) unchanged while lifting iPhone (.compact) to HIG sizes.
+    static func metric(_ sizeClass: UserInterfaceSizeClass?, compact: CGFloat, regular: CGFloat) -> CGFloat {
+        sizeClass == .compact ? compact : regular
+    }
+    static func ui(_ sizeClass: UserInterfaceSizeClass?, compact: CGFloat, regular: CGFloat, _ w: Font.Weight = .regular) -> Font {
+        ui(metric(sizeClass, compact: compact, regular: regular), w)
+    }
+    static func mono(_ sizeClass: UserInterfaceSizeClass?, compact: CGFloat, regular: CGFloat, _ w: Font.Weight = .regular) -> Font {
+        mono(metric(sizeClass, compact: compact, regular: regular), w)
+    }
     static let xs = ui(11)
     static let sm = ui(12)
     static let meta = ui(13)

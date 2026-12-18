@@ -13,19 +13,22 @@ struct PendingMsg: Identifiable {
 
 /// A sent message the transcript does not show yet: where it is, and a warning when it does not arrive.
 struct PendingBubble: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let msg: PendingMsg
+    private var isCompact: Bool { sizeClass == .compact }
     var body: some View {
+        let bubbleRadius: CGFloat = isCompact ? 16 : Radius.bubble
         TimelineView(.periodic(from: .now, by: 5)) { ctx in
             let late = ctx.date.timeIntervalSince(msg.at) > (msg.queued ? 600 : 90)
             let dest = msg.cursor ? "Cursor" : "the terminal"
             VStack(alignment: .trailing, spacing: 4) {
                 Text(msg.text)
-                    .font(Typo.ui(15)).foregroundStyle(Tok.fg).lineSpacing(3)
-                    .padding(.horizontal, 13).padding(.vertical, 9)
-                    .background(Tok.bubbleUser.opacity(0.65), in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
+                    .font(Typo.ui(sizeClass, compact: 17, regular: 15)).foregroundStyle(Tok.fg).lineSpacing(3)
+                    .padding(.horizontal, isCompact ? 14 : 13).padding(.vertical, isCompact ? 10 : 9)
+                    .background(Tok.bubbleUser.opacity(0.65), in: RoundedRectangle(cornerRadius: bubbleRadius, style: .continuous))
                     .overlay {
                         if late {
-                            RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous)
+                            RoundedRectangle(cornerRadius: bubbleRadius, style: .continuous)
                                 .stroke(Tok.err, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                         }
                     }
@@ -34,7 +37,7 @@ struct PendingBubble: View {
                     .font(.caption2).foregroundStyle(late ? Tok.err : Tok.muted)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.leading, 40)
+            .padding(.leading, isCompact ? 24 : 40)
         }
     }
 }
@@ -64,6 +67,10 @@ struct WorkingPulse: View {
 }
 
 struct ChatItemView: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .subheadline) private var compactIconWidth: CGFloat = 16
+    @ScaledMetric(relativeTo: .subheadline) private var compactDotBaseline: CGFloat = 4.5
     let item: WItem
     let expanded: Bool
     var agent = "claude"
@@ -72,6 +79,7 @@ struct ChatItemView: View {
     let toggle: () -> Void
     var onSelect: () -> Void = {}
 
+    private var isCompact: Bool { sizeClass == .compact }
     private var running: Bool { ["started", "running", "inProgress"].contains(item.status) }
     private var dur: Int64 { item.endedAt.map { max(0, $0 - item.startedAt) } ?? 0 }
 
@@ -111,12 +119,12 @@ struct ChatItemView: View {
                 }
                 if !shown.isEmpty {
                     Text(shown)
-                        .font(Typo.ui(15))
+                        .font(Typo.ui(sizeClass, compact: 17, regular: 15))
                         .foregroundStyle(Tok.fg)
                         .lineSpacing(3)
                         .textSelection(.enabled)
-                        .padding(.horizontal, 13).padding(.vertical, 9)
-                        .background(Tok.bubbleUser, in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
+                        .padding(.horizontal, isCompact ? 14 : 13).padding(.vertical, isCompact ? 10 : 9)
+                        .background(Tok.bubbleUser, in: RoundedRectangle(cornerRadius: isCompact ? 16 : Radius.bubble, style: .continuous))
                         .contextMenu { CopyMenuItems(markdown: shown) }
                     if !selecting {
                         HStack(spacing: 4) {
@@ -129,7 +137,7 @@ struct ChatItemView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.leading, selecting ? 0 : 40)
+            .padding(.leading, selecting ? 0 : (isCompact ? 24 : 40))
             }
             .contentShape(Rectangle())
             .onTapGesture { if selecting { onSelect() } }
@@ -142,7 +150,7 @@ struct ChatItemView: View {
                     Text(clock(item.startedAt)).font(.caption2.monospacedDigit()).foregroundStyle(Tok.muted.opacity(0.8))
                 }
                 .accessibilityElement(children: .combine)
-                FoldedProse(text: item.text, size: 15)
+                FoldedProse(text: item.text, size: isCompact ? 17 : 15)
                     .contextMenu { CopyMenuItems(markdown: item.text) }
                 if !selecting && !item.text.isEmpty {
                     HStack(spacing: 2) {
@@ -268,18 +276,18 @@ struct ChatItemView: View {
         return VStack(alignment: .leading, spacing: 2) {
             Button(action: toggle) {
                 HStack(spacing: 6) {
-                    Text(r.icon).font(Typo.ui(12, .regular)).foregroundStyle(r.color).frame(width: 12)
+                    Text(r.icon).font(Typo.ui(sizeClass, compact: 14, regular: 12, .regular)).foregroundStyle(r.color).frame(width: isCompact ? compactIconWidth : 12)
                         .accessibilityHidden(true)
                     HStack(spacing: 5) {
                         if !r.label.isEmpty {
-                            Text(r.label).font(Typo.ui(13, .regular)).foregroundStyle(item.failed ? Tok.err : Tok.muted)
+                            Text(r.label).font(Typo.ui(sizeClass, compact: 14.5, regular: 13, .regular)).foregroundStyle(item.failed ? Tok.err : Tok.muted)
                         }
                         if !r.detail.isEmpty {
-                            Text(r.detail).font(item.kind == "command" || item.kind == "fileChange" ? Typo.mono(12.5) : Typo.ui(13))
+                            Text(r.detail).font(item.kind == "command" || item.kind == "fileChange" ? Typo.mono(sizeClass, compact: 14, regular: 12.5) : Typo.ui(sizeClass, compact: 14.5, regular: 13))
                                 .foregroundStyle(item.failed ? Tok.err : Tok.fg2)
                         }
                     }
-                    .lineLimit(1)
+                    .lineLimit(isCompact && dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.tail)
                     Spacer(minLength: 4)
                     if !r.meta.isEmpty {
@@ -291,7 +299,7 @@ struct ChatItemView: View {
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .padding(.horizontal, 4)
-                .frame(minHeight: 36)
+                .frame(minHeight: isCompact ? 44 : 36)
                 .contentShape(Rectangle())
             }
             .buttonStyle(RowPress())
@@ -304,7 +312,7 @@ struct ChatItemView: View {
                     if !item.text.isEmpty {
                         Text(item.text).font(.footnote).foregroundStyle(Tok.fg2).lineLimit(6)
                     }
-                    FoldedProse(text: o, size: 15)
+                    FoldedProse(text: o, size: isCompact ? 16 : 15)
                     HStack { Spacer(); CopyButton(markdown: o) }
                 }
                 .padding(12)
@@ -316,7 +324,7 @@ struct ChatItemView: View {
             } else if expanded {
                 ScrollView {
                     Text(detail.isEmpty ? "No output" : detail)
-                        .font(.caption.monospaced())
+                        .font(isCompact ? Typo.mono(13) : .caption.monospaced())
                         .foregroundStyle(Tok.fg)
                         .lineSpacing(2)
                         .textSelection(.enabled)
@@ -341,7 +349,7 @@ struct ChatItemView: View {
                     .accessibilityLabel(copyableCommand == nil ? "Copy" : "Copy command")
                     .accessibilityHint("Long-press for output and Slack")
                 }
-                .padding(.leading, 32)
+                .padding(.leading, isCompact ? 12 : 32)
                 .padding(.bottom, 4)
             }
         }
@@ -360,12 +368,12 @@ struct ChatItemView: View {
             Button(action: toggle) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if running {
-                        StatusDot(color: Tok.run, size: 5)
-                            .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 3.5 }
+                        StatusDot(color: Tok.run, size: isCompact ? 6 : 5)
+                            .alignmentGuide(.firstTextBaseline) { $0.height / 2 + (isCompact ? compactDotBaseline : 3.5) }
                     }
                     (Text(label).foregroundStyle(Tok.muted)
                         + Text(expanded || first.isEmpty ? "" : " · \(first)").foregroundStyle(Tok.muted))
-                        .font(Typo.ui(13))
+                        .font(Typo.ui(sizeClass, compact: 14.5, regular: 13))
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.right")
@@ -374,7 +382,7 @@ struct ChatItemView: View {
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .padding(.vertical, 4)
-                .frame(minHeight: 34)
+                .frame(minHeight: isCompact ? 42 : 34)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -384,7 +392,7 @@ struct ChatItemView: View {
                     if raw.isEmpty {
                         Text("No text").font(.subheadline).foregroundStyle(Tok.fg2)
                     } else {
-                        Prose(text: raw, size: 13.5, color: Tok.fg2)
+                        Prose(text: raw, size: isCompact ? 15 : 13.5, color: Tok.fg2)
                     }
                 }
                 .padding(.leading, 12)

@@ -34,12 +34,14 @@ struct FoldSection<Content: View, Accessory: View>: View {
 
 /// Tappable section header: title, optional trailing text, and a chevron that turns when open.
 struct FoldHeader<Accessory: View>: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let title: String
     @Binding var folded: Bool
     var tint: Color = Tok.muted
     @ViewBuilder var accessory: () -> Accessory
 
     var body: some View {
+        let isCompact = sizeClass == .compact
         Button {
             withAnimation(.snappy) { folded.toggle() }
         } label: {
@@ -48,15 +50,15 @@ struct FoldHeader<Accessory: View>: View {
                 Spacer(minLength: 8)
                 accessory().monospacedDigit()
                 Image(systemName: "chevron.right")
-                    .font(Typo.ui(10.5, .regular))
+                    .font(isCompact ? Typo.ui(12, .semibold) : Typo.ui(10.5, .regular))
                     .rotationEffect(.degrees(folded ? 0 : 90))
                     .foregroundStyle(Tok.muted)
             }
-            .font(Typo.ui(12, .regular))
+            .font(isCompact ? Typo.ui(14, .semibold) : Typo.ui(12, .regular))
             .foregroundStyle(tint)
             .textCase(nil)
-            .padding(.vertical, 2)
-            .frame(minHeight: 28)
+            .padding(.vertical, isCompact ? 6 : 2)
+            .frame(minHeight: isCompact ? 38 : 28)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
