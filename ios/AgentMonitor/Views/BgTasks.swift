@@ -43,7 +43,8 @@ struct BgRunsCard: View {
             }
         }
         .padding(12)
-        .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 10))
+        .background(Tok.panel, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Tok.line, lineWidth: 1))
     }
 
     static func since(_ ms: Int64) -> String {
@@ -62,9 +63,10 @@ struct BgOutputView: View {
     @State private var askStop = false
     @State private var stopNote: String?
     @State private var end: (status: String, summary: String)?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 8) {
             if task == nil {
                 note("The agent has not reported this task's id yet, so its output is not available.")
             } else if let error {
@@ -82,7 +84,8 @@ struct BgOutputView: View {
                     .onChange(of: text) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
                 }
                 .padding(8)
-                .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
+                .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.line, lineWidth: 1))
                 if let end {
                     Text("Ended: \(end.status)\(end.summary.isEmpty ? "" : " · " + end.summary)")
                         .font(.caption).foregroundStyle(end.status == "completed" ? Tok.muted : Tok.err)
@@ -91,6 +94,7 @@ struct BgOutputView: View {
                 note("Loading output…")
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: task) {
             guard let task else { return }
             let path = "/api/bg/output?session=\(sessionID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sessionID)&task=\(task)"
@@ -113,15 +117,27 @@ struct BgOutputView: View {
     }
 
     @ViewBuilder private var stopRow: some View {
-        HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             if askStop {
-                Text("Stop this command?").font(.footnote)
-                Button("Stop it", role: .destructive) { Task { await stop() } }.buttonStyle(.am(.normal))
-                Button("Keep it") { askStop = false }.font(.footnote)
+                Text("Stop this command?").font(.footnote).foregroundStyle(Tok.muted)
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button("Stop it", role: .destructive) { Task { await stop() } }.buttonStyle(.am(.deny))
+                        Button("Keep it") { askStop = false }.buttonStyle(.am(.normal))
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        Button("Stop it", role: .destructive) { Task { await stop() } }.buttonStyle(.am(.deny))
+                        Button("Keep it") { askStop = false }.buttonStyle(.am(.normal))
+                    }
+                }
             } else {
-                Button("Stop") { askStop = true }.font(.footnote).foregroundStyle(Tok.err)
+                HStack(spacing: 8) {
+                    Button("Stop") { askStop = true }.buttonStyle(.am(.normal))
+                    if let stopNote { Text(stopNote).font(.caption).foregroundStyle(Tok.muted) }
+                }
             }
-            if let stopNote { Text(stopNote).font(.caption).foregroundStyle(Tok.muted) }
+            if askStop, let stopNote { Text(stopNote).font(.caption).foregroundStyle(Tok.muted) }
         }
     }
 

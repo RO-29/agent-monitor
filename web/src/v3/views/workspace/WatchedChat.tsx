@@ -1272,10 +1272,12 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         )}
         {!oldTab && endedTask && (
           <div className="wactivity wbg" role="region" aria-label="Output of the task that ended">
-            <span>Output of the background task that ended</span>{" "}
-            <button className="btn sm ghost" onClick={() => setQp((p) => (p.delete("bgtask"), p), { replace: true })}>
-              Close
-            </button>
+            <div className="wbg-hd">
+              <span className="wbg-hd-tx">Output of the background task that ended</span>
+              <button type="button" className="wbg-btn" onClick={() => setQp((p) => (p.delete("bgtask"), p), { replace: true })}>
+                Close
+              </button>
+            </div>
             <BgOutput sid={qp.get("bgsession") || sid} task={endedTask} ended />
           </div>
         )}

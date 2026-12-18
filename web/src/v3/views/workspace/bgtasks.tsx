@@ -65,42 +65,42 @@ export function BgOutput({ sid, task, base = "", ended = false }: { sid: string;
     const el = pre.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [txt]);
-  if (!task) return <div className="xs muted wbg-out">The agent has not reported this task's id yet, so its output is not available.</div>;
-  if (err) return <div className="xs muted wbg-out">{err}</div>;
-  if (txt === null) return <div className="xs muted wbg-out">Loading output…</div>;
+  if (!task) return <div className="wbg-body"><div className="wbg-out wbg-empty">The agent has not reported this task's id yet, so its output is not available.</div></div>;
+  if (err) return <div className="wbg-body"><div className="wbg-out wbg-empty">{err}</div></div>;
+  if (txt === null) return <div className="wbg-body"><div className="wbg-out wbg-empty">Loading output…</div></div>;
   const canStop = !ended && !end && task.startsWith("b");
   return (
-    <>
-      <pre ref={pre} className="mono xs wbg-out">
+    <div className="wbg-body">
+      <pre ref={pre} className="wbg-out">
         {txt.trim() || "No output yet."}
       </pre>
       {end && (
-        <div className={`xs ${end.status === "completed" ? "muted" : "err-t"}`} role="status">
+        <div className={end.status === "completed" ? "wbg-end" : "wbg-end wbg-err"} role="status">
           Ended: {end.status}
           {end.summary ? ` · ${end.summary}` : ""}
         </div>
       )}
       {canStop && (
-        <div className="row xs" style={{ gap: 8, alignItems: "center" }}>
+        <div className="wbg-acts">
           {ask ? (
             <>
-              <span>Stop this command?</span>
-              <button className="btn sm deny" onClick={() => void stopTask()}>
+              <span className="wbg-ask">Stop this command?</span>
+              <button type="button" className="wbg-btn wbg-danger" onClick={() => void stopTask()}>
                 Stop it
               </button>
-              <button className="btn sm ghost" onClick={() => setAsk(false)}>
+              <button type="button" className="wbg-btn" onClick={() => setAsk(false)}>
                 Keep it running
               </button>
             </>
           ) : (
-            <button className="btn sm ghost" onClick={() => setAsk(true)} title="Ends the command; the agent sees that it ended">
+            <button type="button" className="wbg-btn wbg-stop" onClick={() => setAsk(true)} title="Ends the command; the agent sees that it ended">
               Stop
             </button>
           )}
-          {note && <span className="muted">{note}</span>}
+          {note && <span className="wbg-note">{note}</span>}
         </div>
       )}
-    </>
+    </div>
   );
 }
 
@@ -109,15 +109,20 @@ export function BgLine({ sid, runs }: { sid: string; runs: BgRun[] }) {
   const [open, setOpen] = useState("");
   return (
     <div className="wactivity wbg" role="status" title="Commands and agents that run in the background; the agent continues when each one finishes">
-      <span className="wic run wpulse">●</span> {runs.length === 1 ? "1 task runs" : `${runs.length} tasks run`} in the background:{" "}
-      {runs.map((b, i) => (
-        <span key={b.id}>
-          {i > 0 && " · "}
-          <button className="wbg-t" aria-expanded={open === b.id} onClick={() => setOpen(open === b.id ? "" : b.id)} title="Show its output">
-            {b.label || b.tool} <span className="mute">{fmtAgo(b.startedAt, "")}</span> <span aria-hidden>{open === b.id ? "▾" : "▸"}</span>
-          </button>
+      <div className="wbg-hd">
+        <span className="wic run wpulse" aria-hidden="true">●</span>
+        <span className="wbg-hd-tx">
+          {runs.length === 1 ? "1 task runs" : `${runs.length} tasks run`} in the background:{" "}
+          {runs.map((b, i) => (
+            <span key={b.id}>
+              {i > 0 && " · "}
+              <button type="button" className="wbg-t" aria-expanded={open === b.id} onClick={() => setOpen(open === b.id ? "" : b.id)} title="Show its output">
+                {b.label || b.tool} <span className="mute">{fmtAgo(b.startedAt, "")}</span> <span aria-hidden="true">{open === b.id ? "▾" : "▸"}</span>
+              </button>
+            </span>
+          ))}
         </span>
-      ))}
+      </div>
       {runs.filter((b) => b.id === open).map((b) => (
         <BgOutput key={b.id} sid={sid} task={b.task} />
       ))}
