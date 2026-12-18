@@ -640,16 +640,16 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
           <span>New Chat</span>
         </Link>
         <Link to="/now" className="cn-sb-nav-row">
-          <NavIcon name="now" />
+          <NavIcon name="now" strokeWidth={1.85} />
           <span>Now</span>
         </Link>
         <Link to="/needs" className="cn-sb-nav-row">
-          <NavIcon name="needs" />
+          <NavIcon name="needs" strokeWidth={1.85} />
           <span>Needs you</span>
           {needCount > 0 && <span className="cn-nav-badge">{needCount > 99 ? "99+" : needCount}</span>}
         </Link>
         <Link to="/tasks" className="cn-sb-nav-row">
-          <NavIcon name="tasks" />
+          <NavIcon name="tasks" strokeWidth={1.85} />
           <span>Tasks</span>
           {reviewCount > 0 && <span className="cn-nav-badge">{reviewCount > 99 ? "99+" : reviewCount}</span>}
         </Link>

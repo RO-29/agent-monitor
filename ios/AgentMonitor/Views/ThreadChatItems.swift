@@ -20,11 +20,15 @@ struct PendingBubble: View {
             let dest = msg.cursor ? "Cursor" : "the terminal"
             VStack(alignment: .trailing, spacing: 4) {
                 Text(msg.text)
-                    .font(.body).foregroundStyle(Tok.fg).lineSpacing(2)
-                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .font(Typo.ui(15)).foregroundStyle(Tok.fg).lineSpacing(3)
+                    .padding(.horizontal, 13).padding(.vertical, 9)
                     .background(Tok.bubbleUser.opacity(0.65), in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous)
-                        .stroke(late ? Tok.err : Tok.lineHair, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                    .overlay {
+                        if late {
+                            RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous)
+                                .stroke(Tok.err, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        }
+                    }
                 Label(late ? "Not in the transcript yet. Check \(dest). Tap to hide." : msg.queued ? "Queued in \(dest)" : "Sent to \(dest)",
                       systemImage: late ? "exclamationmark.triangle" : msg.queued ? "tray.and.arrow.down" : "paperplane")
                     .font(.caption2).foregroundStyle(late ? Tok.err : Tok.muted)
@@ -106,13 +110,12 @@ struct ChatItemView: View {
                 }
                 if !shown.isEmpty {
                     Text(shown)
-                        .font(.body)
+                        .font(Typo.ui(15))
                         .foregroundStyle(Tok.fg)
-                        .lineSpacing(2)
+                        .lineSpacing(3)
                         .textSelection(.enabled)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .padding(.horizontal, 13).padding(.vertical, 9)
                         .background(Tok.bubbleUser, in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous).stroke(Tok.lineHair, lineWidth: 0.75))
                         .contextMenu { CopyMenuItems(markdown: shown) }
                     if !selecting {
                         HStack(spacing: 4) {
@@ -134,11 +137,11 @@ struct ChatItemView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     AgentGlyph(agent: agent, size: 11)
-                    Text(agentName(agent)).font(.caption.weight(.medium)).foregroundStyle(Tok.fg2)
-                    Text(clock(item.startedAt)).font(.caption2.monospacedDigit()).foregroundStyle(Tok.muted)
+                    Text(agentName(agent)).font(.caption.weight(.medium)).foregroundStyle(Tok.muted)
+                    Text(clock(item.startedAt)).font(.caption2.monospacedDigit()).foregroundStyle(Tok.muted.opacity(0.8))
                 }
                 .accessibilityElement(children: .combine)
-                FoldedProse(text: item.text, size: 17)
+                FoldedProse(text: item.text, size: 15)
                     .contextMenu { CopyMenuItems(markdown: item.text) }
                 if !selecting && !item.text.isEmpty {
                     HStack(spacing: 2) {
@@ -348,27 +351,24 @@ struct ChatItemView: View {
             .replacingOccurrences(of: #"^#+\s*"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "[*_`]+", with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
-        return VStack(alignment: .leading, spacing: 6) {
+        let timeText = running ? "" : dur >= 1000 ? fmtDuration(dur) : !raw.isEmpty ? "briefly" : ""
+        let label = (running ? "Thinking" : "Thought") + (timeText.isEmpty ? "" : " \(timeText)")
+        return VStack(alignment: .leading, spacing: 4) {
             Button(action: toggle) {
-                HStack(spacing: 7) {
-                    Text("✻").font(.footnote).foregroundStyle(running ? Tok.run : Tok.claude)
-                        .accessibilityHidden(true)
-                    (Text(running ? "Thinking " : "Thought ").foregroundStyle(Tok.muted)
-                        + Text(expanded ? "" : first).foregroundStyle(Tok.fg2))
-                        .font(.footnote).italic().lineLimit(1)
-                    Spacer(minLength: 4)
-                    if !running, dur > 0 {
-                        Text(fmtDuration(dur)).font(.caption2.monospacedDigit()).foregroundStyle(Tok.muted)
+                HStack(spacing: 6) {
+                    if running {
+                        StatusDot(color: Tok.run, size: 6)
                     }
+                    (Text(label).foregroundStyle(Tok.fg2)
+                        + Text(expanded || first.isEmpty ? "" : " · \(first)").foregroundStyle(Tok.muted))
+                        .font(Typo.ui(13.5)).lineLimit(1)
+                    Spacer(minLength: 4)
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Tok.muted.opacity(0.75))
+                        .foregroundStyle(Tok.muted.opacity(0.65))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-                .padding(.horizontal, 11)
-                .frame(minHeight: 32)
-                .background(Tok.panel2, in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).stroke(Tok.lineHair, lineWidth: 0.75))
+                .padding(.vertical, 3)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -378,12 +378,12 @@ struct ChatItemView: View {
                     if raw.isEmpty {
                         Text("No text").font(.subheadline).foregroundStyle(Tok.fg2)
                     } else {
-                        Prose(text: raw, size: 14, color: Tok.fg2)
+                        Prose(text: raw, size: 13.5, color: Tok.fg2)
                     }
                 }
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Tok.panel.opacity(0.75), in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).stroke(Tok.lineHair, lineWidth: 0.75))
+                .padding(.leading, 12)
+                .padding(.vertical, 4)
+                .overlay(alignment: .leading) { Rectangle().fill(Tok.line2).frame(width: 2) }
             }
         }
     }

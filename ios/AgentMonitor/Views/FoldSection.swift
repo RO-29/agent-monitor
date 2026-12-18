@@ -52,11 +52,11 @@ struct FoldHeader<Accessory: View>: View {
                     .rotationEffect(.degrees(folded ? 0 : 90))
                     .foregroundStyle(Tok.muted)
             }
-            .font(.subheadline.weight(.semibold))
+            .font(Typo.ui(12, .medium))
             .foregroundStyle(tint)
             .textCase(nil)
-            .padding(.vertical, 4)
-            .frame(minHeight: 32)
+            .padding(.vertical, 2)
+            .frame(minHeight: 28)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

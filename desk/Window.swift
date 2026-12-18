@@ -188,6 +188,9 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         syncTrafficLights()
         notifyWake()
     }
+    func windowDidChangeOcclusionState(_ n: Notification) {
+        if window?.occlusionState.contains(.visible) == true { notifyWake() }
+    }
 
     func notifyWake() {
         guard !offlineShown, !web.isLoading, window?.isVisible == true else { return }
@@ -293,9 +296,9 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         window?.appearance = app
         vibrancy.appearance = app
         if mode == "light" {
-            window?.backgroundColor = NSColor(srgbRed: 0.969, green: 0.969, blue: 0.969, alpha: 1)
+            window?.backgroundColor = NSColor(srgbRed: 0.976, green: 0.976, blue: 0.980, alpha: 1)
         } else if mode == "dark" {
-            window?.backgroundColor = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.094, alpha: 1)
+            window?.backgroundColor = NSColor(srgbRed: 0.098, green: 0.098, blue: 0.098, alpha: 1)
         } else {
             window?.backgroundColor = .windowBackgroundColor
         }

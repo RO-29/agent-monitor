@@ -3,20 +3,20 @@ import UIKit
 
 // Hybrid Glass tokens aligned with web/src/v3/styles/v3.css (light and dark).
 enum Tok {
-    static let canvas = Color(light: 0xffffff, dark: 0x111214)
-    static let bg = Color(light: 0xf6f6f8, dark: 0x0e0f12)
-    static let panel = Color(light: 0xffffff, dark: 0x17181c)
-    static let panel2 = Color(light: 0xf4f5f7, dark: 0x1d1f24)
-    static let panel3 = Color(light: 0xecedf0, dark: 0x24262d)
-    static let panelFloat = Color(light: 0xffffff, dark: 0x18191d)
-    static let bubbleUser = Color(light: 0xf1f2f5, dark: 0x22242a)
-    static let codeBg = Color(light: 0x000000, dark: 0xffffff, la: 0.055, da: 0.08)
-    static let lineHair = Color(light: 0x0f121c, dark: 0xffffff, la: 0.08, da: 0.09)
-    static let line = Color(light: 0x0f121c, dark: 0xffffff, la: 0.10, da: 0.11)
-    static let line2 = Color(light: 0x0f121c, dark: 0xffffff, la: 0.16, da: 0.18)
-    static let fg = Color(light: 0x141518, dark: 0xeceef2)
-    static let fg2 = Color(light: 0x4b4e57, dark: 0xa3a7b3)
-    static let muted = Color(light: 0x6b6f7b, dark: 0x828794)
+    static let canvas = Color(light: 0xf9f9fa, dark: 0x191919)
+    static let bg = Color(light: 0xf2f2f3, dark: 0x141414)
+    static let panel = Color(light: 0xffffff, dark: 0x1f1f22)
+    static let panel2 = Color(light: 0xf2f2f4, dark: 0x252529)
+    static let panel3 = Color(light: 0xe8e8eb, dark: 0x2b2b30)
+    static let panelFloat = Color(light: 0xffffff, dark: 0x1f1f22)
+    static let bubbleUser = Color(light: 0xececee, dark: 0x26262a)
+    static let codeBg = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.065, da: 0.085)
+    static let lineHair = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.065, da: 0.075)
+    static let line = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.075, da: 0.085)
+    static let line2 = Color(light: 0x1c1c1c, dark: 0xf5f5f5, la: 0.13, da: 0.13)
+    static let fg = Color(light: 0x1c1c1e, dark: 0xf5f5f5)
+    static let fg2 = Color(light: 0x525258, dark: 0xc2c2ca)
+    static let muted = Color(light: 0x64646c, dark: 0x92929a)
     static let accent = Color(light: 0x2563eb, dark: 0x7ea1ff)
     static let accentSoft = Color(light: 0x2563eb, dark: 0x7ea1ff, la: 0.09, da: 0.14)
     static let need = Color(light: 0xb4620a, dark: 0xf3b24c)
@@ -64,7 +64,7 @@ enum Typo {
     static let sm = ui(12)
     static let meta = ui(13)
     static let body = ui(15)
-    static let prose = ui(17)
+    static let prose = ui(15)
     static let h3 = serif(20)
     static let h2 = serif(28)
 
@@ -114,8 +114,8 @@ enum Space {
 }
 
 enum Radius {
-    static let chip: CGFloat = 10, btn: CGFloat = 12, row: CGFloat = 12, box: CGFloat = 14
-    static let card: CGFloat = 16, ask: CGFloat = 16, bubble: CGFloat = 18, composer: CGFloat = 22
+    static let chip: CGFloat = 8, btn: CGFloat = 10, row: CGFloat = 10, box: CGFloat = 10
+    static let card: CGFloat = 14, ask: CGFloat = 14, bubble: CGFloat = 14, composer: CGFloat = 16
 }
 
 /// Translucent Hybrid Glass surface with hairline border and subtle elevation.

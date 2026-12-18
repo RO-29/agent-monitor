@@ -326,13 +326,16 @@ function parseSequence(lines: string[]): SequenceDiagramSpec | null {
   const messages: { from: string; to: string; label: string; dashed?: boolean; block?: string }[] = [];
   let activeBlock: string | undefined;
 
-  const ensurePart = (id: string, label?: string, actor?: boolean) => {
+  const ensurePart = (id: string, label?: string, actor?: boolean): boolean => {
     const cur = parts.get(id);
-    if (!cur) parts.set(id, { id, label: label || id, actor });
-    else {
+    if (!cur) {
+      if (parts.size >= MAX_DIAGRAM_NODES) return false;
+      parts.set(id, { id, label: label || id, actor });
+    } else {
       if (label) cur.label = label;
       if (actor) cur.actor = true;
     }
+    return true;
   };
 
   for (const rawLine of lines) {
@@ -340,7 +343,7 @@ function parseSequence(lines: string[]): SequenceDiagramSpec | null {
     if (!s || s.startsWith("%%")) continue;
     const pm = /^(participant|actor)\s+([A-Za-z0-9_.:-]+)(?:\s+as\s+(.+))?$/i.exec(s);
     if (pm) {
-      ensurePart(pm[2], pm[3] ? cleanText(pm[3]) : pm[2], pm[1].toLowerCase() === "actor");
+      if (!ensurePart(pm[2], pm[3] ? cleanText(pm[3]) : pm[2], pm[1].toLowerCase() === "actor")) return null;
       continue;
     }
     const bm = /^(alt|else|opt|loop|par|critical)\s+(.+)$/i.exec(s);
@@ -352,14 +355,14 @@ function parseSequence(lines: string[]): SequenceDiagramSpec | null {
       activeBlock = undefined;
       continue;
     }
+    if (/^(?:activate|deactivate|autonumber)\b/i.test(s)) continue;
     const nm = /^Note\s+(?:over|right of|left of)\s+([^:]+):\s*(.+)$/i.exec(s);
     if (nm) {
       const ids = nm[1].split(",").map((x) => x.trim()).filter(Boolean);
       const from = ids[0];
       const to = ids[ids.length - 1] || from;
       if (from) {
-        ensurePart(from);
-        ensurePart(to);
+        if (!ensurePart(from) || !ensurePart(to) || messages.length >= MAX_DIAGRAM_EDGES) return null;
         messages.push({ from, to, label: cleanText(nm[2]), dashed: true, block: activeBlock });
         activeBlock = undefined;
       }
@@ -367,9 +370,7 @@ function parseSequence(lines: string[]): SequenceDiagramSpec | null {
     }
     const mm = /^([A-Za-z0-9_.:-]+?)\s*(-->>|->>|--x|-x|-->|->)[+-]?\s*([A-Za-z0-9_.:-]+?)(?:\s*:\s*(.*))?$/.exec(s);
     if (mm) {
-      if (parts.size >= MAX_DIAGRAM_NODES || messages.length >= MAX_DIAGRAM_EDGES) return null;
-      ensurePart(mm[1]);
-      ensurePart(mm[3]);
+      if (!ensurePart(mm[1]) || !ensurePart(mm[3]) || messages.length >= MAX_DIAGRAM_EDGES) return null;
       messages.push({
         from: mm[1],
         to: mm[3],
@@ -388,18 +389,28 @@ function parseStateDiagram(lines: string[]): FlowDiagramSpec | null {
   const nodes = new Map<string, DiagramNode>();
   const edges: DiagramEdge[] = [];
   let sawStart = false;
+  let overflow = false;
 
-  const mapId = (raw: string, isSource: boolean): string => {
+  const mapId = (raw: string, isSource: boolean): string | null => {
     if (raw === "[*]") {
-      if (isSource && !sawStart) {
-        sawStart = true;
-        nodes.set("__start__", { id: "__start__", label: "Start", kind: "terminal" });
-        return "__start__";
+      const id = isSource && !sawStart ? "__start__" : "__end__";
+      if (isSource && !sawStart) sawStart = true;
+      if (!nodes.has(id)) {
+        if (nodes.size >= MAX_DIAGRAM_NODES) {
+          overflow = true;
+          return null;
+        }
+        nodes.set(id, { id, label: id === "__start__" ? "Start" : "End", kind: "terminal" });
       }
-      nodes.set("__end__", { id: "__end__", label: "End", kind: "terminal" });
-      return "__end__";
+      return id;
     }
-    if (!nodes.has(raw)) nodes.set(raw, { id: raw, label: raw, kind: "box" });
+    if (!nodes.has(raw)) {
+      if (nodes.size >= MAX_DIAGRAM_NODES) {
+        overflow = true;
+        return null;
+      }
+      nodes.set(raw, { id: raw, label: raw, kind: "box" });
+    }
     return raw;
   };
 
@@ -408,6 +419,7 @@ function parseStateDiagram(lines: string[]): FlowDiagramSpec | null {
     if (!s || s.startsWith("%%") || /^(?:direction|state\s+\{|hide|scale)\b/i.test(s)) continue;
     const sm = /^state\s+"([^"]+)"\s+as\s+([A-Za-z0-9_.:-]+)$/i.exec(s);
     if (sm) {
+      if (!nodes.has(sm[2]) && nodes.size >= MAX_DIAGRAM_NODES) return null;
       nodes.set(sm[2], { id: sm[2], label: cleanText(sm[1]), kind: "box" });
       continue;
     }
@@ -415,38 +427,42 @@ function parseStateDiagram(lines: string[]): FlowDiagramSpec | null {
     if (em) {
       const from = mapId(em[1], true);
       const to = mapId(em[2], false);
+      if (overflow || !from || !to || edges.length >= MAX_DIAGRAM_EDGES) return null;
       edges.push({ from, to, label: em[3] ? cleanText(em[3]) : undefined });
       continue;
     }
     const desc = /^([A-Za-z0-9_.:-]+)\s*:\s*(.+)$/.exec(s);
     if (desc) {
       const id = mapId(desc[1], false);
-      const cur = nodes.get(id)!;
-      cur.detail = cleanText(desc[2]);
+      if (overflow || !id) return null;
+      nodes.get(id)!.detail = cleanText(desc[2]);
     }
   }
-  if (nodes.size === 0 || edges.length === 0) return null;
+  if (overflow || nodes.size === 0 || edges.length === 0) return null;
   return { type: "flow", subkind: "state", direction: "vertical", nodes: [...nodes.values()], edges };
 }
 
 function parseClassDiagram(lines: string[]): FlowDiagramSpec | null {
   const nodes = new Map<string, DiagramNode>();
   const edges: DiagramEdge[] = [];
-  const ensure = (id: string) => {
-    if (!nodes.has(id)) nodes.set(id, { id, label: id, kind: "box" });
+  const ensure = (id: string): boolean => {
+    if (!nodes.has(id)) {
+      if (nodes.size >= MAX_DIAGRAM_NODES) return false;
+      nodes.set(id, { id, label: id, kind: "box" });
+    }
+    return true;
   };
   for (const rawLine of lines) {
     const s = rawLine.trim();
     if (!s || s.startsWith("%%")) continue;
     const cm = /^class\s+([A-Za-z0-9_.:-]+)/.exec(s);
     if (cm) {
-      ensure(cm[1]);
+      if (!ensure(cm[1])) return null;
       continue;
     }
     const rm = /^([A-Za-z0-9_.:-]+)\s+(<\|--|--\|>|\*--|o--|-->|<--|\.\.>|\.\.\|>|--)\s+([A-Za-z0-9_.:-]+)(?:\s*:\s*(.+))?$/.exec(s);
     if (rm) {
-      ensure(rm[1]);
-      ensure(rm[3]);
+      if (!ensure(rm[1]) || !ensure(rm[3]) || edges.length >= MAX_DIAGRAM_EDGES) return null;
       const rev = rm[2] === "<|--" || rm[2] === "<--";
       edges.push({
         from: rev ? rm[3] : rm[1],
@@ -507,8 +523,8 @@ function parseStructuredDiagram(raw: string, strictJson = false): DiagramSpec | 
   if (Array.isArray(obj.nodes) && obj.nodes.length > 0 && Array.isArray(obj.edges)) {
     if (obj.nodes.length > MAX_DIAGRAM_NODES || obj.edges.length > MAX_DIAGRAM_EDGES) return null;
     if (strictJson) {
-      const explicitFlow =
-        typeTag === "diagram" || typeTag === "flow" || typeTag === "flowchart" || obj.diagram === true || typeof obj.direction === "string";
+      const validDir = typeof obj.direction === "string" && /^(TD|TB|LR|RL|BT|VERTICAL|HORIZONTAL)$/i.test(obj.direction);
+      const explicitFlow = typeTag === "diagram" || typeTag === "flow" || typeTag === "flowchart" || obj.diagram === true || validDir;
       if (!explicitFlow || obj.edges.length === 0) return null;
     }
     const nodes: DiagramNode[] = [];
@@ -844,10 +860,11 @@ function FlowSvg({ spec }: { spec: FlowDiagramSpec }) {
             const hiY = Math.max(sy, ey) + 10;
             const blockers = allNodes.filter((m) => m !== a && m !== b && m.x + m.w > loX && m.x < hiX && m.y + m.h >= loY && m.y <= hiY);
             if (blockers.length > 0) {
-              const topLane = Math.min(...blockers.map((m) => m.y)) - 26;
-              const botLane = Math.max(...blockers.map((m) => m.y + m.h)) + 26;
+              const topLane = Math.min(...blockers.map((m) => m.y)) - 24;
+              const botLane = Math.max(...blockers.map((m) => m.y + m.h)) + 24;
               const midY = (sy + ey) / 2;
-              const laneY = Math.abs(topLane - midY) <= Math.abs(botLane - midY) ? topLane : botLane;
+              const targetY = Math.abs(topLane - midY) <= Math.abs(botLane - midY) ? topLane : botLane;
+              const laneY = midY + (targetY - midY) / 0.75;
               c1x = sx + dx;
               c1y = laneY;
               c2x = ex - dx;
@@ -884,10 +901,11 @@ function FlowSvg({ spec }: { spec: FlowDiagramSpec }) {
             const hiX = Math.max(sx, ex) + 10;
             const blockers = allNodes.filter((m) => m !== a && m !== b && m.y + m.h > loY && m.y < hiY && m.x + m.w >= loX && m.x <= hiX);
             if (blockers.length > 0) {
-              const leftLane = Math.min(...blockers.map((m) => m.x)) - 28;
-              const rightLane = Math.max(...blockers.map((m) => m.x + m.w)) + 28;
+              const leftLane = Math.min(...blockers.map((m) => m.x)) - 24;
+              const rightLane = Math.max(...blockers.map((m) => m.x + m.w)) + 24;
               const midX = (sx + ex) / 2;
-              const laneX = Math.abs(rightLane - midX) <= Math.abs(midX - leftLane) ? rightLane : leftLane;
+              const targetX = Math.abs(rightLane - midX) <= Math.abs(midX - leftLane) ? rightLane : leftLane;
+              const laneX = midX + (targetX - midX) / 0.75;
               c1x = laneX;
               c1y = sy + dy;
               c2x = laneX;
@@ -1123,7 +1141,8 @@ function MatrixSvg({ spec }: { spec: MatrixDiagramSpec }) {
   const pad = 44;
   const iw = w - pad * 2;
   const ih = h - pad * 2;
-  const norm = (v: number) => (v > 1 ? Math.max(0, Math.min(1, v / 100)) : Math.max(0, Math.min(1, v)));
+  const usePct = spec.points.some((p) => p.x > 1 || p.y > 1);
+  const norm = (v: number) => Math.max(0, Math.min(1, usePct ? v / 100 : v));
   return (
     <svg className="am-diag-svg" width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={spec.title || "Matrix diagram"}>
       <rect className="am-diag-box" x={pad} y={pad} width={iw} height={ih} rx={10} />

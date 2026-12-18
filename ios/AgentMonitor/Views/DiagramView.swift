@@ -83,8 +83,8 @@ struct MatrixPoint: Identifiable {
 
 struct MatrixDiagram {
     let title: String?
-    let xLabel: String?
-    let yLabel: String?
+    let xAxis: [String]
+    let yAxis: [String]
     let quadrants: [String]
     let points: [MatrixPoint]
 }
@@ -115,103 +115,147 @@ struct DiagramSpec {
 
     private static let explicitLangs: Set<String> = ["mermaid", "mmd", "diagram", "cursor-diagram", "diagram-json"]
 
+    private static let maxNodes = 80
+    private static let maxEdges = 240
+
     static func parse(lang: String, source: String) -> DiagramSpec? {
         let key = lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 24_000 else { return nil }
         if !explicitLangs.contains(key) && key != "json" { return nil }
         if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
-            return parseStructured(trimmed)
+            return parseStructured(trimmed, strictJson: key == "json")
         }
         guard explicitLangs.contains(key) else { return nil }
         return parseMermaid(trimmed)
     }
 
-    private static func parseStructured(_ text: String) -> DiagramSpec? {
+    private static func numVal(_ v: Any?) -> Double? {
+        if let d = v as? Double, d.isFinite { return d }
+        if let i = v as? Int { return Double(i) }
+        return nil
+    }
+
+    private static func axisPair(_ v: Any?, fallback: [String]) -> [String]? {
+        if let arr = v as? [String], arr.count == 2 { return arr }
+        if let obj = v as? [String: Any], let lbl = (obj["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !lbl.isEmpty {
+            return ["", lbl]
+        }
+        return nil
+    }
+
+    private static func parseStructured(_ text: String, strictJson: Bool) -> DiagramSpec? {
         guard let data = text.data(using: .utf8),
               let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let title = (raw["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typeTag = ((raw["type"] as? String) ?? "").lowercased()
 
         if let sets = raw["sets"] as? [[String: Any]], (2...3).contains(sets.count) {
-            let parsed = sets.enumerated().map { idx, s in
-                VennSet(
+            if strictJson && raw["overlap"] == nil && typeTag != "venn" && typeTag != "diagram" { return nil }
+            var parsed: [VennSet] = []
+            for (idx, s) in sets.enumerated() {
+                guard let lbl = (s["label"] as? String) ?? (s["name"] as? String) else { return nil }
+                parsed.append(VennSet(
                     id: idx,
-                    label: cleanLabel((s["label"] as? String) ?? (s["name"] as? String) ?? "Set \(idx + 1)"),
+                    label: cleanLabel(lbl),
                     detail: (s["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                )
+                ))
             }
+            let overlapStr: String?
+            if let ov = raw["overlap"] as? String { overlapStr = ov }
+            else if let ov = raw["overlap"] as? Int { overlapStr = String(ov) }
+            else if let ov = raw["overlap"] as? Double { overlapStr = String(ov) }
+            else { overlapStr = nil }
             return DiagramSpec(
                 title: title ?? "Diagram",
                 kindLabel: "Venn",
-                kind: .venn(VennDiagram(title: title, sets: parsed, overlap: raw["overlap"] as? String))
+                kind: .venn(VennDiagram(title: title, sets: parsed, overlap: overlapStr))
             )
         }
 
-        if let points = raw["points"] as? [[String: Any]], !points.isEmpty {
-            let axes = raw["axes"] as? [String: Any]
-            let xAxis = axes?["x"] as? [String: Any]
-            let yAxis = axes?["y"] as? [String: Any]
-            let parsed = points.enumerated().map { idx, p in
-                MatrixPoint(
-                    id: idx,
-                    label: cleanLabel((p["label"] as? String) ?? (p["name"] as? String) ?? "Item"),
-                    detail: p["detail"] as? String,
-                    x: max(0, min(1, (p["x"] as? Double) ?? Double(p["x"] as? Int ?? 50) / 100.0)),
-                    y: max(0, min(1, (p["y"] as? Double) ?? Double(p["y"] as? Int ?? 50) / 100.0))
-                )
-            }
+        if let axes = raw["axes"] as? [String: Any],
+           let xPair = axisPair(axes["x"], fallback: ["Low", "High"]),
+           let points = raw["points"] as? [[String: Any]], !points.isEmpty {
+            let yPair = axisPair(axes["y"], fallback: ["Low", "High"]) ?? ["Low", "High"]
             let quads = (raw["quadrants"] as? [String]) ?? []
+            if strictJson && quads.count != 4 && typeTag != "matrix" && typeTag != "quadrant" && typeTag != "diagram" {
+                return nil
+            }
+            var rawPts: [(label: String, detail: String?, x: Double, y: Double)] = []
+            var usePct = false
+            for p in points {
+                guard let rx = numVal(p["x"]), let ry = numVal(p["y"]) else { return nil }
+                guard let lbl = (p["label"] as? String) ?? (p["name"] as? String), !lbl.isEmpty else { return nil }
+                if rx > 1 || ry > 1 { usePct = true }
+                rawPts.append((cleanLabel(lbl), p["detail"] as? String, rx, ry))
+            }
+            var parsed: [MatrixPoint] = []
+            for (idx, pt) in rawPts.enumerated() {
+                let nx = max(0, min(1, usePct ? pt.x / 100.0 : pt.x))
+                let ny = max(0, min(1, usePct ? pt.y / 100.0 : pt.y))
+                parsed.append(MatrixPoint(id: idx, label: pt.label, detail: pt.detail, x: nx, y: ny))
+            }
             return DiagramSpec(
                 title: title ?? "Matrix",
                 kindLabel: "Matrix",
-                kind: .matrix(MatrixDiagram(
-                    title: title,
-                    xLabel: xAxis?["label"] as? String,
-                    yLabel: yAxis?["label"] as? String,
-                    quadrants: quads,
-                    points: parsed
-                ))
+                kind: .matrix(MatrixDiagram(title: title, xAxis: xPair, yAxis: yPair, quadrants: quads, points: parsed))
             )
         }
 
         if let rawNodes = raw["nodes"] as? [[String: Any]],
            let rawEdges = raw["edges"] as? [[String: Any]],
-           !rawNodes.isEmpty {
+           !rawNodes.isEmpty,
+           rawNodes.count <= maxNodes,
+           rawEdges.count <= maxEdges {
+            if strictJson {
+                let validDirs: Set<String> = ["TD", "TB", "LR", "RL", "BT", "VERTICAL", "HORIZONTAL"]
+                let validDir = (raw["direction"] as? String).map { validDirs.contains($0.uppercased()) } ?? false
+                let explicit = typeTag == "diagram" || typeTag == "flow" || typeTag == "flowchart"
+                    || (raw["diagram"] as? Bool) == true || validDir
+                if !explicit || rawEdges.isEmpty { return nil }
+            }
             var nodes: [FlowNode] = []
             var seen = Set<String>()
-            for (idx, n) in rawNodes.enumerated() {
-                let id = ((n["id"] as? String) ?? (n["id"] as? Int).map(String.init) ?? "n\(idx)")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            for n in rawNodes {
+                guard let idRaw = (n["id"] as? String) ?? (n["id"] as? Int).map(String.init),
+                      let rawLabel = (n["label"] as? String) ?? (n["title"] as? String) else { return nil }
+                let id = idRaw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !id.isEmpty, seen.insert(id).inserted else { continue }
-                let label = cleanLabel((n["label"] as? String) ?? (n["title"] as? String) ?? id)
-                let shapeStr = (n["shape"] as? String ?? "").lowercased()
-                let shape: FlowNodeShape = shapeStr == "diamond" ? .diamond
+                let shapeStr = ((n["shape"] as? String) ?? (n["kind"] as? String) ?? "").lowercased()
+                let shape: FlowNodeShape = shapeStr == "diamond" || shapeStr == "decision" ? .diamond
                     : shapeStr == "circle" ? .circle
-                    : shapeStr == "round" || shapeStr == "stadium" ? .round
+                    : shapeStr == "round" || shapeStr == "stadium" || shapeStr == "terminal" ? .round
                     : .rect
-                nodes.append(FlowNode(id: id, label: label, detail: n["detail"] as? String, shape: shape, subgraph: n["group"] as? String))
+                nodes.append(FlowNode(id: id, label: cleanLabel(rawLabel), detail: n["detail"] as? String, shape: shape, subgraph: n["group"] as? String))
             }
             var edges: [FlowEdge] = []
             for (idx, e) in rawEdges.enumerated() {
                 let from = (e["from"] as? String) ?? (e["source"] as? String) ?? ""
                 let to = (e["to"] as? String) ?? (e["target"] as? String) ?? ""
-                guard !from.isEmpty, !to.isEmpty else { continue }
-                if !seen.contains(from) { seen.insert(from); nodes.append(FlowNode(id: from, label: from)) }
-                if !seen.contains(to) { seen.insert(to); nodes.append(FlowNode(id: to, label: to)) }
+                guard !from.isEmpty, !to.isEmpty else { return nil }
+                if strictJson && (!seen.contains(from) || !seen.contains(to)) { return nil }
+                if !seen.contains(from) {
+                    guard nodes.count < maxNodes else { return nil }
+                    seen.insert(from); nodes.append(FlowNode(id: from, label: from))
+                }
+                if !seen.contains(to) {
+                    guard nodes.count < maxNodes else { return nil }
+                    seen.insert(to); nodes.append(FlowNode(id: to, label: to))
+                }
                 let style = (e["style"] as? String ?? "").lowercased()
                 edges.append(FlowEdge(
                     id: idx,
                     from: from,
                     to: to,
-                    label: cleanLabel((e["label"] as? String) ?? ""),
-                    dashed: style == "dashed" || style == "dotted",
-                    thick: style == "thick",
+                    label: cleanLabel((e["label"] as? String) ?? (e["detail"] as? String) ?? ""),
+                    dashed: style == "dashed" || style == "dotted" || ((e["dashed"] as? Bool) ?? false),
+                    thick: style == "thick" || ((e["thick"] as? Bool) ?? false),
                     bidirectional: (e["bidirectional"] as? Bool) ?? false
                 ))
             }
             guard !nodes.isEmpty else { return nil }
             let dirStr = ((raw["direction"] as? String) ?? "TD").uppercased()
-            let dir: FlowDirection = dirStr == "LR" ? .lr : dirStr == "RL" ? .rl : dirStr == "BT" ? .bt : .td
+            let dir: FlowDirection = (dirStr == "LR" || dirStr == "HORIZONTAL") ? .lr : dirStr == "RL" ? .rl : dirStr == "BT" ? .bt : .td
             return DiagramSpec(
                 title: title ?? "Diagram",
                 kindLabel: "Diagram",
@@ -219,6 +263,15 @@ struct DiagramSpec {
             )
         }
         return nil
+    }
+
+    private static func splitHeaderRest(_ header: String) -> (head: String, rest: String?) {
+        if let semi = header.firstIndex(of: ";") {
+            let h = String(header[..<semi]).trimmingCharacters(in: .whitespaces)
+            let r = String(header[header.index(after: semi)...]).trimmingCharacters(in: .whitespaces)
+            return (h, r.isEmpty ? nil : r)
+        }
+        return (header, nil)
     }
 
     private static func parseMermaid(_ text: String) -> DiagramSpec? {
@@ -240,22 +293,25 @@ struct DiagramSpec {
         let clean = lines
             .map { $0.replacingOccurrences(of: "%%.*$", with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        guard let header = clean.first else { return nil }
+        guard let headerRaw = clean.first else { return nil }
+        let (header, inlineRest) = splitHeaderRest(headerRaw)
+        var body = Array(clean.dropFirst())
+        if let inlineRest { body.insert(inlineRest, at: 0) }
         let low = header.lowercased()
         if low.hasPrefix("sequencediagram") {
-            return parseSequence(Array(clean.dropFirst()), title: frontTitle)
+            return parseSequence(body, title: frontTitle)
         }
         if low.hasPrefix("statediagram") {
-            return parseState(Array(clean.dropFirst()), title: frontTitle)
+            return parseState(body, title: frontTitle)
         }
         if low.hasPrefix("classdiagram") {
-            return parseClass(Array(clean.dropFirst()), title: frontTitle)
+            return parseClass(body, title: frontTitle)
         }
         if low.hasPrefix("flowchart") || low.hasPrefix("graph") {
             let parts = header.split(whereSeparator: \.isWhitespace)
             let dirToken = parts.count > 1 ? String(parts[1]).uppercased() : "TD"
             let dir: FlowDirection = dirToken == "LR" ? .lr : dirToken == "RL" ? .rl : dirToken == "BT" ? .bt : .td
-            return parseFlow(Array(clean.dropFirst()), dir: dir, title: frontTitle)
+            return parseFlow(body, dir: dir, title: frontTitle)
         }
         return nil
     }
@@ -291,40 +347,116 @@ struct DiagramSpec {
     }
 
     private static func splitEdgeChain(_ line: String) -> [(left: String, arrow: String, label: String, right: String)] {
-        guard let re = try? NSRegularExpression(pattern: #"(\s*)(<-->|<==>|==>|-\.->|-->|---)(?:\|([^|]+)\|)?(\s*)"#) else {
-            return []
-        }
-        let ns = line as NSString
-        let matches = re.matches(in: line, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return [] }
+        let chars = Array(line)
+        let n = chars.count
+        let ops = ["<-->", "<==>", "-.->", "==>", "-->", "---"]
         var segments: [String] = []
         var arrows: [(arrow: String, label: String)] = []
-        var last = 0
-        for m in matches {
-            let chunk = ns.substring(with: NSRange(location: last, length: m.range.location - last)).trimmingCharacters(in: .whitespaces)
-            segments.append(chunk)
-            let arrow = ns.substring(with: m.range(at: 2))
-            let lbl = m.range(at: 3).location != NSNotFound ? cleanLabel(ns.substring(with: m.range(at: 3))) : ""
-            arrows.append((arrow, lbl))
-            last = m.range.location + m.range.length
+        var segStart = 0
+        var i = 0
+        var depth = 0
+        var quote: Character? = nil
+
+        while i < n {
+            let ch = chars[i]
+            if let q = quote {
+                if ch == q && (i == 0 || chars[i - 1] != "\\") { quote = nil }
+                i += 1
+                continue
+            }
+            if ch == "\"" || ch == "'" {
+                quote = ch
+                i += 1
+                continue
+            }
+            if ch == "[" || ch == "(" || ch == "{" { depth += 1; i += 1; continue }
+            if ch == "]" || ch == ")" || ch == "}" { depth = max(0, depth - 1); i += 1; continue }
+            if depth > 0 { i += 1; continue }
+
+            var matchedOp: String? = nil
+            for op in ops {
+                let opChars = Array(op)
+                if i + opChars.count <= n && Array(chars[i..<(i + opChars.count)]) == opChars {
+                    matchedOp = op
+                    break
+                }
+            }
+            if let op = matchedOp {
+                let chunk = String(chars[segStart..<i]).trimmingCharacters(in: .whitespaces)
+                var j = i + op.count
+                var lbl = ""
+                if j < n && chars[j] == "|" {
+                    var k = j + 1
+                    while k < n && chars[k] != "|" { k += 1 }
+                    if k < n {
+                        lbl = cleanLabel(String(chars[(j + 1)..<k]))
+                        j = k + 1
+                    }
+                }
+                segments.append(chunk)
+                arrows.append((op, lbl))
+                segStart = j
+                i = j
+                continue
+            }
+            i += 1
         }
-        segments.append(ns.substring(from: last).trimmingCharacters(in: .whitespaces))
+        guard !arrows.isEmpty else { return [] }
+        segments.append(String(chars[segStart..<n]).trimmingCharacters(in: .whitespaces))
         var out: [(String, String, String, String)] = []
-        for i in 0..<arrows.count {
-            let l = segments[i], r = segments[i + 1]
+        for idx in 0..<arrows.count {
+            let l = segments[idx], r = segments[idx + 1]
             if !l.isEmpty && !r.isEmpty {
-                out.append((l, arrows[i].arrow, arrows[i].label, r))
+                out.append((l, arrows[idx].arrow, arrows[idx].label, r))
             }
         }
         return out
     }
 
-    private static func parseFlow(_ lines: [String], dir: FlowDirection, title: String?) -> DiagramSpec? {
+    private static func splitTopLevel(_ line: String, sep: Character) -> [String] {
+        var out: [String] = []
+        var cur = ""
+        var depth = 0
+        var quote: Character? = nil
+        var prev: Character? = nil
+        for ch in line {
+            if let q = quote {
+                cur.append(ch)
+                if ch == q && prev != "\\" { quote = nil }
+                prev = ch
+                continue
+            }
+            if ch == "\"" || ch == "'" {
+                quote = ch
+                cur.append(ch)
+                prev = ch
+                continue
+            }
+            if ch == "[" || ch == "(" || ch == "{" { depth += 1 }
+            else if ch == "]" || ch == ")" || ch == "}" { depth = max(0, depth - 1) }
+            else if ch == sep && depth == 0 {
+                let t = cur.trimmingCharacters(in: .whitespaces)
+                if !t.isEmpty { out.append(t) }
+                cur = ""
+                prev = ch
+                continue
+            }
+            cur.append(ch)
+            prev = ch
+        }
+        let tail = cur.trimmingCharacters(in: .whitespaces)
+        if !tail.isEmpty { out.append(tail) }
+        return out
+    }
+
+    private static func parseFlow(_ lines: [String], dir initialDir: FlowDirection, title: String?) -> DiagramSpec? {
+        var dir = initialDir
         var nodes: [FlowNode] = []
         var idxMap: [String: Int] = [:]
         var edges: [FlowEdge] = []
         var subgraphs: [FlowSubgraph] = []
         var subStack: [Int] = []
+        var overflow = false
 
         func upsert(_ tok: String) -> String {
             let (id, lbl, shp) = parseNodeToken(tok)
@@ -338,6 +470,10 @@ struct DiagramSpec {
                 }
                 return id
             }
+            if nodes.count >= maxNodes {
+                overflow = true
+                return ""
+            }
             let sg = subStack.last.map { subgraphs[$0].id }
             let node = FlowNode(id: id, label: lbl ?? id, shape: shp, subgraph: sg)
             idxMap[id] = nodes.count
@@ -348,10 +484,19 @@ struct DiagramSpec {
 
         let skipPrefixes = ["classdef ", "class ", "style ", "linkstyle ", "click "]
         for raw in lines {
-            for stmt in raw.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) where !stmt.isEmpty {
+            for stmt in splitTopLevel(raw, sep: ";") {
                 let low = stmt.lowercased()
                 if skipPrefixes.contains(where: { low.hasPrefix($0) }) { continue }
-                if low.hasPrefix("direction ") { continue }
+                if low.hasPrefix("direction ") {
+                    if subStack.isEmpty {
+                        let tok = low.dropFirst(10).trimmingCharacters(in: .whitespaces).uppercased()
+                        if tok == "LR" { dir = .lr }
+                        else if tok == "RL" { dir = .rl }
+                        else if tok == "BT" { dir = .bt }
+                        else if tok == "TD" || tok == "TB" { dir = .td }
+                    }
+                    continue
+                }
                 if low.hasPrefix("subgraph ") {
                     let rest = String(stmt.dropFirst(9)).trimmingCharacters(in: .whitespaces)
                     let sgId = rest.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? "sg\(subgraphs.count)"
@@ -369,10 +514,12 @@ struct DiagramSpec {
                 let chain = splitEdgeChain(stmt)
                 if !chain.isEmpty {
                     for seg in chain {
-                        let lefts = seg.left.split(separator: "&").map { upsert(String($0)) }.filter { !$0.isEmpty }
-                        let rights = seg.right.split(separator: "&").map { upsert(String($0)) }.filter { !$0.isEmpty }
+                        let lefts = splitTopLevel(seg.left, sep: "&").map { upsert($0) }.filter { !$0.isEmpty }
+                        let rights = splitTopLevel(seg.right, sep: "&").map { upsert($0) }.filter { !$0.isEmpty }
+                        if overflow { return nil }
                         for l in lefts {
                             for r in rights {
+                                if edges.count >= maxEdges { return nil }
                                 edges.append(FlowEdge(
                                     id: edges.count,
                                     from: l,
@@ -388,9 +535,10 @@ struct DiagramSpec {
                     continue
                 }
                 _ = upsert(stmt)
+                if overflow { return nil }
             }
         }
-        guard !nodes.isEmpty else { return nil }
+        guard !overflow, !nodes.isEmpty else { return nil }
         return DiagramSpec(
             title: title ?? "Flowchart",
             kindLabel: "Flowchart",
@@ -404,13 +552,23 @@ struct DiagramSpec {
         var msgs: [SeqMessage] = []
         var blocks: [SeqBlock] = []
         var stack: [Int] = []
+        var overflow = false
 
         func ensure(_ raw: String, isActor: Bool = false) -> String {
             let id = raw.trimmingCharacters(in: .whitespaces)
             guard !id.isEmpty else { return "" }
-            if seen.insert(id).inserted { parts.append(SeqParticipant(id: id, label: cleanLabel(id), isActor: isActor)) }
+            if !seen.contains(id) {
+                if seen.count >= maxNodes {
+                    overflow = true
+                    return ""
+                }
+                seen.insert(id)
+                parts.append(SeqParticipant(id: id, label: cleanLabel(id), isActor: isActor))
+            }
             return id
         }
+
+        let msgRe = try? NSRegularExpression(pattern: #"^([A-Za-z0-9_.:-]+?)\s*(-->>|->>|--x|-x|-->|->)[+-]?\s*([A-Za-z0-9_.:-]+?)(?:\s*:\s*(.*))?$"#)
 
         for line in lines {
             let low = line.lowercased()
@@ -420,9 +578,15 @@ struct DiagramSpec {
                 if let asRange = rest.range(of: #"\s+as\s+"#, options: [.regularExpression, .caseInsensitive]) {
                     let id = String(rest[..<asRange.lowerBound]).trimmingCharacters(in: .whitespaces)
                     let lbl = cleanLabel(String(rest[asRange.upperBound...]))
-                    if seen.insert(id).inserted { parts.append(SeqParticipant(id: id, label: lbl, isActor: isActor)) }
+                    guard !id.isEmpty else { continue }
+                    if !seen.contains(id) {
+                        if seen.count >= maxNodes { return nil }
+                        seen.insert(id)
+                        parts.append(SeqParticipant(id: id, label: lbl, isActor: isActor))
+                    }
                 } else {
                     _ = ensure(rest, isActor: isActor)
+                    if overflow { return nil }
                 }
                 continue
             }
@@ -441,30 +605,23 @@ struct DiagramSpec {
             if low.hasPrefix("note ") || low.hasPrefix("activate ") || low.hasPrefix("deactivate ") || low == "autonumber" {
                 continue
             }
-            let ops = ["-->>", "->>", "-->", "->"]
-            var matched: (String, String, String, String)?
-            for op in ops {
-                if let r = line.range(of: op) {
-                    let from = String(line[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
-                    let rest = String(line[r.upperBound...])
-                    if let c = rest.firstIndex(of: ":") {
-                        let to = String(rest[..<c]).trimmingCharacters(in: .whitespaces)
-                        let lbl = cleanLabel(String(rest[rest.index(after: c)...]))
-                        matched = (from, op, to, lbl)
-                    } else {
-                        matched = (from, op, rest.trimmingCharacters(in: .whitespaces), "")
+            if let msgRe {
+                let ns = line as NSString
+                if let m = msgRe.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
+                    let rawFrom = ns.substring(with: m.range(at: 1))
+                    let op = ns.substring(with: m.range(at: 2))
+                    let rawTo = ns.substring(with: m.range(at: 3))
+                    let lbl = m.range(at: 4).location != NSNotFound ? cleanLabel(ns.substring(with: m.range(at: 4))) : ""
+                    let f = ensure(rawFrom), t = ensure(rawTo)
+                    if overflow { return nil }
+                    if !f.isEmpty, !t.isEmpty {
+                        if msgs.count >= maxEdges { return nil }
+                        msgs.append(SeqMessage(id: msgs.count, from: f, to: t, label: lbl, dashed: op.hasPrefix("--")))
                     }
-                    break
-                }
-            }
-            if let m = matched {
-                let f = ensure(m.0), t = ensure(m.2)
-                if !f.isEmpty, !t.isEmpty {
-                    msgs.append(SeqMessage(id: msgs.count, from: f, to: t, label: m.3, dashed: m.1.hasPrefix("--")))
                 }
             }
         }
-        guard !parts.isEmpty else { return nil }
+        guard !overflow, !parts.isEmpty, !msgs.isEmpty else { return nil }
         return DiagramSpec(
             title: title ?? "Sequence",
             kindLabel: "Sequence",
@@ -476,12 +633,18 @@ struct DiagramSpec {
         var nodes: [FlowNode] = []
         var seen = Set<String>()
         var edges: [FlowEdge] = []
+        var overflow = false
 
         func ensure(_ raw: String) -> String {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
             let id = trimmed == "[*]" ? "__start__" : trimmed
             guard !id.isEmpty else { return "" }
-            if seen.insert(id).inserted {
+            if !seen.contains(id) {
+                if seen.count >= maxNodes {
+                    overflow = true
+                    return ""
+                }
+                seen.insert(id)
                 let isTerm = id == "__start__"
                 nodes.append(FlowNode(id: id, label: isTerm ? "Start / End" : cleanLabel(id), shape: isTerm ? .circle : .round))
             }
@@ -502,12 +665,14 @@ struct DiagramSpec {
                     lbl = ""
                 }
                 let f = ensure(from), t = ensure(to)
+                if overflow { return nil }
                 if !f.isEmpty, !t.isEmpty {
+                    if edges.count >= maxEdges { return nil }
                     edges.append(FlowEdge(id: edges.count, from: f, to: t, label: lbl))
                 }
             }
         }
-        guard !nodes.isEmpty else { return nil }
+        guard !overflow, !nodes.isEmpty else { return nil }
         return DiagramSpec(
             title: title ?? "State Diagram",
             kindLabel: "State",
@@ -521,11 +686,16 @@ struct DiagramSpec {
         var edges: [FlowEdge] = []
         var curClass: String?
         var members: [String: [String]] = [:]
+        var overflow = false
 
         func ensure(_ id: String) -> String {
             let c = id.trimmingCharacters(in: .whitespaces)
             guard !c.isEmpty else { return "" }
             if idxMap[c] == nil {
+                if nodes.count >= maxNodes {
+                    overflow = true
+                    return ""
+                }
                 idxMap[c] = nodes.count
                 nodes.append(FlowNode(id: c, label: c, shape: .rect))
             }
@@ -536,6 +706,7 @@ struct DiagramSpec {
             if line.hasPrefix("class "), line.hasSuffix("{") {
                 let nm = String(line.dropFirst(6).dropLast()).trimmingCharacters(in: .whitespaces)
                 curClass = ensure(nm)
+                if overflow { return nil }
                 continue
             }
             if line == "}" { curClass = nil; continue }
@@ -558,7 +729,9 @@ struct DiagramSpec {
                         lbl = ""
                     }
                     let f = ensure(from), t = ensure(to)
+                    if overflow { return nil }
                     if !f.isEmpty, !t.isEmpty {
+                        if edges.count >= maxEdges { return nil }
                         edges.append(FlowEdge(id: edges.count, from: f, to: t, label: lbl, dashed: op.contains(".")))
                     }
                     break
@@ -570,7 +743,7 @@ struct DiagramSpec {
                 nodes[i].detail = m.prefix(3).joined(separator: "\n")
             }
         }
-        guard !nodes.isEmpty else { return nil }
+        guard !overflow, !nodes.isEmpty else { return nil }
         return DiagramSpec(
             title: title ?? "Class Diagram",
             kindLabel: "Class",
@@ -592,6 +765,8 @@ private struct FlowLayoutResult {
         let mid: CGPoint
         let arrowTip: CGPoint
         let arrowAngle: CGFloat
+        let startTip: CGPoint
+        let startAngle: CGFloat
     }
 
     let size: CGSize
@@ -601,34 +776,55 @@ private struct FlowLayoutResult {
 
     static func compute(_ flow: FlowDiagram) -> FlowLayoutResult {
         var adj: [String: [String]] = [:]
-        var inDeg: [String: Int] = [:]
-        for n in flow.nodes { adj[n.id] = []; inDeg[n.id] = 0 }
-        for e in flow.edges {
+        for n in flow.nodes { adj[n.id] = [] }
+        for e in flow.edges where e.from != e.to && adj[e.to] != nil {
             adj[e.from, default: []].append(e.to)
-            inDeg[e.to, default: 0] += 1
         }
 
-        // Cycle-safe longest-path rank assignment.
-        var rank: [String: Int] = [:]
+        // Break cycles via DFS back-edge removal, then propagate ranks via Kahn topological order.
         var state: [String: Int] = [:]
+        var dagEdges: [(String, String)] = []
         func dfs(_ u: String) {
             state[u] = 1
-            let r = rank[u] ?? 0
             for v in adj[u] ?? [] {
-                if state[v] != 1 {
-                    rank[v] = max(rank[v] ?? 0, r + 1)
-                    if state[v] == nil { dfs(v) }
-                }
+                let st = state[v] ?? 0
+                if st == 1 { continue }
+                dagEdges.append((u, v))
+                if st == 0 { dfs(v) }
             }
             state[u] = 2
         }
-        for n in flow.nodes where (inDeg[n.id] ?? 0) == 0 {
-            if rank[n.id] == nil { rank[n.id] = 0 }
+        for n in flow.nodes where state[n.id] == nil {
             dfs(n.id)
         }
-        for n in flow.nodes where state[n.id] == nil {
-            if rank[n.id] == nil { rank[n.id] = 0 }
-            dfs(n.id)
+
+        var dagAdj: [String: [String]] = [:]
+        var inDeg: [String: Int] = [:]
+        var rank: [String: Int] = [:]
+        for n in flow.nodes {
+            dagAdj[n.id] = []
+            inDeg[n.id] = 0
+            rank[n.id] = 0
+        }
+        for (u, v) in dagEdges {
+            dagAdj[u, default: []].append(v)
+            inDeg[v, default: 0] += 1
+        }
+        var queue: [String] = []
+        for n in flow.nodes where (inDeg[n.id] ?? 0) == 0 {
+            queue.append(n.id)
+        }
+        var qIdx = 0
+        while qIdx < queue.count {
+            let u = queue[qIdx]
+            qIdx += 1
+            let ur = rank[u] ?? 0
+            for v in dagAdj[u] ?? [] {
+                if (rank[v] ?? 0) < ur + 1 { rank[v] = ur + 1 }
+                let nxt = (inDeg[v] ?? 1) - 1
+                inDeg[v] = nxt
+                if nxt <= 0 { queue.append(v) }
+            }
         }
 
         var maxRank = 0
@@ -646,10 +842,13 @@ private struct FlowLayoutResult {
             }
             for i in 1..<layers.count {
                 layers[i].sort { a, b in
-                    let pa = flow.edges.filter { $0.to == a.id }.compactMap { pos[$0.from] }
-                    let pb = flow.edges.filter { $0.to == b.id }.compactMap { pos[$0.from] }
-                    let avgA = pa.isEmpty ? Double(pos[a.id] ?? 0) : Double(pa.reduce(0, +)) / Double(pa.count)
-                    let avgB = pb.isEmpty ? Double(pos[b.id] ?? 0) : Double(pb.reduce(0, +)) / Double(pb.count)
+                    var sumA = 0, cntA = 0, sumB = 0, cntB = 0
+                    for (u, v) in dagEdges {
+                        if v == a.id, let p = pos[u] { sumA += p; cntA += 1 }
+                        if v == b.id, let p = pos[u] { sumB += p; cntB += 1 }
+                    }
+                    let avgA = cntA == 0 ? Double(pos[a.id] ?? 0) : Double(sumA) / Double(cntA)
+                    let avgB = cntB == 0 ? Double(pos[b.id] ?? 0) : Double(sumB) / Double(cntB)
                     return avgA < avgB
                 }
             }
@@ -658,15 +857,18 @@ private struct FlowLayoutResult {
         var dims: [String: CGSize] = [:]
         for n in flow.nodes {
             let lines = n.label.split(separator: "\n", omittingEmptySubsequences: false)
-            let maxChars = lines.map(\.count).max() ?? 4
+            var maxChars = 4
+            for ln in lines { maxChars = max(maxChars, ln.count) }
             let detLines = (n.detail ?? "").split(separator: "\n", omittingEmptySubsequences: false)
-            let detMax = detLines.map(\.count).max() ?? 0
+            var detMax = 0
+            for ln in detLines { detMax = max(detMax, ln.count) }
             let w = max(92, min(198, CGFloat(max(maxChars, detMax)) * 7.6 + 28))
             let h = max(36, CGFloat(lines.count) * 16 + CGFloat(detLines.count) * 14 + (detLines.isEmpty ? 18 : 24))
             dims[n.id] = n.shape == .diamond ? CGSize(width: w + 14, height: h + 12) : CGSize(width: w, height: h)
         }
 
         let horiz = flow.direction.isHorizontal
+        let rev = flow.direction.isReversed
         let pad: CGFloat = 20
         let layerGap: CGFloat = horiz ? 56 : 44
         let nodeGap: CGFloat = 18
@@ -709,39 +911,99 @@ private struct FlowLayoutResult {
             cursor += layerExtents[li] + layerGap
         }
 
-        let totalW = (horiz ? cursor - layerGap + pad : maxSpan + pad * 2)
-        let totalH = (horiz ? maxSpan + pad * 2 : cursor - layerGap + pad)
-
         var routes: [EdgeRoute] = []
         for e in flow.edges {
             guard let a = boxes[e.from], let b = boxes[e.to] else { continue }
-            let (p0, c1, c2, p1, mid): (CGPoint, CGPoint, CGPoint, CGPoint, CGPoint)
+            var p0 = CGPoint.zero, c1 = CGPoint.zero, c2 = CGPoint.zero, p1 = CGPoint.zero
             if e.from == e.to {
-                let sp = CGPoint(x: a.maxX, y: a.midY - 6)
-                let ep = CGPoint(x: a.maxX, y: a.midY + 6)
-                let cp1 = CGPoint(x: a.maxX + 36, y: a.minY - 12)
-                let cp2 = CGPoint(x: a.maxX + 36, y: a.maxY + 12)
-                p0 = sp; c1 = cp1; c2 = cp2; p1 = ep
-                mid = CGPoint(x: a.maxX + 28, y: a.midY)
+                p0 = CGPoint(x: a.maxX, y: a.midY - 6)
+                p1 = CGPoint(x: a.maxX, y: a.midY + 6)
+                c1 = CGPoint(x: a.maxX + 34, y: a.minY - 12)
+                c2 = CGPoint(x: a.maxX + 34, y: a.maxY + 12)
             } else if horiz {
-                let forward = b.midX >= a.midX
-                p0 = CGPoint(x: forward ? a.maxX : a.minX, y: a.midY)
-                p1 = CGPoint(x: forward ? b.minX : b.maxX, y: b.midY)
-                let dx = max(24, abs(p1.x - p0.x) * 0.48) * (forward ? 1 : -1)
-                c1 = CGPoint(x: p0.x + dx, y: p0.y)
-                c2 = CGPoint(x: p1.x - dx, y: p1.y)
-                mid = CGPoint(x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2)
+                let forward = rev ? (b.maxX <= a.minX + 4) : (b.minX >= a.maxX - 4)
+                if forward {
+                    p0 = CGPoint(x: rev ? a.minX : a.maxX, y: a.midY)
+                    p1 = CGPoint(x: rev ? b.maxX : b.minX, y: b.midY)
+                    let dx = max(24, abs(p1.x - p0.x) * 0.48) * (rev ? -1 : 1)
+                    let loX = min(p0.x, p1.x) + 2, hiX = max(p0.x, p1.x) - 2
+                    let loY = min(p0.y, p1.y) - 10, hiY = max(p0.y, p1.y) + 10
+                    var hasBlock = false
+                    var topMin = CGFloat.greatestFiniteMagnitude
+                    var botMax = -CGFloat.greatestFiniteMagnitude
+                    for (mid, rect) in boxes where mid != e.from && mid != e.to {
+                        if rect.maxX > loX && rect.minX < hiX && rect.maxY >= loY && rect.minY <= hiY {
+                            hasBlock = true
+                            topMin = min(topMin, rect.minY)
+                            botMax = max(botMax, rect.maxY)
+                        }
+                    }
+                    if hasBlock {
+                        let midY = (p0.y + p1.y) / 2
+                        let topLane = topMin - 24
+                        let botLane = botMax + 24
+                        let targetY = abs(topLane - midY) <= abs(botLane - midY) ? topLane : botLane
+                        let laneY = midY + (targetY - midY) / 0.75
+                        c1 = CGPoint(x: p0.x + dx, y: laneY)
+                        c2 = CGPoint(x: p1.x - dx, y: laneY)
+                    } else {
+                        c1 = CGPoint(x: p0.x + dx, y: p0.y)
+                        c2 = CGPoint(x: p1.x - dx, y: p1.y)
+                    }
+                } else {
+                    p0 = CGPoint(x: rev ? a.maxX : a.minX, y: a.midY)
+                    p1 = CGPoint(x: rev ? b.minX : b.maxX, y: b.midY)
+                    let laneY = min(a.minY, b.minY) - 34
+                    let dir: CGFloat = rev ? 1 : -1
+                    c1 = CGPoint(x: p0.x + dir * 32, y: laneY)
+                    c2 = CGPoint(x: p1.x - dir * 32, y: laneY)
+                }
             } else {
-                let forward = b.midY >= a.midY
-                p0 = CGPoint(x: a.midX, y: forward ? a.maxY : a.minY)
-                p1 = CGPoint(x: b.midX, y: forward ? b.minY : b.maxY)
-                let dy = max(22, abs(p1.y - p0.y) * 0.48) * (forward ? 1 : -1)
-                c1 = CGPoint(x: p0.x, y: p0.y + dy)
-                c2 = CGPoint(x: p1.x, y: p1.y - dy)
-                mid = CGPoint(x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2)
+                let forward = rev ? (b.maxY <= a.minY + 4) : (b.minY >= a.maxY - 4)
+                if forward {
+                    p0 = CGPoint(x: a.midX, y: rev ? a.minY : a.maxY)
+                    p1 = CGPoint(x: b.midX, y: rev ? b.maxY : b.minY)
+                    let dy = max(22, abs(p1.y - p0.y) * 0.48) * (rev ? -1 : 1)
+                    let loY = min(p0.y, p1.y) + 2, hiY = max(p0.y, p1.y) - 2
+                    let loX = min(p0.x, p1.x) - 10, hiX = max(p0.x, p1.x) + 10
+                    var hasBlock = false
+                    var leftMin = CGFloat.greatestFiniteMagnitude
+                    var rightMax = -CGFloat.greatestFiniteMagnitude
+                    for (mid, rect) in boxes where mid != e.from && mid != e.to {
+                        if rect.maxY > loY && rect.minY < hiY && rect.maxX >= loX && rect.minX <= hiX {
+                            hasBlock = true
+                            leftMin = min(leftMin, rect.minX)
+                            rightMax = max(rightMax, rect.maxX)
+                        }
+                    }
+                    if hasBlock {
+                        let midX = (p0.x + p1.x) / 2
+                        let leftLane = leftMin - 24
+                        let rightLane = rightMax + 24
+                        let targetX = abs(rightLane - midX) <= abs(midX - leftLane) ? rightLane : leftLane
+                        let laneX = midX + (targetX - midX) / 0.75
+                        c1 = CGPoint(x: laneX, y: p0.y + dy)
+                        c2 = CGPoint(x: laneX, y: p1.y - dy)
+                    } else {
+                        c1 = CGPoint(x: p0.x, y: p0.y + dy)
+                        c2 = CGPoint(x: p1.x, y: p1.y - dy)
+                    }
+                } else {
+                    p0 = CGPoint(x: a.midX, y: rev ? a.maxY : a.minY)
+                    p1 = CGPoint(x: b.midX, y: rev ? b.minY : b.maxY)
+                    let laneX = max(a.maxX, b.maxX) + 46
+                    let dir: CGFloat = rev ? 1 : -1
+                    c1 = CGPoint(x: laneX, y: p0.y + dir * 24)
+                    c2 = CGPoint(x: laneX, y: p1.y - dir * 24)
+                }
             }
-            let angle = atan2(p1.y - c2.y, p1.x - c2.x)
-            routes.append(EdgeRoute(id: e.id, edge: e, p0: p0, c1: c1, c2: c2, p1: p1, mid: mid, arrowTip: p1, arrowAngle: angle))
+            let mid = CGPoint(x: (p0.x + 3 * c1.x + 3 * c2.x + p1.x) / 8, y: (p0.y + 3 * c1.y + 3 * c2.y + p1.y) / 8)
+            let endAngle = atan2(p1.y - c2.y, p1.x - c2.x)
+            let startAngle = atan2(p0.y - c1.y, p0.x - c1.x)
+            routes.append(EdgeRoute(
+                id: e.id, edge: e, p0: p0, c1: c1, c2: c2, p1: p1,
+                mid: mid, arrowTip: p1, arrowAngle: endAngle, startTip: p0, startAngle: startAngle
+            ))
         }
 
         var sgBoxes: [(String, String, CGRect)] = []
@@ -752,8 +1014,47 @@ private struct FlowLayoutResult {
             sgBoxes.append((sg.id, sg.label, union.insetBy(dx: -10, dy: -16).offsetBy(dx: 0, dy: -6)))
         }
 
+        var minX: CGFloat = 0, minY: CGFloat = 0
+        var maxX: CGFloat = horiz ? cursor - layerGap + pad : maxSpan + pad * 2
+        var maxY: CGFloat = horiz ? maxSpan + pad * 2 : cursor - layerGap + pad
+        for (_, rect) in boxes {
+            minX = min(minX, rect.minX - 12); minY = min(minY, rect.minY - 12)
+            maxX = max(maxX, rect.maxX + 12); maxY = max(maxY, rect.maxY + 12)
+        }
+        for (_, _, rect) in sgBoxes {
+            minX = min(minX, rect.minX - 12); minY = min(minY, rect.minY - 12)
+            maxX = max(maxX, rect.maxX + 12); maxY = max(maxY, rect.maxY + 12)
+        }
+        for r in routes {
+            for pt in [r.p0, r.c1, r.c2, r.p1, r.mid] {
+                minX = min(minX, pt.x - 18); minY = min(minY, pt.y - 18)
+                maxX = max(maxX, pt.x + 18); maxY = max(maxY, pt.y + 18)
+            }
+        }
+        let sx = minX < 0 ? -minX : 0
+        let sy = minY < 0 ? -minY : 0
+        if sx > 0 || sy > 0 {
+            for (k, r) in boxes { boxes[k] = r.offsetBy(dx: sx, dy: sy) }
+            for i in sgBoxes.indices { sgBoxes[i].2 = sgBoxes[i].2.offsetBy(dx: sx, dy: sy) }
+            routes = routes.map { r in
+                let off = CGSize(width: sx, height: sy)
+                return EdgeRoute(
+                    id: r.id, edge: r.edge,
+                    p0: CGPoint(x: r.p0.x + off.width, y: r.p0.y + off.height),
+                    c1: CGPoint(x: r.c1.x + off.width, y: r.c1.y + off.height),
+                    c2: CGPoint(x: r.c2.x + off.width, y: r.c2.y + off.height),
+                    p1: CGPoint(x: r.p1.x + off.width, y: r.p1.y + off.height),
+                    mid: CGPoint(x: r.mid.x + off.width, y: r.mid.y + off.height),
+                    arrowTip: CGPoint(x: r.arrowTip.x + off.width, y: r.arrowTip.y + off.height),
+                    arrowAngle: r.arrowAngle,
+                    startTip: CGPoint(x: r.startTip.x + off.width, y: r.startTip.y + off.height),
+                    startAngle: r.startAngle
+                )
+            }
+        }
+
         return FlowLayoutResult(
-            size: CGSize(width: max(260, totalW), height: max(120, totalH)),
+            size: CGSize(width: max(260, maxX + sx), height: max(120, maxY + sy)),
             boxes: boxes,
             routes: routes,
             subgraphBoxes: sgBoxes
@@ -955,6 +1256,13 @@ private struct FlowDiagramStage: View, Animatable {
                     .opacity(Double(max(0, (ep - 0.65) / 0.35)))
                     .frame(width: layout.size.width, height: layout.size.height)
 
+                if r.edge.bidirectional {
+                    ArrowHeadShape(tip: r.startTip, angle: r.startAngle)
+                        .stroke(r.edge.thick ? Tok.accent : Tok.fg2.opacity(0.82), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                        .opacity(Double(max(0, (ep - 0.65) / 0.35)))
+                        .frame(width: layout.size.width, height: layout.size.height)
+                }
+
                 if !r.edge.label.isEmpty {
                     Text(r.edge.label)
                         .font(Typo.ui(10.5, .medium))
@@ -1143,11 +1451,19 @@ private struct MatrixDiagramStage: View, Animatable {
                 .stroke(Tok.line2, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 .frame(width: w, height: h)
 
-            if let yl = matrix.yLabel {
-                Text(yl).font(Typo.ui(10, .medium)).foregroundStyle(Tok.muted).position(x: w / 2, y: 12)
+            if matrix.yAxis.count == 2 {
+                Text(matrix.yAxis[1]).font(Typo.ui(10, .medium)).foregroundStyle(Tok.muted).position(x: w / 2, y: 14)
+                if !matrix.yAxis[0].isEmpty {
+                    Text(matrix.yAxis[0]).font(Typo.ui(10, .medium)).foregroundStyle(Tok.muted).position(x: w / 2, y: h - 12)
+                }
             }
-            if let xl = matrix.xLabel {
-                Text(xl).font(Typo.ui(10, .medium)).foregroundStyle(Tok.muted).position(x: w - 42, y: h / 2 - 10)
+            if matrix.xAxis.count == 2 {
+                if !matrix.xAxis[0].isEmpty {
+                    Text(matrix.xAxis[0]).font(Typo.ui(10, .medium)).foregroundStyle(Tok.muted).position(x: 42, y: h / 2 - 10)
+                }
+                if !matrix.xAxis[1].isEmpty {
+                    Text(matrix.xAxis[1]).font(Typo.ui(10, .medium)).foregroundStyle(Tok.muted).position(x: w - 42, y: h / 2 - 10)
+                }
             }
 
             ForEach(matrix.points) { pt in

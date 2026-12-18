@@ -12,10 +12,10 @@ const PATHS: Record<string, string> = {
   needs: "M3 11l2-6.5h10l2 6.5v4.5H3zM3 11h4l1 2h4l1-2h4",
 };
 
-export function NavIcon({ name }: { name: keyof typeof PATHS | string }) {
+export function NavIcon({ name, strokeWidth }: { name: keyof typeof PATHS | string; strokeWidth?: number }) {
   return (
     <svg className="navico" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
-      <path d={PATHS[name] || ""} fill="none" stroke="currentColor" strokeWidth={name === "more" ? 3 : 1.6} strokeLinecap="round" strokeLinejoin="round" />
+      <path d={PATHS[name] || ""} fill="none" stroke="currentColor" strokeWidth={name === "more" ? 3 : (strokeWidth ?? 1.6)} strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

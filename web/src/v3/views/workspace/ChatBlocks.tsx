@@ -217,12 +217,16 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
   if (it.kind === "reasoning") {
     const raw = (it.text || "").trim();
     const first = (raw.split("\n")[0] || "").replace(/^#+\s*/, "").replace(/[*_`]+/g, "").trim();
+    const running = it.status === "started";
+    const timeLabel = running ? "" : dur >= 1000 ? fmtDuration(dur) : raw ? "briefly" : "";
     return (
       <div className={`wthink ${open ? "open" : ""}`}>
         <button className="wih" onClick={() => setOpen(!open)} aria-expanded={open}>
-          <span className={`wic ${it.status === "started" ? "run wpulse" : ""}`}>✻</span>
+          {running && <span className="wthink-dot wpulse" aria-hidden />}
           <span className="trunc">
-            <span className="muted">{it.status === "started" ? "Thinking" : "Thought"}</span> {!open && first}
+            <span className="wthink-lbl">{running ? "Thinking" : "Thought"}</span>
+            {timeLabel ? <span className="muted">{` ${timeLabel}`}</span> : null}
+            {!open && first ? <span className="wthink-prev"> · {first}</span> : null}
           </span>
           <span className="wchev">{open ? "▾" : "▸"}</span>
         </button>

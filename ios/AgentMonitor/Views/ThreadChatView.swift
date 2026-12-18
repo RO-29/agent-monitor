@@ -741,7 +741,7 @@ struct ThreadChatView: View {
     }
 
     @ViewBuilder private func chatItemsStack(_ target: ChatTarget) -> some View {
-        LazyVStack(alignment: .leading, spacing: 14) {
+        LazyVStack(alignment: .leading, spacing: 11) {
             Color.clear.frame(height: 1).id("top")
                 .onAppear { atTop = true }
                 .onDisappear { atTop = false }
@@ -784,7 +784,7 @@ struct ThreadChatView: View {
                 }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .padding(.vertical, 14)
     }
 
     @ViewBuilder private var chatItemRows: some View {

@@ -336,7 +336,7 @@ struct WorkspaceView: View {
             .contentShape(Rectangle())
             .simultaneousGesture(TapGesture().onEnded { store.workspacePath = [t.id] }, including: sizeClass == .regular ? .all : .subviews)
             .hoverEffect(.highlight)
-            .listRowBackground(sizeClass == .regular && store.workspacePath.first == t.id ? Tok.panel2 : Tok.bg)
+            .listRowBackground(sizeClass == .regular && store.workspacePath.first == t.id ? Tok.panel3.opacity(0.65) : Tok.bg)
             .listRowSeparatorTint(Tok.line)
             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 16))
             .swipeActions(edge: .trailing) {
@@ -639,29 +639,29 @@ struct ThreadRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
             ZStack {
                 if let dot {
-                    if group == .working { WorkingPulse() } else { StatusDot(color: dot, size: 9) }
+                    if group == .working { WorkingPulse() } else { StatusDot(color: dot, size: group == .settled ? 6 : 7) }
                 }
             }
-            .frame(width: 12)
-            VStack(alignment: .leading, spacing: 4) {
+            .frame(width: 10)
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if t.isPinned {
                         Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Tok.accent)
                             .accessibilityLabel("Pinned")
                     }
                     Text(t.name)
-                        .font(.body.weight(group == .settled ? .regular : .medium))
+                        .font(Typo.ui(14, group == .settled ? .regular : .medium))
                         .foregroundStyle(group == .settled ? Tok.fg2 : Tok.fg)
                         .lineLimit(2)
                     Spacer(minLength: 4)
-                    Text(relativeTime(t.lastAt)).font(.subheadline).monospacedDigit().foregroundStyle(Tok.muted)
+                    Text(relativeTime(t.lastAt)).font(Typo.ui(12)).monospacedDigit().foregroundStyle(Tok.muted)
                 }
-                HStack(spacing: 6) {
-                    AgentGlyph(agent: t.agent, size: 13)
-                    ProjectGlyph(name: t.repoName, cwd: t.machine == nil ? t.cwd : nil, size: 13)
+                HStack(spacing: 5) {
+                    AgentGlyph(agent: t.agent, size: 12)
+                    ProjectGlyph(name: t.repoName, cwd: t.machine == nil ? t.cwd : nil, size: 12)
                     if let m = t.machine {
                         Text(m)
                             .font(.caption2.weight(.semibold))

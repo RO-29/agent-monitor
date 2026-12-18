@@ -504,28 +504,28 @@ struct Composer: View {
             }
             HStack(alignment: .bottom, spacing: 0) {
                 TextField(placeholder, text: $text, axis: .vertical)
-                    .font(bashMode ? .body.monospaced() : .body)
+                    .font(bashMode ? Typo.mono(14.5) : Typo.ui(15))
                     .foregroundStyle(Tok.fg)
                     .lineLimit(1...(typeSize.isAccessibilitySize ? 3 : 6))
                     .focused($focused)
                     .disabled(!reachable)
-                    .padding(.leading, 14).padding(.vertical, 10)
-                    .frame(minHeight: 44)
+                    .padding(.leading, 13).padding(.vertical, 9)
+                    .frame(minHeight: 42)
                 if reachable && (focused || !text.isEmpty) {
                     Button { focused = false; fullEditor = true } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right").amIcon(14, .semibold)
-                            .foregroundStyle(Tok.fg2).frame(width: 32, height: 44).contentShape(Rectangle())
+                            .foregroundStyle(Tok.fg2).frame(width: 32, height: 42).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open full editor")
                 }
                 MicButton(dictation: dictation, text: $text, size: 40)
                     .disabled(!reachable)
-                    .padding(.trailing, 2).padding(.bottom, 2)
+                    .padding(.trailing, 2).padding(.bottom, 1)
             }
-            .background(bashMode ? Tok.needSoft : Tok.panel2.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.box, style: .continuous))
+            .background(bashMode ? Tok.needSoft : Tok.panel2.opacity(0.65), in: RoundedRectangle(cornerRadius: Radius.box, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Radius.box, style: .continuous)
-                .stroke(bashMode ? Tok.need : focused ? Tok.accent : Tok.lineHair, lineWidth: 1))
+                .stroke(bashMode ? Tok.need : focused ? Tok.fg.opacity(0.22) : Tok.line, lineWidth: 1))
             if canStopNow { stopActionButton }
             primaryActionButton
         }
@@ -838,15 +838,15 @@ struct Composer: View {
         } else {
             Button { Task { await send() } } label: {
                 ZStack {
-                    Circle().fill(canSend ? Tok.accent : Tok.panel3)
+                    Circle().fill((canSend || sending) ? Tok.fg : Tok.panel3)
                     if sending {
-                        ProgressView().controlSize(.small).tint(Tok.onAccent)
+                        ProgressView().controlSize(.small).tint(Tok.panel)
                     } else {
-                        Image(systemName: "arrow.up").amIcon(17, .bold)
-                            .foregroundStyle(canSend ? Tok.onAccent : Tok.muted)
+                        Image(systemName: "arrow.up").amIcon(15, .semibold)
+                            .foregroundStyle(canSend ? Tok.panel : Tok.muted)
                     }
                 }
-                .frame(width: 36, height: 36)
+                .frame(width: 34, height: 34)
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
             }
