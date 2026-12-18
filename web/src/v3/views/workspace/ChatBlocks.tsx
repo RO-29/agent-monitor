@@ -223,7 +223,7 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
       <div className={`wthink ${open ? "open" : ""}`}>
         <button className="wih" onClick={() => setOpen(!open)} aria-expanded={open}>
           {running && <span className="wthink-dot wpulse" aria-hidden />}
-          <span className="trunc">
+          <span className="wthink-tx">
             <span className="wthink-lbl">{running ? "Thinking" : "Thought"}</span>
             {timeLabel ? <span className="muted">{` ${timeLabel}`}</span> : null}
             {!open && first ? <span className="wthink-prev"> · {first}</span> : null}

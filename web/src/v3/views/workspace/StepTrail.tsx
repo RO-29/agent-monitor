@@ -74,7 +74,7 @@ export function StepTrail({ items, kids, now, live, row }: { items: OItem[]; kid
           })}
         </div>
         <button className="wtrail-sum" onClick={() => (setPick(null), setAll(!shownAll))} aria-expanded={shownAll}>
-          <span className="trunc">
+          <span className="wtrail-tx">
             {calls} calls
             {top.slice(0, 3).map(([l, n]) => ` · ${l} ${n}`).join("")}
             {ms > 0 ? ` · ${fmtDuration(ms)}` : ""}

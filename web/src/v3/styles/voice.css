@@ -18,7 +18,8 @@
 .v3 .ws .wcomp.wbash{border-color:color-mix(in srgb,var(--need) 55%,var(--line-2))}
 .v3 .ws .wcomp.wbash:focus-within{border-color:var(--need);box-shadow:0 0 0 3px var(--need-soft)}
 .v3 .ws .wbash-in{display:flex;align-items:flex-start}
-.v3 .ws .wbash-in > textarea{flex:1;min-width:0}
+.v3 .ws .wbash-in > .wcomp-field{flex:1;min-width:0}
+.v3 .ws .wbash-in textarea{width:100%;min-width:0}
 .v3 .ws .wbash-p{flex:none;padding:12px 0 4px 14px;font:600 14px/1.5 var(--f-mono);color:var(--need)}
 .v3 .ws .wcomp.wbash textarea{font:13.5px/1.5 var(--f-mono);padding-left:8px}
 .v3 .ws .wbash-tag{font:600 11px var(--f-ui);color:var(--need);background:var(--need-soft);border-radius:999px;padding:2px 8px;flex:none}

@@ -563,6 +563,10 @@ export function Composer(p: ComposerProps) {
           !
         </span>
       )}
+      <div className="wcomp-field">
+      {!shown && (
+        <div className="wcomp-hint" aria-hidden="true">{inBash ? "Run a command in the terminal" : p.placeholder}</div>
+      )}
       <textarea
         ref={ta}
         rows={p.rows || 2}
@@ -646,6 +650,7 @@ export function Composer(p: ComposerProps) {
           }
         }}
       />
+      </div>
       </div>
       {(p.children || p.attach || p.voice !== false) && (
         <div className="wcomp-f">

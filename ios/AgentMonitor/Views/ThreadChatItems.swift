@@ -355,14 +355,15 @@ struct ChatItemView: View {
         let label = (running ? "Thinking" : "Thought") + (timeText.isEmpty ? "" : " \(timeText)")
         return VStack(alignment: .leading, spacing: 4) {
             Button(action: toggle) {
-                HStack(spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if running {
                         StatusDot(color: Tok.run, size: 6)
                     }
                     (Text(label).foregroundStyle(Tok.fg2)
                         + Text(expanded || first.isEmpty ? "" : " · \(first)").foregroundStyle(Tok.muted))
-                        .font(Typo.ui(13.5)).lineLimit(1)
-                    Spacer(minLength: 4)
+                        .font(Typo.ui(13.5))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Tok.muted.opacity(0.65))
