@@ -79,6 +79,9 @@ export interface ThreadCapabilities {
   threadId: string;
   kind: string;
   agent: string;
+  cwd?: string;
+  cwdExists?: boolean;
+  cwdFallback?: string;
   canSend: boolean;
   canStop: boolean;
   canResume: boolean;

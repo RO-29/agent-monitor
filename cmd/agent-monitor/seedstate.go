@@ -12,7 +12,7 @@ import (
 )
 
 // seedStateVersion must change whenever claudeAggregate.addLine or codexAggregate.addLine counts differently.
-const seedStateVersion = 2
+const seedStateVersion = 3
 
 // seedEntry is one transcript's aggregate over its first Off bytes, as complete lines.
 type seedEntry struct {
@@ -23,14 +23,14 @@ type seedEntry struct {
 }
 
 type claudeAggDisk struct {
-	Tokens                                        TokenUsage
-	ToolUsage                                     map[string]int
-	Subagents, BgTasks, MessageCount              int
-	Files                                         []string
-	Title, FirstMessage, Model, Mode, LastMessage string
-	LastActivityMs, FirstActivityMs               int64
-	Spawns                                        []SpawnRef
-	StartedWithClear                              bool
+	Tokens                                             TokenUsage
+	ToolUsage                                          map[string]int
+	Subagents, BgTasks, MessageCount                   int
+	Files                                              []string
+	Cwd, Title, FirstMessage, Model, Mode, LastMessage string
+	LastActivityMs, FirstActivityMs                    int64
+	Spawns                                             []SpawnRef
+	StartedWithClear                                   bool
 }
 
 type codexAggDisk struct {
@@ -69,14 +69,14 @@ func copyCounts(m map[string]int) map[string]int {
 
 func claudeToDisk(a *claudeAggregate) *claudeAggDisk {
 	return &claudeAggDisk{Tokens: a.Tokens, ToolUsage: copyCounts(a.ToolUsage), Subagents: a.Subagents, BgTasks: a.BgTasks,
-		MessageCount: a.MessageCount, Files: setKeys(a.Files), Title: a.Title, FirstMessage: a.FirstMessage, Model: a.Model,
+		MessageCount: a.MessageCount, Files: setKeys(a.Files), Cwd: a.Cwd, Title: a.Title, FirstMessage: a.FirstMessage, Model: a.Model,
 		Mode: a.Mode, LastMessage: a.LastMessage, LastActivityMs: a.LastActivityMs, FirstActivityMs: a.FirstActivityMs,
 		Spawns: append([]SpawnRef(nil), a.Spawns...), StartedWithClear: a.StartedWithClear}
 }
 
 func (d *claudeAggDisk) agg() claudeAggregate {
 	return claudeAggregate{Tokens: d.Tokens, ToolUsage: copyCounts(d.ToolUsage), Subagents: d.Subagents, BgTasks: d.BgTasks,
-		MessageCount: d.MessageCount, Files: keySet(d.Files), Title: d.Title, FirstMessage: d.FirstMessage, Model: d.Model,
+		MessageCount: d.MessageCount, Files: keySet(d.Files), Cwd: d.Cwd, Title: d.Title, FirstMessage: d.FirstMessage, Model: d.Model,
 		Mode: d.Mode, LastMessage: d.LastMessage, LastActivityMs: d.LastActivityMs, FirstActivityMs: d.FirstActivityMs,
 		Spawns: append([]SpawnRef(nil), d.Spawns...), StartedWithClear: d.StartedWithClear}
 }

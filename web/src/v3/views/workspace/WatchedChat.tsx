@@ -1769,7 +1769,9 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         onClose={() => setHandoffOpen(false)}
         sessionId={sid}
         threadId={row.id}
-        cwd={row.cwd}
+        cwd={caps.data?.cwd || row.cwd}
+        cwdExists={caps.data?.cwdExists}
+        cwdFallback={caps.data?.cwdFallback}
         currentAgent={row.agent}
         canContinueIn={caps.data?.canContinueIn}
       />

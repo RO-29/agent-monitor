@@ -1,10 +1,11 @@
 // Modal for cross-agent handoff ("Continue in...") and checkpoint forking ("Fork from checkpoint").
-import { useEffect, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { showToast } from "../../../app/toast";
 import { ApiError } from "../../api/client";
 import { continueIn, forkThread, gitApi, orchThread, useAgents, type ForkThreadBody } from "../../api/orch";
 import { AgentIcon } from "../../components/AgentIcon";
+import { useRecentFolders } from "./NewThread";
 import { PERM_MODES } from "./rows";
 
 type ForkStrategy = "worktree" | "branch" | "native";
@@ -18,6 +19,15 @@ const TARGET_DEFAULTS = [
   { id: "pi", label: "Pi" },
 ];
 
+const TARGET_LABELS: Record<string, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  cursor: "Cursor",
+  opencode: "OpenCode",
+  pi: "Pi",
+  hermes: "Hermes",
+};
+
 export function HandoffModal({
   open,
   mode,
@@ -25,6 +35,8 @@ export function HandoffModal({
   threadId,
   sessionId,
   cwd,
+  cwdExists,
+  cwdFallback,
   currentAgent,
   canContinueIn,
   checkpoint,
@@ -37,6 +49,8 @@ export function HandoffModal({
   threadId?: string;
   sessionId?: string;
   cwd?: string;
+  cwdExists?: boolean;
+  cwdFallback?: string;
   currentAgent?: string;
   canContinueIn?: string[];
   checkpoint?: string;
@@ -45,21 +59,25 @@ export function HandoffModal({
 }) {
   const nav = useNavigate();
   const { list: agents } = useAgents();
+  const recentFolders = useRecentFolders(12);
+  const cwdListId = useId();
 
   const targets = canContinueIn?.length
-    ? canContinueIn.map((id) => ({ id, label: TARGET_DEFAULTS.find((t) => t.id === id)?.label || agents.find((a) => a.id === id)?.name || id }))
+    ? canContinueIn.map((id) => ({ id, label: TARGET_LABELS[id] || agents.find((a) => a.id === id)?.name || id }))
     : TARGET_DEFAULTS;
 
   const thread = threadId ? orchThread(threadId) : undefined;
   const hasGitMeta = Boolean(checkpoint || thread?.repo || thread?.branch || thread?.worktree);
   const nativeSupported = !currentAgent || NATIVE_FORK_AGENTS.has(currentAgent);
   const currentAgentLabel =
-    TARGET_DEFAULTS.find((t) => t.id === currentAgent)?.label ||
+    (currentAgent && TARGET_LABELS[currentAgent]) ||
     agents.find((a) => a.id === currentAgent)?.name ||
     currentAgent ||
     "this agent";
 
   const [targetAgent, setTargetAgent] = useState(targets[0]?.id || "claude");
+  const [workDir, setWorkDir] = useState("");
+  const [workDirTouched, setWorkDirTouched] = useState(false);
   const [model, setModel] = useState("");
   const [permMode, setPermMode] = useState("");
   const [followUp, setFollowUp] = useState("");
@@ -69,6 +87,21 @@ export function HandoffModal({
   const [forkName, setForkName] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+
+  const folderOptions = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (p?: string) => {
+      const v = (p || "").trim();
+      if (!v || seen.has(v)) return;
+      seen.add(v);
+      out.push(v);
+    };
+    if (cwdExists !== false) add(cwd);
+    add(cwdFallback);
+    for (const f of recentFolders) add(f);
+    return out;
+  }, [cwd, cwdExists, cwdFallback, recentFolders]);
 
   const isGitRepo = inGitRepo ?? (gitDetected !== null ? gitDetected : hasGitMeta);
   const forkUnavailable = mode === "fork" && !isGitRepo && !nativeSupported;
@@ -81,6 +114,8 @@ export function HandoffModal({
     setBusy(false);
     const other = targets.find((t) => t.id !== currentAgent)?.id || targets[0]?.id || "claude";
     setTargetAgent(other);
+    setWorkDir(cwdExists === false ? cwdFallback || "" : cwd || cwdFallback || "");
+    setWorkDirTouched(false);
     setModel("");
     setPermMode("");
     setFollowUp("");
@@ -90,6 +125,18 @@ export function HandoffModal({
     setStrategy(initialInGit || !nativeSupported ? "worktree" : "native");
     setForkName("");
   }, [open, mode, currentAgent, threadId, inGitRepo, checkpoint, nativeSupported]);
+
+  // Apply async capabilities cwd/fallback if the user has not edited the folder field yet.
+  useEffect(() => {
+    if (!open || mode !== "continue" || workDirTouched) return;
+    if (cwdExists === false && cwdFallback) {
+      setWorkDir(cwdFallback);
+    } else if (cwdExists === true && cwd) {
+      setWorkDir(cwd);
+    } else if (!workDir && (cwd || cwdFallback)) {
+      setWorkDir(cwd || cwdFallback || "");
+    }
+  }, [open, mode, workDirTouched, cwd, cwdExists, cwdFallback, workDir]);
 
   // Confirm Git status for forks opened without a checkpoint so non-Git threads default to native.
   useEffect(() => {
@@ -187,10 +234,16 @@ export function HandoffModal({
         onClose();
         nav(`/w/${encodeURIComponent(res.thread.id)}`);
       } else {
+        const trimmedCwd = workDir.trim();
+        if (cwdExists === false && !trimmedCwd) {
+          throw new Error("Choose an existing working directory");
+        }
+        // Only send cwd override when edited or replacing a missing folder so native resume stays intact.
+        const sendCwd = workDirTouched || cwdExists === false ? trimmedCwd || undefined : undefined;
         const res = await continueIn({
           sessionId: sessionId || threadId || undefined,
           threadId: threadId || undefined,
-          cwd: cwd || undefined,
+          cwd: sendCwd,
           targetAgent,
           model: model.trim() || undefined,
           mode: permMode || undefined,
@@ -246,11 +299,41 @@ export function HandoffModal({
                     }}
                   >
                     <AgentIcon agent={t.id} size={14} />
-                    <span>{t.label}</span>
+                    <span className="hg-modal-opt-lbl">{t.label}</span>
                   </button>
                 ))}
               </div>
             </div>
+
+            <label className="hg-modal-field">
+              <span>Working directory</span>
+              {cwdExists === false && (
+                <div className="hg-modal-warn">
+                  <span>Original folder no longer exists on disk:</span>
+                  <span className="hg-modal-warn-path">{cwd || "(none recorded)"}</span>
+                  <span>Choose an existing folder below to start a handoff thread there.</span>
+                </div>
+              )}
+              <input
+                className="hg-modal-cwd"
+                list={folderOptions.length > 0 ? cwdListId : undefined}
+                value={workDir}
+                onChange={(e) => {
+                  setWorkDirTouched(true);
+                  setWorkDir(e.target.value);
+                }}
+                placeholder="/path/to/folder"
+                spellCheck={false}
+                autoComplete="off"
+              />
+              {folderOptions.length > 0 && (
+                <datalist id={cwdListId}>
+                  {folderOptions.map((f) => (
+                    <option key={f} value={f} />
+                  ))}
+                </datalist>
+              )}
+            </label>
 
             {modelOptions.length > 0 && (
               <label className="hg-modal-field">
@@ -305,7 +388,7 @@ export function HandoffModal({
                     setStrategy("worktree");
                   }}
                 >
-                  Own worktree
+                  <span className="hg-modal-opt-lbl">Own worktree</span>
                 </button>
                 <button
                   type="button"
@@ -317,7 +400,7 @@ export function HandoffModal({
                     setStrategy("branch");
                   }}
                 >
-                  New branch
+                  <span className="hg-modal-opt-lbl">New branch</span>
                 </button>
                 <button
                   type="button"
@@ -329,7 +412,7 @@ export function HandoffModal({
                     setStrategy("native");
                   }}
                 >
-                  Native session
+                  <span className="hg-modal-opt-lbl">Native session</span>
                 </button>
               </div>
               {!isGitRepo && (
@@ -351,7 +434,7 @@ export function HandoffModal({
           </>
         )}
 
-        {err && <div className="werr">{err}</div>}
+        {err && <div className="werr hg-modal-err">{err}</div>}
 
         <div className="hg-modal-ft">
           <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>

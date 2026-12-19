@@ -125,6 +125,7 @@ func (d *SessionDB) LoadAll() ([]*Session, error) {
 	defer rows.Close()
 	var out []*Session
 	in := interner{}
+	projCache := map[string]string{}
 	for rows.Next() {
 		var blob []byte
 		if err := rows.Scan(&blob); err != nil {
@@ -132,6 +133,9 @@ func (d *SessionDB) LoadAll() ([]*Session, error) {
 		}
 		var s Session
 		if json.Unmarshal(blob, &s) == nil && s.ID != "" {
+			if s.Tool == ToolClaude {
+				s.Cwd = repairClaudeCwdCached(s.Cwd, s.TranscriptPath, projCache)
+			}
 			in.session(&s)
 			out = append(out, &s)
 		}

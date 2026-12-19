@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -19,6 +21,7 @@ type claudeAggregate struct {
 	Files            map[string]struct{}
 	BgTasks          int
 	MessageCount     int
+	Cwd              string
 	Title            string
 	FirstMessage     string
 	Model            string
@@ -28,6 +31,73 @@ type claudeAggregate struct {
 	FirstActivityMs  int64 // first timestamp in the transcript → Session.StartedAt when seeding
 	Spawns           []SpawnRef
 	StartedWithClear bool // transcript began with a /clear (a continuation)
+}
+
+func scanClaudeCwdChunk(r io.Reader) (mainCwd, sideCwd string) {
+	br := bufio.NewReaderSize(r, 64<<10)
+	for {
+		line, err := br.ReadBytes('\n')
+		if bytes.Contains(line, []byte(`"cwd"`)) {
+			var rec struct {
+				Cwd         string `json:"cwd"`
+				IsSidechain bool   `json:"isSidechain"`
+			}
+			if json.Unmarshal(bytes.TrimRight(line, "\r\n"), &rec) == nil && filepath.IsAbs(rec.Cwd) {
+				c := filepath.Clean(rec.Cwd)
+				if rec.IsSidechain {
+					sideCwd = c
+				} else {
+					mainCwd = c
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return mainCwd, sideCwd
+}
+
+// claudeTranscriptCwd reads the latest main-session cwd from a Claude JSONL (bounded tail, head fallback).
+func claudeTranscriptCwd(path string) string {
+	if path == "" {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	const window = 2 << 20
+	st, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	if st.Size() <= window {
+		mainCwd, sideCwd := scanClaudeCwdChunk(io.LimitReader(f, window))
+		return firstOf(mainCwd, sideCwd)
+	}
+	// Seek into the last 2 MiB and discard the partial first line so JSON parsing starts cleanly.
+	if _, err := f.Seek(st.Size()-window, io.SeekStart); err == nil {
+		br := bufio.NewReaderSize(io.LimitReader(f, window), 64<<10)
+		_, _ = br.ReadBytes('\n')
+		if mainCwd, sideCwd := scanClaudeCwdChunk(br); mainCwd != "" {
+			return mainCwd
+		} else if sideCwd != "" {
+			if _, err := f.Seek(0, io.SeekStart); err == nil {
+				headMain, _ := scanClaudeCwdChunk(io.LimitReader(f, window))
+				if headMain != "" {
+					return headMain
+				}
+			}
+			return sideCwd
+		}
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return ""
+	}
+	mainCwd, sideCwd := scanClaudeCwdChunk(io.LimitReader(f, window))
+	return firstOf(mainCwd, sideCwd)
 }
 
 // scanClaudeJSONL returns the transcript aggregate; a non-nil detailOut also gets up to maxMessages parsed messages.
@@ -84,6 +154,11 @@ func (agg *claudeAggregate) addLine(line []byte, detailOut *SessionDetail, pendi
 	kind, _ := j["type"].(string)
 	if apiRequestLine(kind) {
 		return
+	}
+	if side, _ := j["isSidechain"].(bool); !side || agg.Cwd == "" {
+		if c, _ := j["cwd"].(string); c != "" && filepath.IsAbs(c) {
+			agg.Cwd = filepath.Clean(c)
+		}
 	}
 	ts := parseTimestamp(j["timestamp"])
 	if ts > 0 && (agg.FirstActivityMs == 0 || ts < agg.FirstActivityMs) {
@@ -397,4 +472,35 @@ func extractTagValue(s, key string) string {
 		return ""
 	}
 	return rest[:j]
+}
+
+// repairClaudeCwd recovers a Claude session's working directory from its JSONL or project dir when stale.
+func repairClaudeCwd(cwd, transcript string) string {
+	return repairClaudeCwdCached(cwd, transcript, nil)
+}
+
+func repairClaudeCwdCached(cwd, transcript string, projCache map[string]string) string {
+	if transcript == "" || (cwd != "" && dirExists(cwd)) {
+		return cwd
+	}
+	if c := claudeTranscriptCwd(transcript); c != "" {
+		return c
+	}
+	enc := filepath.Base(filepath.Dir(transcript))
+	if projCache != nil {
+		if dec, ok := projCache[enc]; ok {
+			if dirExists(dec) {
+				return dec
+			}
+			return cwd
+		}
+	}
+	dec := decodeClaudeProjectDir(enc)
+	if projCache != nil {
+		projCache[enc] = dec
+	}
+	if dirExists(dec) {
+		return dec
+	}
+	return cwd
 }

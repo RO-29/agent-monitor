@@ -26,6 +26,32 @@ extension APIClient {
         return try JSONDecoder().decode(R.self, from: data).thread.id
     }
 
+    /// POST /api/orch/continue; returns the new driven thread id, or nil when resumed in a terminal.
+    func continueIn(sessionId: String, targetAgent: String, cwd: String? = nil, model: String? = nil, mode: String? = nil, followUp: String? = nil) async throws -> String? {
+        struct R: Decodable { struct T: Decodable { var id: String }; var thread: T? }
+        var body: [String: Any] = ["sessionId": sessionId, "targetAgent": targetAgent]
+        if let cwd, !cwd.trimmingCharacters(in: .whitespaces).isEmpty {
+            body["cwd"] = cwd.trimmingCharacters(in: .whitespaces)
+        }
+        if let model, !model.trimmingCharacters(in: .whitespaces).isEmpty {
+            body["model"] = model.trimmingCharacters(in: .whitespaces)
+        }
+        if let mode, !mode.trimmingCharacters(in: .whitespaces).isEmpty {
+            body["mode"] = mode.trimmingCharacters(in: .whitespaces)
+        }
+        if let followUp, !followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let trimmed = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
+            body["followUp"] = trimmed
+            body["prompt"] = trimmed
+        }
+        do {
+            let data = try await post("/api/orch/continue", body: body)
+            return try JSONDecoder().decode(R.self, from: data).thread?.id
+        } catch let e as APIError where e.status == 409 && e.message == "live" {
+            throw APIError(message: "The terminal still owns this session. Exit it there first, then try again.", status: 409)
+        }
+    }
+
     func startTerminal(_ body: [String: Any]) async throws -> OTerminalStart {
         let data = try await post("/api/orch/terminal", body: body)
         return try JSONDecoder().decode(OTerminalStart.self, from: data)

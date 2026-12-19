@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -11,6 +12,9 @@ type ThreadCapabilities struct {
 	ThreadID      string               `json:"threadId"`
 	Kind          string               `json:"kind"`
 	Agent         string               `json:"agent"`
+	Cwd           string               `json:"cwd,omitempty"`
+	CwdExists     *bool                `json:"cwdExists,omitempty"`
+	CwdFallback   string               `json:"cwdFallback,omitempty"`
 	CanSend       bool                 `json:"canSend"`
 	CanStop       bool                 `json:"canStop"`
 	CanResume     bool                 `json:"canResume"`
@@ -599,7 +603,7 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 	}
 
 	canSteer := open && (agent == "codex" || agent == "claude" || agent == "pi" || agent == "opencode" || agent == "cursor")
-	return ThreadCapabilities{
+	cap := ThreadCapabilities{
 		ThreadID:      th.ID,
 		Kind:          "driven",
 		Agent:         agent,
@@ -618,6 +622,33 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 		Usage:         usageForAgent(agent, th.Profile),
 		Degraded:      degraded,
 		Wave5:         buildThreadWave5Cap(Tool(agent), th.NativeID, drv, false),
+	}
+	cwd := th.Cwd
+	preferredFallback := ""
+	forceMissing := false
+	if th.Worktree != nil {
+		if th.Worktree.Removed {
+			forceMissing = true
+		} else if th.Worktree.Path != "" {
+			cwd = th.Worktree.Path
+		}
+		preferredFallback = th.Worktree.Origin
+	}
+	fillCwdCaps(&cap, cwd, preferredFallback, forceMissing)
+	return cap
+}
+
+func fillCwdCaps(cap *ThreadCapabilities, cwd, preferredFallback string, forceMissing bool) {
+	cwd = strings.TrimSpace(cwd)
+	cap.Cwd = cwd
+	exists := !forceMissing && cwd != "" && dirExists(cwd)
+	cap.CwdExists = &exists
+	if !exists {
+		if preferredFallback != "" && dirExists(preferredFallback) {
+			cap.CwdFallback = filepath.Clean(preferredFallback)
+		} else {
+			cap.CwdFallback = nearestExistingDir(cwd)
+		}
 	}
 }
 
@@ -638,17 +669,24 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 		if sess == nil && claudeDesktopMeta(rawID) == nil {
 			return ThreadCapabilities{}, false
 		}
+		if sess != nil {
+			cwd = sess.Cwd
+			model = sess.Model
+			mode = sess.Mode
+			transcript = sess.TranscriptPath
+		}
 	} else {
 		if store != nil {
-			sess = store.Get(id)
+			// Prefer the thread's latest session (same resolution order as lookupWatched).
+			v := loadThreads()
+			if t := v.thread(id); t != nil && len(t.Sessions) > 0 {
+				lastID := t.Sessions[len(t.Sessions)-1]
+				sess = v.byID[lastID]
+				cwd = t.Cwd
+				model = t.Model
+			}
 			if sess == nil {
-				v := loadThreads()
-				if t := v.thread(id); t != nil && len(t.Sessions) > 0 {
-					lastID := t.Sessions[len(t.Sessions)-1]
-					sess = v.byID[lastID]
-					cwd = t.Cwd
-					model = t.Model
-				}
+				sess = store.Get(id)
 			}
 		}
 		if sess != nil {
@@ -717,12 +755,10 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 	}
 
 	controls := emptyControls()
-	canFork := cwd != "" && gitTop(cwd) != ""
 	cap := ThreadCapabilities{
 		ThreadID:      id,
 		Kind:          kind,
 		Agent:         agent,
-		CanFork:       canFork,
 		CanContinueIn: continueTargets(),
 		Controls:      controls,
 		Usage:         usageForAgent(agent, profile),
@@ -760,6 +796,7 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 		cliSessionID := ""
 		if meta != nil {
 			cliSessionID = strings.TrimSpace(meta.CLISessionID)
+			cwd = firstOf(cwd, meta.Cwd)
 		}
 		ready := capBool(st, "bridgeReady")
 		canSend := capBool(st, "canSend")
@@ -832,6 +869,11 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 		}
 	}
 
+	if tool == ToolClaude {
+		cwd = repairClaudeCwd(cwd, transcript)
+	}
+	cap.CanFork = cwd != "" && gitTop(cwd) != ""
+	fillCwdCaps(&cap, cwd, "", false)
 	cap.Wave5 = buildThreadWave5Cap(tool, rawID, nil, paneSendable)
 	return cap, true
 }

@@ -1281,6 +1281,9 @@ struct ThreadCapabilities: Decodable, Hashable {
     var threadId: String? = nil
     var kind: String? = nil
     var agent: String? = nil
+    var cwd: String? = nil
+    var cwdExists: Bool? = nil
+    var cwdFallback: String? = nil
     var canSend: Bool? = nil
     var canStop: Bool? = nil
     var canResume: Bool? = nil
@@ -1298,7 +1301,8 @@ struct ThreadCapabilities: Decodable, Hashable {
     var wave5: ThreadWave5Cap? = nil
 
     private enum K: String, CodingKey {
-        case threadId, kind, agent, canSend, canStop, canResume, canQueue, canSteer, canFork, canRevert, canReview, canCompact, canContinueIn
+        case threadId, kind, agent, cwd, cwdExists, cwdFallback
+        case canSend, canStop, canResume, canQueue, canSteer, canFork, canRevert, canReview, canCompact, canContinueIn
         case controls, context, usage, degraded, wave5
     }
 
@@ -1307,6 +1311,9 @@ struct ThreadCapabilities: Decodable, Hashable {
         threadId = try? c.decodeIfPresent(String.self, forKey: .threadId)
         kind = try? c.decodeIfPresent(String.self, forKey: .kind)
         agent = try? c.decodeIfPresent(String.self, forKey: .agent)
+        cwd = try? c.decodeIfPresent(String.self, forKey: .cwd)
+        cwdExists = try? c.decodeIfPresent(Bool.self, forKey: .cwdExists)
+        cwdFallback = try? c.decodeIfPresent(String.self, forKey: .cwdFallback)
         canSend = try? c.decodeIfPresent(Bool.self, forKey: .canSend)
         canStop = try? c.decodeIfPresent(Bool.self, forKey: .canStop)
         canResume = try? c.decodeIfPresent(Bool.self, forKey: .canResume)

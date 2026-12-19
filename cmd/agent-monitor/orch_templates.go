@@ -355,15 +355,9 @@ type orchTemplateRun struct {
 
 // templateCreate turns a template and its run values into a create request.
 func (m *OrchManager) templateCreate(t *OTemplate, run orchTemplateRun) (orchCreate, error) {
-	cwd := run.Cwd
-	if strings.HasPrefix(cwd, "~/") {
-		cwd = filepath.Join(homeDir(), cwd[2:])
-	}
-	if !filepath.IsAbs(cwd) {
-		return orchCreate{}, orchBadRequest("cwd must be an absolute path")
-	}
-	if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
-		return orchCreate{}, orchBadRequest("cwd does not exist")
+	cwd, err := validateExistingDir(run.Cwd)
+	if err != nil {
+		return orchCreate{}, err
 	}
 	_, branch := gitInfo(cwd)
 	vars := map[string]string{"cwd": cwd, "branch": branch, "date": time.Now().Format("2006-01-02")}

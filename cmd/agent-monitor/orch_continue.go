@@ -16,17 +16,18 @@ import (
 
 // orchWatched is the watched session that Continue here takes over.
 type orchWatched struct {
-	Agent        string
-	NativeID     string
-	CLISessionID string
-	Cwd          string
-	Title        string
-	Model        string
-	Live         bool
-	Transcript   string
-	SessionID    string
-	Desktop      bool
-	FromDriven   bool
+	Agent           string
+	NativeID        string
+	CLISessionID    string
+	Cwd             string
+	Title           string
+	Model           string
+	Live            bool
+	Transcript      string
+	SessionID       string
+	Desktop         bool
+	FromDriven      bool
+	WorktreeRemoved bool
 }
 
 // lookupWatched resolves a watched v3 thread or session id to its newest session.
@@ -47,6 +48,7 @@ func lookupWatched(id string) (*orchWatched, error) {
 			w.Model = firstOf(w.Model, m.Model)
 			w.CLISessionID = strings.TrimSpace(m.CLISessionID)
 		}
+		w.Cwd = repairClaudeCwd(w.Cwd, w.Transcript)
 		if claudeDeskSessionRunning(raw) {
 			w.Live = true
 		}
@@ -111,6 +113,9 @@ func lookupWatched(id string) (*orchWatched, error) {
 		if claudeDeskSessionRunning(native) {
 			w.Live = true
 		}
+	}
+	if Tool(agent) == ToolClaude {
+		w.Cwd = repairClaudeCwd(w.Cwd, w.Transcript)
 	}
 	for _, id2 := range sessions {
 		if sessionLive(v.byID[id2], id2) {
@@ -189,6 +194,7 @@ func sessionLive(s *Session, storeID string) bool {
 
 type orchContinue struct {
 	SessionID      string `json:"sessionId"`
+	Cwd            string `json:"cwd,omitempty"`
 	Prompt         string `json:"prompt,omitempty"`
 	FollowUp       string `json:"followUp,omitempty"`
 	TargetAgent    string `json:"targetAgent,omitempty"`
@@ -299,6 +305,9 @@ func (m *OrchManager) buildCrossAgentHandoff(w *orchWatched, cwd, followUp strin
 	if cwd != "" {
 		fmt.Fprintf(&b, "Working directory: %s\n", cwd)
 	}
+	if w.Cwd != "" && (cwd == "" || !sameDir(w.Cwd, cwd)) {
+		fmt.Fprintf(&b, "Original session directory: %s\n", w.Cwd)
+	}
 	if repo, branch, changed := handoffGitSummary(cwd); repo != "" || branch != "" || len(changed) > 0 {
 		if repo != "" {
 			fmt.Fprintf(&b, "Repository: %s", repo)
@@ -362,6 +371,7 @@ func (m *OrchManager) buildCrossAgentHandoff(w *orchWatched, cwd, followUp strin
 type resolvedContinue struct {
 	in             orchContinue
 	w              *orchWatched
+	cwd            string
 	destAgent      string
 	nativeResume   bool
 	resumeNativeID string
@@ -404,15 +414,25 @@ func (m *OrchManager) resolveContinue(in orchContinue) (*resolvedContinue, error
 	w, err := m.watched(in.SessionID)
 	if errors.Is(err, errOrchNotFound) {
 		if src, terr := m.store.Thread(in.SessionID); terr == nil {
+			srcCwd := src.Cwd
+			wtRemoved := false
+			if src.Worktree != nil {
+				if src.Worktree.Removed {
+					wtRemoved = true
+				} else if src.Worktree.Path != "" {
+					srcCwd = src.Worktree.Path
+				}
+			}
 			w = &orchWatched{
-				Agent:      src.Agent,
-				NativeID:   src.NativeID,
-				Cwd:        src.Cwd,
-				Title:      src.Title,
-				Model:      src.Model,
-				SessionID:  src.ID,
-				Desktop:    true,
-				FromDriven: true,
+				Agent:           src.Agent,
+				NativeID:        src.NativeID,
+				Cwd:             srcCwd,
+				Title:           src.Title,
+				Model:           src.Model,
+				SessionID:       src.ID,
+				Desktop:         true,
+				FromDriven:      true,
+				WorktreeRemoved: wtRemoved,
 			}
 			err = nil
 		}
@@ -420,13 +440,30 @@ func (m *OrchManager) resolveContinue(in orchContinue) (*resolvedContinue, error
 	if err != nil {
 		return nil, err
 	}
+	if Tool(w.Agent) == ToolClaude {
+		w.Cwd = repairClaudeCwd(w.Cwd, w.Transcript)
+	}
+
+	cwd := w.Cwd
+	cwdChanged := false
+	if strings.TrimSpace(in.Cwd) != "" {
+		reqCwd, verr := validateExistingDir(in.Cwd)
+		if verr != nil {
+			return nil, verr
+		}
+		cwdChanged = w.Cwd == "" || w.WorktreeRemoved || !sameDir(reqCwd, w.Cwd)
+		cwd = reqCwd
+	} else if w.WorktreeRemoved {
+		return nil, orchBadRequest("cwd does not exist: " + w.Cwd)
+	}
 
 	destAgent := firstOf(target, w.Agent)
 	claudeDeskNative := w.Agent == string(ToolClaude) && w.Desktop && !w.FromDriven && !w.Live && w.CLISessionID != "" &&
 		(target == "" || target == string(ToolClaude))
-	nativeResume := claudeDeskNative || ((target == "" || target == w.Agent) && !w.Desktop && !w.FromDriven &&
+	// Changing working directory drops native --resume so the new thread receives a handoff prompt.
+	nativeResume := !cwdChanged && (claudeDeskNative || ((target == "" || target == w.Agent) && !w.Desktop && !w.FromDriven &&
 		(w.Agent == string(ToolClaude) || w.Agent == string(ToolCodex) || w.Agent == string(ToolCursor) ||
-			w.Agent == string(ToolOpencode) || w.Agent == string(ToolPi)))
+			w.Agent == string(ToolOpencode) || w.Agent == string(ToolPi))))
 	resumeNativeID := w.NativeID
 	if claudeDeskNative {
 		resumeNativeID = w.CLISessionID
@@ -435,6 +472,7 @@ func (m *OrchManager) resolveContinue(in orchContinue) (*resolvedContinue, error
 	res := &resolvedContinue{
 		in:             in,
 		w:              w,
+		cwd:            cwd,
 		destAgent:      destAgent,
 		nativeResume:   nativeResume,
 		resumeNativeID: resumeNativeID,
@@ -467,7 +505,7 @@ func (m *OrchManager) continueResolved(res *resolvedContinue) (*OThread, bool, e
 	destAgent, permMode, userPrompt := res.destAgent, res.permMode, res.userPrompt
 
 	if !res.nativeResume {
-		cwd := firstOf(w.Cwd, homeDir())
+		cwd := firstOf(res.cwd, homeDir())
 		create := orchCreate{
 			Agent:          destAgent,
 			Cwd:            cwd,
@@ -487,7 +525,7 @@ func (m *OrchManager) continueResolved(res *resolvedContinue) (*OThread, bool, e
 		if err := m.insertThread(th); err != nil {
 			return nil, false, err
 		}
-		handoff := m.buildCrossAgentHandoff(w, cwd, userPrompt)
+		handoff := m.buildCrossAgentHandoff(w, th.Cwd, userPrompt)
 		if _, err := m.Send(th.ID, handoff); err != nil {
 			return nil, true, err
 		}
@@ -506,6 +544,11 @@ func (m *OrchManager) continueResolved(res *resolvedContinue) (*OThread, bool, e
 		if w.Live {
 			return nil, false, orchConflict("live")
 		}
+		cwd, verr := validateExistingDir(res.cwd)
+		if verr != nil {
+			return nil, false, verr
+		}
+		res.cwd = cwd
 		if w.Agent == string(ToolCursor) || (w.Agent == string(ToolClaude) && transcriptCodeMode(w.Transcript)) {
 			return nil, false, errContinueInTerminal // Cursor chats resume only with cursor-agent --resume in a terminal
 		}
@@ -519,7 +562,7 @@ func (m *OrchManager) continueResolved(res *resolvedContinue) (*OThread, bool, e
 		}
 		th, err := m.newThread(orchCreate{
 			Agent:          destAgent,
-			Cwd:            w.Cwd,
+			Cwd:            cwd,
 			Model:          model,
 			PermissionMode: permMode,
 			ApprovalPolicy: res.approvalPolicy,
@@ -584,7 +627,7 @@ func (m *OrchManager) continueRoute(mux *http.ServeMux) {
 				writeJSONStatus(w, http.StatusAccepted, map[string]any{"terminal": started})
 				return
 			}
-			started, terr := startTerminal(terminalStart{Agent: "claude", Cwd: w2.Cwd, Prompt: res.userPrompt, Model: in.Model, PermissionMode: res.permMode, Resume: w2.NativeID, CodeMode: true})
+			started, terr := startTerminal(terminalStart{Agent: "claude", Cwd: firstOf(res.cwd, w2.Cwd), Prompt: res.userPrompt, Model: in.Model, PermissionMode: res.permMode, Resume: w2.NativeID, CodeMode: true})
 			if terr != nil {
 				orchWriteErr(w, terr)
 				return

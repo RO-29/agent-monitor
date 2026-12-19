@@ -903,7 +903,9 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
         mode={handoff || "continue"}
         onClose={() => setHandoff(null)}
         threadId={t.id}
-        cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd}
+        cwd={caps.data?.cwd || (t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd)}
+        cwdExists={caps.data?.cwdExists}
+        cwdFallback={caps.data?.cwdFallback}
         currentAgent={t.agent}
         canContinueIn={caps.data?.canContinueIn}
       />

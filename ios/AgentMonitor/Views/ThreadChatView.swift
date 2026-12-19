@@ -41,6 +41,7 @@ struct ThreadChatView: View {
     @State private var showLinked = false
     @State private var showThreadSearch = false
     @State private var showWave5Tools = false
+    @State private var showContinueIn = false
     @State private var jump: SearchJump?
     @State private var kids: [SessionChild] = []
     @State private var openedClaudeChild: SessionChild?
@@ -350,6 +351,24 @@ struct ThreadChatView: View {
             .presentationDetents([.medium, .large])
             .amSheet()
         }
+        .sheet(isPresented: $showContinueIn) {
+            ContinueInSheet(
+                api: api,
+                sourceID: drivenID ?? sessionID ?? threadID,
+                capTargetID: drivenID ?? sessionID ?? threadID,
+                currentAgent: agentKey(agent),
+                initialCwd: driven?.cwd ?? session?.cwd ?? thread?.cwd ?? "",
+                onContinued: { newID in
+                    Task { await store.loadThreads() }
+                    if let newID {
+                        let resolved = store.resolveThreadID(newID)
+                        if store.workspacePath.last != resolved { store.workspacePath.append(resolved) }
+                    }
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .amSheet()
+        }
         .sheet(item: $openedClaudeChild) { child in
             if let sid = sessionID {
                 NavigationStack {
@@ -631,6 +650,9 @@ struct ThreadChatView: View {
             } else if ak == "pi" {
                 a.append(ThreadAction(title: "Pi Controls", icon: "slider.horizontal.3") { showWave5Tools = true })
             }
+        }
+        if peer == nil, drivenID != nil || sessionID != nil {
+            a.append(ThreadAction(title: "Continue in...", icon: "arrow.triangle.branch") { showContinueIn = true })
         }
         if peer == nil, drivenID != nil || session != nil {
             a.append(ThreadAction(title: "Rename", icon: "pencil") { renameText = title; renaming = true })

@@ -379,15 +379,11 @@ func (m *OrchManager) newThread(in orchCreate, nativeID string) (*OThread, error
 	if in.Agent == "claude" && in.Model != "" && !terminalModelPattern.MatchString(in.Model) {
 		return nil, orchBadRequest("model has characters that are not allowed")
 	}
-	if strings.HasPrefix(in.Cwd, "~/") {
-		in.Cwd = filepath.Join(homeDir(), in.Cwd[2:])
+	validCwd, err := validateExistingDir(in.Cwd)
+	if err != nil {
+		return nil, err
 	}
-	if !filepath.IsAbs(in.Cwd) {
-		return nil, orchBadRequest("cwd must be an absolute path")
-	}
-	if st, err := os.Stat(in.Cwd); err != nil || !st.IsDir() {
-		return nil, orchBadRequest("cwd does not exist")
-	}
+	in.Cwd = validCwd
 	repo, branch := gitInfo(in.Cwd)
 	now := time.Now().UnixMilli()
 	th := &OThread{

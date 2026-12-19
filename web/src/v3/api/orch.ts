@@ -1302,7 +1302,9 @@ export async function continueIn(b: ContinueInBody): Promise<OThread | null> {
     rememberThread(r.thread);
     return r.thread;
   } catch (e) {
-    if (e instanceof ApiError && e.status === 409) throw new ApiError(409, "The terminal still owns this session. Exit it there first, then try again.", e.body);
+    if (e instanceof ApiError && e.status === 409 && e.message === "live") {
+      throw new ApiError(409, "The terminal still owns this session. Exit it there first, then try again.", e.body);
+    }
     throw e;
   }
 }

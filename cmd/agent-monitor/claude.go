@@ -190,6 +190,7 @@ func ensureClaudeTail(s *Store, transcriptPath, sessionID, cwd string) {
 		claudeTailMu.Unlock()
 		return
 	}
+	curCwd := cwd
 	closer := TailFile(transcriptPath, func(line string) {
 		var j map[string]any
 		if err := json.Unmarshal([]byte(line), &j); err != nil {
@@ -199,10 +200,31 @@ func ensureClaudeTail(s *Store, transcriptPath, sessionID, cwd string) {
 		if kind == "" {
 			kind = "event"
 		}
+		side, _ := j["isSidechain"].(bool)
+		cwdFromLine := false
+		if c, _ := j["cwd"].(string); c != "" && filepath.IsAbs(c) {
+			if !side {
+				curCwd = filepath.Clean(c)
+				cwdFromLine = true
+			} else if curCwd == "" {
+				prev := s.Get(sid(ToolClaude, sessionID))
+				if prev == nil || prev.Cwd == "" {
+					curCwd = filepath.Clean(c)
+					cwdFromLine = true
+				}
+			}
+		}
 		// Metadata and bookkeeping lines never change the state; content lines decide below.
 		in := UpsertInput{
 			Tool: ToolClaude, SessionID: sessionID,
-			Cwd: cwd, HasCwd: true,
+		}
+		if cwdFromLine {
+			in.Cwd, in.HasCwd = curCwd, true
+		} else if curCwd != "" {
+			prev := s.Get(sid(ToolClaude, sessionID))
+			if prev == nil || prev.Cwd == "" || (dirExists(curCwd) && !dirExists(prev.Cwd)) {
+				in.Cwd, in.HasCwd = curCwd, true
+			}
 		}
 		if ep, _ := j["entrypoint"].(string); ep != "" {
 			in.Entrypoint, in.HasEntrypoint = ep, true
@@ -383,19 +405,20 @@ func extractClaudeContent(j map[string]any) (text string, isToolResult, isUserTe
 //
 // fileModMs is the transcript's mtime; we anchor lastActivity there so the
 // session doesn't appear "just now" simply because we got around to seeding it.
-func seedClaudeFromTranscript(s *Store, path, sessionID, cwd string, state State, fileModMs int64) {
+func seedClaudeFromTranscript(s *Store, path, sessionID, cwd string, state State, fileModMs int64) string {
 	agg, err := seeds.claudeSeed(path)
 	if err != nil {
-		return
+		return cwd
 	}
+	effectiveCwd := firstOf(agg.Cwd, cwd)
 	in := UpsertInput{
 		Tool: ToolClaude, SessionID: sessionID,
-		Cwd: cwd, HasCwd: true,
+		Cwd: effectiveCwd, HasCwd: effectiveCwd != "",
 		State: state, HasState: true,
 		EventKind: "seed", EventText: "seeded from " + filepathBase(path),
 		TranscriptPath: path, HasTranscript: true,
 		LastActivityAtOverride: fileModMs,
-		// Anchor startedAt to the transcript's first record, not the seed time —
+		// Anchor startedAt to the transcript's first record, not the seed time;
 		// thread linking (/clear within 30 min) depends on real start times.
 		StartedAtOverride: agg.FirstActivityMs,
 	}
@@ -426,6 +449,7 @@ func seedClaudeFromTranscript(s *Store, path, sessionID, cwd string, state State
 	setSpawns("claude:"+sessionID, agg.Spawns)
 	setStartedWithClear("claude:"+sessionID, agg.StartedWithClear)
 	s.Upsert(in)
+	return effectiveCwd
 }
 
 func filepathBase(p string) string {
@@ -509,9 +533,9 @@ func scanClaudeProject(s *Store, projectPath, enc string, cutoff int64, onlyNew 
 		}
 		age := time.Since(st.ModTime())
 		state := ClassifyAge(age.Milliseconds())
-		seedClaudeFromTranscript(s, fp, sessionID, cwd, state, st.ModTime().UnixMilli())
+		sessionCwd := seedClaudeFromTranscript(s, fp, sessionID, cwd, state, st.ModTime().UnixMilli())
 		if age <= claudeTailAge {
-			ensureClaudeTail(s, fp, sessionID, cwd)
+			ensureClaudeTail(s, fp, sessionID, sessionCwd)
 		}
 	}
 }

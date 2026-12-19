@@ -111,15 +111,21 @@
 
 /* Cross-agent Handoff & Checkpoint Fork Modal */
 .v3 .hg-modal-scrim{position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.48);display:grid;place-items:center;padding:16px}
-.v3 .hg-modal{width:min(480px,100%);border:1px solid var(--line-2);border-radius:18px;background:var(--panel-float);-webkit-backdrop-filter:blur(22px) saturate(160%);backdrop-filter:blur(22px) saturate(160%);box-shadow:var(--shadow-float);padding:18px 20px;display:flex;flex-direction:column;gap:14px}
+.v3 .hg-modal{width:min(500px,100%);max-height:calc(100dvh - 32px);overflow-y:auto;box-sizing:border-box;border:1px solid var(--line-2);border-radius:18px;background:var(--panel-float);-webkit-backdrop-filter:blur(22px) saturate(160%);backdrop-filter:blur(22px) saturate(160%);box-shadow:var(--shadow-float);padding:18px 20px;display:flex;flex-direction:column;gap:14px}
 .v3 .hg-modal-hd{display:flex;align-items:center;gap:10px}
 .v3 .hg-modal-hd h3{margin:0;font:600 16px var(--f-ui);color:var(--fg);flex:1}
-.v3 .hg-modal-field{display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:var(--fg-2)}
-.v3 .hg-modal-field input,.v3 .hg-modal-field select,.v3 .hg-modal-field textarea{width:100%;border:1px solid var(--line-2);border-radius:10px;background:var(--panel);color:var(--fg);padding:8px 10px;font:13.5px var(--f-ui)}
-.v3 .hg-modal-seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px}
-.v3 .hg-modal-opt{display:flex;align-items:center;justify-content:center;gap:6px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--fg-2);font:500 13px var(--f-ui);cursor:pointer}
+.v3 .hg-modal-field{display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:var(--fg-2);min-width:0}
+.v3 .hg-modal-field input,.v3 .hg-modal-field select,.v3 .hg-modal-field textarea{width:100%;box-sizing:border-box;border:1px solid var(--line-2);border-radius:10px;background:var(--panel);color:var(--fg);padding:8px 10px;font:13.5px var(--f-ui)}
+.v3 .hg-modal-field input.hg-modal-cwd{font-family:var(--f-mono);font-size:12.5px}
+.v3 .hg-modal-seg{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:6px}
+.v3 .hg-modal-opt{display:flex;align-items:center;justify-content:center;gap:6px;min-width:0;max-width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--fg-2);font:500 13px var(--f-ui);white-space:nowrap;overflow:hidden;cursor:pointer}
+.v3 .hg-modal-opt-lbl{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .v3 .hg-modal-opt.on{border-color:var(--accent);background:var(--accent-soft);color:var(--fg)}
+.v3 .hg-modal-warn{border:1px solid color-mix(in srgb,var(--need) 45%,var(--line));border-radius:10px;background:var(--need-soft);color:var(--fg);padding:8px 10px;font-size:12px;line-height:1.45;display:flex;flex-direction:column;gap:3px}
+.v3 .hg-modal-warn-path{font-family:var(--f-mono);font-size:11.5px;color:var(--need);overflow-wrap:anywhere}
+.v3 .hg-modal-err{overflow-wrap:anywhere;word-break:break-word}
 .v3 .hg-modal-ft{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:4px}
+@media (max-width:400px){.v3 .hg-modal{padding:14px}}
 
 /* /now Mission Control view */
 .v3 .hg-now{flex:1;min-height:0;overflow:auto;background:var(--canvas);padding:20px 24px 36px}
