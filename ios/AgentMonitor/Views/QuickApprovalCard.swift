@@ -6,8 +6,6 @@ struct QuickApprovalCard: View {
     @Environment(AppStore.self) private var store
     let a: Approval
 
-    @State private var confirmBody: (body: DecideBody, label: String)?
-
     private var tint: Color { a.highRisk ? Tok.err : Tok.need }
     private var pending: PendingDecision? { store.pendingDecisions[a.id] }
     private var locked: Bool { pending != nil || a.sentToTerminal }
@@ -55,21 +53,35 @@ struct QuickApprovalCard: View {
                 Button { send(DecideBody(behavior: "allow", always: true), label: "Always allow") } label: { Label("Always Allow \(a.displayTool)", systemImage: "checkmark.seal") }
             }
         }
-        .confirmationDialog("High-risk request", isPresented: Binding(get: { confirmBody != nil }, set: { if !$0 { confirmBody = nil } }),
-                            titleVisibility: .visible, presenting: confirmBody) { c in
-            Button(c.label, role: .destructive) {
-                store.queueDecision(a, c.body, label: c.label)
-                store.flushDecision(a.id)
-            }
-        } message: { _ in
-            Text(a.riskReason.isEmpty ? "Allow this high-risk call?" : a.riskReason)
-        }
     }
 
     // MARK: kinds
 
     private var permission: some View {
         VStack(alignment: .leading, spacing: Tok.s3) {
+            if let opts = a.options, !opts.isEmpty {
+                // Every option the agent offers, as on the Approvals tab; two fit on one row.
+                let buttons = ForEach(opts) { o in
+                    Button {
+                        var b = DecideBody(behavior: o.allows ? "allow" : "deny")
+                        b.optionId = o.optionId
+                        send(b, label: o.name)
+                    } label: { Text(o.name) }
+                    .buttonStyle(.am(o.allows ? .allow : .deny, big: true, full: true))
+                }
+                if opts.count <= 2 { ActionRow { buttons } } else { VStack(spacing: Tok.s2) { buttons } }
+            } else {
+                ActionRow {
+                    Button { send(.allow(), label: "Allow") } label: { Text("Allow") }
+                        .buttonStyle(.am(.allow, big: true, full: true))
+                    Button { send(.deny(), label: "Deny") } label: { Text("Deny") }
+                        .buttonStyle(.am(.deny, big: true, full: true))
+                }
+            }
+            if a.highRisk, !a.riskReason.isEmpty {
+                Label(a.riskReason, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote).foregroundStyle(Tok.err)
+            }
             Text(a.command ?? a.summary)
                 .font(.subheadline.monospaced())
                 .foregroundStyle(Tok.fg)
@@ -86,29 +98,6 @@ struct QuickApprovalCard: View {
                         Label(note, systemImage: "info.circle")
                             .font(.footnote).foregroundStyle(Tok.fg2)
                     }
-                }
-            }
-            if a.highRisk, !a.riskReason.isEmpty {
-                Label(a.riskReason, systemImage: "exclamationmark.triangle.fill")
-                    .font(.footnote).foregroundStyle(Tok.err)
-            }
-            if let opts = a.options, !opts.isEmpty {
-                // Every option the agent offers, as on the Approvals tab; two fit on one row.
-                let buttons = ForEach(opts) { o in
-                    Button {
-                        var b = DecideBody(behavior: o.allows ? "allow" : "deny")
-                        b.optionId = o.optionId
-                        send(b, label: o.name)
-                    } label: { Text(o.name) }
-                    .buttonStyle(.am(o.allows ? .allow : .deny, big: true, full: true))
-                }
-                if opts.count <= 2 { ActionRow { buttons } } else { VStack(spacing: Tok.s2) { buttons } }
-            } else {
-                ActionRow {
-                    Button { send(.deny(), label: "Deny") } label: { Text("Deny") }
-                        .buttonStyle(.am(.deny, big: true, full: true))
-                    Button { send(.allow(), label: "Allow") } label: { Text("Allow") }
-                        .buttonStyle(.am(.allow, big: true, full: true))
                 }
             }
             if a.passable == true {
@@ -169,6 +158,20 @@ struct QuickApprovalCard: View {
 
     private var plan: some View {
         VStack(alignment: .leading, spacing: Tok.s3) {
+            ActionRow {
+                Button {
+                    var b = DecideBody.allow()
+                    if a.agent == "claude" {
+                        b.updatedInput = a.input ?? [:]
+                    } else if let uri = a.planUri {
+                        b.updatedInput = ["planUri": .string(uri)]
+                    }
+                    send(b, label: "Approve plan")
+                } label: { Text("Approve") }
+                    .buttonStyle(.am(.allow, big: true, full: true))
+                Button(action: open) { Text("Read Plan") }
+                    .buttonStyle(.am(.normal, big: true, full: true))
+            }
             if a.isProjectPlan || !a.parsedPlanPhases.isEmpty {
                 HStack(spacing: 6) {
                     if a.isProjectPlan { Pill(text: "Project plan") }
@@ -183,20 +186,6 @@ struct QuickApprovalCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Tok.s3).padding(.vertical, 10)
                 .background(Tok.panel2, in: RoundedRectangle(cornerRadius: Tok.r1, style: .continuous))
-            ActionRow {
-                Button(action: open) { Text("Read Plan") }
-                    .buttonStyle(.am(.normal, big: true, full: true))
-                Button {
-                    var b = DecideBody.allow()
-                    if a.agent == "claude" {
-                        b.updatedInput = a.input ?? [:]
-                    } else if let uri = a.planUri {
-                        b.updatedInput = ["planUri": .string(uri)]
-                    }
-                    send(b, label: "Approve plan")
-                } label: { Text("Approve") }
-                    .buttonStyle(.am(.allow, big: true, full: true))
-            }
             ActionRow {
                 Button { send(.deny("Keep planning. Do not start yet."), label: "Keep planning") } label: {
                     Text("Keep planning")
@@ -225,7 +214,6 @@ struct QuickApprovalCard: View {
 
     private func send(_ body: DecideBody, label: String) {
         guard !locked else { return }
-        if a.needsConfirm(body) { confirmBody = (body, label); return }
         withAnimation(.snappy) { store.queueDecision(a, body, label: label) }
     }
 }

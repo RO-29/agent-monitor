@@ -1,6 +1,6 @@
 /* Workspace (/w): Cursor Native layout with sidebar, conversation column, and right utility rail. */
-.v3 .ws{--wcol:740px;--wpad-l:36px;--wpad-r:36px;flex:1;min-width:0;min-height:0;height:100%;display:grid;grid-template-columns:248px minmax(0,1fr) auto;grid-template-rows:minmax(0,1fr);overflow:hidden;background:var(--canvas)}
-.v3 .ws.no-side{grid-template-columns:248px minmax(0,1fr)}
+.v3 .ws{--wcol:740px;--wpad-l:36px;--wpad-r:36px;flex:1;min-width:0;min-height:0;height:100%;display:grid;grid-template-columns:264px minmax(0,1fr) auto;grid-template-rows:minmax(0,1fr);overflow:hidden;background:var(--canvas)}
+.v3 .ws.no-side{grid-template-columns:264px minmax(0,1fr)}
 
 /* list */
 .v3 .ws .wlist-col{border-right:1px solid var(--cn-border-soft);display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--sidebar)}
@@ -241,7 +241,7 @@
 .v3 .ws .wfan-add{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 
 @media (max-width:1199px){
-  .v3 .ws,.v3 .ws.no-side{grid-template-columns:248px minmax(0,1fr)}
+  .v3 .ws,.v3 .ws.no-side{grid-template-columns:264px minmax(0,1fr)}
   .v3 .ws .wside{display:none}
 }
 @media (max-width:760px){
@@ -715,8 +715,8 @@
 }
 @media (min-width:1200px){
   .v3 .ws.lay-l{grid-template-columns:0 minmax(0,1fr) auto}
-  .v3 .ws.lay-r{grid-template-columns:248px minmax(0,1fr) auto}
-  .v3 .ws.lay-r.no-side{grid-template-columns:248px minmax(0,1fr)}
+  .v3 .ws.lay-r{grid-template-columns:264px minmax(0,1fr) auto}
+  .v3 .ws.lay-r.no-side{grid-template-columns:264px minmax(0,1fr)}
   .v3 .ws.lay-l.lay-r{grid-template-columns:0 minmax(0,1fr) auto}
   .v3 .ws.lay-l.lay-r.no-side{grid-template-columns:0 minmax(0,1fr)}
 }
@@ -868,7 +868,7 @@
 
 /* Two chats side by side: /w/<id>?beside=<id2>, only at 1200 px and wider. */
 @media (min-width:1200px){
-  .v3 .ws.split{grid-template-columns:248px minmax(0,1fr) minmax(0,1fr);--wcol:740px}
+  .v3 .ws.split{grid-template-columns:264px minmax(0,1fr) minmax(0,1fr);--wcol:740px}
   .v3 .ws.split.lay-l{grid-template-columns:0 minmax(0,1fr) minmax(0,1fr)}
 }
 .v3 .ws .wbeside{display:flex;flex-direction:column;min-width:0;min-height:0;border-left:1px solid var(--cn-border-soft);background:var(--panel)}

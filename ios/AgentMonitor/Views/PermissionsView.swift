@@ -315,7 +315,6 @@ struct PermissionCard: View {
     let working: Bool
     var error: String? = nil
     let onRespond: (Bool) async -> Void
-    @State private var confirmHigh = false
     @State private var allowTick = 0
     @State private var denyTick = 0
 
@@ -323,7 +322,6 @@ struct PermissionCard: View {
         guard let c = req.cwd, !c.isEmpty else { return req.sessionId ?? "unknown" }
         return (c as NSString).lastPathComponent
     }
-    /// The same rule as hook approvals and the web: allowing a high-risk call asks to confirm first.
     private var high: Bool { req.risk == "high" }
 
     var body: some View {
@@ -338,6 +336,21 @@ struct PermissionCard: View {
                 if let r = req.risk, !r.isEmpty { RiskBadge(risk: r) }
                 Text(sessionName).font(Typo.sm).foregroundStyle(Tok.muted)
             }
+
+            HStack(spacing: Tok.s3) {
+                Button { allowTick += 1; Task { await onRespond(true) } } label: {
+                    Label("Allow", systemImage: "checkmark").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.am(.allow))
+
+                Button { denyTick += 1; Task { await onRespond(false) } } label: {
+                    Label("Deny", systemImage: "xmark").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.am(.deny))
+            }
+            .disabled(working)
+            .overlay { if working { ProgressView() } }
+
             if let why = req.riskReason, !why.isEmpty, req.risk != "low" {
                 (Text("Why \(req.risk ?? "") risk: ").bold() + Text(why))
                     .font(Typo.ui(12.5)).foregroundStyle(high ? Tok.err : Tok.fg2)
@@ -351,35 +364,14 @@ struct PermissionCard: View {
                 }
                 .padding(Tok.s2)
                 .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))
-            .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(Tok.line, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(Tok.line, lineWidth: 1))
             }
 
-            HStack(spacing: Tok.s3) {
-                Button { denyTick += 1; Task { await onRespond(false) } } label: {
-                    Label("Deny", systemImage: "xmark").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.am(.deny))
-
-                Button {
-                    if high { confirmHigh = true }
-                    else { allowTick += 1; Task { await onRespond(true) } }
-                } label: {
-                    Label("Allow", systemImage: "checkmark").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.am(.allow))
-            }
-            .disabled(working)
-            .overlay { if working { ProgressView() } }
             if let error { Text(error).font(Typo.ui(12.5)).foregroundStyle(Tok.err) }
         }
         .askCard(high ? Tok.err : Tok.need)
         .sensoryFeedback(.success, trigger: allowTick)
         .sensoryFeedback(.warning, trigger: denyTick)
-        .confirmationDialog("High-risk request", isPresented: $confirmHigh, titleVisibility: .visible) {
-            Button("Allow", role: .destructive) { allowTick += 1; Task { await onRespond(true) } }
-        } message: {
-            Text(req.riskReason?.isEmpty == false ? req.riskReason! : "Allow this high-risk call?")
-        }
     }
 }
 
@@ -561,15 +553,6 @@ struct SessionApprovalCard: View {
                         .font(Typo.ui(12, .medium)).foregroundStyle(Tok.fg2)
                         .frame(minHeight: 44, alignment: .leading)
                 } else {
-                promptBox(capture.isEmpty ? (parsed.body.isEmpty ? "…" : parsed.body) : cleanTail(capture, 16), mono: parsed.isCmd || !capture.isEmpty)
-
-                // A digit picks and confirms an option, so no Enter follows it.
-                if !isDesktopWait {
-                    optionButtons
-                        .disabled(working)
-                        .sensoryFeedback(.impact(weight: .medium), trigger: tapped)
-                }
-
                 let labels = answerLabels
                 HStack(spacing: Tok.s2) {
                     if !isDesktopWait {
@@ -594,6 +577,15 @@ struct SessionApprovalCard: View {
                     }.buttonStyle(.am(.deny))
                 }
                 .disabled(working)
+
+                // A digit picks and confirms an option, so no Enter follows it.
+                if !isDesktopWait {
+                    optionButtons
+                        .disabled(working)
+                        .sensoryFeedback(.impact(weight: .medium), trigger: tapped)
+                }
+
+                promptBox(capture.isEmpty ? (parsed.body.isEmpty ? "…" : parsed.body) : cleanTail(capture, 16), mono: parsed.isCmd || !capture.isEmpty)
 
                 if cursorWait, let onChoice {
                     let hasQueue = (item.queueTotal ?? 0) > 1

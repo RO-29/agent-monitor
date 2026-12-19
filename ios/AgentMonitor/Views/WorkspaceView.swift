@@ -8,7 +8,7 @@ struct WorkspaceView: View {
     @State private var peerBg: [PeerBgItem] = []
     @State private var swipeHaptic = 0
     @State private var expandedWorkspaces: Set<String> = []
-    @AppStorage("threads.groupby") private var groupBy = "workspace"
+    @AppStorage("threads.groupby.v2") private var groupBy = "workspace"
     @Environment(\.horizontalSizeClass) private var sizeClass
     @SceneStorage("workspace.threadID") private var savedThread = ""
     @ScaledMetric(relativeTo: .body) private var bottomClearance: CGFloat = 150
@@ -537,10 +537,11 @@ struct WorkspaceView: View {
             ) {
                 ForEach(shown) { it in row(it.thread, it.group, inWorkspace: true) }
                 if hidden > 0 {
-                    Button("More (\(hidden))") { expandedWorkspaces.insert(ws.key) }
+                    Button("More") { expandedWorkspaces.insert(ws.key) }
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Tok.muted)
                         .frame(minHeight: 36)
+                        .accessibilityLabel("Show \(hidden) more threads")
                         .listRowBackground(Tok.bg)
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 16))

@@ -43,12 +43,17 @@ export interface WorkspaceSidebarView {
   workspaces: WorkspaceGroup[];
 }
 
+const TMP_RE = /^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T(?:\/|$)/;
+
 export function cleanCwd(cwd?: string): string {
   const s = (cwd || "").replace(/\/+/g, "/").replace(/\/+$/, "");
-  return s === "/" ? "" : s;
+  if (!s || s === "/" || TMP_RE.test(s)) return "";
+  return s;
 }
 
 export function workspaceLabel(r: Pick<WRow, "repo" | "cwd">): string {
+  const rawCwd = (r.cwd || "").replace(/\/+/g, "/").replace(/\/+$/, "");
+  if (rawCwd && TMP_RE.test(rawCwd)) return "";
   const repo = (r.repo || "").trim();
   if (repo && repo !== "/") return repo;
   return folderBase(cleanCwd(r.cwd));

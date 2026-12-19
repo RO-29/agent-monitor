@@ -102,10 +102,9 @@ struct Approval: Codable, Identifiable, Hashable {
     var isPending: Bool { state == "pending" }
     var project: String { (cwd as NSString).lastPathComponent }
     var canAlways: Bool { kind == "permission" && (alwaysOk ?? (risk != "high")) }
-    /// One risk rule for every surface: allowing a high-risk permission asks to confirm first.
     var highRisk: Bool { kind == "permission" && risk == "high" }
     var canWindow: Bool { !isWave5Approval && kind == "permission" && risk != "high" && !sessionId.isEmpty }
-    func needsConfirm(_ b: DecideBody) -> Bool { highRisk && b.behavior == "allow" }
+    func needsConfirm(_ b: DecideBody) -> Bool { false }
     var terminalShown: Bool { source == "terminal-shown" }
     /// A card decision was typed into the terminal and waits for the terminal to confirm it.
     var sentToTerminal: Bool { terminalShown && (sentAt ?? 0) > 0 }
@@ -496,6 +495,9 @@ struct V3Thread: Decodable, Identifiable, Hashable {
         return (cwd as NSString).lastPathComponent
     }
     var repoName: String {
+        if cwd.range(of: #"^/(?:private/)?var/folders/[^/]+/[^/]+/T(?:/|$)"#, options: .regularExpression) != nil {
+            return ""
+        }
         if let r = repo, !r.isEmpty, r != "/" { return r }
         let clean = cwd.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if clean.isEmpty { return "" }

@@ -11,7 +11,6 @@ import { dropNeedsYou, refreshNeedsYou, useNeedsYou, type NeedsYouItem } from ".
 import { isWave5ApprovalId, resolveWave5Approval } from "../api/wave5";
 import type { Approval, DecideBody } from "../api/types";
 import { agentName, applyDecision, loadApprovals, useV3 } from "../live";
-import { confirmKey } from "../keys";
 import { AgentIcon } from "./AgentIcon";
 import { sentToTerminal } from "./TermShown";
 
@@ -171,24 +170,16 @@ export function canAlways(a: Approval): boolean {
 
 /** Approval ids whose command is being edited in a card; shortcuts must not approve the original. */
 
-/** High risk and plans need a second press of the same key; the first press only explains. */
-export function needsSecond(a: Approval, key: string): boolean {
-  if (a.risk !== "high" && a.kind !== "plan") return false;
-  if (confirmKey(a.id, key)) return false;
-  showToast(a.kind === "plan" ? "Approve this plan?" : "High-risk request", `Press ${key} again within 4 seconds to ${a.kind === "plan" ? "approve the plan" : "allow it"}, or use the button.`);
-  return true;
+/** Single press decides immediately; kept exported for existing callers. */
+export function needsSecond(_a: Approval, _key: string): boolean {
+  return false;
 }
 
-// A key press within this window of the last one is ignored, so a double tap never answers the next request.
-const QUICK_SETTLE_MS = 600;
-let lastQuick = 0;
 const quickBusy = new Set<string>();
 
 /** Keyboard path: allow or always-allow without the card. Questions need the card. */
 export async function quickDecide(a: Approval, how: "allow" | "always") {
-  const now = Date.now();
-  if (now - lastQuick < QUICK_SETTLE_MS || quickBusy.has(a.id)) return;
-  lastQuick = now;
+  if (quickBusy.has(a.id)) return;
   if (sentToTerminal(a)) return showToast("Sent to the terminal", "Waiting for the terminal to confirm.");
   if (a.kind === "question") return showToast("Pick an answer", "Questions need an option or a typed answer.");
   if (how === "always" && !canAlways(a)) return showToast("No always here", "High-risk, chained or piped commands, questions and plans are answered once.");
@@ -285,16 +276,9 @@ export const DenyTarget = createContext<{ id: string | null; clear: () => void }
 /** Old MCP permission request (/api/permissions), answered through the legacy endpoint. */
 export function LegacyPermCard({ p, compact }: { p: PermissionRequest; compact?: boolean }) {
   const [busy, setBusy] = useState(false);
-  const [armed, setArmed] = useState(false);
   const high = p.risk === "high";
   const one = str(p.input.command || p.input.file_path || p.input.url || p.input.query) || JSON.stringify(p.input, null, 2);
   const go = async (b: "allow" | "deny") => {
-    if (b === "allow" && high && !armed) {
-      setArmed(true);
-      window.setTimeout(() => setArmed(false), 4000);
-      return;
-    }
-    setArmed(false);
     setBusy(true);
     try {
       await api.respondPerm(p.id, b);
@@ -312,17 +296,16 @@ export function LegacyPermCard({ p, compact }: { p: PermissionRequest; compact?:
         <span>{p.toolName}</span>
         {p.cwd && <span className="muted">in {shortCwd(p.cwd)}</span>}
       </div>
-      {p.riskReason && <div className="wnote-s">{p.riskReason}</div>}
-      <pre>{one}</pre>
-      {armed && <div className="warmed" role="status">Click Allow again to allow this high-risk request.</div>}
       <div className="acts">
         <button className="btn allow" disabled={busy} onClick={() => void go("allow")}>
-          {armed ? "Confirm allow" : high ? "Allow once" : "Allow"}
+          Allow
         </button>
         <button className="btn deny" disabled={busy} onClick={() => void go("deny")}>
           Deny
         </button>
       </div>
+      {p.riskReason && <div className="wnote-s">{p.riskReason}</div>}
+      <pre>{one}</pre>
     </div>
   );
 }
@@ -588,10 +571,6 @@ export function PromptCard({
         ) : null}
         {proj && <span className="muted xs">in {proj}</span>}
       </div>
-      {meta.body && (
-        <PromptPreview text={meta.body} label={meta.isCmd ? "Command" : "Prompt"} preClass={meta.isCmd ? "wprompt-cmd" : undefined} />
-      )}
-      {!item.answerable && <div className="wnote-s">{meta.unanswerableHint}</div>}
       {menu && item.answerable ? (
         <div className="btns-sec">
           {menu.options.map((o) => (
@@ -646,6 +625,10 @@ export function PromptCard({
           )}
         </>
       ) : null}
+      {meta.body && (
+        <PromptPreview text={meta.body} label={meta.isCmd ? "Command" : "Prompt"} preClass={meta.isCmd ? "wprompt-cmd" : undefined} />
+      )}
+      {!item.answerable && <div className="wnote-s">{meta.unanswerableHint}</div>}
       {hasSecondary && (
         <div className="btns-sec">
           {meta.cursor && sid && (

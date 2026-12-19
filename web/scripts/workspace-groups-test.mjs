@@ -42,6 +42,7 @@ assert.equal(projectName("/Users/dev/work/app/"), "app");
     mk("a1", { repo: "alpha", cwd: "/Users/dev/alpha", at: 1500 }),
     mk("nr1", { repo: "", cwd: "/", at: 1200 }),
     mk("nr2", { repo: "", cwd: "", at: 1300 }),
+    mk("nr3", { repo: "T", cwd: "/private/var/folders/jg/abc/T", at: 1100 }),
     mk("w1", { group: "working", threadStatus: "working", repo: "beta", cwd: "/Users/dev/beta", at: 1000 }),
     mk("n1", { group: "need", threadStatus: "needs_action", repo: "gamma", cwd: "/Users/dev/gamma", at: 500 }),
   ];
@@ -52,7 +53,7 @@ assert.equal(projectName("/Users/dev/work/app/"), "app");
   assert.equal(view.workspaces[1].dot, "run");
   assert.deepEqual(view.workspaces[2].rows.map((r) => r.id), ["a1"]);
   assert.equal(view.workspaces[3].noRepo, true);
-  assert.deepEqual(view.workspaces[3].rows.map((r) => r.id), ["nr2", "nr1"]);
+  assert.deepEqual(view.workspaces[3].rows.map((r) => r.id), ["nr2", "nr1", "nr3"]);
 }
 
 // Two distinct paths with the same folder name stay separate and show parent disambiguators.

@@ -19,8 +19,8 @@
 
 /* Sidebar top traffic-light safe bar, quiet nav rows, non-truncating filters, and usage footer. */
 .v3 .cn-sb-safe{height:38px;min-height:38px;flex:none;display:flex;align-items:center;gap:4px;padding:0 8px 0 calc(10px + var(--mac-tl-pad,0px));-webkit-user-select:none;user-select:none}
-.v3 .cn-sb-nav{display:flex;flex-direction:column;gap:1px;padding:2px 8px 4px;flex:none}
-.v3 .cn-sb-nav-row{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--fg-2);font:400 13px/20px var(--f-ui);text-decoration:none;cursor:pointer;min-width:0}
+.v3 .cn-sb-nav{display:flex;flex-direction:column;gap:2px;padding:4px 8px 6px;flex:none}
+.v3 .cn-sb-nav-row{display:flex;align-items:center;gap:9px;height:30px;padding:0 10px;border:0;border-radius:7px;background:transparent;color:var(--fg-2);font:400 13px/20px var(--f-ui);text-decoration:none;cursor:pointer;min-width:0}
 .v3 .cn-sb-nav-row:hover{background:var(--cn-hover);color:var(--fg);text-decoration:none}
 .v3 .cn-sb-nav-row.is-active{background:var(--cn-active);color:var(--fg)}
 .v3 .cn-sb-nav-row > svg{width:14px;height:14px;flex:none;color:var(--muted)}

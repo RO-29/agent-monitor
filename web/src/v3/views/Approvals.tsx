@@ -34,9 +34,6 @@ type Handler = { postMessage: (v: unknown) => void };
 const handler = (name: string) => (window as unknown as { webkit?: { messageHandlers?: Record<string, Handler | undefined> } }).webkit?.messageHandlers?.[name];
 const native = (name: string, v: unknown): void => { void handler(name)?.postMessage(v); };
 const inMac = () => !!handler("approvals");
-const UNDO_MS = 3000;
-// A request that just moved to the top needs a moment on screen, so a double press cannot decide it.
-const SETTLE_MS = 600;
 
 type Perm = NonNullable<NeedsYouItem["mcp"]>;
 type Req =
@@ -138,49 +135,17 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
   const reqId = (r: Req) =>
     r.it.promptKey?.startsWith("cursor-wait:") ? r.it.promptKey : r.it.promptKey ? `${r.key}\0${r.it.promptKey}` : r.key;
 
-  // Decisions wait UNDO_MS before they are sent; a sent request stays hidden until the list drops it.
+  // Decisions send immediately; an in-flight request stays hidden until the list drops it.
   const [hidden, setHidden] = useState<Set<string>>(new Set());
-  const [pend, setPend] = useState<{ key: string; label: string; until: number } | null>(null);
-  const pendRef = useRef<{ id: string; key: string; promptKey?: string; fire: () => Promise<Result>; timer: number } | null>(null);
-  const lastDecisionAtRef = useRef(0);
-  const lastDecisionKeyRef = useRef("");
+  const inFlightRef = useRef(new Set<string>());
   const [note, setNote] = useState<{ text: string; err: boolean } | null>(null);
   const [failed, setFailed] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!note) return;
-    const t = window.setTimeout(() => setNote(null), 4500);
+    const t = window.setTimeout(() => setNote(null), 2500);
     return () => window.clearTimeout(t);
   }, [note]);
   const unhide = (k: string) => setHidden((h) => (h.has(k) ? new Set([...h].filter((x) => x !== k)) : h));
-  const flush = useCallback(() => {
-    const p = pendRef.current;
-    if (!p) return;
-    pendRef.current = null;
-    window.clearTimeout(p.timer);
-    setPend(null);
-    void p.fire().then((r) => {
-      if (r === "ok") {
-        dropNeedsYou(p.key, p.promptKey);
-        unhide(p.id);
-      } else if (r === "elsewhere") {
-        setNote({ text: "Answered elsewhere", err: false });
-        dropNeedsYou(p.key, p.promptKey);
-        unhide(p.id);
-      } else {
-        setFailed((f) => ({ ...f, [p.id]: r }));
-        unhide(p.id);
-        setSelKey(p.id);
-      }
-      void refreshNeedsYou();
-    });
-  }, []);
-  useEffect(() => {
-    window.addEventListener("pagehide", flush);
-    return () => {
-      window.removeEventListener("pagehide", flush);
-      flush();
-    };
-  }, [flush]);
   const [selKey, setSelKey] = useState<string | null>(null);
   const shown = all.filter((r) => !hidden.has(reqId(r)));
   const cur = shown.find((r) => reqId(r) === selKey) || shown[0];
@@ -189,13 +154,8 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
     (r: Req): Commit =>
     (label, fire) => {
       const id = reqId(r);
-      const now = Date.now();
-      // Prevent accidental double-click from approving the next request that shifts into place.
-      if (id === lastDecisionKeyRef.current && hidden.has(id)) return;
-      if (id !== lastDecisionKeyRef.current && now - lastDecisionAtRef.current < 350) return;
-      lastDecisionAtRef.current = now;
-      lastDecisionKeyRef.current = id;
-      flush();
+      if (inFlightRef.current.has(id)) return;
+      inFlightRef.current.add(id);
       setHidden((h) => new Set(h).add(id));
       setNote(null);
       setFailed((f) => {
@@ -203,28 +163,31 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
         delete n[id];
         return n;
       });
-      const timer = window.setTimeout(flush, UNDO_MS);
-      pendRef.current = { id, key: r.key, promptKey: r.it.promptKey, fire, timer };
-      setPend({ key: id, label, until: Date.now() + UNDO_MS });
       setSelKey(null);
+      void fire().then((res) => {
+        inFlightRef.current.delete(id);
+        if (res === "ok") {
+          setNote({ text: label, err: false });
+          dropNeedsYou(r.key, r.it.promptKey);
+          unhide(id);
+        } else if (res === "elsewhere") {
+          setNote({ text: "Answered elsewhere", err: false });
+          dropNeedsYou(r.key, r.it.promptKey);
+          unhide(id);
+        } else {
+          setFailed((f) => ({ ...f, [id]: res }));
+          unhide(id);
+          setSelKey(id);
+        }
+        void refreshNeedsYou();
+      });
     };
-  const undo = useCallback(() => {
-    const p = pendRef.current;
-    if (!p) return;
-    pendRef.current = null;
-    lastDecisionKeyRef.current = "";
-    lastDecisionAtRef.current = 0;
-    window.clearTimeout(p.timer);
-    setPend(null);
-    unhide(p.id);
-    setSelKey(p.id);
-  }, []);
   // Forget hidden ids once the list no longer has them.
   const keySig = all.map(reqId).join("|");
   useEffect(() => {
     const keys = new Set(keySig ? keySig.split("|") : []);
     setHidden((h) => {
-      const n = new Set([...h].filter((k) => keys.has(k) || k === pendRef.current?.id));
+      const n = new Set([...h].filter((k) => keys.has(k) || inFlightRef.current.has(k)));
       return n.size === h.size ? h : n;
     });
   }, [keySig]);
@@ -253,10 +216,6 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
   // Scoped to rootRef when embedded so chat and workspace shortcuts cannot double-fire.
   const rootRef = useRef<HTMLDivElement>(null);
   const acts = useRef<Acts>({});
-  const since = useRef(0);
-  useEffect(() => {
-    since.current = Date.now();
-  }, [curId]);
   const move = (d: number) => {
     if (!shown.length) return;
     const i = Math.max(0, shown.findIndex((r) => reqId(r) === curId));
@@ -283,7 +242,6 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
       };
       if (k === "j" || e.key === "ArrowDown") return claim(), moveRef.current(1);
       if (k === "k" || e.key === "ArrowUp") return claim(), moveRef.current(-1);
-      if (k === "u" && pendRef.current) return claim(), undo();
       const t = e.target as HTMLElement | null;
       if (e.key === "Enter" && t && t !== document.body && (t.tagName === "BUTTON" || t.tagName === "A" || t.tagName === "SUMMARY")) return;
       if ((k === "a" || k === "d") && !approveKeysOn()) return;
@@ -291,14 +249,13 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
       const decide = e.key === "Enter" || k === "a" || k === "d" || /^[1-9]$/.test(e.key);
       if (!decide) return;
       claim();
-      if (Date.now() - since.current < SETTLE_MS) return;
       if (e.key === "Enter" || k === "a") a.primary?.();
       else if (k === "d") a.deny?.();
       else a.pick?.(Number(e.key));
     };
     target.addEventListener("keydown", onKey);
     return () => target.removeEventListener("keydown", onKey);
-  }, [embedded, undo]);
+  }, [embedded]);
 
   const titleOf = (r: Req) => r.it.title || projectName(r.it.cwd || (r.type === "appr" ? r.a.cwd : r.type === "perm" ? r.p.cwd || "" : "")) || `${agentName(agentOf(r))} session`;
   const others = shown.filter((r) => r !== cur);
@@ -366,9 +323,9 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
           </section>
         )}
       </main>
-      {(pend || note) && (
-        <div className={`apv-status ${note?.err ? "err" : ""}`} role="status">
-          {pend ? <Undo label={pend.label} until={pend.until} onUndo={undo} /> : <span>{note!.text}</span>}
+      {note && (
+        <div className={`apv-status ${note.err ? "err" : ""}`} role="status">
+          <span>{note.text}</span>
         </div>
       )}
     </div>
@@ -384,21 +341,6 @@ function reqLine(r: Req): string {
   if (a.kind === "question") return a.questions?.[0]?.question || a.summary;
   if (a.kind === "plan") return "Plan ready for review";
   return `${a.toolName}: ${str(a.input?.command) || a.summary}`;
-}
-
-function Undo({ label, until, onUndo }: { label: string; until: number; onUndo: () => void }) {
-  const now = useTick(true, 250);
-  const left = Math.max(1, Math.ceil((until - now) / 1000));
-  return (
-    <>
-      <span className="apv-sending tab-num">Sending in {left}s…</span>
-      <span className="trunc">{label}</span>
-      <span className="sp" />
-      <button className="btn sm" onClick={onUndo}>
-        Undo
-      </button>
-    </>
-  );
 }
 
 const DAY = 86_400_000;
@@ -445,17 +387,6 @@ function Head({ agent, who, verb, title, at, pos, total, risk, plain, subagent, 
   );
 }
 
-/** A second key press confirms a high-risk allow or a plan; clicks act at once. */
-function useArm() {
-  const [armed, setArmed] = useState(false);
-  useEffect(() => {
-    if (!armed) return;
-    const t = window.setTimeout(() => setArmed(false), 3000);
-    return () => window.clearTimeout(t);
-  }, [armed]);
-  return { armed, guard: (fn: () => void) => (armed ? (setArmed(false), fn()) : setArmed(true)) };
-}
-
 function Focus({ req, title, pos, total, commit, acts, error, embedded }: { req: Req; title: string; pos: number; total: number; commit: Commit; acts: React.MutableRefObject<Acts>; error?: string; embedded?: boolean }) {
   const p = { title, pos, total, commit, acts, embedded };
   return (
@@ -472,18 +403,13 @@ function ApprFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<
   const { a, ask } = req;
   const box = useRef<HTMLDivElement>(null);
   const verb = a.kind === "question" ? "asks" : a.kind === "plan" ? "has a plan ready" : SHELL.has(a.toolName) ? "wants to run" : diffLines(a.toolName, a.input || {}) ? "wants to edit a file" : `wants to use ${a.toolName}`;
-  // The one approval card; each decision goes through this panel's Undo, and the panel's keys press its buttons.
-  // The daemon's own reason reaches the panel: 409 shows "Answered elsewhere", a 423 refusal its instruction.
   const hook = useCallback((label: string, fire: () => Promise<true | string>) => commit(label, async () => {
     const r = await fire();
     return r === true ? "ok" : r;
   }), [commit]);
-  // The card marks what each key presses (data-k, data-n); a plan needs a second A, as the card's own "a a".
-  const arm = useArm();
   const press = (sel: string) => box.current?.querySelector<HTMLButtonElement>(sel + ":not(:disabled)")?.click();
   acts.current = {
     primary: () => {
-      if (a.kind === "plan") return arm.guard(() => press('[data-k="a"]'));
       if (a.kind === "question") {
         const sendBtn = box.current?.querySelector<HTMLButtonElement>('[data-k="a"]:not(:disabled)');
         if (sendBtn) return sendBtn.click();
@@ -496,10 +422,10 @@ function ApprFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<
     },
     deny: () => press('[data-k="d"]'),
     pick: (n: number) => {
-        // A digit answers the first question without an answer, then the next one.
-        const q = box.current?.querySelector('.wq[data-done="0"]') ?? [...(box.current?.querySelectorAll(".wq") ?? [])].pop();
-        (q?.querySelectorAll<HTMLButtonElement>(".wq-o")[n - 1] ?? box.current?.querySelector<HTMLButtonElement>(`[data-n="${n}"]`))?.click();
-      },
+      // A digit answers the first question without an answer, then the next one.
+      const q = box.current?.querySelector('.wq[data-done="0"]') ?? [...(box.current?.querySelectorAll(".wq") ?? [])].pop();
+      (q?.querySelectorAll<HTMLButtonElement>(".wq-o")[n - 1] ?? box.current?.querySelector<HTMLButtonElement>(`[data-n="${n}"]`))?.click();
+    },
   };
   return (
     <>
@@ -514,11 +440,6 @@ function ApprFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<
         provider={approvalProviderLabel(a)}
         chatQueue={req.it.queueTotal && req.it.queueTotal > 1 && req.it.queueIndex ? `#${req.it.queueIndex} of ${req.it.queueTotal}` : undefined}
       />
-      {arm.armed && (
-        <div className="apv-armed" role="status">
-          Press <span className="kbd">A</span> again to approve the plan.
-        </div>
-      )}
       <div ref={box} className="apv-card">
         <DecideHookCtx.Provider value={hook}>
           <AskHeadCtx.Provider value={false}>
@@ -539,36 +460,29 @@ function permSummary(p: Perm): string {
 
 function PermFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<Req, { type: "perm" }>>) {
   const { p } = req;
-  const high = p.risk === "high";
-  const arm = useArm();
   const short = (str(p.input?.command) || permSummary(p)).slice(0, 80);
   const send = (b: "allow" | "deny") => commit(`${b === "allow" ? "Allowed" : "Denied"}: ${short}`, () => sendPerm(p, b));
-  const allow = () => (high ? arm.guard(() => send("allow")) : send("allow"));
+  const allow = () => send("allow");
   const deny = () => send("deny");
   acts.current = { primary: allow, deny };
   const verb = SHELL.has(p.toolName) ? "wants to run" : diffLines(p.toolName, p.input || {}) ? "wants to edit a file" : `wants to use ${p.toolName}`;
   return (
     <>
       <Head agent={agentOf(req)} verb={verb} title={title} at={p.createdAt} pos={pos} total={total} risk={p.risk} />
-      <What a={{ toolName: p.toolName, input: p.input || {}, cwd: p.cwd || "", summary: permSummary(p) }} />
-      {p.riskReason && p.risk && p.risk !== "low" && (
-        <div className={`apv-why r-${p.risk}`}>
-          <b>Why {p.risk} risk:</b> {p.riskReason}
-        </div>
-      )}
-      {arm.armed && (
-        <div className="apv-armed" role="status">
-          High risk: press <span className="kbd">A</span> or click again within 3 s to allow.
-        </div>
-      )}
       <div className="apv-acts">
-        <button className={`apv-btn yes ${arm.armed ? "armed" : ""}`} onClick={allow}>
-          {arm.armed ? "Confirm allow" : high ? "Allow once" : "Allow"} <span className="kbd">↵</span>
+        <button className="apv-btn yes" onClick={allow}>
+          Allow <span className="kbd">↵</span>
         </button>
         <button className="apv-btn no" onClick={deny}>
           Deny <span className="kbd">D</span>
         </button>
       </div>
+      {p.riskReason && p.risk && p.risk !== "low" && (
+        <div className={`apv-why r-${p.risk}`}>
+          <b>Why {p.risk} risk:</b> {p.riskReason}
+        </div>
+      )}
+      <What a={{ toolName: p.toolName, input: p.input || {}, cwd: p.cwd || "", summary: permSummary(p) }} />
       <div className="apv-note xs">The session waits until you answer.</div>
     </>
   );
@@ -616,7 +530,6 @@ function TermFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<
   acts.current = {};
   const plan = q.tool === "ExitPlanMode";
   const canSend = it.answerable && !q.sentAt;
-  // The shared bodies send at once; here each answer goes through the undo delay.
   const send = (b: TermAnswerBody) => {
     commit(plan ? "Plan answer sent" : "Answer sent", () => sendTerm(sid, q, b));
     return Promise.resolve();
@@ -666,13 +579,6 @@ function ErrorFocus({ req, title, pos, total, commit, acts, embedded }: FocusPro
   return (
     <>
       <Head agent={agentOf(req)} verb="stopped with an error" title={title} at={req.at} pos={pos} total={total} />
-      <div className="apv-why r-high">{cause}</div>
-      {rest && (
-        <details className="apv-more">
-          <summary className="xs muted">Details</summary>
-          <pre className="apv-cmd soft">{rest.slice(0, 2000)}</pre>
-        </details>
-      )}
       <div className="apv-acts">
         {cursorResume && it.answerable && (
           <button className="apv-btn yes" onClick={resume}>
@@ -686,6 +592,13 @@ function ErrorFocus({ req, title, pos, total, commit, acts, embedded }: FocusPro
           Dismiss <span className="kbd">D</span>
         </button>
       </div>
+      <div className="apv-why r-high">{cause}</div>
+      {rest && (
+        <details className="apv-more">
+          <summary className="xs muted">Details</summary>
+          <pre className="apv-cmd soft">{rest.slice(0, 2000)}</pre>
+        </details>
+      )}
       {cursorResume && !it.answerable && <div className="apv-note xs">{it.why || "Open AgentMonitor.app with Accessibility enabled to resume here."}</div>}
     </>
   );
@@ -789,9 +702,6 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
         subagent={meta.subagent}
         chatQueue={it.queueTotal && it.queueTotal > 1 && it.queueIndex ? `#${it.queueIndex} of ${it.queueTotal}` : undefined}
       />
-      {meta.body && (
-        <PromptPreview text={meta.body} label={meta.isCmd ? "Command" : "Prompt"} preClass={meta.isCmd ? "apv-cmd" : "apv-cmd soft"} />
-      )}
       {menu && !on ? null : menu ? (
         <div className="apv-acts menu-opts">
           {menu.options.map((o) => (
@@ -839,6 +749,9 @@ function PromptFocus({ req, title, pos, total, commit, acts }: FocusProps<Extrac
             </div>
           )}
         </>
+      )}
+      {meta.body && (
+        <PromptPreview text={meta.body} label={meta.isCmd ? "Command" : "Prompt"} preClass={meta.isCmd ? "apv-cmd" : "apv-cmd soft"} />
       )}
       {!on && <div className="apv-note xs">{meta.unanswerableHint}</div>}
       {openErr && <div className="apv-note xs">{openErr}</div>}

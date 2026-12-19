@@ -299,23 +299,6 @@ export function PlanBody({ q, busy, canSend, send }: TermBody) {
   const off = busy || !canSend;
   return (
     <>
-      <div className="wplan">
-        <Markdown text={q.plan || "(empty plan)"} collapseAt={40} />
-      </div>
-      {fb && (
-        <textarea
-          className="inp wkeep"
-          rows={2}
-          value={msg}
-          disabled={off}
-          placeholder="What should change in the plan?"
-          onChange={(e) => setMsg(e.target.value)}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && msg.trim()) void send({ planOption: fb.n, text: msg });
-          }}
-        />
-      )}
       {opts.length > 0 && (
         <div className="btns">
           {opts.map((o) =>
@@ -331,6 +314,23 @@ export function PlanBody({ q, busy, canSend, send }: TermBody) {
           )}
         </div>
       )}
+      {fb && (
+        <textarea
+          className="inp wkeep"
+          rows={2}
+          value={msg}
+          disabled={off}
+          placeholder="What should change in the plan?"
+          onChange={(e) => setMsg(e.target.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && msg.trim()) void send({ planOption: fb.n, text: msg });
+          }}
+        />
+      )}
+      <div className="wplan">
+        <Markdown text={q.plan || "(empty plan)"} collapseAt={40} />
+      </div>
     </>
   );
 }

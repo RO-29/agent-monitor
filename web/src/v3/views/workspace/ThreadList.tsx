@@ -133,7 +133,7 @@ const TOKEN_SHORT: Record<string, string> = { "Subagent needs you": "Subagent", 
 const DOT_LABEL: Record<string, string> = { need: "Needs you", run: "Working", err: "Error", ready: "Ready to review", done: "Done" };
 
 /** One quiet full-width row that reveals more: same look and wording rule for every "show more" in the list. */
-function MoreRow({ label, hint, onClick, to, disabled, expanded, nested }: { label: string; hint?: string; onClick?: () => void; to?: string; disabled?: boolean; expanded?: boolean; nested?: boolean }) {
+function MoreRow({ label, hint, title, onClick, to, disabled, expanded, nested }: { label: string; hint?: string; title?: string; onClick?: () => void; to?: string; disabled?: boolean; expanded?: boolean; nested?: boolean }) {
   const inner = (
     <>
       <span>{label}</span>
@@ -141,9 +141,9 @@ function MoreRow({ label, hint, onClick, to, disabled, expanded, nested }: { lab
     </>
   );
   const cls = `sb-more ${nested ? "nested" : ""}`;
-  if (to) return <Link className={cls} to={to}>{inner}</Link>;
+  if (to) return <Link className={cls} to={to} title={title}>{inner}</Link>;
   return (
-    <button type="button" className={cls} onClick={onClick} disabled={disabled} aria-expanded={expanded}>
+    <button type="button" className={cls} onClick={onClick} disabled={disabled} aria-expanded={expanded} title={title}>
       {inner}
     </button>
   );
@@ -235,17 +235,15 @@ function RowBtn({ r, sel, child, inProj, inPinned, onMenu }: { r: WRow; sel: boo
   return (
     <div className={`wth-w sb-w ${child ? "wsubrow" : ""} ${noTr ? "wnotr" : ""} ${!r.peer ? "has-menu" : ""} ${inProj && r.group === "settled" && !sel ? "wrecede" : ""}`}>
       <Link to={to} className={`sb-row ${child ? "child" : ""} ${r.group === "need" ? "need" : ""}`} role="option" aria-selected={sel} data-id={r.id} onContextMenu={ctx} onClick={(e) => e.altKey && openBeside(rid) && e.preventDefault()} title={tipParts.join(" · ")}>
-        <span className={`sb-dot ${dc} ${dc === "run" ? "wpulse" : ""}`} role="img" title={DOT_LABEL[dc]} aria-label={DOT_LABEL[dc]} />
+        <span className="sb-dot-slot">
+          <span className={`sb-dot ${dc} ${dc === "run" ? "wpulse" : ""}`} role="img" title={DOT_LABEL[dc]} aria-label={DOT_LABEL[dc]} />
+        </span>
         <span className="sb-ti">
           {child && <AgentIcon agent={r.agent} size={14} />}
           {r.pinned && !inPinned && <PinIcon />}
           <span className="sb-ti-t">{r.title}</span>
         </span>
-        {tok && (tok.cls === "need" || tok.cls === "err") ? (
-          <span className={`sb-tok ${tok.cls}`} title={tok.full}>{tok.text}</span>
-        ) : !inProj && !child && wsName ? (
-          <span className="sb-ws" title={r.cwd ? shortCwd(r.cwd) : wsName}>{wsName}</span>
-        ) : null}
+        {tok && (tok.cls === "need" || tok.cls === "err") && <span className={`sb-tok ${tok.cls}`} title={tok.full}>{tok.text}</span>}
         <span className="sb-t">{ageOf(r)}</span>
       </Link>
       {menuBtn}
@@ -433,8 +431,9 @@ function WorkspaceFolder({ w, index, sel, q, tree, open, setOpen, onMenu }: { w:
   const closed = stored && !q;
   const { shown, hidden } = sliceWorkspaceRows(w.rows, sel, more, !!q);
   const visible = closed ? keep : shown;
+  const isOpen = !closed && visible.length > 0;
   return (
-    <div className={`wgrp-w sb-ws-grp ${closed ? "fold-c" : ""}`}>
+    <div className={`wgrp-w sb-ws-grp ${closed ? "fold-c" : ""}${isOpen ? " is-open" : ""}`}>
       <div className={`sb-ws-head${!w.peer && w.cwd ? " has-new" : ""}`}>
         <button
           type="button"
@@ -470,7 +469,7 @@ function WorkspaceFolder({ w, index, sel, q, tree, open, setOpen, onMenu }: { w:
           {visible.map((r) => (
             <Subtree key={r.id} r={r} tree={tree} sel={sel} depth={0} open={open} setOpen={setOpen} onMenu={onMenu} inProj />
           ))}
-          {!closed && hidden > 0 && <MoreRow onClick={() => setMore(true)} label="More" hint={`${hidden}`} />}
+          {!closed && hidden > 0 && <MoreRow onClick={() => setMore(true)} label="More" title={`Show ${hidden} more threads`} />}
           {!closed && more && !q && w.rows.length > WORKSPACE_SHOWN + 1 && <MoreRow onClick={() => setMore(false)} label="Show less" />}
         </div>
       )}
@@ -525,7 +524,7 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
   };
   const [groupBy, setGroupBy] = useState<"state" | "workspace">(() => {
     try {
-      return localStorage.getItem("threads:groupby") === "state" ? "state" : "workspace";
+      return localStorage.getItem("threads:groupby:v2") === "state" ? "state" : "workspace";
     } catch {
       return "workspace";
     }
@@ -533,7 +532,7 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
   const pickGroupBy = (g: "state" | "workspace") => {
     setGroupBy(g);
     try {
-      localStorage.setItem("threads:groupby", g);
+      localStorage.setItem("threads:groupby:v2", g);
     } catch {
       /* private mode */
     }
@@ -846,11 +845,15 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
             </Group>
           );
         })}
-        {emptyN > 0 && !q && (
-          <MoreRow onClick={flipEmpty} label={showEmpty ? `Hide ${emptyN} empty sessions` : `Show ${emptyN} empty sessions`} />
+        {((emptyN > 0 && !q) || olderN > 0) && (
+          <div className="sb-foot-more">
+            {emptyN > 0 && !q && (
+              <MoreRow onClick={flipEmpty} label={showEmpty ? `Hide ${emptyN} empty sessions` : `Show ${emptyN} empty sessions`} />
+            )}
+            {olderN > 0 && !q && <MoreRow onClick={() => void loadOlderThreads()} disabled={v.olderLoading} label={v.olderLoading ? "Loading…" : `Load ${Math.min(OLDER_PAGE, olderN)} older threads`} />}
+            {olderN > 0 && q.trim() && <MoreRow to={`/w/search?q=${encodeURIComponent(q.trim())}`} label="Older threads are not loaded." hint="Search all threads" />}
+          </div>
         )}
-        {olderN > 0 && !q && <MoreRow onClick={() => void loadOlderThreads()} disabled={v.olderLoading} label={v.olderLoading ? "Loading…" : `Load ${Math.min(OLDER_PAGE, olderN)} older threads`} />}
-        {olderN > 0 && q.trim() && <MoreRow to={`/w/search?q=${encodeURIComponent(q.trim())}`} label="Older threads are not loaded." hint="Search all threads" />}
         {q.trim().length >= 2 && (
           <div className="wgrp-w wtrans" aria-busy={ts.loading}>
             <div className="sb-grp">

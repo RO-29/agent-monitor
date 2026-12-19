@@ -189,12 +189,10 @@ interface Slot {
 }
 const slots = new Map<string, Slot>();
 let cur: string | null = null;
-let curSince = 0;
 const curSubs = new Set<() => void>();
 const setCur = (id: string | null) => {
   if (id === cur) return;
   cur = id;
-  curSince = Date.now();
   curSubs.forEach((f) => f());
 };
 function inView(el: HTMLElement) {
@@ -215,8 +213,6 @@ let raf = 0;
 const schedule = () => {
   if (!raf) raf = requestAnimationFrame(() => ((raf = 0), pickCur()));
 };
-// A card that just became the target needs a moment on screen, so a double press cannot decide the next one.
-const SETTLE_MS = 600;
 function onKey(e: KeyboardEvent) {
   if (e.key !== "a" && e.key !== "d") return;
   if ((document.activeElement as HTMLElement | null)?.closest(".apv")) return;
@@ -225,7 +221,6 @@ function onKey(e: KeyboardEvent) {
   const s = cur ? slots.get(cur) : undefined;
   if (!s) return;
   e.preventDefault();
-  if (Date.now() - curSince < SETTLE_MS) return;
   s.act(e.key);
 }
 function attach(on: boolean) {
@@ -278,24 +273,17 @@ function useAskSlot(id: string, act: (k: "a" | "d") => void) {
   return { ref, isCur };
 }
 
-/** Per card: one decision in flight, and a second press for high risk and plans. */
+/** Per card: one decision in flight. */
 function useDecide() {
   const hook = useContext(DecideHookCtx);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const busy = busyKey !== null;
   const flight = useRef(false);
-  const [armed, setArmed] = useState<"a" | "d" | null>(null);
-  useEffect(() => {
-    if (!armed) return;
-    const t = window.setTimeout(() => setArmed(null), 4000);
-    return () => window.clearTimeout(t);
-  }, [armed]);
   const run = async (fn: () => Promise<true | string>, label = "Sent", actKey = "run") => {
     if (hook) return hook(label, fn);
     if (flight.current) return;
     flight.current = true;
     setBusyKey(actKey);
-    setArmed(null);
     try {
       await fn();
     } finally {
@@ -303,13 +291,7 @@ function useDecide() {
       setBusyKey(null);
     }
   };
-  /** Keyboard path: returns true when this press only arms the confirmation. */
-  const arm = (k: "a" | "d") => {
-    if (armed === k) return false;
-    setArmed(k);
-    return true;
-  };
-  return { busy, busyKey, hasHook: !!hook, flight, run, armed, arm };
+  return { busy, busyKey, hasHook: !!hook, flight, run };
 }
 
 function Head({ ask }: { ask: AskInfo }) {
@@ -465,22 +447,6 @@ function alwaysRule(a: Approval): string {
 function KeyHint({ k, show }: { k: string; show: boolean }) {
   const on = useContext(AskKeysCtx);
   return show && on ? <span className="kbd">{k}</span> : null;
-}
-
-function Armed({ armed, what }: { armed: "a" | "d" | null; what: string }) {
-  const on = useContext(AskKeysCtx);
-  if (!armed) return null;
-  return (
-    <div className="warmed" role="status">
-      {on ? (
-        <>
-          Press <span className="kbd">{armed}</span> again to {what}, or use the button.
-        </>
-      ) : (
-        <>Click Allow again to {what}.</>
-      )}
-    </div>
-  );
 }
 
 function Card({ ask, label, isCur, slotRef, children }: { ask: AskInfo; label: string; isCur: boolean; slotRef: (el: HTMLDivElement | null) => void; children: React.ReactNode }) {
@@ -735,11 +701,57 @@ function PlanAsk({ ask }: { ask: AskInfo }) {
     if (d.flight.current) return;
     if (k === "a") {
       if (!ask.loaded) return showToast("Still loading", "Wait for the plan to load, then approve it.");
-      if (!d.arm("a")) approve();
+      approve();
     } else keepPlanning("");
   });
   return (
     <Card ask={ask} label="Plan approval" isCur={isCur} slotRef={ref}>
+      <div className="btns">
+        <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onClick={approve}>
+          {d.busyKey === "allow" ? "Approving…" : <>Approve plan <KeyHint k="a" show={isCur && keysOn} /></>}
+        </button>
+        {keep ? (
+          <button className="btn" data-k="d" disabled={d.busy} onClick={() => keepPlanning()}>
+            {d.busyKey === "deny" ? "Sending…" : "Send and keep planning"}
+          </button>
+        ) : (
+          <button className="btn" data-k="d" disabled={d.busy} onClick={() => setKeep(true)}>
+            Keep planning <KeyHint k="d" show={isCur && keysOn} />
+          </button>
+        )}
+      </div>
+      {keep && (
+        <textarea
+          className="inp wkeep"
+          rows={2}
+          autoFocus
+          value={msg}
+          placeholder="What should change in the plan? (optional)"
+          onChange={(e) => setMsg(e.target.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) keepPlanning();
+            if (e.key === "Escape") setKeep(false);
+          }}
+        />
+      )}
+      {modeChoices.length > 1 && (
+        <div className="wa-pmodes" role="radiogroup" aria-label="Execution mode">
+          {modeChoices.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              role="radio"
+              aria-checked={pickedMode === m.id}
+              className={`wa-pmode ${pickedMode === m.id ? "on" : ""}`}
+              disabled={d.busy}
+              onClick={() => setPickedMode(m.id)}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      )}
       {(planMeta.isProject || planMeta.planUri) && (
         <div className="w5-plan-badges">
           {planMeta.isProject && <span className="w5-project-tag">Project plan</span>}
@@ -781,53 +793,6 @@ function PlanAsk({ ask }: { ask: AskInfo }) {
           </ul>
         </div>
       )}
-      {modeChoices.length > 1 && (
-        <div className="wa-pmodes" role="radiogroup" aria-label="Execution mode">
-          {modeChoices.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              role="radio"
-              aria-checked={pickedMode === m.id}
-              className={`wa-pmode ${pickedMode === m.id ? "on" : ""}`}
-              disabled={d.busy}
-              onClick={() => setPickedMode(m.id)}
-            >
-              {m.label}
-            </button>
-          ))}
-        </div>
-      )}
-      <Armed armed={d.armed === "a" ? "a" : null} what="approve the plan" />
-      {keep && (
-        <textarea
-          className="inp wkeep"
-          rows={2}
-          autoFocus
-          value={msg}
-          placeholder="What should change in the plan? (optional)"
-          onChange={(e) => setMsg(e.target.value)}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) keepPlanning();
-            if (e.key === "Escape") setKeep(false);
-          }}
-        />
-      )}
-      <div className="btns">
-        <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onClick={approve}>
-          {d.busyKey === "allow" ? "Approving…" : <>Approve plan <KeyHint k="a a" show={isCur && keysOn} /></>}
-        </button>
-        {keep ? (
-          <button className="btn" data-k="d" disabled={d.busy} onClick={() => keepPlanning()}>
-            {d.busyKey === "deny" ? "Sending…" : "Send and keep planning"}
-          </button>
-        ) : (
-          <button className="btn" data-k="d" disabled={d.busy} onClick={() => setKeep(true)}>
-            Keep planning <KeyHint k="d" show={isCur && keysOn} />
-          </button>
-        )}
-      </div>
     </Card>
   );
 }
@@ -887,10 +852,7 @@ function PermAsk({ ask }: { ask: AskInfo }) {
   const keysOn = useApproveKeys();
   const d = useDecide();
   const high = ask.risk === "high";
-  const keys = useContext(AskKeysCtx);
   const go = (how: How, o?: PermOption, extra?: Partial<DecideBody>, actKey?: string) => {
-    // Without keys, the first click on a high-risk allow only arms the confirmation.
-    if (!keys && high && how !== "deny" && d.arm("a")) return;
     let merged = extra;
     if (editOpen && how !== "deny") {
       const edited = buildEditedInput();
@@ -912,10 +874,9 @@ function PermAsk({ ask }: { ask: AskInfo }) {
     if (!ask.loaded) return showToast("Still loading", "Wait for the full request to load, then allow it.");
     if (editOpen) return showToast("Editing input", "Use the Allow button to send your edited input.");
     if (ask.options && !firstAllow) return;
-    if (high && d.arm("a")) return;
     go("allow", ask.options ? firstAllow : undefined);
   });
-  const hint = (k: string) => <KeyHint k={high && k === "a" ? "a a" : k} show={isCur && keysOn} />;
+  const hint = (k: string) => <KeyHint k={k} show={isCur && keysOn} />;
   // A Claude request that carries permission_suggestions can also write the CLI's own rule.
   const claudeRule = ask.always && ask.agent === "claude" && !!ask.approval?.suggestions?.length;
   const offersAlways = ask.options ? ask.options.some((o) => o.kind === "allow_always") && !!ask.approval?.alwaysOk : ask.always;
@@ -941,40 +902,13 @@ function PermAsk({ ask }: { ask: AskInfo }) {
   const hasSecondary = (!ask.options && (ask.always || allowWindow || claudeRule || canEditInput)) || !denyOpen || !!ask.approval?.passable;
   return (
     <Card ask={ask} label="Approval request" isCur={isCur} slotRef={ref}>
-      <AskBody ask={ask} />
-      {editOpen && (
-        <div className="wa-edit">
-          <div className="wa-edit-h">{isShellCmd ? "Edit command before allowing" : "Edit tool input JSON before allowing"}</div>
-          <textarea
-            className="inp mono"
-            rows={isShellCmd ? 3 : 6}
-            value={editDraft}
-            onChange={(e) => setEditDraft(e.target.value)}
-            onKeyDown={(e) => e.stopPropagation()}
-          />
-          {editErr && <div className="wa-edit-e">{editErr}</div>}
-        </div>
-      )}
-      <RiskLine ask={ask} />
-      {offersAlways && ask.approval && (
-        <div className="wrule">
-          <b>Always</b> adds this rule: {alwaysRule(ask.approval)}.
-          {claudeRule && (
-            <>
-              {" "}
-              <b>Always (Claude rule)</b> also writes Claude's own rule: <span className="mono">{suggestionText(ask.approval.suggestions!)}</span>.
-            </>
-          )}
-        </div>
-      )}
-      <Armed armed={d.armed === "a" ? "a" : null} what="allow this high-risk request" />
       <div className="btns">
         {ask.options ? (
           priOpts.map(renderOpt)
         ) : (
           <>
             <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onClick={() => go("allow", undefined, undefined, "allow")}>
-              {d.busyKey === "allow" ? "Allowing…" : <>{editOpen ? "Allow edited" : high ? "Allow once" : "Allow"} {hint("a")}</>}
+              {d.busyKey === "allow" ? "Allowing…" : <>{editOpen ? "Allow edited" : "Allow"} {hint("a")}</>}
             </button>
             <button className="btn deny" data-k="d" disabled={d.busy} onClick={() => go("deny", undefined, undefined, "deny")}>
               {d.busyKey === "deny" ? "Denying…" : <>Deny {hint("d")}</>}
@@ -1046,6 +980,32 @@ function PermAsk({ ask }: { ask: AskInfo }) {
               Cancel
             </button>
           </div>
+        </div>
+      )}
+      {editOpen && (
+        <div className="wa-edit">
+          <div className="wa-edit-h">{isShellCmd ? "Edit command before allowing" : "Edit tool input JSON before allowing"}</div>
+          <textarea
+            className="inp mono"
+            rows={isShellCmd ? 3 : 6}
+            value={editDraft}
+            onChange={(e) => setEditDraft(e.target.value)}
+            onKeyDown={(e) => e.stopPropagation()}
+          />
+          {editErr && <div className="wa-edit-e">{editErr}</div>}
+        </div>
+      )}
+      <RiskLine ask={ask} />
+      <AskBody ask={ask} />
+      {offersAlways && ask.approval && (
+        <div className="wrule">
+          <b>Always</b> adds this rule: {alwaysRule(ask.approval)}.
+          {claudeRule && (
+            <>
+              {" "}
+              <b>Always (Claude rule)</b> also writes Claude's own rule: <span className="mono">{suggestionText(ask.approval.suggestions!)}</span>.
+            </>
+          )}
         </div>
       )}
     </Card>

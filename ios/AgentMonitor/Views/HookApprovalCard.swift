@@ -20,7 +20,6 @@ struct HookApprovalCard: View {
     @State private var picked: [String: [String]] = [:]
     @State private var other: [String: String] = [:]
     @State private var planMode = ""
-    @State private var confirmBody: DecideBody?
     @State private var showInput = false
     @State private var groupOpen = false
     @State private var groupBusy = false
@@ -80,12 +79,6 @@ struct HookApprovalCard: View {
             default: return nil
             }
         }
-        .confirmationDialog("High-risk request", isPresented: Binding(get: { confirmBody != nil }, set: { if !$0 { confirmBody = nil } }),
-                            titleVisibility: .visible, presenting: confirmBody) { b in
-            Button(b.always == true || b.applySuggestions == true ? "Always Allow" : "Allow", role: .destructive) { send(b, confirmed: true) }
-        } message: { _ in
-            Text(a.riskReason.isEmpty ? "Allow this high-risk call?" : a.riskReason)
-        }
     }
 
     private var sentToTerminalBody: some View {
@@ -120,48 +113,6 @@ struct HookApprovalCard: View {
                 RiskBadge(risk: a.risk)
                 Text(a.displayTool).font(Typo.mono(12, .medium)).foregroundStyle(Tok.fg2).lineLimit(1)
             }
-            let diff = EditDiff.lines(tool: a.toolName, input: a.input)
-            if let diff {
-                EditDiffView(lines: diff)
-            }
-            AskPre(text: a.command ?? a.summary, lines: diff == nil ? 12 : 2)
-                .contextMenu {
-                    Button { UIPasteboard.general.string = a.command ?? a.summary } label: { Label("Copy", systemImage: "doc.on.doc") }
-                }
-            if let notes = a.notes?.filter({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }), !notes.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Image(systemName: "info.circle").font(.caption2).foregroundStyle(Tok.fg2)
-                            Text(note).font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
-                        }
-                    }
-                }
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))
-                .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(Tok.line, lineWidth: 1))
-            }
-            if !a.riskReason.isEmpty && a.risk != "low" {
-                (Text("Why \(a.risk) risk: ").bold() + Text(a.riskReason))
-                    .font(Typo.ui(12.5))
-                    .foregroundStyle(a.risk == "high" ? Tok.err : Tok.fg2)
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(a.risk == "high" ? Tok.err.opacity(0.5) : Tok.line, lineWidth: 1))
-            }
-            if !a.inputPairs.isEmpty {
-                DisclosureGroup(isExpanded: $showInput) {
-                    VStack(spacing: Tok.s1) {
-                        ForEach(a.inputPairs.prefix(12), id: \.0) { p in MetaRow(label: p.0, value: p.1, mono: true) }
-                    }
-                    .padding(.top, 6)
-                } label: {
-                    Text("Full input").font(Typo.ui(12, .medium)).foregroundStyle(Tok.fg2)
-                }
-                .tint(Tok.muted)
-            }
             if let opts = a.options, !opts.isEmpty {
                 // ACP agents offer their own option list; keep secondary deny and terminal controls.
                 VStack(spacing: Tok.s2) {
@@ -192,6 +143,50 @@ struct HookApprovalCard: View {
                         .hoverEffect(.highlight)
                 }
                 .disabled(locked)
+            }
+            if !a.riskReason.isEmpty && a.risk != "low" {
+                (Text("Why \(a.risk) risk: ").bold() + Text(a.riskReason))
+                    .font(Typo.ui(12.5))
+                    .foregroundStyle(a.risk == "high" ? Tok.err : Tok.fg2)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(a.risk == "high" ? Tok.err.opacity(0.5) : Tok.line, lineWidth: 1))
+            }
+            let diff = EditDiff.lines(tool: a.toolName, input: a.input)
+            if let diff {
+                EditDiffView(lines: diff)
+            }
+            AskPre(text: a.command ?? a.summary, lines: diff == nil ? 12 : 2)
+                .contextMenu {
+                    Button { UIPasteboard.general.string = a.command ?? a.summary } label: { Label("Copy", systemImage: "doc.on.doc") }
+                }
+            if let notes = a.notes?.filter({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }), !notes.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: "info.circle").font(.caption2).foregroundStyle(Tok.fg2)
+                            Text(note).font(Typo.ui(12.5)).foregroundStyle(Tok.fg2)
+                        }
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))
+                .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(Tok.line, lineWidth: 1))
+            }
+            if !a.inputPairs.isEmpty {
+                DisclosureGroup(isExpanded: $showInput) {
+                    VStack(spacing: Tok.s1) {
+                        ForEach(a.inputPairs.prefix(12), id: \.0) { p in MetaRow(label: p.0, value: p.1, mono: true) }
+                    }
+                    .padding(.top, 6)
+                } label: {
+                    Text("Full input").font(Typo.ui(12, .medium)).foregroundStyle(Tok.fg2)
+                }
+                .tint(Tok.muted)
+            }
+            if a.options == nil || a.options?.isEmpty == true {
                 if sameGroup.count > 1 { groupBox }
                 if a.canWindow {
                     Button { send(DecideBody(behavior: "allow", forMinutes: 10)) } label: {
@@ -398,6 +393,59 @@ struct HookApprovalCard: View {
 
     private var planBody: some View {
         VStack(alignment: .leading, spacing: 9) {
+            if let opts = a.options, !opts.isEmpty {
+                VStack(spacing: Tok.s2) {
+                    ForEach(opts) { o in
+                        Button {
+                            var b = DecideBody(behavior: o.allows ? "allow" : "deny")
+                            b.optionId = o.optionId
+                            if !o.allows { b.message = trimmed(denyMsg) }
+                            if o.allows && a.agent == "claude" { b.updatedInput = a.input ?? [:] }
+                            send(b)
+                        } label: { Text(o.name) }
+                        .buttonStyle(.am(o.allows ? .allow : .normal, big: true, full: true))
+                        .disabled(locked)
+                    }
+                    if !opts.contains(where: { !$0.allows }) {
+                        Button { send(.deny(trimmed(denyMsg) ?? "Keep planning. Do not start yet.")) } label: { Text("Keep planning") }
+                            .buttonStyle(.am(.ghost, big: true, full: true))
+                            .disabled(locked)
+                    }
+                }
+            } else {
+                ActionRow {
+                    Button {
+                        var b = DecideBody.allow()
+                        if a.agent == "claude" {
+                            b.updatedInput = a.input ?? [:]
+                        } else if let uri = a.planUri {
+                            b.updatedInput = ["planUri": .string(uri)]
+                        }
+                        b.planMode = activePlanMode
+                        send(b)
+                    } label: { Text("Approve plan") }
+                        .buttonStyle(.am(.allow, big: true, full: true))
+                    Button { send(.deny(trimmed(denyMsg) ?? "Keep planning. Do not start yet.")) } label: { Text("Keep planning") }
+                        .buttonStyle(.am(.normal, big: true, full: true))
+                }
+                .disabled(locked)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(planChoices, id: \.id) { c in
+                            let on = activePlanMode == c.id
+                            Button { planMode = c.id } label: {
+                                Text(c.label)
+                                    .font(Typo.xs.weight(.semibold))
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                                    .foregroundStyle(on ? Tok.onAccent : Tok.fg2)
+                                    .background(on ? Tok.accent : Tok.panel2, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(locked)
+                        }
+                    }
+                }
+            }
             if a.isProjectPlan || a.planUri != nil {
                 HStack(spacing: 6) {
                     if a.isProjectPlan { Pill(text: "Project plan") }
@@ -449,59 +497,6 @@ struct HookApprovalCard: View {
                       axis: .vertical)
                 .lineLimit(1...4)
                 .amField()
-            if let opts = a.options, !opts.isEmpty {
-                VStack(spacing: Tok.s2) {
-                    ForEach(opts) { o in
-                        Button {
-                            var b = DecideBody(behavior: o.allows ? "allow" : "deny")
-                            b.optionId = o.optionId
-                            if !o.allows { b.message = trimmed(denyMsg) }
-                            if o.allows && a.agent == "claude" { b.updatedInput = a.input ?? [:] }
-                            send(b)
-                        } label: { Text(o.name) }
-                        .buttonStyle(.am(o.allows ? .allow : .normal, big: true, full: true))
-                        .disabled(locked)
-                    }
-                    if !opts.contains(where: { !$0.allows }) {
-                        Button { send(.deny(trimmed(denyMsg) ?? "Keep planning. Do not start yet.")) } label: { Text("Keep planning") }
-                            .buttonStyle(.am(.ghost, big: true, full: true))
-                            .disabled(locked)
-                    }
-                }
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(planChoices, id: \.id) { c in
-                            let on = activePlanMode == c.id
-                            Button { planMode = c.id } label: {
-                                Text(c.label)
-                                    .font(Typo.xs.weight(.semibold))
-                                    .padding(.horizontal, 10).padding(.vertical, 6)
-                                    .foregroundStyle(on ? Tok.onAccent : Tok.fg2)
-                                    .background(on ? Tok.accent : Tok.panel2, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(locked)
-                        }
-                    }
-                }
-                ActionRow {
-                    Button {
-                        var b = DecideBody.allow()
-                        if a.agent == "claude" {
-                            b.updatedInput = a.input ?? [:]
-                        } else if let uri = a.planUri {
-                            b.updatedInput = ["planUri": .string(uri)]
-                        }
-                        b.planMode = activePlanMode
-                        send(b)
-                    } label: { Text("Approve plan") }
-                        .buttonStyle(.am(.allow, big: true, full: true))
-                    Button { send(.deny(trimmed(denyMsg) ?? "Keep planning. Do not start yet.")) } label: { Text("Keep planning") }
-                        .buttonStyle(.am(.normal, big: true, full: true))
-                }
-                .disabled(locked)
-            }
             if a.passable == true {
                 Button { send(DecideBody(behavior: "terminal")) } label: {
                     Label("Answer in terminal", systemImage: "terminal")
@@ -593,9 +588,8 @@ struct HookApprovalCard: View {
                                 icon: failed == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
     }
 
-    private func send(_ body: DecideBody, confirmed: Bool = false) {
+    private func send(_ body: DecideBody) {
         guard !locked, store.pendingDecisions[a.id] == nil else { return }
-        if !confirmed, a.needsConfirm(body) { confirmBody = body; return }
         DraftStore.shared.clear(prefix: "ask:\(a.id):")
         error = nil
         denyOpen = false
