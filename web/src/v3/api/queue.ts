@@ -37,6 +37,8 @@ export interface CliView {
   removeWhy?: string;
   /** Text typed in the terminal's input box and not sent yet. */
   draft?: string;
+  /** Live ongoing tool block read from the pane above the working line. */
+  activityDetail?: string[];
 }
 export interface QView {
   items: QItem[];
@@ -47,6 +49,8 @@ export interface QView {
   statusLine?: string[];
   /** The agent's working line while a turn runs ("Thinking… (12s)"), read from its pane. */
   activity?: string;
+  /** Live ongoing tool block read from the pane above the working line. */
+  activityDetail?: string[];
   status: "loading" | "ok" | "missing" | "error";
 }
 
@@ -104,8 +108,8 @@ export const queueApi = {
       const qs = new URLSearchParams();
       if (session) qs.set("session", session);
       if (cliAll) qs.set("cliAll", "1");
-      const r = await req<{ items?: QItem[]; paused?: string; terminal?: string[]; cli?: CliView; statusLine?: string[]; activity?: string }>("GET", `/api/queue/${enc(threadId)}${qs.toString() ? `?${qs}` : ""}`);
-      set(threadId, { items: r.items || [], paused: r.paused, terminal: r.terminal, cli: r.cli, statusLine: r.statusLine, activity: r.activity, status: "ok" });
+      const r = await req<{ items?: QItem[]; paused?: string; terminal?: string[]; cli?: CliView; statusLine?: string[]; activity?: string; activityDetail?: string[] }>("GET", `/api/queue/${enc(threadId)}${qs.toString() ? `?${qs}` : ""}`);
+      set(threadId, { items: r.items || [], paused: r.paused, terminal: r.terminal, cli: r.cli, statusLine: r.statusLine, activity: r.activity, activityDetail: r.activityDetail ?? r.cli?.activityDetail, status: "ok" });
     } catch (e) {
       const st = (e as { status?: number }).status;
       set(threadId, { status: st === 404 || st === 405 ? "missing" : "error" });
@@ -202,7 +206,7 @@ export function useQueue(threadId: string, session?: string, poll = false, opts:
     () => views.get(threadId) || EMPTY,
   );
   // While a ! command or a turn runs, the terminal's output and working line refresh every 1.5 s.
-  const running = fast || !!view.activity || !!view.cli?.items?.some((i) => i.kind === "bash" && i.status === "running");
+  const running = fast || !!view.activity || !!view.activityDetail?.length || !!view.cli?.items?.some((i) => i.kind === "bash" && i.status === "running");
   useEffect(() => {
     if (!threadId || !poll || !running) return;
     return pollUnlessPushed(() => void queueApi.load(threadId, session, cliAll), 1500);

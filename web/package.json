@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test:insert": "node --experimental-strip-types --no-warnings scripts/insert-test.mjs",
     "test:markdown": "node --experimental-strip-types --no-warnings scripts/markdown-test.mjs",
+    "test:runblock": "node --experimental-strip-types --no-warnings scripts/run-block-test.mjs",
     "test:subagent": "node scripts/subagent-link-test.mjs"
   },
   "dependencies": {

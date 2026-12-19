@@ -184,8 +184,15 @@ struct ChatItemView: View {
         }
     }
 
+    private var commandDesc: String? {
+        let rawCmd = (item.command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawDesc = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawCmd.isEmpty, !rawDesc.isEmpty, rawDesc != rawCmd, rawDesc != "Shell command", rawDesc != "You ran" else { return nil }
+        return rawDesc
+    }
+
     // Glyph, colour, label and right-hand meta, as DrivenChat.tsx renders a `.witem` row.
-    private var row: (icon: String, color: Color, label: String, detail: String, meta: String) {
+    private var row: (icon: String, color: Color, label: String, detail: String, meta: String, mono: Bool) {
         let first = item.text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n").first ?? ""
         let name = item.command ?? ""
         let failIcon = ("✗", Tok.err)
@@ -194,34 +201,39 @@ struct ChatItemView: View {
             let (i, c) = running ? ("●", Tok.run) : item.failed ? failIcon : ("✓", Tok.muted)
             let cmd = (name.isEmpty ? item.text : name).components(separatedBy: "\n").first ?? ""
             let meta = running ? "running" : item.failed ? "exit \(item.exitCode.map(String.init) ?? "?")" : dur > 0 ? fmtDuration(dur) : ""
-            return (i, c, "", cmd, meta)
+            if running, let desc = commandDesc {
+                return (i, c, "", desc, meta, false)
+            }
+            return (i, c, "", cmd, meta, true)
         case "fileChange":
             let fs = item.files ?? []
             let add = fs.reduce(0) { $0 + $1.add }, del = fs.reduce(0) { $0 + $1.del }
             let what = fs.count == 1 ? (fs[0].path as NSString).lastPathComponent : fs.isEmpty ? first : "\(fs.count) files"
             let meta = fs.isEmpty && add == 0 && del == 0 ? "" : "+\(add) -\(del)"
-            return ("±", Tok.need, item.status == "declined" ? "Edit declined" : "Edited", what, meta)
+            return ("±", Tok.need, item.status == "declined" ? "Edit declined" : "Edited", what, meta, true)
         case "mcp":
             let parts = name.components(separatedBy: "__")
             let label = parts.count >= 3 && parts[0] == "mcp" ? "\(parts[1]) · \(parts[2...].joined(separator: "__"))" : (name.isEmpty ? "MCP" : name)
-            return item.failed ? (failIcon.0, failIcon.1, label, first, "") : ("·", Tok.muted, label, first, "")
+            if running { return ("●", Tok.run, label, first, "running", false) }
+            return item.failed ? (failIcon.0, failIcon.1, label, first, "", false) : ("·", Tok.muted, label, first, dur > 0 ? fmtDuration(dur) : "", false)
         case "web":
             let fetch = name.lowercased().contains("fetch") || first.hasPrefix("http")
-            return (fetch ? "↗" : "·", item.failed ? Tok.err : Tok.muted, fetch ? "Fetch" : "Web search", first, "")
+            if running { return ("●", Tok.run, fetch ? "Fetch" : "Web search", first, "running", false) }
+            return (fetch ? "↗" : "·", item.failed ? Tok.err : Tok.muted, fetch ? "Fetch" : "Web search", first, dur > 0 ? fmtDuration(dur) : "", false)
         default:
-            if running { return ("●", Tok.run, name.isEmpty ? "Step" : name, first, "running") }
-            if item.failed { return ("✗", Tok.err, name.isEmpty ? "Step" : name, first, item.status == "declined" ? "declined" : "") }
+            if running { return ("●", Tok.run, name.isEmpty ? "Step" : name, first, "running", false) }
+            if item.failed { return ("✗", Tok.err, name.isEmpty ? "Step" : name, first, item.status == "declined" ? "declined" : "", false) }
             switch name {
-            case "Task", "Agent", "spawn_agent": return ("↳", Tok.muted, "Subagent", first, "")
-            case "Read": return ("·", Tok.muted, "Read", first, "")
-            case "Grep", "Glob": return ("·", Tok.muted, "Search", first, "")
-            default: return ("·", Tok.muted, name.isEmpty ? "Step" : name, first == name ? "" : first, "")
+            case "Task", "Agent", "spawn_agent": return ("↳", Tok.muted, "Subagent", first, dur > 0 ? fmtDuration(dur) : "", false)
+            case "Read": return ("·", Tok.muted, "Read", first, "", false)
+            case "Grep", "Glob": return ("·", Tok.muted, "Search", first, "", false)
+            default: return ("·", Tok.muted, name.isEmpty ? "Step" : name, first == name ? "" : first, "", false)
             }
         }
     }
 
     /// What VoiceOver reads for a tool row: kind, state and the line, never the glyph.
-    private func spokenRow(_ r: (icon: String, color: Color, label: String, detail: String, meta: String)) -> String {
+    private func spokenRow(_ r: (icon: String, color: Color, label: String, detail: String, meta: String, mono: Bool)) -> String {
         let kind = item.kind == "command" ? "Command" : item.kind == "fileChange" ? "File edit" : r.label.isEmpty ? "Step" : r.label
         let state = running ? "running" : item.failed ? "failed" : "done"
         return [kind, state, r.detail, r.meta == "running" ? "" : r.meta].filter { !$0.isEmpty }.joined(separator: ", ")
@@ -283,14 +295,20 @@ struct ChatItemView: View {
                             Text(r.label).font(Typo.ui(sizeClass, compact: 14.5, regular: 13, .regular)).foregroundStyle(item.failed ? Tok.err : Tok.muted)
                         }
                         if !r.detail.isEmpty {
-                            Text(r.detail).font(item.kind == "command" || item.kind == "fileChange" ? Typo.mono(sizeClass, compact: 14, regular: 12.5) : Typo.ui(sizeClass, compact: 14.5, regular: 13))
+                            Text(r.detail).font(r.mono ? Typo.mono(sizeClass, compact: 14, regular: 12.5) : Typo.ui(sizeClass, compact: 14.5, regular: 13))
                                 .foregroundStyle(item.failed ? Tok.err : Tok.fg2)
                         }
                     }
                     .lineLimit(isCompact && dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.tail)
                     Spacer(minLength: 4)
-                    if !r.meta.isEmpty {
+                    if running && item.startedAt > 0 {
+                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                            let ms = max(0, Int64(ctx.date.timeIntervalSince1970 * 1000) - item.startedAt)
+                            Text(ms >= 1000 ? fmtDuration(ms) : "running")
+                                .font(.caption.monospaced()).foregroundStyle(Tok.muted)
+                        }
+                    } else if !r.meta.isEmpty {
                         Text(r.meta).font(.caption.monospaced()).foregroundStyle(item.failed ? Tok.err : Tok.muted)
                     }
                     Image(systemName: "chevron.right")

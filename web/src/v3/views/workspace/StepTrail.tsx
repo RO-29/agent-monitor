@@ -46,11 +46,11 @@ export function StepTrail({ items, kids, now, live, row }: { items: OItem[]; kid
   }
   const top = [...counts.entries()].sort((a, b) => b[1] - a[1]);
   const calls = items.length + items.reduce((n, it) => n + (kids.get(it.id)?.length || 0), 0);
-  const last = items[items.length - 1];
-  const running = live && last.status === "started";
+  const activeItems = live ? items.filter((i) => i.status === "started" || !!kids.get(i.id)?.some((k) => k.status === "started")) : [];
+  const running = activeItems.length > 0;
   const hit = hl ? items.find((i) => i.id === hl || kids.get(i.id)?.some((k) => k.id === hl)) : undefined;
   const shownAll = all ?? !!hit;
-  const active = !shownAll && running ? last : undefined;
+  const actives = !shownAll && running ? activeItems : [];
   return (
     <div className="wtrail">
       <div className="wtrail-h">
@@ -67,7 +67,7 @@ export function StepTrail({ items, kids, now, live, row }: { items: OItem[]; kid
           </span>
         </button>
       </div>
-      {active && <div className="wtrail-one">{row(active)}</div>}
+      {actives.length > 0 && <div className="wtrail-one">{actives.map((it) => <div key={it.id}>{row(it)}</div>)}</div>}
       {shownAll && <div className="wcmdg-b">{items.map((it) => <div key={it.id}>{row(it)}</div>)}</div>}
     </div>
   );

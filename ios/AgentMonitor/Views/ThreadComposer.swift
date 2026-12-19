@@ -180,6 +180,26 @@ struct Composer: View {
 
     @ViewBuilder
     private var composerTopStatus: some View {
+        if reachable, let detail = queue?.activityDetail, !detail.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "circle.fill").amIcon(7).foregroundStyle(Tok.run)
+                        .symbolEffect(.pulse, options: .repeating)
+                    Text(detail[0]).font(.caption).foregroundStyle(Tok.fg2).lineLimit(3)
+                }
+                if detail.count > 1 {
+                    Text(detail.dropFirst().joined(separator: "\n"))
+                        .font(.caption2.monospaced()).foregroundStyle(Tok.muted)
+                        .lineLimit(5).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 13)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(Tok.panel2, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Tok.line, lineWidth: 0.5))
+            .accessibilityElement(children: .combine)
+        }
         if reachable, let a = queue?.activity, !a.isEmpty {
             HStack(spacing: 6) {
                 Image(systemName: "circle.fill").amIcon(7).foregroundStyle(Tok.accent)
@@ -2140,6 +2160,7 @@ struct Composer: View {
             if var c = r.cli {
                 if c.statusLine == nil { c.statusLine = r.statusLine }
                 if c.activity == nil { c.activity = r.activity }
+                if c.activityDetail == nil { c.activityDetail = r.activityDetail }
                 queue = c
             } else if let q = try? await api.cliQueue(sid, cliAll: cliAll), seq == queueSeq {
                 queue = q
@@ -2164,12 +2185,13 @@ struct Composer: View {
             if n % 12 == 0, let u = try? await api.usageLimits() {
                 credits = u.agents?.first { $0.agent == agentKey(agent) && ($0.profile ?? "") == (profile ?? "") }?.creditsLine
             }
+            let mark = store.threadWake.mark()
             await loadQueue(sid)
             n += 1
             // A running turn or ! command refreshes faster.
-            let live = queue?.activity?.isEmpty == false || (queue?.items?.contains { $0.kind == "bash" && $0.status == "running" } ?? false)
+            let live = queue?.activity?.isEmpty == false || queue?.activityDetail?.isEmpty == false || (queue?.items?.contains { $0.kind == "bash" && $0.status == "running" } ?? false)
             if store.threadPush && api.pushes {
-                await store.threadWake.wait([api.pushKey(sid)], ["queue"], seconds: 15)
+                await store.threadWake.wait([api.pushKey(sid)], ["queue"], seconds: 15, since: mark)
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             } else {
                 try? await Task.sleep(nanoseconds: live ? 1_500_000_000 : 5_000_000_000)

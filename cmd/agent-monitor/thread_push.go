@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -253,13 +254,15 @@ func threadParts(id string) map[string]string {
 			out["children"] = cs
 		}
 	}
-	if cv, _, err := cliQueueView(id, false); err == nil && cv != nil {
+	if cv, _, err := cliQueueView(id, false); (err == nil || errors.Is(err, errCLINotSupported)) && cv != nil {
 		out["queue"] = jsonSig(struct {
-			Items      []CLIQueueItem `json:"items"`
-			Draft      string         `json:"draft"`
-			Reachable  bool           `json:"reachable"`
-			StatusLine []string       `json:"statusLine"`
-		}{cv.Items, cv.Draft, cv.Reachable, cv.StatusLine})
+			Items          []CLIQueueItem `json:"items"`
+			Draft          string         `json:"draft"`
+			Reachable      bool           `json:"reachable"`
+			StatusLine     []string       `json:"statusLine"`
+			Activity       string         `json:"activity"`
+			ActivityDetail []string       `json:"activityDetail"`
+		}{cv.Items, cv.Draft, cv.Reachable, cv.StatusLine, cv.Activity, cv.ActivityDetail})
 	}
 	if q, _, _, err := termQuestionFor(id); err == nil {
 		out["question"] = jsonSig(q)

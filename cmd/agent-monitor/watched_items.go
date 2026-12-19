@@ -44,17 +44,19 @@ type wItem struct {
 }
 
 type wTurn struct {
-	off    int64
-	run    *ORun
-	runMod int64
-	items  []*wItem
-	tok    TokenUsage
-	msgTok map[string]TokenUsage // claude: message id -> usage already counted
-	model  string
-	lastTs int64
-	user   *wItem
-	cmd    bool // opened by a prompt slash command whose expanded prompt may follow
-	bang   bool // opened by a ! command; the agent may answer it
+	off       int64
+	run       *ORun
+	runMod    int64
+	items     []*wItem
+	tok       TokenUsage
+	msgTok    map[string]TokenUsage // claude: message id -> usage already counted
+	seenTools map[string]bool       // claude: tool_use ids already emitted via call-started or tool_use
+	model     string
+	lastTs    int64
+	queuedTs  int64 // monotonic floor set by mid-turn queued_command messages
+	user      *wItem
+	cmd       bool // opened by a prompt slash command whose expanded prompt may follow
+	bang      bool // opened by a ! command; the agent may answer it
 }
 
 type wIndex struct {

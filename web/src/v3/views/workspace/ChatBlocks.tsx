@@ -15,6 +15,7 @@ import { HitCtx } from "./hit";
 import { CmdCopy, MsgCopy, OutCopy, SelectBox, useSelectCtx } from "./MsgActions";
 import { cmdLabel, WORKSPACE_LABEL, workspaceOf } from "./rows";
 import { InlineEditCard } from "./InlineEditCard";
+import { layoutRun, type RunSeg } from "./runSegments";
 import { isAsk, StepTrail, TrailBar, trailSegments } from "./StepTrail";
 
 export const isReviewItem = (it: OItem) => it.kind === "review" || (it.kind === "other" && it.command === "review");
@@ -95,18 +96,18 @@ export function MsgMeta({ it, mine }: { it: OItem; mine?: boolean }) {
   );
 }
 
-export const ItemRow = memo(function ItemRow({ it }: { it: OItem }) {
+export const ItemRow = memo(function ItemRow({ it, now }: { it: OItem; now?: number }) {
   const hl = useContext(HitCtx) === it.id;
   if (isReviewItem(it)) return null;
   return (
     <div className={`wit ${hl ? "whit" : ""}`} data-iid={it.id}>
-      <ItemBody it={it} hl={hl} />
+      <ItemBody it={it} hl={hl} now={now} />
       <ChildChips itemId={it.id} />
     </div>
   );
 });
 
-function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
+function ItemBody({ it, hl, now }: { it: OItem; hl: boolean; now?: number }) {
   const [open, setOpen] = useState(false);
   const [cmdAll, setCmdAll] = useState(false);
   const full = useCmdPref();
@@ -116,16 +117,21 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
     if (hl && (it.kind === "command" || it.kind === "reasoning" || it.kind === "mcp" || it.kind === "web" || it.kind === "other")) setOpen(true);
   }, [hl, it.kind]);
   const dur = it.endedAt ? toMs(it.endedAt) - toMs(it.startedAt) : 0;
+  const liveDur = it.status === "started" && now && toMs(it.startedAt) ? Math.max(0, now - toMs(it.startedAt)) : 0;
+  const runMeta = liveDur >= 1000 ? fmtDuration(liveDur) : "running";
   if (it.kind === "command" && !full) {
     const fail = it.status === "failed" || (it.exitCode !== undefined && it.exitCode !== 0);
     const running = it.status === "started";
+    const rawCmd = (it.command || "").trim();
+    const rawDesc = (it.text || "").trim();
+    const desc = rawCmd && rawDesc && rawDesc !== rawCmd && rawDesc !== "Shell command" && rawDesc !== "You ran" ? rawDesc : "";
     return (
       <div className={`witem ${fail ? "fail" : ""}`}>
         <div className="wih-row">
           <button className="wih" onClick={() => setOpen(!open)} aria-expanded={open}>
             <span className={`wic ${running ? "run wpulse" : fail ? "err" : "ok"}`}>{running ? "●" : fail ? "✗" : "✓"}</span>
-            <code className="trunc" title={it.command || it.text}>{cmdLabel(it.command || it.text || "")}</code>
-            <span className="wim">{running ? "running" : fail ? `exit ${it.exitCode ?? "?"}` : dur > 0 ? fmtDuration(dur) : ""}</span>
+            {running && desc ? <span className="trunc" title={rawCmd}>{desc}</span> : <code className="trunc" title={it.command || it.text}>{cmdLabel(it.command || it.text || "")}</code>}
+            <span className="wim">{running ? runMeta : fail ? `exit ${it.exitCode ?? "?"}` : dur > 0 ? fmtDuration(dur) : ""}</span>
             <span className="wchev">{open ? "▾" : "▸"}</span>
           </button>
           <CmdCopy cmd={(it.command || it.text || "").trim()} out={it.output} />
@@ -153,7 +159,7 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
         <div className="wcmd-h">
           <span className={`wic ${running ? "run wpulse" : fail ? "err" : "ok"}`}>{running ? "●" : fail ? "✗" : "✓"}</span>
           <span className="wcmd-d">{desc || "Command"}</span>
-          <span className="wim">{running ? "running" : fail ? `exit ${it.exitCode ?? "?"}` : dur > 0 ? fmtDuration(dur) : ""}</span>
+          <span className="wim">{running ? runMeta : fail ? `exit ${it.exitCode ?? "?"}` : dur > 0 ? fmtDuration(dur) : ""}</span>
           <CmdCopy cmd={cmd} out={out} />
         </div>
         <pre className={`wcmd-c ${longCmd && !cmdAll ? "clip" : ""}`}>
@@ -316,7 +322,7 @@ function ItemBody({ it, hl }: { it: OItem; hl: boolean }) {
         <span className="trunc">
           <span className="wtl">{tool.label}</span> {tool.detail}
         </span>
-        {it.status === "declined" && <span className="wim">declined</span>}
+        {running ? <span className="wim">{runMeta}</span> : it.status === "declined" ? <span className="wim">declined</span> : dur > 0 ? <span className="wim">{fmtDuration(dur)}</span> : null}
         <span className="wchev">{open ? "▾" : "▸"}</span>
       </button>
       {open && <OutBox text={[it.text, it.output].filter(Boolean).join("\n\n")} />}
@@ -511,7 +517,7 @@ function scriptTree(items: OItem[]): { top: OItem[]; kids: Map<string, OItem[]> 
   return { top, kids };
 }
 
-function ScriptGroup({ it, kids }: { it: OItem; kids: OItem[] }) {
+function ScriptGroup({ it, kids, now }: { it: OItem; kids: OItem[]; now?: number }) {
   const hl = useContext(HitCtx);
   const running = it.status === "started" || kids.some((k) => k.status === "started");
   const failed = kids.filter((k) => k.status === "failed" || (k.exitCode !== undefined && k.exitCode !== 0)).length;
@@ -519,7 +525,7 @@ function ScriptGroup({ it, kids }: { it: OItem; kids: OItem[] }) {
   const shown = open ?? (running || (!!hl && kids.some((k) => k.id === hl)));
   return (
     <div className="wcmdg wscript">
-      <ItemRow it={it} />
+      <ItemRow it={it} now={it.status === "started" ? now : undefined} />
       <button className="wih wcmdg-h" onClick={() => setOpen(!shown)} aria-expanded={shown}>
         <span className={`wic ${running ? "run wpulse" : failed ? "err" : "ok"}`}>{running ? "●" : failed ? "✗" : "✓"}</span>
         <span className="trunc">
@@ -531,7 +537,7 @@ function ScriptGroup({ it, kids }: { it: OItem; kids: OItem[] }) {
       {shown && (
         <div className="wcmdg-b">
           {kids.map((k) => (
-            <ItemRow key={k.id} it={k} />
+            <ItemRow key={k.id} it={k} now={k.status === "started" ? now : undefined} />
           ))}
         </div>
       )}
@@ -560,6 +566,80 @@ function UserText({ text }: { text: string }) {
   );
 }
 
+function WorkGroup({
+  items,
+  kids,
+  now,
+  running,
+  took,
+  tail,
+  cost,
+  diff,
+  onDiff,
+  runIndex,
+  stepRow,
+}: {
+  items: OItem[];
+  kids: Map<string, OItem[]>;
+  now: number;
+  running: boolean;
+  took?: string;
+  tail?: string;
+  cost?: string;
+  diff?: DiffNav | null;
+  onDiff?: (d: DiffNav) => void;
+  runIndex?: number;
+  stepRow: (g: OItem) => React.ReactNode;
+}) {
+  const [open, setOpen] = useState<boolean | null>(null);
+  const hl = useContext(HitCtx);
+  const fold = useFoldPref();
+  const segAll = items.flatMap((it) => [it, ...(kids.get(it.id) || [])]);
+  const expanded = open ?? (running || !fold || (!!hl && segAll.some((i) => i.id === hl)));
+  // What the agent said between steps is for the reader: folding hides the tool calls, not the messages.
+  const notes = expanded ? [] : items.filter((i) => i.kind === "agent" && i.text?.trim());
+  const segStart = toMs(segAll[0]?.startedAt);
+  const segEnd = running ? now : segAll.reduce((m, i) => Math.max(m, toMs(i.endedAt) || toMs(i.startedAt)), segStart);
+  const durLabel = took !== undefined ? took : segStart && segEnd > segStart ? fmtDuration(segEnd - segStart) : "";
+  return (
+    <>
+      <div className="wgroup">
+        <div className="worked-row">
+          <button className="worked" onClick={() => setOpen(!expanded)} aria-expanded={expanded}>
+            {running ? <span className="wpulse run-t">●</span> : null}
+            {running ? "Working" : "Worked"}
+            {durLabel && ` for ${durLabel}`}
+            {tail}
+            <span className="muted"> · {segAll.length} {segAll.length === 1 ? "step" : "steps"}</span>
+            {cost && <span className="muted"> · {cost}</span>}
+            {!expanded && <TrailBar items={segAll} />}
+            <span className="wchev">{expanded ? "▾" : "▸"}</span>
+          </button>
+          {diff && onDiff && (
+            <button className="wdiffl" onClick={() => onDiff(diff)} title={`Diff of turn ${runIndex ?? ""}`}>
+              Diff
+            </button>
+          )}
+        </div>
+        {expanded && (
+          <div className="wsteps">
+            {trailSegments(items).map((g) =>
+              Array.isArray(g) ? (
+                <StepTrail key={g[0].id} items={g} kids={kids} now={now} live={running} row={stepRow} />
+              ) : (
+                <Fragment key={g.id}>{stepRow(g)}</Fragment>
+              ),
+            )}
+          </div>
+        )}
+      </div>
+      {notes.map((n) => (
+        <ItemRow key={n.id} it={n} />
+      ))}
+    </>
+  );
+}
+
 type RunBlockProps = { run?: ORun; items: OItem[]; now: number; after?: React.ReactNode; diff?: DiffNav | null; onDiff?: (d: DiffNav) => void; idle?: boolean; boxed?: boolean };
 const sameItems = (a: OItem[], b: OItem[]) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
 const sameRun = (a?: ORun, b?: ORun) => a === b || (!!a && !!b && a.id === b.id && a.status === b.status && a.endedAt === b.endedAt && a.usage === b.usage);
@@ -572,39 +652,14 @@ export const RunBlock = memo(RunBlockImpl, sameBlock);
 function RunBlockImpl({ run, items, now, after, diff, onDiff, idle, boxed }: RunBlockProps) {
   // idle: the session is not running, so a run with no end record must not show as working.
   const running = !idle && (run?.status === "running" || items.some((i) => i.status === "started" && !i.bg));
-  const allUsers = items.filter((i) => i.kind === "user" && (i.text || i.attachments?.length));
-  // Messages typed while the agent worked show where they came, not folded into the steps.
-  // Only a prompt before any agent work opens the turn; a turn opened by / or ! has none.
-  const firstWork = items.findIndex((i) => i.kind !== "user" && i.by !== "user");
-  const firstPrompt = allUsers.find((i) => i.by !== "schedule" && (firstWork < 0 || items.indexOf(i) < firstWork));
-  const users = allUsers.filter((i) => i.by === "schedule" || i === firstPrompt);
-  const later = allUsers.filter((i) => !users.includes(i));
-  // A slash command that opened the turn shows above its prompt; later user commands follow the answer.
-  // A turn opened by a ! command has no prompt: its leading user commands open it.
-  let firstUser = items.findIndex((i) => i.kind === "user");
-  if (firstUser < 0) firstUser = items.findIndex((i) => i.by !== "user");
-  if (firstUser < 0) firstUser = items.length;
-  const lead = items.filter((i, k) => i.by === "user" && k < firstUser);
-  const bangs = items.filter((i, k) => i.by === "user" && k >= firstUser);
+  const { lead, users, work, final, beforeFinal, afterFinal, hasLaterAfterLastWork } = layoutRun(items, running);
+  const firstPrompt = users.find((i) => i.by !== "schedule");
   const rest = items.filter((i) => i.kind !== "user" && i.by !== "user");
-  const lastAgentIdx = running ? -1 : rest.map((i) => i.kind).lastIndexOf("agent");
-  const work = lastAgentIdx >= 0 ? rest.filter((_, i) => i !== lastAgentIdx) : rest;
-  const final = lastAgentIdx >= 0 ? rest[lastAgentIdx] : undefined;
-  // A ! command shows where it ran: before the answer it came before, after the one it followed.
-  const finalAt = final ? items.indexOf(final) : -1;
-  const bangsBefore = finalAt >= 0 ? bangs.filter((b) => items.indexOf(b) < finalAt) : [];
-  const bangsAfter = finalAt >= 0 ? bangs.filter((b) => items.indexOf(b) > finalAt) : bangs;
-  const laterBefore = finalAt >= 0 ? later.filter((u) => items.indexOf(u) < finalAt) : [];
-  const laterAfter = finalAt >= 0 ? later.filter((u) => items.indexOf(u) > finalAt) : later;
-  const { top, kids } = scriptTree(work);
-  const stepRow = (g: OItem) => (kids.has(g.id) ? <ScriptGroup it={g} kids={kids.get(g.id)!} /> : <ItemRow it={g} />);
-  const [open, setOpen] = useState<boolean | null>(null);
+  const { kids } = scriptTree(work);
+  const stepRow = (g: OItem) =>
+    kids.has(g.id) ? <ScriptGroup it={g} kids={kids.get(g.id)!} now={now} /> : <ItemRow it={g} now={g.status === "started" ? now : undefined} />;
   const hl = useContext(HitCtx);
   const sel = useSelectCtx();
-  const fold = useFoldPref();
-  const expanded = open ?? (running || !fold || (!!hl && work.some((i) => i.id === hl)));
-  // What the agent said between steps is for the reader: folding hides the tool calls, not the messages.
-  const notes = expanded ? [] : work.filter((i) => i.kind === "agent" && i.text?.trim());
   const start = toMs(run?.startedAt) || toMs(items[0]?.startedAt);
   const end = run?.endedAt ? toMs(run.endedAt) : running ? now : toMs(items[items.length - 1]?.endedAt) || start;
   const took = start && end > start ? fmtDuration(end - start) : "";
@@ -671,10 +726,36 @@ function RunBlockImpl({ run, items, now, after, diff, onDiff, idle, boxed }: Run
     </div>
     );
   };
+  const workSegs = [...beforeFinal, ...afterFinal].filter((s): s is Extract<RunSeg, { kind: "work" }> => s.kind === "work");
+  const singleWork = workSegs.length === 1;
+  const lastWorkSeg = workSegs[workSegs.length - 1];
+  const renderSeg = (seg: RunSeg) => {
+    if (seg.kind === "user") return bubble(seg.item);
+    if (seg.kind === "bang") return <UserShell key={seg.item.id} it={seg.item} />;
+    const isLast = seg === lastWorkSeg;
+    const segHasRunning = !idle && seg.items.some((i) => (i.status === "started" && !i.bg) || !!kids.get(i.id)?.some((k) => k.status === "started" && !k.bg));
+    const segRunning = segHasRunning || (running && isLast && !hasLaterAfterLastWork);
+    return (
+      <WorkGroup
+        key={seg.items[0].id}
+        items={seg.items}
+        kids={kids}
+        now={now}
+        running={segRunning}
+        took={singleWork ? took : undefined}
+        tail={isLast ? tail : ""}
+        cost={isLast ? cost : ""}
+        diff={isLast ? diff : null}
+        onDiff={isLast ? onDiff : undefined}
+        runIndex={run?.index}
+        stepRow={stepRow}
+      />
+    );
+  };
   const chatAgent = useContext(ChatAgentCtx);
   const turnSpeaker = agentName(chatAgent || agentKey(items[0]?.threadId || ""));
   const schedUser = users.find((u) => u.by === "schedule");
-  const leadCmd = lead[0] || bangs[0];
+  const leadCmd = lead[0] || items.find((i) => i.by === "user");
   const rawPrompt = firstPrompt
     ? cleanPromptSnippet(firstPrompt.text || "", 280) || (firstPrompt.attachments?.length ? "Attached file" : "")
     : schedUser
@@ -717,46 +798,9 @@ function RunBlockImpl({ run, items, now, after, diff, onDiff, idle, boxed }: Run
         <UserShell key={b.id} it={b} />
       ))}
       {users.map(bubble)}
-      {work.length > 0 && (
-        <div className="wgroup">
-          <div className="worked-row">
-          <button className="worked" onClick={() => setOpen(!expanded)} aria-expanded={expanded}>
-            {running ? <span className="wpulse run-t">●</span> : null}
-            {running ? "Working" : "Worked"}
-            {took && ` for ${took}`}
-            {tail}
-            <span className="muted"> · {work.length} {work.length === 1 ? "step" : "steps"}</span>
-            {cost && <span className="muted"> · {cost}</span>}
-            {!expanded && <TrailBar items={work} />}
-            <span className="wchev">{expanded ? "▾" : "▸"}</span>
-          </button>
-          {diff && onDiff && (
-            <button className="wdiffl" onClick={() => onDiff(diff)} title={`Diff of turn ${run?.index ?? ""}`}>
-              Diff
-            </button>
-          )}
-          </div>
-          {expanded && (
-            <div className="wsteps">
-              {trailSegments(top).map((g, n, segs) =>
-                Array.isArray(g) ? <StepTrail key={g[0].id} items={g} kids={kids} now={now} live={running && n === segs.length - 1} row={stepRow} /> : <Fragment key={g.id}>{stepRow(g)}</Fragment>,
-              )}
-            </div>
-          )}
-        </div>
-      )}
-      {notes.map((n) => (
-        <ItemRow key={n.id} it={n} />
-      ))}
-      {bangsBefore.map((b) => (
-        <UserShell key={b.id} it={b} />
-      ))}
-      {laterBefore.map(bubble)}
+      {beforeFinal.map(renderSeg)}
       {final && <ItemRow it={final} />}
-      {bangsAfter.map((b) => (
-        <UserShell key={b.id} it={b} />
-      ))}
-      {laterAfter.map(bubble)}
+      {afterFinal.map(renderSeg)}
       {work.length === 0 && final && (cost || (diff && onDiff)) && (
         <div className="wrunmeta">
           {cost}

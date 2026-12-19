@@ -546,6 +546,8 @@ type CLIQueueView struct {
 	StatusLine []string `json:"statusLine,omitempty"`
 	// Activity is the working line while a turn runs ("Thinking… (12s)"), read from the pane.
 	Activity string `json:"activity,omitempty"`
+	// ActivityDetail is the live ongoing tool block shown above the working line in the pane.
+	ActivityDetail []string `json:"activityDetail,omitempty"`
 }
 
 // cliTerm reads and types into a session's terminal, host first; tests swap it.
@@ -657,6 +659,7 @@ func cliQueueView(id string, all bool) (*CLIQueueView, string, error) {
 		if t != "" {
 			scr, _ = cliIO.screen(t)
 			v.StatusLine, v.Activity = paneStatusLine(ToolCodex, scr), paneActivity(scr)
+			v.ActivityDetail = paneActivityDetail(ToolCodex, scr)
 			if cliSeesDim(t) {
 				v.Draft = cliDraftFor(ToolCodex, t)
 			}
@@ -682,6 +685,7 @@ func cliQueueView(id string, all bool) (*CLIQueueView, string, error) {
 		if t != "" {
 			scr, _ := cliIO.screen(t)
 			v.StatusLine, v.Activity = paneStatusLine(ref.Tool, scr), paneActivity(scr)
+			v.ActivityDetail = paneActivityDetail(ref.Tool, scr)
 			if cliSeesDim(t) {
 				v.Draft = cliDraftFor(ref.Tool, t)
 			}
@@ -701,6 +705,7 @@ func cliQueueView(id string, all bool) (*CLIQueueView, string, error) {
 		if t != "" {
 			scr, _ := cliIO.screen(t)
 			v.StatusLine, v.Activity = paneStatusLine(ref.Tool, scr), paneActivity(scr)
+			v.ActivityDetail = paneActivityDetail(ref.Tool, scr)
 		}
 		return v, "", errCLINotSupported
 	}
@@ -711,6 +716,7 @@ func cliQueueView(id string, all bool) (*CLIQueueView, string, error) {
 	if target != "" {
 		screen, _ = cliIO.screen(target)
 		v.StatusLine, v.Activity = paneStatusLine(ToolClaude, screen), paneActivity(screen)
+		v.ActivityDetail = paneActivityDetail(ToolClaude, screen)
 	}
 	var items []CLIQueueItem
 	if ref.Path != "" {

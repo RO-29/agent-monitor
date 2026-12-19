@@ -686,6 +686,8 @@ struct CLIQueueView: Decodable {
     var statusLine: [String]?
     /// The agent's working line while a turn runs ("Thinking… (12s)").
     var activity: String?
+    /// Live ongoing tool block read from the pane above the working line.
+    var activityDetail: [String]?
 }
 
 // MARK: - Terminal question (a question or plan shown in the Claude Code pane)
@@ -709,6 +711,7 @@ struct QueueResponse: Decodable {
     var cli: CLIQueueView?
     var statusLine: [String]?
     var activity: String?
+    var activityDetail: [String]?
 }
 
 typealias DrivenQueueItem = DaemonQueueItem

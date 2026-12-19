@@ -37,8 +37,9 @@ type QueueView struct {
 	// CLI is the agent CLI's own queue, from its transcript (Claude Code).
 	CLI *CLIQueueView `json:"cli,omitempty"`
 	// StatusLine is the agent terminal's footer, read from the pane (Claude Code and Codex).
-	StatusLine []string `json:"statusLine,omitempty"`
-	Activity   string   `json:"activity,omitempty"`
+	StatusLine     []string `json:"statusLine,omitempty"`
+	Activity       string   `json:"activity,omitempty"`
+	ActivityDetail []string `json:"activityDetail,omitempty"`
 }
 
 const (
@@ -760,7 +761,7 @@ func (m *OrchManager) queueRoutes(mux *http.ServeMux) {
 			}
 			cv, _, err := cliQueueView(session, r.URL.Query().Get("cliAll") == "1")
 			if cv != nil {
-				v.StatusLine, v.Activity = cv.StatusLine, cv.Activity
+				v.StatusLine, v.Activity, v.ActivityDetail = cv.StatusLine, cv.Activity, cv.ActivityDetail
 			}
 			if err == nil {
 				v.CLI = cv

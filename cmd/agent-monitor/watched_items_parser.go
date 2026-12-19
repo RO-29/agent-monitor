@@ -260,6 +260,9 @@ type wClaudeLine struct {
 	IsAPIError       bool            `json:"isApiErrorMessage"`
 	IsVirtual        bool            `json:"isVirtual"`
 	HookErrors       []string        `json:"hookErrors"`
+	ToolUseID        string          `json:"toolUseId"`
+	Name             string          `json:"name"`
+	Input            map[string]any  `json:"input"`
 	ToolUseResult    json.RawMessage `json:"toolUseResult"`
 	Attachment       *struct {
 		Type        string          `json:"type"`
@@ -366,6 +369,9 @@ func (p *wParser) claudeLine(off int64, b []byte, start bool) {
 		return
 	}
 	switch j.Type {
+	case "call-started":
+		p.claudeCallStarted(off, ts, j.ToolUseID, j.Name, j.Input)
+		return
 	case "system":
 		switch j.Subtype {
 		case "turn_duration":
@@ -419,6 +425,9 @@ func (p *wParser) claudeLine(off int64, b []byte, start bool) {
 		parts = []wClaudePart{{Type: "text", Text: s}}
 	} else {
 		_ = json.Unmarshal(m.Content, &parts)
+	}
+	if j.Type == "assistant" && p.cur.queuedTs > 0 && ts <= p.cur.queuedTs {
+		ts = p.cur.queuedTs + 1
 	}
 	p.touch(off, ts)
 	if j.Type == "user" {
@@ -479,6 +488,16 @@ func (p *wParser) claudeLine(off int64, b []byte, start bool) {
 			if part.ID == "" || part.Name == "" {
 				continue
 			}
+			if wi := p.pending[part.ID]; wi != nil {
+				p.mergeToolUse(off, wi, part.Name, part.Input, j.IsVirtual && strings.HasPrefix(part.ID, "repl_"))
+				continue
+			}
+			if p.toolSeen(part.ID) {
+				if wi := p.findToolItem(part.ID); wi != nil {
+					p.mergeToolUse(off, wi, part.Name, part.Input, j.IsVirtual && strings.HasPrefix(part.ID, "repl_"))
+				}
+				continue
+			}
 			if part.Input == nil {
 				part.Input = map[string]any{}
 			}
@@ -488,7 +507,11 @@ func (p *wParser) claudeLine(off int64, b []byte, start bool) {
 				it.ParentID = p.repl.cur.it.ID
 			}
 			if wi := p.add(off, i, it); wi != nil {
+				if p.pending == nil {
+					p.pending = map[string]*wItem{}
+				}
 				p.pending[part.ID] = wi
+				p.markToolSeen(part.ID)
 			}
 		}
 	}
@@ -512,6 +535,93 @@ func (p *wParser) claudeLine(off int64, b []byte, start bool) {
 	if m.StopReason == "end_turn" {
 		p.endRun(off, ts, "completed")
 	}
+}
+
+// claudeCallStarted records a tool call as soon as Claude starts running it, before assistant tool_use flushes.
+func (p *wParser) claudeCallStarted(off, ts int64, id, name string, in map[string]any) {
+	if p.cur == nil || id == "" || name == "" || p.pending[id] != nil || p.toolSeen(id) {
+		return
+	}
+	p.reopen(off)
+	p.cur.cmd = false
+	if p.cur.queuedTs > 0 && ts <= p.cur.queuedTs {
+		ts = p.cur.queuedTs + 1
+	}
+	p.touch(off, ts)
+	if in == nil {
+		in = map[string]any{}
+	}
+	it := claudeToolItem(name, in, p.cwd)
+	it.ID, it.Status, it.StartedAt = p.thread+"/"+id, "started", ts
+	if wi := p.add(off, 0, it); wi != nil {
+		if p.pending == nil {
+			p.pending = map[string]*wItem{}
+		}
+		p.pending[id] = wi
+		p.markToolSeen(id)
+	}
+}
+
+func (p *wParser) findToolItem(toolUseID string) *wItem {
+	if p.cur == nil || toolUseID == "" {
+		return nil
+	}
+	want := p.thread + "/" + toolUseID
+	for i := len(p.cur.items) - 1; i >= 0; i-- {
+		if p.cur.items[i].it.ID == want {
+			return p.cur.items[i]
+		}
+	}
+	return nil
+}
+
+// mergeToolUse backfills richer fields from assistant tool_use onto an item created by an earlier call-started.
+func (p *wParser) mergeToolUse(off int64, wi *wItem, name string, in map[string]any, virtualRepl bool) {
+	changed := false
+	if virtualRepl && p.repl.cur != nil && wi.it.ParentID == "" {
+		wi.it.ParentID = p.repl.cur.it.ID
+		changed = true
+	}
+	if len(in) > 0 {
+		full := claudeToolItem(name, in, p.cwd)
+		if wi.it.Kind != full.Kind {
+			wi.it.Kind = full.Kind
+			changed = true
+		}
+		if full.Command != "" && wi.it.Command != full.Command {
+			wi.it.Command = full.Command
+			changed = true
+		}
+		if full.Text != "" && wi.it.Text != full.Text {
+			wi.it.Text = full.Text
+			changed = true
+		}
+		if full.Cwd != "" && wi.it.Cwd == "" {
+			wi.it.Cwd = full.Cwd
+			changed = true
+		}
+		if len(full.Files) > 0 && len(wi.it.Files) == 0 {
+			wi.it.Files = full.Files
+			changed = true
+		}
+	}
+	if changed {
+		wi.mod = off
+	}
+}
+
+func (p *wParser) toolSeen(id string) bool {
+	return p.cur != nil && p.cur.seenTools != nil && p.cur.seenTools[id]
+}
+
+func (p *wParser) markToolSeen(id string) {
+	if p.cur == nil || id == "" {
+		return
+	}
+	if p.cur.seenTools == nil {
+		p.cur.seenTools = map[string]bool{}
+	}
+	p.cur.seenTools[id] = true
 }
 
 // claudeQueued shows a message typed while Claude worked: Claude Code logs it only as a queued_command attachment.
@@ -542,6 +652,13 @@ func (p *wParser) claudeQueued(off, ts int64, raw json.RawMessage, mode string, 
 			p.cur.user.it.By = by
 		}
 		return
+	}
+	// Keep delivery order when Claude stamps a queued prompt with its earlier keystroke time.
+	if p.cur.lastTs > 0 && ts < p.cur.lastTs {
+		ts = p.cur.lastTs + 1
+	}
+	if ts > p.cur.queuedTs {
+		p.cur.queuedTs = ts
 	}
 	p.touch(off, ts)
 	p.add(off, 0, &OItem{Kind: "user", By: by, Status: "completed", Text: text, StartedAt: ts, EndedAt: ts})

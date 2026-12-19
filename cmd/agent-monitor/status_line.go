@@ -6,8 +6,10 @@ import (
 )
 
 const (
-	statusMaxLines = 4
-	statusMaxRunes = 200
+	statusMaxLines         = 4
+	statusMaxRunes         = 200
+	activityDetailMaxLines = 6
+	activityDetailMaxRunes = 240
 )
 
 var (
@@ -17,9 +19,14 @@ var (
 
 var (
 	// A spinner glyph, then "Thinking… (12s · ↓ 300 tokens)" (Claude), "Working (8s • esc to interrupt)" (Codex) or Cursor's Braille/"ctrl+c to stop".
-	reWorkingLine  = regexp.MustCompile(`^(?:[·✢✳✶✻✽]\s+(\pL+…(?:\s*\([^)]*\))?)$|[\x{2800}-\x{28FF}]+\s+(\pL+…?(?:\s*\([^)]*\))?)$|\S\s+(\pL+\s+\([^)]*(?:esc to interrupt|ctrl\+c to stop)[^)]*\))|(\pL+…?\s*\([^)]*ctrl\+c to stop[^)]*\)))`)
-	reEscInterrupt = regexp.MustCompile(`(?i)\s*[·•]?\s*(?:esc to interrupt|ctrl\+c to stop)`)
-	reEmptyParens  = regexp.MustCompile(`\(\s*\)`)
+	reWorkingLine      = regexp.MustCompile(`^(?:[·✢✳✶✻✽]\s+(\pL[\pL\s'-]*…(?:\s*\([^)]*\))?)$|[\x{2800}-\x{28FF}]+\s+(\pL[\pL\s'-]*…?(?:\s*\([^)]*\))?)$|\S\s+(\pL+\s+\([^)]*(?:esc to interrupt|ctrl\+c to stop)[^)]*\))|(\pL+…?\s*\([^)]*ctrl\+c to stop[^)]*\)))`)
+	reEscInterrupt     = regexp.MustCompile(`(?i)\s*[·•]?\s*(?:esc to interrupt|ctrl\+c to stop)`)
+	reEmptyParens      = regexp.MustCompile(`\(\s*\)`)
+	reLiveElapsedTail  = regexp.MustCompile(`·\s+\d+[hms](?:\s+\d+[ms])?$`)
+	reLiveLineProgress = regexp.MustCompile(`\(\d+[hms](?:\s+\d+[ms])?\s*·\s*\d+\s+lines?\)`)
+	reLiveToolUses     = regexp.MustCompile(`\b\d+\s+tool uses?\s*·`)
+	reLiveBodyStatus   = regexp.MustCompile(`(?i)^(?:running|waiting|searching|fetching|thinking)(?:…|\.{3})\s*$`)
+	reCodexActiveHead  = regexp.MustCompile(`^•\s+(?:Running|Exploring|Calling|Waiting|Searching|Reading|Applying)\b`)
 )
 
 // paneActivity is the agent's working line ("✻ Thinking… (12s · esc to interrupt)") as "Thinking… (12s)"; "" when idle.
@@ -41,6 +48,174 @@ func paneActivity(screen string) string {
 		return "Working…"
 	}
 	return ""
+}
+
+// paneActivityDetail extracts the live ongoing tool block drawn above the working line; nil when idle or settled.
+func paneActivityDetail(tool Tool, screen string) []string {
+	clean := reStatusANSI.ReplaceAllString(screen, "")
+	if paneActivity(clean) == "" || panePromptOpen(clean) {
+		return nil
+	}
+	lines := strings.Split(strings.TrimRight(clean, "\n"), "\n")
+	anchor := -1
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-30; i-- {
+		if reWorkingLine.MatchString(strings.TrimSpace(lines[i])) {
+			anchor = i
+			break
+		}
+	}
+	if anchor < 0 {
+		switch tool {
+		case ToolClaude:
+			top, _ := claudeBoxRules(lines)
+			anchor = top
+		case ToolCodex:
+			for i := len(lines) - 1; i >= 0 && i >= len(lines)-20; i-- {
+				if strings.HasPrefix(strings.TrimSpace(lines[i]), "›") {
+					anchor = i
+					break
+				}
+			}
+		}
+	}
+	if anchor <= 0 {
+		return nil
+	}
+	// Walk upward past blank lines, tips, update notices, and queued-message previews.
+	i := anchor - 1
+	floor := max(0, anchor-28)
+	for i >= floor {
+		t := strings.TrimSpace(lines[i])
+		if t == "" || isBoxRule(t) {
+			i--
+			continue
+		}
+		low := strings.ToLower(t)
+		if strings.HasPrefix(t, "✔ ") || strings.HasPrefix(t, "✓ ") || strings.Contains(t, "Tip:") || strings.Contains(low, "restart to update") {
+			i--
+			continue
+		}
+		if strings.Contains(t, "Queued ·") || strings.Contains(low, "ctrl+x ctrl+s to send now") {
+			i--
+			for i >= floor {
+				pt := strings.TrimSpace(lines[i])
+				if isBoxRule(pt) || strings.HasPrefix(pt, "⏺") || strings.HasPrefix(pt, "●") || strings.HasPrefix(pt, "✻ ") {
+					break
+				}
+				i--
+				if strings.HasPrefix(pt, "❯") {
+					break
+				}
+			}
+			continue
+		}
+		break
+	}
+	if i < floor {
+		return nil
+	}
+	// Collect the contiguous non-empty block directly above the skipped area.
+	end := i
+	start := end
+	for start > floor && end-start+1 < 12 {
+		prev := strings.TrimSpace(lines[start-1])
+		if prev == "" || isBoxRule(prev) || strings.HasPrefix(prev, "❯") || strings.HasPrefix(prev, "✻ ") || strings.HasPrefix(prev, "›") {
+			break
+		}
+		start--
+	}
+	block := lines[start : end+1]
+	if tool == ToolCodex {
+		return codexActivityDetail(block)
+	}
+	return claudeActivityDetail(block)
+}
+
+func claudeActivityDetail(block []string) []string {
+	var headParts []string
+	var body []string
+	inBody := false
+	live := false
+	for _, raw := range block {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		low := strings.ToLower(t)
+		if strings.Contains(low, "(ctrl+b") && strings.Contains(low, "background") {
+			live = true
+			continue
+		}
+		if !inBody && strings.HasPrefix(t, "⎿") {
+			inBody = true
+		}
+		if !inBody {
+			h := stripActivityBullet(t)
+			if reLiveElapsedTail.MatchString(h) {
+				live = true
+			}
+			headParts = append(headParts, h)
+			continue
+		}
+		b := strings.TrimSpace(strings.TrimPrefix(t, "⎿"))
+		if b == "" {
+			continue
+		}
+		if reLiveLineProgress.MatchString(b) || reLiveToolUses.MatchString(b) || reLiveBodyStatus.MatchString(b) {
+			live = true
+		}
+		body = append(body, b)
+	}
+	if !live || len(headParts) == 0 {
+		return nil
+	}
+	head := strings.Join(headParts, " ")
+	out := []string{clipRunes(head, activityDetailMaxRunes)}
+	for _, b := range body {
+		if len(out) >= activityDetailMaxLines {
+			break
+		}
+		out = append(out, clipRunes(b, activityDetailMaxRunes))
+	}
+	return out
+}
+
+func codexActivityDetail(block []string) []string {
+	if len(block) == 0 {
+		return nil
+	}
+	first := strings.TrimSpace(block[0])
+	if !reCodexActiveHead.MatchString(first) {
+		return nil
+	}
+	var out []string
+	for idx, raw := range block {
+		if len(out) >= activityDetailMaxLines {
+			break
+		}
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		if idx == 0 {
+			t = strings.TrimSpace(strings.TrimPrefix(t, "•"))
+		} else {
+			t = strings.TrimSpace(strings.TrimPrefix(t, "└"))
+		}
+		if t != "" {
+			out = append(out, clipRunes(t, activityDetailMaxRunes))
+		}
+	}
+	return out
+}
+
+func stripActivityBullet(s string) string {
+	for _, p := range []string{"⏺", "●", "•"} {
+		if rest, ok := strings.CutPrefix(s, p); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return strings.TrimSpace(s)
 }
 
 // paneStatusLine returns the footer an agent's terminal draws under its input box: model, context, mode.

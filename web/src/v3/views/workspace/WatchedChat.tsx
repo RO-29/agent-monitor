@@ -1302,9 +1302,22 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                 </div>
               );
             })}
-        {!oldTab && threadSt === "working" && (q.activity || running) && (
-          <div className="wactivity" role="status" aria-live="polite">
-            <span className="wic run wpulse">●</span> {q.activity || `${cliName} is working…`}
+        {!oldTab && threadSt === "working" && (q.activityDetail?.length || q.activity || running) && (
+          <div className="wactivity-wrap" role="status" aria-live="polite">
+            {!!q.activityDetail?.length && (
+              <div className="wactivity-live">
+                <div className="wactivity-live-h">
+                  <span className="wic run wpulse">●</span>
+                  <span className="wactivity-live-t">{q.activityDetail[0]}</span>
+                </div>
+                {q.activityDetail.length > 1 && <pre className="wactivity-live-o">{q.activityDetail.slice(1).join("\n")}</pre>}
+              </div>
+            )}
+            {(q.activity || running) && (
+              <div className="wactivity">
+                <span className="wic run wpulse">●</span> {q.activity || `${cliName} is working…`}
+              </div>
+            )}
           </div>
         )}
         {!oldTab && endedTask && (

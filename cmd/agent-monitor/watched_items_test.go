@@ -408,6 +408,67 @@ func TestWatchedItemsClaudeQueuedMessage(t *testing.T) {
 	}
 }
 
+func TestWatchedItemsClaudeQueuedBackdatedTimestamp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s-backdate.jsonl")
+	jsonl(t, path,
+		cUser(10, "Run checks"),
+		cAsst(20, "m1", "tool_use", map[string]any{"type": "tool_use", "id": "t1", "name": "Bash", "input": map[string]any{"command": "echo 1", "description": "Check 1"}}),
+		cResult(30, "t1", "1", false),
+		// Keystroke timestamp (15) is earlier than t1 (20) and result (30), yet delivered after them.
+		map[string]any{"type": "attachment", "timestamp": tsAt(15), "attachment": map[string]any{"type": "queued_command", "prompt": "apply on staging", "commandMode": "prompt", "origin": map[string]any{"kind": "human"}}},
+		map[string]any{"type": "attachment", "timestamp": tsAt(18), "attachment": map[string]any{"type": "queued_command", "prompt": "yes deploy main", "commandMode": "prompt", "origin": map[string]any{"kind": "human"}}},
+		// Subsequent call-started / assistant stamped in the same second as cResult(30) must stay after the bumped queued prompts.
+		map[string]any{"type": "call-started", "timestamp": tsAt(30), "toolUseId": "t2", "name": "Bash", "input": map[string]any{"command": "echo 2", "description": "Deploy staging"}},
+		cAsst(30, "m2", "tool_use", map[string]any{"type": "tool_use", "id": "t2", "name": "Bash", "input": map[string]any{"command": "echo 2", "description": "Deploy staging"}}),
+	)
+	res, err := watchedItemsFor(claudeRef(path), -1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(res.Items); got != "user,command,user,user,command" {
+		t.Fatalf("kinds = %s", got)
+	}
+	if !(res.Items[1].StartedAt < res.Items[2].StartedAt && res.Items[2].StartedAt < res.Items[3].StartedAt && res.Items[3].StartedAt < res.Items[4].StartedAt) {
+		t.Fatalf("timestamps out of delivery order: %d, %d, %d, %d", res.Items[1].StartedAt, res.Items[2].StartedAt, res.Items[3].StartedAt, res.Items[4].StartedAt)
+	}
+}
+
+func TestWatchedItemsClaudeCallStarted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s-call-started.jsonl")
+	jsonl(t, path,
+		cUser(1, "Deploy"),
+		// call-started arrives before assistant tool_use flushes.
+		map[string]any{"type": "call-started", "timestamp": tsAt(2), "toolUseId": "t1", "name": "Bash", "input": map[string]any{"command": "deploy.sh", "description": "Deploy staging config"}},
+	)
+	res, err := watchedItemsFor(claudeRef(path), -1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(res.Items); got != "user,command" || res.Items[1].Status != "started" || res.Items[1].Text != "Deploy staging config" {
+		t.Fatalf("early call-started: kinds=%s items=%+v", got, res.Items)
+	}
+
+	// Empty-input call-started must be backfilled in place when assistant tool_use arrives.
+	jsonl(t, path,
+		cUser(1, "Deploy"),
+		map[string]any{"type": "call-started", "timestamp": tsAt(2), "toolUseId": "t1", "name": "Bash", "input": map[string]any{}},
+		cAsst(2, "m1", "tool_use", map[string]any{"type": "tool_use", "id": "t1", "name": "Bash", "input": map[string]any{"command": "deploy.sh", "description": "Deploy staging config"}}),
+		cResult(5, "t1", "ok", false),
+		cAsst(6, "m2", "tool_use", map[string]any{"type": "tool_use", "id": "t2", "name": "Bash", "input": map[string]any{"command": "verify.sh", "description": "Verify deploy"}}),
+		map[string]any{"type": "call-started", "timestamp": tsAt(7), "toolUseId": "t2", "name": "Bash", "input": map[string]any{"command": "verify.sh", "description": "Verify deploy"}},
+	)
+	res, err = watchedItemsFor(claudeRef(path), -1, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(res.Items); got != "user,command,command" {
+		t.Fatalf("dedup call-started: kinds=%s items=%+v", got, res.Items)
+	}
+	if res.Items[1].Status != "completed" || res.Items[1].Command != "deploy.sh" || res.Items[1].Text != "Deploy staging config" || res.Items[2].Status != "started" {
+		t.Fatalf("backfill/statuses: %+v %+v", res.Items[1], res.Items[2])
+	}
+}
+
 func TestWatchedItemsClaudePeerTurns(t *testing.T) {
 	peerUser := func(sec int, origin map[string]any, content any, sidechain bool) map[string]any {
 		m := map[string]any{

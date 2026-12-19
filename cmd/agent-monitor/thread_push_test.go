@@ -233,3 +233,83 @@ func TestThreadPushMultiMemberRootTracksChildUpdates(t *testing.T) {
 		t.Fatal("expected root thread push when child transcript changes")
 	}
 }
+
+func TestThreadPushEmitsQueueOnActivityChange(t *testing.T) {
+	_, f := setupCLITest(t)
+	oldStore := store
+	st := NewStore()
+	store = st
+	t.Cleanup(func() {
+		store = oldStore
+		viewing.Lock()
+		viewing.by = map[string]viewReport{}
+		viewing.Unlock()
+	})
+	dir := t.TempDir()
+	tp := filepath.Join(dir, "act.jsonl")
+	if err := os.WriteFile(tp, []byte(`{"type":"user","message":{"role":"user","content":"hi"}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st.Upsert(UpsertInput{
+		Tool: ToolClaude, SessionID: "tp-act-1",
+		State: StateRunning, HasState: true,
+		TranscriptPath: tp, HasTranscript: true,
+		LastActivityAtOverride: time.Now().UnixMilli(),
+	})
+	scr1 := "  Running deploy · 10s\n  ⎿  $ deploy.sh (10s · 2 lines)\n\n✢ Thinking… (10s)\n" + cliRule + "\n❯ \n" + cliRule + "\n  Opus 5.5\n"
+	scr2 := "  Running deploy · 15s\n  ⎿  $ deploy.sh (15s · 9 lines)\n\n✢ Thinking… (15s)\n" + cliRule + "\n❯ \n" + cliRule + "\n  Opus 5.5\n"
+	f.tgt = "%9"
+	f.screens = []string{scr1}
+
+	gotEvents := make(chan V3Event, 8)
+	unsub := v3Bus.subscribe(func(e V3Event) { gotEvents <- e })
+	defer unsub()
+
+	setViewing("tab-act", []string{"claude:tp-act-1"}, time.Now())
+	last, _ := checkThreadPush(map[string]map[string]string{})
+	select {
+	case <-gotEvents:
+	case <-time.After(time.Second):
+		t.Fatal("expected initial baseline event")
+	}
+
+	// Only activity and live tool output change; statusLine and queue items stay identical.
+	f.screens = []string{scr2}
+	checkThreadPush(last)
+	select {
+	case ev := <-gotEvents:
+		parts, _ := ev["parts"].([]string)
+		if ev["id"] != "claude:tp-act-1" || !slices.Contains(parts, "queue") {
+			t.Fatalf("expected queue push on activity change, got %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected thread push when activity/activityDetail changed")
+	}
+
+	// Non-Claude reachable session (errCLINotSupported) still pushes queue on activity change.
+	st.Upsert(UpsertInput{
+		Tool: ToolCodex, SessionID: "tp-codex-1",
+		State: StateRunning, HasState: true,
+		TranscriptPath: tp, HasTranscript: true,
+		LastActivityAtOverride: time.Now().UnixMilli(),
+	})
+	f.screens = []string{"• Running go test ./...\n  └ ok a\n\n• Working (8s • esc to interrupt)\n› \n"}
+	setViewing("tab-act", []string{"codex:tp-codex-1"}, time.Now())
+	last, _ = checkThreadPush(map[string]map[string]string{})
+	select {
+	case <-gotEvents:
+	case <-time.After(time.Second):
+		t.Fatal("expected initial codex baseline event")
+	}
+	f.screens = []string{"• Running go test ./...\n  └ ok b\n\n• Working (12s • esc to interrupt)\n› \n"}
+	checkThreadPush(last)
+	select {
+	case ev := <-gotEvents:
+		parts, _ := ev["parts"].([]string)
+		if ev["id"] != "codex:tp-codex-1" || !slices.Contains(parts, "queue") {
+			t.Fatalf("expected codex queue push on activity change, got %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected codex thread push when activity/activityDetail changed")
+	}
+}
