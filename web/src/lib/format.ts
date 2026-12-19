@@ -27,8 +27,9 @@ export const agentTag = (s: { sessionId?: string; id: string }) =>
 export const shortCwd = (p?: string) => (p || "").replace(/^\/Users\/[^/]+/, "~");
 export const projectName = (p?: string) => {
   const s = (p || "").replace(/\/+$/, "");
-  const last = s.split("/").pop() || "";
-  return last === "" || /^\/Users\/[^/]+$/.test(s) || s === "~" ? "home" : last;
+  if (!s) return "";
+  if (/^\/Users\/[^/]+$/.test(s) || s === "~") return "home";
+  return s.split("/").pop() || "";
 };
 
 const STRIP_XML_RE = /<(system[-_]reminder|timestamp|attached_files|ide_opened_file|ide_selection|user_info)(?:\s[^>]*)?>[\s\S]*?(?:<\/\1>|$)/gi;

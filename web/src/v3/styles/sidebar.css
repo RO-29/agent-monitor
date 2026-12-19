@@ -28,8 +28,30 @@
 .v3 .ws .sb-gl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
 .v3 .ws .sb-gn{font:400 12px/18px var(--f-ui);font-variant-numeric:tabular-nums;color:var(--muted);flex:none;margin-left:auto}
 .v3 .ws .sb-grp.need .sb-gl{color:var(--need)}
-.v3 .ws .sb-proj-h{display:inline-flex;align-items:center;gap:6px;min-width:0}
-.v3 .ws .sb-proj-h > span:not(.sb-dot){overflow:hidden;text-overflow:ellipsis}
+
+/* Pinned & Workspaces folder layout (Cursor / Grok Build rhythm). */
+.v3 .ws .sb-sect{margin-bottom:6px}
+.v3 .ws .sb-sect-h{padding:8px 8px 3px;font:400 12px/18px var(--f-ui);color:var(--muted)}
+.v3 .ws .sb-sect:first-child .sb-sect-h{padding-top:4px}
+.v3 .ws .sb-ws-grp{margin-bottom:2px}
+.v3 .ws .sb-ws-head{position:sticky;top:0;z-index:3;display:flex;align-items:center;gap:2px;background:var(--sidebar)}
+.v3 .ws .sb-ws-btn{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--fg-2);font:400 13px/28px var(--f-ui);text-align:left;cursor:pointer}
+.v3 .ws .sb-ws-btn:hover{background:var(--cn-hover);color:var(--fg)}
+.v3 .ws .sb-ws-btn:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.v3 .ws .sb-ws-ic{flex:none;color:var(--muted)}
+.v3 .ws .sb-ws-btn:hover .sb-ws-ic{color:var(--fg-2)}
+.v3 .ws .sb-ws-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v3 .ws .sb-ws-sub{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:400 11px/18px var(--f-ui);color:var(--muted);opacity:.78}
+.v3 .ws .sb-ws-cnt{margin-left:auto;flex:none;font:400 11.5px/18px var(--f-ui);font-variant-numeric:tabular-nums;color:var(--muted)}
+.v3 .ws .sb-ws-new{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:22px;height:22px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted);font:400 15px/1 var(--f-ui);cursor:pointer;display:grid;place-items:center;opacity:0}
+.v3 .ws .sb-ws-head:hover .sb-ws-new{opacity:1}
+.v3 .ws .sb-ws-head.has-new:hover .sb-ws-cnt{visibility:hidden}
+.v3 .ws .sb-ws-new:hover{background:var(--cn-active);color:var(--fg)}
+.v3 .ws .sb-ws-new:focus-visible{opacity:1;outline:2px solid var(--accent);outline-offset:-2px}
+.v3 .ws .sb-ws-rows .sb-row{padding-left:14px}
+.v3 .ws .sb-ws-rows .sb-more{padding-left:26px}
+.v3 .ws .sb-ws{flex:0 1 auto;max-width:74px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:400 11.5px/28px var(--f-ui);color:var(--muted);opacity:.76}
+.v3 .ws .sb-w.has-menu:hover .sb-ws,.v3 .ws .sb-w.has-menu:focus-within .sb-ws{visibility:hidden}
 
 .v3 .ws .sb-w{position:relative}
 .v3 .ws .sb-w.wnotr .sb-ti,.v3 .ws .sb-w.wrecede .sb-ti{color:var(--muted)}
@@ -94,12 +116,23 @@
   .v3 .ws .sb-row.child .sb-t{font-size:13px;line-height:20px}
   .v3 .ws .sb-w.has-menu .sb-row{padding-right:38px}
   .v3 .ws .sb-dots{right:4px;width:32px;height:36px;opacity:.6;background:none}
-  .v3 .ws .sb-w.has-menu:hover .sb-t,.v3 .ws .sb-w.has-menu:focus-within .sb-t{visibility:visible}
+  .v3 .ws .sb-w.has-menu:hover .sb-t,.v3 .ws .sb-w.has-menu:focus-within .sb-t,.v3 .ws .sb-w.has-menu:hover .sb-ws,.v3 .ws .sb-w.has-menu:focus-within .sb-ws{visibility:visible}
+  .v3 .ws .sb-ws{font-size:12.5px;line-height:20px;max-width:96px}
+  .v3 .ws .sb-sect-h{font-size:13px;padding:10px 12px 4px}
+  .v3 .ws .sb-ws-btn{min-height:42px;height:auto;padding:6px 12px;font-size:15px;line-height:21px}
+  .v3 .ws .sb-ws-head.has-new .sb-ws-btn{padding-right:40px}
+  .v3 .ws .sb-ws-head.has-new:hover .sb-ws-cnt{visibility:visible}
+  .v3 .ws .sb-ws-new{width:34px;height:34px;font-size:18px;opacity:.65}
+  .v3 .ws .sb-ws-rows .sb-row{padding-left:22px}
+  .v3 .ws .sb-ws-rows .sb-more{padding-left:30px}
   .v3 .ws .sb-more{min-height:40px}
 }
 @media (min-width:761px) and (hover:none){
   .v3 .ws .sb-w.has-menu .sb-row{padding-right:32px}
   .v3 .ws .sb-dots{opacity:.6}
-  .v3 .ws .sb-w.has-menu:hover .sb-t,.v3 .ws .sb-w.has-menu:focus-within .sb-t{visibility:visible}
+  .v3 .ws .sb-w.has-menu:hover .sb-t,.v3 .ws .sb-w.has-menu:focus-within .sb-t,.v3 .ws .sb-w.has-menu:hover .sb-ws,.v3 .ws .sb-w.has-menu:focus-within .sb-ws{visibility:visible}
+  .v3 .ws .sb-ws-head.has-new .sb-ws-btn{padding-right:34px}
+  .v3 .ws .sb-ws-head.has-new:hover .sb-ws-cnt{visibility:visible}
+  .v3 .ws .sb-ws-new{opacity:.65}
 }
 @media (prefers-reduced-motion:reduce){.v3 .ws .sb-dot.wpulse{animation:none}}

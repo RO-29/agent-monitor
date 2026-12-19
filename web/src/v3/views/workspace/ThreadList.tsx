@@ -1,11 +1,10 @@
-import { ProjectIcon } from "../../components/ProjectIcon";
 import { AgentIcon } from "../../components/AgentIcon";
-// Left column: Cursor Native sidebar with primary navigation, non-truncating filters, and calm thread rows.
+// Left column: Cursor Native sidebar with primary navigation, workspace folders, and calm thread rows.
 import { ListHideBtn } from "./barToggles";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { showToast } from "../../../app/toast";
-import { fmtAgo, fmtUsd } from "../../../lib/format";
+import { fmtAgo, fmtUsd, shortCwd } from "../../../lib/format";
 import { pinThread, settleThread, snoozeThread, useOrch } from "../../api/orch";
 import { typing, useShell } from "../../ctx";
 import { overlayOpen } from "../../keys";
@@ -24,6 +23,8 @@ import { useReviewCount } from "../../api/board";
 import { useTheme } from "../../../app/prefs";
 import { onTitlebarDoubleClick, onTitlebarMouseDown } from "../../macDrag";
 import { NavIcon } from "../../components/NavIcon";
+import { seedNewThread } from "./NewThread";
+import { buildWorkspaceView, sliceWorkspaceRows, WORKSPACE_SHOWN, workspaceLabel, type WorkspaceGroup } from "./workspaceGroups";
 
 const HOUR = 3600_000;
 export function tomorrowAt9(now = Date.now()): number {
@@ -186,7 +187,7 @@ function useOpenBeside(): (id: string) => boolean {
   };
 }
 
-function RowBtn({ r, sel, child, inProj, onMenu }: { r: WRow; sel: boolean; child?: boolean; inProj?: boolean; onMenu: (r: WRow, x: number, y: number, anchor?: HTMLElement) => void }) {
+function RowBtn({ r, sel, child, inProj, inPinned, onMenu }: { r: WRow; sel: boolean; child?: boolean; inProj?: boolean; inPinned?: boolean; onMenu: (r: WRow, x: number, y: number, anchor?: HTMLElement) => void }) {
   const cost = useContext(CostCtx).get(r.id);
   const note = noteOf(r);
   const dc = dotCls(r);
@@ -219,10 +220,11 @@ function RowBtn({ r, sel, child, inProj, onMenu }: { r: WRow; sel: boolean; chil
   const noTr = !!r.watched?.thread?.noTranscript;
   const tok = note ? { text: TOKEN_SHORT[note.text] || note.text, full: note.text, cls: note.cls === "err" ? "err" : /needs you/i.test(note.text) ? "need" : "mute" } : cost != null && cost >= 0.1 ? { text: fmtUsd(cost), full: "Spent in this thread", cls: "cost" } : null;
   const place = placeText(r);
+  const wsName = workspaceLabel(r);
   const tipParts = [
     r.title,
     status,
-    r.repo || "",
+    wsName,
     r.branch || "",
     r.machine || "",
     profileOf(r) ? [profileOf(r), accountOf(r)].filter(Boolean).join(" · ") : "",
@@ -236,10 +238,14 @@ function RowBtn({ r, sel, child, inProj, onMenu }: { r: WRow; sel: boolean; chil
         <span className={`sb-dot ${dc} ${dc === "run" ? "wpulse" : ""}`} role="img" title={DOT_LABEL[dc]} aria-label={DOT_LABEL[dc]} />
         <span className="sb-ti">
           {child && <AgentIcon agent={r.agent} size={14} />}
-          {r.pinned && <PinIcon />}
+          {r.pinned && !inPinned && <PinIcon />}
           <span className="sb-ti-t">{r.title}</span>
         </span>
-        {tok && (tok.cls === "need" || tok.cls === "err") && <span className={`sb-tok ${tok.cls}`} title={tok.full}>{tok.text}</span>}
+        {tok && (tok.cls === "need" || tok.cls === "err") ? (
+          <span className={`sb-tok ${tok.cls}`} title={tok.full}>{tok.text}</span>
+        ) : !inProj && !child && wsName ? (
+          <span className="sb-ws" title={r.cwd ? shortCwd(r.cwd) : wsName}>{wsName}</span>
+        ) : null}
         <span className="sb-t">{ageOf(r)}</span>
       </Link>
       {menuBtn}
@@ -247,7 +253,7 @@ function RowBtn({ r, sel, child, inProj, onMenu }: { r: WRow; sel: boolean; chil
   );
 }
 
-function Subtree({ r, tree, sel, depth, open, setOpen, onMenu, inProj }: { r: WRow; tree: WTree; sel?: string; depth: number; open: Set<string>; setOpen: (id: string) => void; onMenu: (r: WRow, x: number, y: number, a?: HTMLElement) => void; inProj?: boolean }) {
+function Subtree({ r, tree, sel, depth, open, setOpen, onMenu, inProj, inPinned }: { r: WRow; tree: WTree; sel?: string; depth: number; open: Set<string>; setOpen: (id: string) => void; onMenu: (r: WRow, x: number, y: number, a?: HTMLElement) => void; inProj?: boolean; inPinned?: boolean }) {
   const kids = depth < 3 ? tree.kids.get(r.id) || [] : [];
   const expanded = open.has(r.id) || kids.length <= 3 || r.id === sel;
   // Collapsed: still show children that need you and the open thread's branch.
@@ -256,7 +262,7 @@ function Subtree({ r, tree, sel, depth, open, setOpen, onMenu, inProj }: { r: WR
   const hidden = kids.length - shown.length;
   return (
     <>
-      <RowBtn r={r} sel={r.id === sel || (!!r.openId && r.openId === sel)} child={depth > 0} inProj={inProj} onMenu={onMenu} />
+      <RowBtn r={r} sel={r.id === sel || (!!r.openId && r.openId === sel)} child={depth > 0} inProj={inProj} inPinned={inPinned} onMenu={onMenu} />
       {kids.length > 0 && (
         <div className="sb-kids" role="group" aria-label={`Subagents of ${r.title}`}>
           {shown.map((k) => (
@@ -404,60 +410,71 @@ function demoTree(tree: WTree): WTree {
 }
 
 const TRANSCRIPT_SHOWN = 20;
-const RANK: Record<string, number> = { need: 0, working: 1, ready: 2, settled: 3 };
-const PROJ_DONE_SHOWN = 3;
 
-type Proj = { name: string; cwd?: string; peer: boolean; rows: WRow[]; at: number; dot: string };
-
-/** Top rows folded into one group per project: needs-you projects first, then the latest activity. */
-function byProject(tree: WTree): Proj[] {
-  const m = new Map<string, Proj>();
-  for (const g of GROUPS) {
-    for (const r of tree.top.get(g.key) || []) {
-      const name = r.repo || "no project";
-      const p = m.get(name) || { name, cwd: undefined, peer: true, rows: [], at: 0, dot: "" };
-      if (!r.peer && r.cwd && !p.cwd) p.cwd = r.cwd;
-      if (!r.peer) p.peer = false;
-      p.rows.push(r);
-      p.at = Math.max(p.at, r.at);
-      m.set(name, p);
-    }
-  }
-  for (const p of m.values()) {
-    p.rows.sort((a, b) => RANK[a.group] - RANK[b.group] || b.at - a.at);
-    p.dot = p.rows.some((r) => STATUS_META[rowThreadStatus(r)].dotCls === "need") ? "need" : p.rows.some((r) => rowThreadStatus(r) === "error") ? "err" : p.rows.some((r) => rowThreadStatus(r) === "working") ? "run" : "";
-  }
-  const urgent = (p: Proj) => (p.dot === "need" ? 0 : p.dot === "err" ? 1 : 2);
-  return [...m.values()].sort((a, b) => urgent(a) - urgent(b) || b.at - a.at);
+function FolderIcon({ open }: { open: boolean }) {
+  return open ? (
+    <svg className="sb-ws-ic open" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 12V4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.3 1.5h4.4A1.5 1.5 0 0 1 13.5 6v1" />
+      <path d="M2 12 3.4 7.6A1 1 0 0 1 4.35 7h9.55a.8.8 0 0 1 .76 1.04L13.3 12.1A1.2 1.2 0 0 1 12.16 13H3a1 1 0 0 1-1-1z" />
+    </svg>
+  ) : (
+    <svg className="sb-ws-ic" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.3 1.5h4.7A1.5 1.5 0 0 1 14 6v5.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z" />
+    </svg>
+  );
 }
 
-function ProjGroup({ p, sel, q, tree, open, setOpen, onMenu }: { p: Proj; sel?: string; q: string; tree: WTree; open: Set<string>; setOpen: (id: string) => void; onMenu: (r: WRow, x: number, y: number, a?: HTMLElement) => void }) {
+function WorkspaceFolder({ w, index, sel, q, tree, open, setOpen, onMenu }: { w: WorkspaceGroup; index: number; sel?: string; q: string; tree: WTree; open: Set<string>; setOpen: (id: string) => void; onMenu: (r: WRow, x: number, y: number, a?: HTMLElement) => void }) {
+  const nav = useNavigate();
   const [more, setMore] = useState(false);
-  const live = p.rows.filter((r) => r.group !== "settled");
-  const done = p.rows.filter((r) => r.group === "settled");
-  const cut = !q && !more && done.length > PROJ_DONE_SHOWN + 1;
-  const list = cut ? [...live, ...done.filter((r, i) => i < PROJ_DONE_SHOWN || r.id === sel)] : p.rows;
-  const label = (
-    <span className="sb-proj-h">
-      <ProjectIcon name={p.name} cwd={p.peer ? undefined : p.cwd} size={15} />
-      <span className="trunc">{p.name}</span>
-      {p.dot && <span className={`sb-dot ${p.dot} ${p.dot === "run" ? "wpulse" : ""}`} role="img" title={DOT_LABEL[p.dot]} aria-label={DOT_LABEL[p.dot]} />}
-    </span>
-  );
+  const keep = w.rows.filter((r) => !!sel && (r.id === sel || r.openId === sel));
+  const defClosed = !w.dot && !w.hasReady && !keep.length && index >= 4;
+  const [stored, toggle] = useFold(`threads:ws:${w.key}`, defClosed);
+  const closed = stored && !q;
+  const { shown, hidden } = sliceWorkspaceRows(w.rows, sel, more, !!q);
+  const visible = closed ? keep : shown;
   return (
-    <Group gkey="proj" foldKey={`proj:${p.name}`} label={label} count={p.rows.length} filtering={!!q} keep={p.rows.filter((r) => !!sel && (r.id === sel || r.openId === sel))}>
-      {(rowsIn) => (
-        <>
-          {(rowsIn || list).map((r) => (
+    <div className={`wgrp-w sb-ws-grp ${closed ? "fold-c" : ""}`}>
+      <div className={`sb-ws-head${!w.peer && w.cwd ? " has-new" : ""}`}>
+        <button
+          type="button"
+          className="sb-ws-btn"
+          aria-expanded={!closed}
+          onClick={toggle}
+          title={w.cwd ? shortCwd(w.cwd) : w.name}
+        >
+          <FolderIcon open={!closed} />
+          <span className="sb-ws-name">{w.name}</span>
+          {w.sub && <span className="sb-ws-sub">{w.sub}</span>}
+          {w.dot && <span className={`sb-dot ${w.dot} ${w.dot === "run" ? "wpulse" : ""}`} role="img" title={DOT_LABEL[w.dot]} aria-label={DOT_LABEL[w.dot]} />}
+          {closed && <span className="sb-ws-cnt">{w.rows.length}</span>}
+        </button>
+        {!w.peer && w.cwd && (
+          <button
+            type="button"
+            className="sb-ws-new"
+            aria-label={`New chat in ${w.name}`}
+            title={`New chat in ${w.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              seedNewThread(w.cwd!, "");
+              nav("/w/new");
+            }}
+          >
+            +
+          </button>
+        )}
+      </div>
+      {visible.length > 0 && (
+        <div className="sb-ws-rows">
+          {visible.map((r) => (
             <Subtree key={r.id} r={r} tree={tree} sel={sel} depth={0} open={open} setOpen={setOpen} onMenu={onMenu} inProj />
           ))}
-          {cut && !rowsIn && (
-            <MoreRow onClick={() => setMore(true)} label={`Show ${done.length - PROJ_DONE_SHOWN} more`} />
-          )}
-          {more && !q && !rowsIn && done.length > PROJ_DONE_SHOWN + 1 && <MoreRow onClick={() => setMore(false)} label="Show less" />}
-        </>
+          {!closed && hidden > 0 && <MoreRow onClick={() => setMore(true)} label="More" hint={`${hidden}`} />}
+          {!closed && more && !q && w.rows.length > WORKSPACE_SHOWN + 1 && <MoreRow onClick={() => setMore(false)} label="Show less" />}
+        </div>
       )}
-    </Group>
+    </div>
   );
 }
 
@@ -506,14 +523,14 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
       /* private mode */
     }
   };
-  const [groupBy, setGroupBy] = useState<"state" | "project">(() => {
+  const [groupBy, setGroupBy] = useState<"state" | "workspace">(() => {
     try {
-      return localStorage.getItem("threads:groupby") === "project" ? "project" : "state";
+      return localStorage.getItem("threads:groupby") === "state" ? "state" : "workspace";
     } catch {
-      return "state";
+      return "workspace";
     }
   });
-  const pickGroupBy = (g: "state" | "project") => {
+  const pickGroupBy = (g: "state" | "workspace") => {
     setGroupBy(g);
     try {
       localStorage.setItem("threads:groupby", g);
@@ -543,7 +560,7 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
   const emptyN = useMemo(() => (showEmpty ? dropEmpty(mtree, sel).n : lean.n), [mtree, showEmpty, sel, lean.n]);
   const base = useMemo(() => (demo ? demoTree(lean.tree) : lean.tree), [demo, lean.tree]);
   const shown = useMemo(() => filterTree(base, q), [base, q]);
-  const projs = useMemo(() => (groupBy === "project" ? byProject(shown) : []), [groupBy, shown]);
+  const wsView = useMemo(() => (groupBy === "workspace" ? buildWorkspaceView(shown) : null), [groupBy, shown]);
   const active = (shown.top.get("need")?.length || 0) + (shown.top.get("working")?.length || 0) > 0;
   const nav = useNavigate();
   const v = useV3();
@@ -699,17 +716,26 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
               )}
             </div>
           ) : (
-            <span className="cn-sb-sect-lbl">Workspaces</span>
+            <button
+              type="button"
+              className="cn-group-btn"
+              onClick={() => pickGroupBy(groupBy === "state" ? "workspace" : "state")}
+              title={groupBy === "state" ? "Switch to By workspace" : "Switch to By state"}
+            >
+              {groupBy === "state" ? "By state" : "By workspace"}
+            </button>
           )}
           <span className="sp" />
-          <button
-            type="button"
-            className="cn-group-btn"
-            onClick={() => pickGroupBy(groupBy === "state" ? "project" : "state")}
-            title={groupBy === "state" ? "Switch to By project" : "Switch to By state"}
-          >
-            {groupBy === "state" ? "By state" : "By project"}
-          </button>
+          {fleet.machines.length > 1 && (
+            <button
+              type="button"
+              className="cn-group-btn"
+              onClick={() => pickGroupBy(groupBy === "state" ? "workspace" : "state")}
+              title={groupBy === "state" ? "Switch to By workspace" : "Switch to By state"}
+            >
+              {groupBy === "state" ? "By state" : "By workspace"}
+            </button>
+          )}
           <button
             ref={findToggleRef}
             type="button"
@@ -779,7 +805,26 @@ export function ThreadList({ rows, tree, sel, notice, liveLabel }: { rows: WRow[
       <div className="wlist sb-list" role="listbox" aria-label="Threads">
         {total === 0 && !q && <div className="sb-none">{orchStatus === "loading" || v.threadsStatus === "loading" ? "Loading threads…" : "No threads yet. Start one with the + button."}</div>}
         {total === 0 && q && <div className="sb-none">No thread title matches.</div>}
-        {groupBy === "project" && projs.map((p) => <ProjGroup key={p.name} p={p} sel={sel} q={q} tree={shown} open={open} setOpen={toggle} onMenu={(r, x, y, anchor) => setMenu({ r, x, y, anchor })} />)}
+        {groupBy === "workspace" && wsView && (
+          <>
+            {wsView.pinned.length > 0 && (
+              <div className="sb-sect" role="group" aria-label="Pinned">
+                <div className="sb-sect-h">Pinned</div>
+                {wsView.pinned.map((r) => (
+                  <Subtree key={r.id} r={r} tree={shown} sel={sel} depth={0} open={open} setOpen={toggle} onMenu={(r, x, y, anchor) => setMenu({ r, x, y, anchor })} inPinned />
+                ))}
+              </div>
+            )}
+            {wsView.workspaces.length > 0 && (
+              <div className="sb-sect" role="group" aria-label="Workspaces">
+                <div className="sb-sect-h">Workspaces</div>
+                {wsView.workspaces.map((w, i) => (
+                  <WorkspaceFolder key={w.key} w={w} index={i} sel={sel} q={q} tree={shown} open={open} setOpen={toggle} onMenu={(r, x, y, anchor) => setMenu({ r, x, y, anchor })} />
+                ))}
+              </div>
+            )}
+          </>
+        )}
         {groupBy === "state" && GROUPS.map((g) => {
           const all = shown.top.get(g.key) || [];
           if (!all.length) return null;

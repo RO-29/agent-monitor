@@ -496,8 +496,13 @@ struct V3Thread: Decodable, Identifiable, Hashable {
         return (cwd as NSString).lastPathComponent
     }
     var repoName: String {
-        if let r = repo, !r.isEmpty { return r }
+        if let r = repo, !r.isEmpty, r != "/" { return r }
+        let clean = cwd.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if clean.isEmpty { return "" }
         return (cwd as NSString).lastPathComponent
+    }
+    var workspaceDisplayName: String {
+        repoName.isEmpty ? "No Repo" : repoName
     }
 }
 

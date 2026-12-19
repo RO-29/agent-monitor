@@ -7,6 +7,8 @@ struct WorkspaceView: View {
     @State private var settledLimit = 100
     @State private var peerBg: [PeerBgItem] = []
     @State private var swipeHaptic = 0
+    @State private var expandedWorkspaces: Set<String> = []
+    @AppStorage("threads.groupby") private var groupBy = "workspace"
     @Environment(\.horizontalSizeClass) private var sizeClass
     @SceneStorage("workspace.threadID") private var savedThread = ""
     @ScaledMetric(relativeTo: .body) private var bottomClearance: CGFloat = 150
@@ -83,44 +85,10 @@ struct WorkspaceView: View {
                 if query.isEmpty { needsYou(groups[.need] ?? []).id("needs") }
                 if query.isEmpty { backgroundSection }
                 let searching = !query.isEmpty
-                let working = filtered(groups[.working] ?? [])
-                if !working.isEmpty {
-                    FoldSection(ThreadGroup.working.label, key: "home.working", forceOpen: searching) {
-                        Text("\(working.count)")
-                    } content: {
-                        ForEach(working) { t in row(t, .working) }
-                    }
-                }
-                if searching {
-                    let need = filtered(groups[.need] ?? [])
-                    if !need.isEmpty {
-                        FoldSection(ThreadGroup.need.label, key: "home.need", tint: Tok.need, forceOpen: true) {
-                            Text("\(need.count)")
-                        } content: {
-                            ForEach(need) { t in row(t, .need) }
-                        }
-                    }
-                }
-                let ready = filtered(groups[.ready] ?? [])
-                if !ready.isEmpty {
-                    FoldSection(ThreadGroup.ready.label, key: "home.ready", forceOpen: searching) {
-                        Text("\(ready.count)")
-                    } content: {
-                        ForEach(ready) { t in row(t, .ready) }
-                    }
-                }
-                let settled = filtered(groups[.settled] ?? [])
-                if !settled.isEmpty {
-                    FoldSection(ThreadGroup.settled.label, key: "home.settled", foldedByDefault: true, forceOpen: searching) {
-                        Text("\(settled.count)")
-                    } content: {
-                        ForEach(settled.prefix(settledLimit)) { t in row(t, .settled) }
-                        if settled.count > settledLimit {
-                            Button("Show older (\(settled.count - settledLimit) more)") { settledLimit += 100 }
-                                .font(.subheadline.weight(.medium)).frame(minHeight: 44)
-                                .listRowBackground(Tok.bg)
-                        }
-                    }
+                if groupBy == "workspace" {
+                    workspaceSections(groups: groups, searching: searching)
+                } else {
+                    stateSections(groups: groups, searching: searching)
                 }
                 // In the list, not an overlay, so it never covers the Usage section.
                 if !searching && store.threads.isEmpty && store.threadsError == nil && store.approvals.isEmpty {
@@ -204,6 +172,14 @@ struct WorkspaceView: View {
                 ToolbarItem(placement: .topBarLeading) { ConnectionChip(onlyWhenDown: true) }
                 if store.manyMachines {
                     ToolbarItem(placement: .topBarTrailing) { MachineFilterMenu() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        withAnimation(.snappy) { groupBy = groupBy == "workspace" ? "state" : "workspace" }
+                    } label: {
+                        Image(systemName: groupBy == "workspace" ? "folder" : "list.bullet")
+                    }
+                    .accessibilityLabel(groupBy == "workspace" ? "Grouped by workspace, switch to by state" : "Grouped by state, switch to by workspace")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { store.showTasks = true } label: {
@@ -330,10 +306,261 @@ struct WorkspaceView: View {
         }
     }
 
-    private func row(_ t: V3Thread, _ g: ThreadGroup) -> some View {
+    @ViewBuilder private func stateSections(groups: [ThreadGroup: [V3Thread]], searching: Bool) -> some View {
+        let working = filtered(groups[.working] ?? [])
+        if !working.isEmpty {
+            FoldSection(ThreadGroup.working.label, key: "home.working", forceOpen: searching) {
+                Text("\(working.count)")
+            } content: {
+                ForEach(working) { t in row(t, .working) }
+            }
+        }
+        if searching {
+            let need = filtered(groups[.need] ?? [])
+            if !need.isEmpty {
+                FoldSection(ThreadGroup.need.label, key: "home.need", tint: Tok.need, forceOpen: true) {
+                    Text("\(need.count)")
+                } content: {
+                    ForEach(need) { t in row(t, .need) }
+                }
+            }
+        }
+        let ready = filtered(groups[.ready] ?? [])
+        if !ready.isEmpty {
+            FoldSection(ThreadGroup.ready.label, key: "home.ready", forceOpen: searching) {
+                Text("\(ready.count)")
+            } content: {
+                ForEach(ready) { t in row(t, .ready) }
+            }
+        }
+        let settled = filtered(groups[.settled] ?? [])
+        if !settled.isEmpty {
+            FoldSection(ThreadGroup.settled.label, key: "home.settled", foldedByDefault: true, forceOpen: searching) {
+                Text("\(settled.count)")
+            } content: {
+                ForEach(settled.prefix(settledLimit)) { t in row(t, .settled) }
+                if settled.count > settledLimit {
+                    Button("Show older (\(settled.count - settledLimit) more)") { settledLimit += 100 }
+                        .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                        .listRowBackground(Tok.bg)
+                }
+            }
+        }
+    }
+
+    private struct WorkspaceItem: Identifiable {
+        let thread: V3Thread
+        let group: ThreadGroup
+        var id: String { thread.id }
+    }
+
+    private struct WorkspaceFolderGroup: Identifiable {
+        let key: String
+        let name: String
+        var sub: String?
+        var cwd: String?
+        var isPeer: Bool
+        var items: [WorkspaceItem]
+        var lastAt: Int64
+        var hasNeed: Bool
+        var hasErr: Bool
+        var hasWorking: Bool
+        var hasReady: Bool
+        var id: String { key }
+    }
+
+    private func cleanFolderPath(_ cwd: String) -> String {
+        var s = cwd.replacingOccurrences(of: "//+", with: "/", options: .regularExpression)
+        while s.count > 1 && s.hasSuffix("/") { s.removeLast() }
+        return s == "/" ? "" : s
+    }
+
+    private func parentFolderName(_ cwd: String) -> String? {
+        let parts = cleanFolderPath(cwd).split(separator: "/").map(String.init)
+        guard parts.count >= 2 else { return nil }
+        let p = parts[parts.count - 2]
+        return p == "Users" ? nil : p
+    }
+
+    private func buildWorkspaceData(groups: [ThreadGroup: [V3Thread]]) -> (pinned: [WorkspaceItem], folders: [WorkspaceFolderGroup]) {
+        let rank: [ThreadGroup: Int] = [.need: 0, .working: 1, .ready: 2, .settled: 3]
+        var pinned: [WorkspaceItem] = []
+        var rest: [WorkspaceItem] = []
+        for g in ThreadGroup.allCases {
+            for t in filtered(groups[g] ?? []) {
+                let it = WorkspaceItem(thread: t, group: g)
+                if t.isPinned { pinned.append(it) } else { rest.append(it) }
+            }
+        }
+        pinned.sort { (rank[$0.group] ?? 9, -$0.thread.lastAt) < (rank[$1.group] ?? 9, -$1.thread.lastAt) }
+
+        var byKey: [String: WorkspaceFolderGroup] = [:]
+        var localKeysByName: [String: [String]] = [:]
+        var peerRest: [WorkspaceItem] = []
+
+        func addItem(_ key: String, name: String, cwd: String?, isPeer: Bool, item: WorkspaceItem) {
+            var grp = byKey[key] ?? WorkspaceFolderGroup(
+                key: key, name: name, sub: nil, cwd: cwd, isPeer: true,
+                items: [], lastAt: 0, hasNeed: false, hasErr: false, hasWorking: false, hasReady: false
+            )
+            if !isPeer {
+                grp.isPeer = false
+                if let cwd, !cwd.isEmpty, grp.cwd == nil { grp.cwd = cwd }
+            }
+            grp.items.append(item)
+            grp.lastAt = max(grp.lastAt, item.thread.lastAt)
+            if item.group == .need { grp.hasNeed = true }
+            if item.thread.isDriven && item.thread.status == "error" { grp.hasErr = true }
+            if item.group == .working { grp.hasWorking = true }
+            if item.group == .ready { grp.hasReady = true }
+            if byKey[key] == nil && !isPeer && name != "No Repo" {
+                localKeysByName[name.lowercased(), default: []].append(key)
+            }
+            byKey[key] = grp
+        }
+
+        for it in rest {
+            if it.thread.machine != nil {
+                peerRest.append(it)
+                continue
+            }
+            let cwd = cleanFolderPath(it.thread.cwd)
+            let name = it.thread.repoName
+            if name.isEmpty {
+                addItem("__no_repo__", name: "No Repo", cwd: nil, isPeer: false, item: it)
+                continue
+            }
+            let cwdBase = cwd.isEmpty ? "" : (cwd as NSString).lastPathComponent
+            let key = !cwd.isEmpty && (cwdBase.lowercased() == name.lowercased() || (name == "home" && cwd.split(separator: "/").count == 2))
+                ? cwd : "repo:\(name.lowercased())"
+            addItem(key, name: name, cwd: cwd.isEmpty ? nil : cwd, isPeer: false, item: it)
+        }
+
+        // Merge driven worktree groups whose repo matches a single local checkout of the same repo.
+        for (key, g) in Array(byKey) where key.hasPrefix("repo:") {
+            let low = g.name.lowercased()
+            let matches = (localKeysByName[low] ?? []).filter { $0 != key }
+            if matches.count == 1, let dstKey = matches.first, var dst = byKey[dstKey] {
+                dst.items.append(contentsOf: g.items)
+                dst.lastAt = max(dst.lastAt, g.lastAt)
+                dst.hasNeed = dst.hasNeed || g.hasNeed
+                dst.hasErr = dst.hasErr || g.hasErr
+                dst.hasWorking = dst.hasWorking || g.hasWorking
+                dst.hasReady = dst.hasReady || g.hasReady
+                byKey[dstKey] = dst
+                byKey.removeValue(forKey: key)
+                localKeysByName[low] = matches
+            }
+        }
+
+        for it in peerRest {
+            let name = it.thread.repoName
+            if name.isEmpty {
+                addItem("__no_repo__", name: "No Repo", cwd: nil, isPeer: true, item: it)
+                continue
+            }
+            if let matches = localKeysByName[name.lowercased()], matches.count == 1, let k = matches.first, let dst = byKey[k] {
+                addItem(k, name: dst.name, cwd: dst.cwd, isPeer: true, item: it)
+            } else {
+                addItem("repo:\(name.lowercased())", name: name, cwd: nil, isPeer: true, item: it)
+            }
+        }
+
+        var nameCounts: [String: Int] = [:]
+        for g in byKey.values { nameCounts[g.name.lowercased(), default: 0] += 1 }
+
+        var folders = byKey.values.map { g -> WorkspaceFolderGroup in
+            var copy = g
+            copy.items.sort { (rank[$0.group] ?? 9, -$0.thread.lastAt) < (rank[$1.group] ?? 9, -$1.thread.lastAt) }
+            if (nameCounts[copy.name.lowercased()] ?? 0) > 1, let cwd = copy.cwd {
+                copy.sub = parentFolderName(cwd)
+            }
+            return copy
+        }
+
+        func urgency(_ g: WorkspaceFolderGroup) -> Int {
+            if g.hasNeed { return 0 }
+            if g.hasErr { return 1 }
+            if g.hasWorking { return 2 }
+            return 3
+        }
+        folders.sort {
+            let ua = urgency($0), ub = urgency($1)
+            if ua != ub { return ua < ub }
+            if $0.lastAt != $1.lastAt { return $0.lastAt > $1.lastAt }
+            return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+        return (pinned, folders)
+    }
+
+    @ViewBuilder private func workspaceSections(groups: [ThreadGroup: [V3Thread]], searching: Bool) -> some View {
+        let data = buildWorkspaceData(groups: groups)
+        let selectedID = sizeClass == .regular ? store.workspacePath.first : nil
+        if !data.pinned.isEmpty {
+            FoldSection("Pinned", key: "home.pinned", forceOpen: searching) {
+                Text("\(data.pinned.count)")
+            } content: {
+                ForEach(data.pinned) { it in row(it.thread, it.group, inPinned: true) }
+            }
+        }
+        if !data.folders.isEmpty {
+            Section {
+                EmptyView()
+            } header: {
+                Text("Workspaces")
+                    .font(Typo.ui(sizeClass, compact: 14, regular: 12, sizeClass == .compact ? .semibold : .regular))
+                    .foregroundStyle(Tok.muted)
+                    .textCase(nil)
+            }
+        }
+        ForEach(Array(data.folders.enumerated()), id: \.element.id) { idx, ws in
+            let hasSel = selectedID != nil && ws.items.contains { $0.id == selectedID }
+            let defFolded = !ws.hasNeed && !ws.hasErr && !ws.hasWorking && !ws.hasReady && !hasSel && idx >= 4
+            let expanded = searching || expandedWorkspaces.contains(ws.key)
+            let urgentCount = ws.items.filter { $0.group == .need || $0.group == .working }.count
+            let cap = max(6, urgentCount)
+            let cut = !expanded && ws.items.count > cap + 1
+            let shown = cut
+                ? ws.items.enumerated().compactMap { (i, it) in (i < cap || it.id == selectedID) ? it : nil }
+                : ws.items
+            let hidden = ws.items.count - shown.count
+            WorkspaceFolderSection(
+                name: ws.name,
+                sub: ws.sub,
+                key: "ws." + ws.key,
+                count: ws.items.count,
+                foldedByDefault: defFolded,
+                forceOpen: searching,
+                dotColor: ws.hasNeed ? Tok.need : ws.hasErr ? Tok.err : ws.hasWorking ? Tok.run : nil,
+                pulsing: !ws.hasNeed && !ws.hasErr && ws.hasWorking,
+                onNew: !ws.isPeer && ws.cwd != nil ? { store.newThread(in: ws.cwd!) } : nil
+            ) {
+                ForEach(shown) { it in row(it.thread, it.group, inWorkspace: true) }
+                if hidden > 0 {
+                    Button("More (\(hidden))") { expandedWorkspaces.insert(ws.key) }
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Tok.muted)
+                        .frame(minHeight: 36)
+                        .listRowBackground(Tok.bg)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 16))
+                } else if !searching && expandedWorkspaces.contains(ws.key) && ws.items.count > 7 {
+                    Button("Show less") { expandedWorkspaces.remove(ws.key) }
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Tok.muted)
+                        .frame(minHeight: 36)
+                        .listRowBackground(Tok.bg)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 26, bottom: 0, trailing: 16))
+                }
+            }
+        }
+    }
+
+    private func row(_ t: V3Thread, _ g: ThreadGroup, inWorkspace: Bool = false, inPinned: Bool = false) -> some View {
         let resume = resumeCommand(tool: t.agent, sessionID: nativeID(t), cwd: t.cwd, configDir: store.claudeDirs[t.profile ?? ""])
         let selected = sizeClass == .regular && store.workspacePath.first == t.id
-        return ThreadRow(t: t, group: g, selected: selected)
+        return ThreadRow(t: t, group: g, selected: selected, inWorkspace: inWorkspace, inPinned: inPinned)
             .background {
                 if sizeClass == .regular { Color.clear } else { NavigationLink(value: t.id) { EmptyView() }.opacity(0) }
             }
@@ -349,7 +576,7 @@ struct WorkspaceView: View {
                         .padding(.vertical, 1)
                 )
             )
-            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowInsets(EdgeInsets(top: 0, leading: inWorkspace ? 26 : 16, bottom: 0, trailing: 16))
             .swipeActions(edge: .trailing) {
                 if t.machine == nil {
                     if g == .working {
@@ -419,7 +646,7 @@ struct WorkspaceView: View {
                         } label: { Label("Snooze", systemImage: "moon.zzz") }
                     }
                 }
-                Button { store.newThread(in: t.cwd) } label: { Label("New Thread in \(t.repoName)", systemImage: "square.and.pencil") }
+                Button { store.newThread(in: t.cwd) } label: { Label("New Thread in \(t.workspaceDisplayName)", systemImage: "square.and.pencil") }
                 if let resume {
                     Button { copyToPasteboard(resume, label: "Resume command copied") } label: { Label("Copy Resume Command", systemImage: "terminal") }
                 }
@@ -615,6 +842,8 @@ struct ThreadRow: View {
     let t: V3Thread
     let group: ThreadGroup
     var selected = false
+    var inWorkspace = false
+    var inPinned = false
     private var isCompact: Bool { sizeClass == .compact }
 
     private var dot: Color? {
@@ -653,7 +882,9 @@ struct ThreadRow: View {
         }
         if group == .working, let l = t.liveActivity, !l.isEmpty { return l }
         let place = t.isDriven ? "Thread" : (t.latestSession.flatMap { store.sessionsByID[$0] }?.placeText ?? "")
-        return place.isEmpty ? t.repoName : "\(place) · \(t.repoName)"
+        if inWorkspace { return place }
+        let ws = t.workspaceDisplayName
+        return place.isEmpty ? ws : "\(place) · \(ws)"
     }
 
     var body: some View {
@@ -668,7 +899,7 @@ struct ThreadRow: View {
             .alignmentGuide(.firstTextBaseline) { $0.height / 2 + (isCompact ? compactDotBaselineOffset : dotBaselineOffset) }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if t.isPinned {
+                    if t.isPinned && !inPinned {
                         Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Tok.accent)
                             .accessibilityLabel("Pinned")
                     }
@@ -685,7 +916,9 @@ struct ThreadRow: View {
                 }
                 HStack(spacing: 5) {
                     AgentGlyph(agent: t.agent, size: isCompact ? 14 : 12)
-                    ProjectGlyph(name: t.repoName, cwd: t.machine == nil ? t.cwd : nil, size: isCompact ? 14 : 12)
+                    if !inWorkspace {
+                        ProjectGlyph(name: t.workspaceDisplayName, cwd: t.machine == nil ? t.cwd : nil, size: isCompact ? 14 : 12)
+                    }
                     if let m = t.machine {
                         Text(m)
                             .font(.caption2.weight(.semibold))
@@ -702,13 +935,15 @@ struct ThreadRow: View {
                             .overlay(RoundedRectangle(cornerRadius: 4).stroke(Tok.muted.opacity(0.6), lineWidth: 1))
                             .accessibilityLabel("Claude login \(p)")
                     }
-                    if group == .working || group == .need, subtitle != t.repoName {
-                        Text(t.repoName).foregroundStyle(Tok.muted)
+                    if !inWorkspace && (group == .working || group == .need), subtitle != t.workspaceDisplayName {
+                        Text(t.workspaceDisplayName).foregroundStyle(Tok.muted)
                         Text("·").foregroundStyle(Tok.muted)
                     }
-                    Text(subtitle)
-                        .foregroundStyle(group == .need ? Tok.need : group == .working ? Tok.fg2 : Tok.muted)
-                        .lineLimit(isCompact && dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .foregroundStyle(group == .need ? Tok.need : group == .working ? Tok.fg2 : Tok.muted)
+                            .lineLimit(isCompact && dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    }
                 }
                 .font(Typo.ui(sizeClass, compact: 14, regular: 12))
                 .lineLimit(isCompact && dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -800,5 +1035,92 @@ private struct StaleNotice: View {
             }
         }
         .onChange(of: phase) { _, p in if p == .active { activeAt = Date(); now = Date() } }
+    }
+}
+
+/// Collapsible workspace folder section with folder icon, status indicator, and quick new-thread button.
+private struct WorkspaceFolderSection<Content: View>: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    let name: String
+    var sub: String?
+    let count: Int
+    var forceOpen = false
+    var dotColor: Color?
+    var pulsing = false
+    var onNew: (() -> Void)?
+    @AppStorage private var folded: Bool
+    private let content: Content
+
+    init(name: String, sub: String? = nil, key: String, count: Int, foldedByDefault: Bool = false, forceOpen: Bool = false,
+         dotColor: Color? = nil, pulsing: Bool = false, onNew: (() -> Void)? = nil,
+         @ViewBuilder content: () -> Content) {
+        self.name = name
+        self.sub = sub
+        self.count = count
+        self.forceOpen = forceOpen
+        self.dotColor = dotColor
+        self.pulsing = pulsing
+        self.onNew = onNew
+        _folded = AppStorage(wrappedValue: foldedByDefault, "fold." + key)
+        self.content = content()
+    }
+
+    var body: some View {
+        let isOpen = !folded || forceOpen
+        let isCompact = sizeClass == .compact
+        Section {
+            if isOpen { content }
+        } header: {
+            HStack(spacing: 6) {
+                Button {
+                    guard !forceOpen else { return }
+                    withAnimation(.snappy) { folded.toggle() }
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "folder")
+                            .font(isCompact ? Typo.ui(14, .regular) : Typo.ui(12.5, .regular))
+                            .foregroundStyle(isOpen ? Tok.fg2 : Tok.muted)
+                        Text(name)
+                            .font(isCompact ? Typo.ui(15, .medium) : Typo.ui(13, .regular))
+                            .foregroundStyle(Tok.fg2)
+                            .lineLimit(1)
+                        if let sub, !sub.isEmpty {
+                            Text(sub)
+                                .font(isCompact ? Typo.ui(12, .regular) : Typo.ui(11, .regular))
+                                .foregroundStyle(Tok.muted)
+                                .lineLimit(1)
+                        }
+                        if let dotColor {
+                            if pulsing { WorkingPulse(size: 6) } else { StatusDot(color: dotColor, size: 6) }
+                        }
+                        Spacer(minLength: 6)
+                        if !isOpen {
+                            Text("\(count)")
+                                .font(isCompact ? Typo.ui(13, .regular) : Typo.ui(11.5, .regular))
+                                .monospacedDigit()
+                                .foregroundStyle(Tok.muted)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+                .accessibilityHint(isOpen ? "Hides threads in this workspace" : "Shows threads in this workspace")
+                if let onNew {
+                    Button(action: onNew) {
+                        Image(systemName: "plus")
+                            .font(isCompact ? Typo.ui(13, .medium) : Typo.ui(11.5, .medium))
+                            .foregroundStyle(Tok.muted)
+                            .frame(width: isCompact ? 32 : 24, height: isCompact ? 32 : 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("New thread in \(name)")
+                }
+            }
+            .textCase(nil)
+            .padding(.vertical, isCompact ? 4 : 1)
+        }
     }
 }
