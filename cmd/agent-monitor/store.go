@@ -725,6 +725,7 @@ func (s *Store) tick() {
 	now := time.Now().UnixMilli()
 	needBlockers := false
 	needWakelocks := false
+	needClaudeLive := false
 	for _, v := range s.sessions {
 		dt := time.Duration(now-v.LastActivityAt) * time.Millisecond
 		if v.State == StateAwaitingPermission && dt > completedAfter {
@@ -732,6 +733,9 @@ func (s *Store) tick() {
 		}
 		if v.Tool == ToolCursor && (v.State == StateRunning || v.State == StateIdle) && dt > idleAfter {
 			needWakelocks = true
+		}
+		if v.Tool == ToolClaude && (v.State == StateRunning || v.State == StateIdle) && dt > idleAfter {
+			needClaudeLive = true
 		}
 	}
 	s.mu.Unlock()
@@ -746,6 +750,9 @@ func (s *Store) tick() {
 		wakelocks = cursorActiveWakelocks()
 		printChats = cursorAgentPrintSnapshot()
 	}
+	if needClaudeLive {
+		ensureClaudeLiveCacheFresh()
+	}
 
 	s.mu.Lock()
 	now = time.Now().UnixMilli()
@@ -758,9 +765,15 @@ func (s *Store) tick() {
 			if v.Tool == ToolCursor && (wakelocks[v.SessionID] > 0 || printChats[v.SessionID]) {
 				continue
 			}
+			if v.Tool == ToolClaude && claudeLiveBusy(v.SessionID) {
+				continue
+			}
 			next = StateIdle
 		case v.State == StateIdle && dt > completedAfter:
 			if v.Tool == ToolCursor && (wakelocks[v.SessionID] > 0 || printChats[v.SessionID]) {
+				continue
+			}
+			if v.Tool == ToolClaude && claudeLiveBusy(v.SessionID) {
 				continue
 			}
 			next = StateCompleted
@@ -808,13 +821,39 @@ func (s *Store) tick() {
 	}
 }
 
-// toolCallOpen: the newest turn event is a PreToolUse, so a long tool (a build, a test run) still works.
+// ensureClaudeLiveCacheFresh refreshes ~/.claude/sessions synchronously when stale so tick() never decays on a cold cache.
+func ensureClaudeLiveCacheFresh() {
+	claudeLiveCache.mu.Lock()
+	stale := time.Since(claudeLiveCache.updatedAt) > wave5CacheTTL
+	claudeLiveCache.mu.Unlock()
+	if stale {
+		refreshClaudeLiveCache()
+	}
+}
+
+// claudeLiveBusy reports whether ~/.claude/sessions marks this live Claude PID as busy.
+func claudeLiveBusy(sessionID string) bool {
+	live, ok := lookupClaudeLiveCached(sessionID, "")
+	return ok && live.Status == "busy"
+}
+
+// toolCallOpen: the newest turn event is an open PreToolUse or JSONL tool_use, so a long tool still works.
 func toolCallOpen(v *Session) bool {
 	for i := len(v.RecentEvents) - 1; i >= 0; i-- {
-		switch v.RecentEvents[i].Kind {
+		ev := v.RecentEvents[i]
+		switch ev.Kind {
 		case "PreToolUse":
 			return true
 		case "PostToolUse", "PostToolUseFailure", "Stop", "SubagentStop", "UserPromptSubmit", "Notification", "SessionEnd":
+			return false
+		case "assistant":
+			if strings.HasPrefix(ev.Text, "→ ") {
+				return true
+			}
+			if ev.Text != "" {
+				return false
+			}
+		case "user":
 			return false
 		}
 	}

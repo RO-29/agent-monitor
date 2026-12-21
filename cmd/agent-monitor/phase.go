@@ -79,6 +79,8 @@ func sessionPhase(s *Session, need map[string]bool, today int64) string {
 		return phaseNeedsYou
 	case s.State == StateRunning:
 		return phaseWorking
+	case s.Tool == ToolClaude && s.State == StateIdle && claudeLiveBusy(s.SessionID):
+		return phaseWorking
 	case markOf(s.ID).hides(s.LastActivityAt, time.Now().UnixMilli()):
 		return phaseDone
 	case (s.State == StateIdle || s.State == StateAwaitingInput) && s.LastActivityAt >= today:
@@ -104,6 +106,9 @@ func withPhase(in []*Session) []*Session {
 				cp.LiveStatus = live.Status
 				cp.LiveName = live.Name
 				cp.ClaudeUDSReady = live.MessagingReady
+				if live.Status == "busy" && s.State == StateIdle && cp.Phase == phaseReady {
+					cp.Phase = phaseWorking
+				}
 			}
 		}
 		out[i] = &cp
