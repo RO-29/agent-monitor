@@ -18,14 +18,29 @@ import (
 const (
 	cursorLivePromptMaxSessions   = 256
 	cursorLivePromptMaxPerSess    = 8
+	cursorLivePromptMaxKnownTurns = 64
 	cursorLivePromptTTL           = 30 * time.Minute
 	cursorLivePromptIdleGrace     = 5 * time.Second
 	cursorLivePromptReconciledTTL = 60 * time.Second
 	cursorLivePromptDupWindowMs   = 10_000
+	cursorLivePromptProbeMergeMs  = 3_000
 	cursorLivePromptColdSlackMs   = 5_000
+	cursorLivePromptMinuteMs      = 60_000
 )
 
 var reCursorImgNoteSuffix = regexp.MustCompile(`(?:\n)?\[\d+\s+images?\s+attached\]\s*$`)
+
+type cursorLivePromptSource uint8
+
+const (
+	cursorLiveSourceHook cursorLivePromptSource = iota
+	cursorLiveSourceSend
+	cursorLiveSourceProbe
+)
+
+func cursorLiveSourceMask(src cursorLivePromptSource) uint8 {
+	return 1 << uint8(src)
+}
 
 type cursorHookAttachment struct {
 	Type     string `json:"type"`
@@ -33,30 +48,126 @@ type cursorHookAttachment struct {
 	Path     string `json:"path"`
 }
 
+// cursorPromptBaseline snapshots persisted user state before an explicit outbound send.
+type cursorPromptBaseline struct {
+	count          int
+	lastUserItemID string
+	capturedAt     int64
+	explicit       bool
+}
+
 type cursorLivePrompt struct {
-	ID             string
-	TurnID         string
-	Text           string
-	BaseText       string
-	ImageCount     int
-	At             int64
-	RecordedAt     int64
-	SettledAt      int64
-	AfterUserCount int // -1 when baseline persisted count was unknown at submit time
-	Seq            uint64
+	ID                    string
+	TurnID                string
+	AltTurnIDs            []string
+	ExcludedUserItemIDs   []string
+	Text                  string
+	BaseText              string
+	ImageCount            int
+	At                    int64
+	RecordedAt            int64
+	SettledAt             int64
+	AfterUserCount        int // -1 when baseline persisted count was unknown or post-start
+	PreExistingLastUserID string
+	ExplicitPreSubmit     bool
+	Sources               uint8
+	Seq                   uint64
+}
+
+func (p cursorLivePrompt) excludesUserItem(itemID string) bool {
+	if itemID == "" {
+		return false
+	}
+	for _, id := range p.ExcludedUserItemIDs {
+		if id == itemID {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *cursorLivePrompt) addExcludedUserItem(itemID string) {
+	if itemID == "" || p.excludesUserItem(itemID) {
+		return
+	}
+	p.ExcludedUserItemIDs = append(p.ExcludedUserItemIDs, itemID)
+}
+
+func (p cursorLivePrompt) hasTurnID() bool {
+	return p.TurnID != "" || len(p.AltTurnIDs) > 0
+}
+
+func (p cursorLivePrompt) matchesTurnID(turnID string) bool {
+	if turnID == "" {
+		return false
+	}
+	if p.TurnID == turnID {
+		return true
+	}
+	for _, alt := range p.AltTurnIDs {
+		if alt == turnID {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *cursorLivePrompt) addTurnID(turnID string) bool {
+	if turnID == "" || p.matchesTurnID(turnID) {
+		return false
+	}
+	if p.TurnID == "" {
+		p.TurnID = turnID
+		return true
+	}
+	p.AltTurnIDs = append(p.AltTurnIDs, turnID)
+	return true
 }
 
 type cursorPersistedBaseline struct {
-	count int
-	known bool
+	count             int
+	known             bool
+	lastUserItemID    string
+	lastUserCompleted bool
+	knownTurnIDs      map[string]string // persisted TurnID -> user item ID
+	turnIDOrder       []string
+}
+
+type cursorPersistedUser struct {
+	ordinal            int
+	itemID             string
+	turnID             string
+	startedAt          int64
+	runEndedAt         int64
+	runStatus          string
+	endsWithAgentReply bool
+	hasAnyReply        bool
+	text               string
 }
 
 type cursorReconciledPrompt struct {
 	turnID           string
+	altTurnIDs       []string
 	normText         string
 	normBase         string
 	committedOrdinal int
+	promptAt         int64
 	at               int64
+}
+
+func (r cursorReconciledPrompt) matchesTurnID(turnID string) bool {
+	if turnID == "" {
+		return false
+	}
+	if r.turnID == turnID {
+		return true
+	}
+	for _, alt := range r.altTurnIDs {
+		if alt == turnID {
+			return true
+		}
+	}
+	return false
 }
 
 type cursorPromptProbe struct {
@@ -84,9 +195,19 @@ func normCursorPrompt(s string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
 }
 
+func isCursorImageOnlyNote(s string) bool {
+	t := strings.TrimSpace(s)
+	return t != "" && reCursorImgNoteSuffix.MatchString(t) && strings.TrimSpace(reCursorImgNoteSuffix.ReplaceAllString(t, "")) == ""
+}
+
+func hasWrappedCursorPromptTags(s string) bool {
+	return (strings.Contains(s, "<user_query>") && strings.Contains(s, "</user_query>")) ||
+		(strings.Contains(s, "<image_files>") && strings.Contains(s, "</image_files>"))
+}
+
 func formatCursorLivePromptText(prompt string, imageCount int) (text, base string) {
 	cleaned := strings.TrimSpace(prompt)
-	if cleaned != "" && (strings.Contains(cleaned, "<user_query>") || strings.Contains(cleaned, "<image_files>")) {
+	if cleaned != "" && hasWrappedCursorPromptTags(cleaned) {
 		if out, isNotice := cleanCursorUserText(cleaned); !isNotice {
 			cleaned = strings.TrimSpace(out)
 		}
@@ -124,27 +245,78 @@ func countCursorHookImages(atts []cursorHookAttachment) int {
 	return n
 }
 
-// captureCursorPromptBaseline snapshots the known persisted user message count before initiating a send.
-func captureCursorPromptBaseline(sessionID string) int {
+// captureCursorPromptBaseline snapshots the known persisted user state before initiating a send.
+func captureCursorPromptBaseline(sessionID string) cursorPromptBaseline {
+	now := time.Now().UnixMilli()
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
-		return -1
+		return cursorPromptBaseline{count: -1, capturedAt: now, explicit: true}
 	}
 	cursorLivePrompts.mu.Lock()
 	b, ok := cursorLivePrompts.persistedUsers[sessionID]
 	cursorLivePrompts.mu.Unlock()
 	if !ok || !b.known {
-		return -1
+		return cursorPromptBaseline{count: -1, capturedAt: now, explicit: true}
 	}
-	return b.count
+	return cursorPromptBaseline{
+		count:          b.count,
+		lastUserItemID: b.lastUserItemID,
+		capturedAt:     now,
+		explicit:       true,
+	}
 }
 
 func recordCursorLivePrompt(sessionID, turnOrMsgID, prompt string, imageCount int, atMs int64) bool {
-	return recordCursorLivePromptWithBaseline(sessionID, turnOrMsgID, prompt, imageCount, atMs, -1)
+	return recordCursorLivePromptInternal(sessionID, turnOrMsgID, prompt, imageCount, atMs, cursorPromptBaseline{count: -1}, cursorLiveSourceHook)
 }
 
-// recordCursorLivePromptWithBaseline caches an in-flight user prompt so /items shows it before SQLite commits.
-func recordCursorLivePromptWithBaseline(sessionID, turnOrMsgID, prompt string, imageCount int, atMs int64, baselineOverride int) bool {
+// recordCursorLivePromptWithBaseline caches an outbound send prompt using its pre-send baseline.
+func recordCursorLivePromptWithBaseline(sessionID, turnOrMsgID, prompt string, imageCount int, atMs int64, baseline cursorPromptBaseline) bool {
+	src := cursorLiveSourceHook
+	if baseline.explicit {
+		src = cursorLiveSourceSend
+	}
+	return recordCursorLivePromptInternal(sessionID, turnOrMsgID, prompt, imageCount, atMs, baseline, src)
+}
+
+func recordCursorLivePromptProbe(sessionID, turnID, prompt string, imageCount int, atMs int64) bool {
+	return recordCursorLivePromptInternal(sessionID, turnID, prompt, imageCount, atMs, cursorPromptBaseline{count: -1}, cursorLiveSourceProbe)
+}
+
+func isCursorTurnPersistedLocked(sessionID, turnID string) bool {
+	if turnID == "" {
+		return false
+	}
+	b, ok := cursorLivePrompts.persistedUsers[sessionID]
+	if !ok || len(b.knownTurnIDs) == 0 {
+		return false
+	}
+	_, exists := b.knownTurnIDs[turnID]
+	return exists
+}
+
+func isCursorTurnKnownPersistedOrReconciled(sessionID, turnID string) bool {
+	sessionID = strings.TrimSpace(sessionID)
+	turnID = strings.TrimSpace(turnID)
+	if sessionID == "" || turnID == "" {
+		return false
+	}
+	now := time.Now().UnixMilli()
+	cursorLivePrompts.mu.Lock()
+	defer cursorLivePrompts.mu.Unlock()
+	if isCursorTurnPersistedLocked(sessionID, turnID) {
+		return true
+	}
+	ttlMs := int64(cursorLivePromptReconciledTTL / time.Millisecond)
+	for _, r := range cursorLivePrompts.recentReconciled[sessionID] {
+		if now-r.at <= ttlMs && r.matchesTurnID(turnID) {
+			return true
+		}
+	}
+	return false
+}
+
+func recordCursorLivePromptInternal(sessionID, turnID, prompt string, imageCount int, atMs int64, baseline cursorPromptBaseline, source cursorLivePromptSource) bool {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return false
@@ -157,76 +329,148 @@ func recordCursorLivePromptWithBaseline(sessionID, turnOrMsgID, prompt string, i
 	if atMs <= 0 {
 		atMs = now
 	}
-	turnOrMsgID = strings.TrimSpace(turnOrMsgID)
+	turnID = strings.TrimSpace(turnID)
 	normText := normCursorPrompt(text)
 	normBase := normCursorPrompt(base)
+	srcMask := cursorLiveSourceMask(source)
 
 	cursorLivePrompts.mu.Lock()
 	pruneCursorLivePromptsLocked(now)
-	afterCount := -1
-	if baselineOverride >= 0 {
-		afterCount = baselineOverride
-	} else if b, ok := cursorLivePrompts.persistedUsers[sessionID]; ok && b.known {
-		afterCount = b.count
+
+	// Never overlay a turn whose TurnID is already committed; also clear any unsettled cross-source alias.
+	if turnID != "" && isCursorTurnPersistedLocked(sessionID, turnID) {
+		dropped := dropCrossSourcePersistedAliasLocked(sessionID, turnID, normText, normBase, srcMask, atMs, now)
+		cursorLivePrompts.mu.Unlock()
+		if dropped {
+			wakeThreadPush()
+		}
+		return false
 	}
 
-	// Suppress a late send acknowledgement or delayed probe for a turn already reconciled with SQLite.
-	if isRecentlyReconciledLocked(sessionID, turnOrMsgID, normText, normBase, afterCount, now) {
+	afterCount := -1
+	preExistingLastUserID := ""
+	explicitPreSubmit := false
+	switch source {
+	case cursorLiveSourceProbe:
+		// Probes run after TurnStarted so count may be post-commit, but a completed prior turn still pre-dates this turn.
+		afterCount = -1
+		if b, ok := cursorLivePrompts.persistedUsers[sessionID]; ok && b.known && b.lastUserItemID != "" && b.lastUserCompleted {
+			preExistingLastUserID = b.lastUserItemID
+		}
+	case cursorLiveSourceSend:
+		afterCount = baseline.count
+		preExistingLastUserID = baseline.lastUserItemID
+		explicitPreSubmit = baseline.explicit
+	default:
+		if b, ok := cursorLivePrompts.persistedUsers[sessionID]; ok && b.known {
+			afterCount = b.count
+			// Only lock the last user item as pre-existing when it already ended with a final assistant reply.
+			if b.lastUserItemID != "" && b.lastUserCompleted {
+				preExistingLastUserID = b.lastUserItemID
+			}
+		}
+	}
+
+	if isRecentlyReconciledLocked(sessionID, turnID, normText, normBase, afterCount, baseline, source, atMs, now) {
 		cursorLivePrompts.mu.Unlock()
 		return false
 	}
 
 	list := cursorLivePrompts.bySession[sessionID]
-	for i := range list {
-		p := &list[i]
-		sameID := turnOrMsgID != "" && (p.TurnID == turnOrMsgID || p.ID == turnOrMsgID)
-		distinctIDs := turnOrMsgID != "" && p.TurnID != "" && turnOrMsgID != p.TurnID
-		// Only match by text when at least one side lacks a turn ID, so distinct turns with identical text never collapse.
-		sameText := !distinctIDs && (turnOrMsgID == "" || p.TurnID == "") &&
-			(absInt64(atMs-p.At) <= cursorLivePromptDupWindowMs || absInt64(now-p.RecordedAt) <= cursorLivePromptDupWindowMs) &&
-			(normCursorPrompt(p.Text) == normText || (normBase != "" && normCursorPrompt(p.BaseText) == normBase))
-		if sameID || sameText {
-			if imageCount > p.ImageCount || (len(base) > len(p.BaseText) && p.BaseText == "") {
-				if imageCount > p.ImageCount {
-					p.ImageCount = imageCount
-				}
-				p.Text = text
-				if base != "" {
-					p.BaseText = base
-				}
-				p.Seq = cursorLivePromptSeq.Add(1)
+	matchIdx := -1
+	// Pass 1: prefer an exact TurnID match over any text heuristic.
+	if turnID != "" {
+		for i := range list {
+			if list[i].matchesTurnID(turnID) || list[i].ID == turnID {
+				matchIdx = i
+				break
 			}
-			if p.TurnID == "" && turnOrMsgID != "" {
-				p.TurnID = turnOrMsgID
-			}
-			if afterCount >= 0 && (p.AfterUserCount < 0 || afterCount < p.AfterUserCount) {
-				p.AfterUserCount = afterCount
-			}
-			if atMs < p.At {
-				p.At = atMs
-			}
-			p.RecordedAt = now
-			p.SettledAt = 0
-			cursorLivePrompts.bySession[sessionID] = list
-			cursorLivePrompts.mu.Unlock()
-			return true
 		}
 	}
+	// Pass 2: merge by text into an unsettled entry when an ID is missing or another source reports this turn.
+	if matchIdx < 0 {
+		for i := range list {
+			p := &list[i]
+			if p.SettledAt != 0 {
+				continue
+			}
+			distinctIDs := turnID != "" && p.hasTurnID() && !p.matchesTurnID(turnID)
+			textMatch := normCursorPrompt(p.Text) == normText || (normBase != "" && normCursorPrompt(p.BaseText) == normBase)
+			if !textMatch {
+				continue
+			}
+			withinWindow := absInt64(atMs-p.At) <= cursorLivePromptDupWindowMs || absInt64(now-p.RecordedAt) <= cursorLivePromptDupWindowMs
+			canTextDedup := !distinctIDs && (turnID == "" || !p.hasTurnID()) && withinWindow
+			crossSourceMerge := (p.Sources&srcMask) == 0 &&
+				absInt64(atMs-p.At) <= cursorLivePromptProbeMergeMs && absInt64(now-p.RecordedAt) <= cursorLivePromptProbeMergeMs
+			if canTextDedup || crossSourceMerge {
+				matchIdx = i
+				break
+			}
+		}
+	}
+	if matchIdx >= 0 {
+		p := &list[matchIdx]
+		bumped := false
+		if imageCount > p.ImageCount || (len(base) > len(p.BaseText) && p.BaseText == "") {
+			if imageCount > p.ImageCount {
+				p.ImageCount = imageCount
+			}
+			p.Text = text
+			if base != "" {
+				p.BaseText = base
+			}
+			bumped = true
+		}
+		prevTurnID := p.TurnID
+		if p.addTurnID(turnID) && p.TurnID != prevTurnID {
+			bumped = true
+		}
+		if bumped {
+			p.Seq = cursorLivePromptSeq.Add(1)
+		}
+		if explicitPreSubmit {
+			if afterCount >= 0 && (!p.ExplicitPreSubmit || p.AfterUserCount < 0 || afterCount < p.AfterUserCount) {
+				p.AfterUserCount = afterCount
+				p.PreExistingLastUserID = preExistingLastUserID
+				p.ExplicitPreSubmit = true
+			}
+		} else if !p.ExplicitPreSubmit && afterCount >= 0 && (p.AfterUserCount < 0 || afterCount < p.AfterUserCount) {
+			p.AfterUserCount = afterCount
+			if preExistingLastUserID != "" && p.PreExistingLastUserID == "" {
+				p.PreExistingLastUserID = preExistingLastUserID
+			}
+		}
+		p.Sources |= srcMask
+		if atMs < p.At {
+			p.At = atMs
+		}
+		p.RecordedAt = now
+		cursorLivePrompts.bySession[sessionID] = list
+		cursorLivePrompts.mu.Unlock()
+		if bumped {
+			wakeThreadPush()
+		}
+		return true
+	}
 	seq := cursorLivePromptSeq.Add(1)
-	id := turnOrMsgID
+	id := turnID
 	if id == "" {
 		id = fmt.Sprintf("p%d", seq)
 	}
 	entry := cursorLivePrompt{
-		ID:             id,
-		TurnID:         turnOrMsgID,
-		Text:           text,
-		BaseText:       base,
-		ImageCount:     imageCount,
-		At:             atMs,
-		RecordedAt:     now,
-		AfterUserCount: afterCount,
-		Seq:            seq,
+		ID:                    id,
+		TurnID:                turnID,
+		Text:                  text,
+		BaseText:              base,
+		ImageCount:            imageCount,
+		At:                    atMs,
+		RecordedAt:            now,
+		AfterUserCount:        afterCount,
+		PreExistingLastUserID: preExistingLastUserID,
+		ExplicitPreSubmit:     explicitPreSubmit,
+		Sources:               srcMask,
+		Seq:                   seq,
 	}
 	list = append(list, entry)
 	if len(list) > cursorLivePromptMaxPerSess {
@@ -241,7 +485,70 @@ func recordCursorLivePromptWithBaseline(sessionID, turnOrMsgID, prompt string, i
 	return true
 }
 
-func isRecentlyReconciledLocked(sessionID, turnID, normText, normBase string, afterCount int, now int64) bool {
+func dropCrossSourcePersistedAliasLocked(sessionID, turnID, normText, normBase string, srcMask uint8, atMs, now int64) bool {
+	list := cursorLivePrompts.bySession[sessionID]
+	if len(list) == 0 {
+		return false
+	}
+	persistedItemID := cursorLivePrompts.persistedUsers[sessionID].knownTurnIDs[turnID]
+	dropIdx := -1
+	for i, p := range list {
+		if p.matchesTurnID(turnID) {
+			dropIdx = i
+			break
+		}
+	}
+	if dropIdx < 0 {
+		for i, p := range list {
+			if p.SettledAt != 0 || (p.Sources&srcMask) != 0 {
+				continue
+			}
+			if persistedItemID != "" && (p.excludesUserItem(persistedItemID) || p.PreExistingLastUserID == persistedItemID) {
+				continue
+			}
+			textMatch := normCursorPrompt(p.Text) == normText || (normBase != "" && normCursorPrompt(p.BaseText) == normBase)
+			if textMatch && absInt64(atMs-p.At) <= cursorLivePromptProbeMergeMs && absInt64(now-p.RecordedAt) <= cursorLivePromptProbeMergeMs {
+				dropIdx = i
+				break
+			}
+		}
+	}
+	if dropIdx < 0 {
+		return false
+	}
+	p := list[dropIdx]
+	var alts []string
+	for _, alt := range p.AltTurnIDs {
+		if alt != "" && alt != turnID {
+			alts = append(alts, alt)
+		}
+	}
+	if p.TurnID != "" && p.TurnID != turnID {
+		alts = append(alts, p.TurnID)
+	}
+	recs := append(cursorLivePrompts.recentReconciled[sessionID], cursorReconciledPrompt{
+		turnID:     turnID,
+		altTurnIDs: alts,
+		normText:   normCursorPrompt(p.Text),
+		normBase:   normCursorPrompt(p.BaseText),
+		promptAt:   p.At,
+		at:         now,
+	})
+	if len(recs) > cursorLivePromptMaxPerSess {
+		recs = recs[len(recs)-cursorLivePromptMaxPerSess:]
+	}
+	cursorLivePrompts.recentReconciled[sessionID] = recs
+
+	kept := append(list[:dropIdx:dropIdx], list[dropIdx+1:]...)
+	if len(kept) == 0 {
+		delete(cursorLivePrompts.bySession, sessionID)
+	} else {
+		cursorLivePrompts.bySession[sessionID] = kept
+	}
+	return true
+}
+
+func isRecentlyReconciledLocked(sessionID, turnID, normText, normBase string, afterCount int, baseline cursorPromptBaseline, source cursorLivePromptSource, atMs, now int64) bool {
 	recs := cursorLivePrompts.recentReconciled[sessionID]
 	if len(recs) == 0 {
 		return false
@@ -251,13 +558,23 @@ func isRecentlyReconciledLocked(sessionID, turnID, normText, normBase string, af
 		if now-r.at > ttlMs {
 			continue
 		}
-		if turnID != "" && r.turnID != "" && r.turnID == turnID {
+		if turnID != "" && r.matchesTurnID(turnID) {
 			return true
 		}
-		if turnID == "" && afterCount >= 0 && r.committedOrdinal >= afterCount {
-			if (normText != "" && r.normText == normText) || (normBase != "" && r.normBase == normBase) {
+		textMatches := (normText != "" && r.normText == normText) || (normBase != "" && r.normBase == normBase)
+		if !textMatches {
+			continue
+		}
+		if baseline.explicit && turnID == "" {
+			if (afterCount >= 0 && r.committedOrdinal >= afterCount) ||
+				(afterCount < 0 && baseline.capturedAt > 0 && baseline.capturedAt <= r.at) {
 				return true
 			}
+		}
+		if source == cursorLiveSourceProbe && (turnID == "" || r.turnID == "") &&
+			!cursorLivePrompts.persistedUsers[sessionID].lastUserCompleted &&
+			atMs > 0 && atMs <= r.at+1_000 && absInt64(atMs-r.promptAt) <= cursorLivePromptProbeMergeMs {
+			return true
 		}
 	}
 	return false
@@ -274,7 +591,7 @@ func markCursorLivePromptSettled(sessionID, turnID string) {
 	cursorLivePrompts.mu.Lock()
 	list := cursorLivePrompts.bySession[sessionID]
 	for i := range list {
-		if turnID == "" || list[i].TurnID == "" || list[i].TurnID == turnID || list[i].ID == turnID {
+		if turnID == "" || !list[i].hasTurnID() || list[i].matchesTurnID(turnID) || list[i].ID == turnID {
 			if list[i].SettledAt == 0 {
 				list[i].SettledAt = now
 				changed = true
@@ -322,7 +639,7 @@ func hasCursorLivePrompt(sessionID, turnID string) bool {
 		if p.SettledAt > 0 && now-p.SettledAt > int64(cursorLivePromptIdleGrace/time.Millisecond) {
 			continue
 		}
-		if turnID != "" && p.TurnID != "" && p.TurnID != turnID && p.ID != turnID {
+		if turnID != "" && p.hasTurnID() && !p.matchesTurnID(turnID) && p.ID != turnID {
 			continue
 		}
 		return true
@@ -387,7 +704,7 @@ func cursorLivePromptMatchesPersisted(persistedText string, p cursorLivePrompt) 
 	}
 	wantBase := normCursorPrompt(p.BaseText)
 	if wantBase == "" {
-		return false
+		return isCursorImageOnlyNote(p.Text) && isCursorImageOnlyNote(persistedText)
 	}
 	if got == wantBase {
 		return true
@@ -399,22 +716,110 @@ func cursorLivePromptMatchesPersisted(persistedText string, p cursorLivePrompt) 
 	return false
 }
 
+func cursorPersistedTimeMatchesLive(u cursorPersistedUser, p cursorLivePrompt, active bool) bool {
+	if u.startedAt <= 0 {
+		return false
+	}
+	minuteAligned := u.startedAt%cursorLivePromptMinuteMs == 0
+	// Do not let a completed turn swallow a new active prompt with the same text.
+	if minuteAligned && active && u.endsWithAgentReply {
+		return false
+	}
+	if active && u.endsWithAgentReply && u.runEndedAt > 0 && u.runEndedAt%cursorLivePromptMinuteMs != 0 && u.runEndedAt < p.At-1_000 {
+		return false
+	}
+	if u.startedAt >= p.At-cursorLivePromptColdSlackMs {
+		return true
+	}
+	if minuteAligned && u.startedAt+cursorLivePromptMinuteMs >= p.At-cursorLivePromptColdSlackMs {
+		if u.runEndedAt > 0 && u.runEndedAt%cursorLivePromptMinuteMs != 0 && u.runEndedAt < p.At-cursorLivePromptColdSlackMs {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func cursorPersistedUserMatchesLive(u cursorPersistedUser, p cursorLivePrompt, users []cursorPersistedUser, preIdx int, active bool) bool {
+	// Skip persisted users before preIdx; at preIdx, keep hooks open if intermediate text later gained tool calls.
+	if preIdx >= 0 && (u.ordinal < preIdx || (u.ordinal == preIdx && (p.ExplicitPreSubmit || u.endsWithAgentReply))) {
+		return false
+	}
+	totalUsers := len(users)
+	isTail := u.ordinal == totalUsers-1
+	timeOK := cursorPersistedTimeMatchesLive(u, p, active)
+
+	if p.AfterUserCount >= 0 {
+		if u.ordinal >= p.AfterUserCount {
+			return true
+		}
+		if totalUsers < p.AfterUserCount && timeOK {
+			return true
+		}
+		// Post-commit hook race: SQLite committed this in-progress turn before beforeSubmitPrompt arrived.
+		if !p.ExplicitPreSubmit && totalUsers == p.AfterUserCount && isTail && !u.endsWithAgentReply {
+			if timeOK || active {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Cold cache or delayed AttachSession probe.
+	if timeOK {
+		return true
+	}
+	if isTail && !u.hasAnyReply && u.startedAt == 0 {
+		return true
+	}
+	if isTail && active && !u.endsWithAgentReply {
+		return true
+	}
+	return false
+}
+
+func addKnownCursorTurnIDLocked(b *cursorPersistedBaseline, turnID, itemID string) {
+	if turnID == "" {
+		return
+	}
+	if b.knownTurnIDs == nil {
+		b.knownTurnIDs = map[string]string{}
+	}
+	if _, exists := b.knownTurnIDs[turnID]; exists {
+		if itemID != "" {
+			b.knownTurnIDs[turnID] = itemID
+		}
+		return
+	}
+	b.knownTurnIDs[turnID] = itemID
+	b.turnIDOrder = append(b.turnIDOrder, turnID)
+	for len(b.turnIDOrder) > cursorLivePromptMaxKnownTurns {
+		old := b.turnIDOrder[0]
+		b.turnIDOrder = b.turnIDOrder[1:]
+		delete(b.knownTurnIDs, old)
+	}
+}
+
 // applyCursorLivePrompts overlays unpersisted user prompts onto a shallow copy at the presentation boundary.
 func applyCursorLivePrompts(threadID, sessionID string, items []*OItem, runs []*ORun) ([]*OItem, []*ORun) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return items, runs
 	}
-	type persistedUser struct {
-		ordinal   int
-		startedAt int64
-		text      string
-	}
-	var users []persistedUser
+	runByID := make(map[string]*ORun, len(runs))
 	var lastTs int64
+	for _, r := range runs {
+		if r == nil {
+			continue
+		}
+		runByID[r.ID] = r
+		if r.StartedAt > lastTs {
+			lastTs = r.StartedAt
+		}
+	}
+	var users []cursorPersistedUser
 	lastUserIdx := -1
-	hasReplyAfterLastUser := false
-	for idx, it := range items {
+	for _, it := range items {
 		if it == nil {
 			continue
 		}
@@ -425,16 +830,24 @@ func applyCursorLivePrompts(threadID, sessionID string, items []*OItem, runs []*
 			lastTs = it.StartedAt
 		}
 		if it.Kind == "user" {
-			lastUserIdx = idx
-			hasReplyAfterLastUser = false
-			users = append(users, persistedUser{ordinal: len(users), startedAt: it.StartedAt, text: it.Text})
-		} else if lastUserIdx >= 0 && it.Kind != "reasoning" {
-			hasReplyAfterLastUser = true
-		}
-	}
-	for _, r := range runs {
-		if r != nil && r.StartedAt > lastTs {
-			lastTs = r.StartedAt
+			u := cursorPersistedUser{
+				ordinal:   len(users),
+				itemID:    it.ID,
+				startedAt: it.StartedAt,
+				text:      it.Text,
+			}
+			if r := runByID[it.RunID]; r != nil {
+				u.turnID = strings.TrimSpace(r.TurnID)
+				u.runStatus = r.Status
+				u.runEndedAt = r.EndedAt
+			}
+			users = append(users, u)
+			lastUserIdx = len(users) - 1
+		} else if lastUserIdx >= 0 {
+			if it.Kind != "reasoning" {
+				users[lastUserIdx].hasAnyReply = true
+			}
+			users[lastUserIdx].endsWithAgentReply = it.Kind == "agent"
 		}
 	}
 
@@ -445,7 +858,23 @@ func applyCursorLivePrompts(threadID, sessionID string, items []*OItem, runs []*
 	if len(cursorLivePrompts.persistedUsers) > cursorLivePromptMaxSessions*4 {
 		clear(cursorLivePrompts.persistedUsers)
 	}
-	cursorLivePrompts.persistedUsers[sessionID] = cursorPersistedBaseline{count: len(users), known: true}
+	b := cursorLivePrompts.persistedUsers[sessionID]
+	if items != nil || !b.known {
+		b.known = true
+		b.count = len(users)
+		if len(users) > 0 {
+			tail := users[len(users)-1]
+			b.lastUserItemID = tail.itemID
+			b.lastUserCompleted = tail.endsWithAgentReply
+		} else {
+			b.lastUserItemID = ""
+			b.lastUserCompleted = false
+		}
+	}
+	for _, u := range users {
+		addKnownCursorTurnIDLocked(&b, u.turnID, u.itemID)
+	}
+	cursorLivePrompts.persistedUsers[sessionID] = b
 
 	rawList := cursorLivePrompts.bySession[sessionID]
 	if len(rawList) == 0 {
@@ -453,6 +882,7 @@ func applyCursorLivePrompts(threadID, sessionID string, items []*OItem, runs []*
 		return items, runs
 	}
 	usedUser := make([]bool, len(users))
+	var claimedItemIDs []string
 	var kept []cursorLivePrompt
 	var overlay []cursorLivePrompt
 	for _, p := range rawList {
@@ -460,22 +890,40 @@ func applyCursorLivePrompts(threadID, sessionID string, items []*OItem, runs []*
 			continue
 		}
 		matchedIdx := -1
-		for i, u := range users {
-			if usedUser[i] {
-				continue
-			}
-			if !cursorLivePromptMatchesPersisted(u.text, p) {
-				continue
-			}
-			if p.AfterUserCount >= 0 {
-				if u.ordinal >= p.AfterUserCount || (len(users) <= p.AfterUserCount && u.startedAt > 0 && u.startedAt >= p.At-cursorLivePromptColdSlackMs) {
+		// Pass 1: exact persisted TurnID match (providerOptions.cursor.requestId or bubble.requestId).
+		if p.hasTurnID() {
+			for i, u := range users {
+				if usedUser[i] || u.turnID == "" {
+					continue
+				}
+				if p.matchesTurnID(u.turnID) {
 					matchedIdx = i
 					break
 				}
-			} else {
-				// Cold cache: require tight timestamp proximity or an unresponded tail prompt so older identical turns stay distinct.
-				if (u.startedAt > 0 && u.startedAt >= p.At-cursorLivePromptColdSlackMs) ||
-					(u.startedAt == 0 && u.ordinal == len(users)-1 && !hasReplyAfterLastUser) {
+			}
+		}
+		// Pass 2: text + baseline/timestamp match when either side lacks a TurnID.
+		if matchedIdx < 0 {
+			preIdx := -1
+			if p.PreExistingLastUserID != "" {
+				for i, u := range users {
+					if u.itemID == p.PreExistingLastUserID {
+						preIdx = i
+						break
+					}
+				}
+			}
+			for i, u := range users {
+				if usedUser[i] || p.excludesUserItem(u.itemID) {
+					continue
+				}
+				if p.hasTurnID() && u.turnID != "" && !p.matchesTurnID(u.turnID) {
+					continue
+				}
+				if !cursorLivePromptMatchesPersisted(u.text, p) {
+					continue
+				}
+				if cursorPersistedUserMatchesLive(u, p, users, preIdx, active) {
 					matchedIdx = i
 					break
 				}
@@ -483,11 +931,27 @@ func applyCursorLivePrompts(threadID, sessionID string, items []*OItem, runs []*
 		}
 		if matchedIdx >= 0 {
 			usedUser[matchedIdx] = true
+			mu := users[matchedIdx]
+			if mu.itemID != "" {
+				claimedItemIDs = append(claimedItemIDs, mu.itemID)
+			}
+			recTurnID := firstOf(p.TurnID, mu.turnID)
+			var recAlts []string
+			for _, alt := range p.AltTurnIDs {
+				if alt != "" && alt != recTurnID {
+					recAlts = append(recAlts, alt)
+				}
+			}
+			if mu.turnID != "" && mu.turnID != recTurnID && !p.matchesTurnID(mu.turnID) {
+				recAlts = append(recAlts, mu.turnID)
+			}
 			recs := append(cursorLivePrompts.recentReconciled[sessionID], cursorReconciledPrompt{
-				turnID:           p.TurnID,
+				turnID:           recTurnID,
+				altTurnIDs:       recAlts,
 				normText:         normCursorPrompt(p.Text),
 				normBase:         normCursorPrompt(p.BaseText),
-				committedOrdinal: users[matchedIdx].ordinal,
+				committedOrdinal: mu.ordinal,
+				promptAt:         p.At,
 				at:               now,
 			})
 			if len(recs) > cursorLivePromptMaxPerSess {
@@ -501,6 +965,13 @@ func applyCursorLivePrompts(threadID, sessionID string, items []*OItem, runs []*
 		}
 		kept = append(kept, p)
 		overlay = append(overlay, p)
+	}
+	if len(claimedItemIDs) > 0 {
+		for i := range kept {
+			for _, id := range claimedItemIDs {
+				kept[i].addExcludedUserItem(id)
+			}
+		}
 	}
 	if len(kept) == 0 {
 		delete(cursorLivePrompts.bySession, sessionID)
@@ -550,6 +1021,7 @@ func applyCursorLivePrompts(threadID, sessionID string, items []*OItem, runs []*
 			ID:        runID,
 			ThreadID:  threadID,
 			Index:     len(outRuns),
+			TurnID:    p.TurnID,
 			Prompt:    p.Text,
 			Status:    runStatus,
 			StartedAt: ts,
@@ -672,7 +1144,7 @@ func scheduleCursorHostPromptProbe(sockPath, sessionID, turnID string, delay tim
 	if sockPath == "" || sockPath == "." || !isSafeHostSessionID(sessionID) {
 		return
 	}
-	if hasCursorLivePrompt(sessionID, turnID) {
+	if hasCursorLivePrompt(sessionID, turnID) || isCursorTurnKnownPersistedOrReconciled(sessionID, turnID) {
 		return
 	}
 	probeKey := sockPath + "\x00" + sessionID
@@ -716,12 +1188,13 @@ func scheduleCursorHostPromptProbe(sockPath, sessionID, turnID string, delay tim
 		if !wait(delay) {
 			return
 		}
-		if hasCursorLivePrompt(sessionID, turnID) {
+		if hasCursorLivePrompt(sessionID, turnID) || isCursorTurnKnownPersistedOrReconciled(sessionID, turnID) {
 			return
 		}
 		// Retry briefly if Store has not flipped to Running yet; never attach to idle sessions.
 		if !isCursorSessionActiveForLivePrompt(sessionID) {
-			if !wait(300*time.Millisecond) || !isCursorSessionActiveForLivePrompt(sessionID) || hasCursorLivePrompt(sessionID, turnID) {
+			if !wait(300*time.Millisecond) || !isCursorSessionActiveForLivePrompt(sessionID) ||
+				hasCursorLivePrompt(sessionID, turnID) || isCursorTurnKnownPersistedOrReconciled(sessionID, turnID) {
 				return
 			}
 		}
@@ -744,15 +1217,18 @@ func probeCursorHostRunningPrompt(ctx context.Context, client *CursorDaemonClien
 		return false
 	}
 	turnID = strings.TrimSpace(turnID)
+	if isCursorTurnKnownPersistedOrReconciled(sessionID, turnID) {
+		return false
+	}
 	attachCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	captured := false
 	frames := 0
 	currentTurnID := ""
 	type candidateMsg struct {
-		msgID, text string
-		imgs        int
-		atMs        int64
+		text string
+		imgs int
+		atMs int64
 	}
 	var fallback *candidateMsg
 	req := &CursorDaemonAttachSessionRequest{
@@ -765,21 +1241,26 @@ func probeCursorHostRunningPrompt(ctx context.Context, client *CursorDaemonClien
 		if ev.TurnStarted != nil && strings.TrimSpace(ev.TurnStarted.TurnID) != "" {
 			currentTurnID = strings.TrimSpace(ev.TurnStarted.TurnID)
 		}
-		if msgID, text, imgs, atMs, ok := extractCursorAttachUserMessage(ev.InteractionUpdate); ok {
+		if _, text, imgs, atMs, ok := extractCursorAttachUserMessage(ev.InteractionUpdate); ok {
 			if turnID != "" && currentTurnID != "" && currentTurnID != turnID {
 				return nil
 			}
 			if turnID == "" || currentTurnID == turnID {
-				key := firstOf(currentTurnID, turnID, msgID)
-				if recordCursorLivePrompt(sessionID, key, text, imgs, atMs) {
+				key := firstOf(currentTurnID, turnID)
+				if recordCursorLivePromptProbe(sessionID, key, text, imgs, atMs) {
 					captured = true
 				}
 				cancel()
 				return errCursorAttachCaptured
 			}
-			fallback = &candidateMsg{msgID: msgID, text: text, imgs: imgs, atMs: atMs}
+			fallback = &candidateMsg{text: text, imgs: imgs, atMs: atMs}
 		}
-		if ev.TurnSettled != nil || (ev.Keepalive != nil && *ev.Keepalive) || frames >= 64 {
+		settledID := ""
+		if ev.TurnSettled != nil {
+			settledID = strings.TrimSpace(ev.TurnSettled.TurnID)
+		}
+		settledTarget := ev.TurnSettled != nil && (turnID == "" || settledID == "" || settledID == turnID)
+		if settledTarget || (ev.Keepalive != nil && *ev.Keepalive) || frames >= 64 {
 			cancel()
 			return errCursorAttachCaptured
 		}
@@ -788,7 +1269,7 @@ func probeCursorHostRunningPrompt(ctx context.Context, client *CursorDaemonClien
 	if !captured && fallback != nil && ctx.Err() == nil {
 		now := time.Now().UnixMilli()
 		if fallback.atMs == 0 || absInt64(now-fallback.atMs) <= 15_000 {
-			if recordCursorLivePrompt(sessionID, fallback.msgID, fallback.text, fallback.imgs, fallback.atMs) {
+			if recordCursorLivePromptProbe(sessionID, "", fallback.text, fallback.imgs, fallback.atMs) {
 				captured = true
 			}
 		}

@@ -19,8 +19,13 @@ import (
 // each message blob is JSON in the Vercel AI SDK shape (role + content parts).
 
 type cursorMsg struct {
-	Role    string          `json:"role"`
-	Content json.RawMessage `json:"content"`
+	Role            string          `json:"role"`
+	Content         json.RawMessage `json:"content"`
+	ProviderOptions *struct {
+		Cursor *struct {
+			RequestID string `json:"requestId"`
+		} `json:"cursor"`
+	} `json:"providerOptions"`
 }
 
 type cursorPart struct {
@@ -133,7 +138,7 @@ func cursorImageNote(raw string) string {
 }
 
 var cursorStripTags = []string{
-	"timestamp", "system_reminder", "system-reminder", "user_info", "attached_files", "image_files",
+	"timestamp", "message_address", "system_reminder", "system-reminder", "user_info", "attached_files", "image_files",
 	"rules", "agent_skills", "dynamic_tool_catalog", "available_subagent_types", "available_subagent_models",
 	"agent_transcripts", "system_communication", "system-communication",
 }
@@ -488,7 +493,11 @@ func cursorBuild(threadID string, order []string, blobs map[string][]byte, creat
 			if run != nil && run.Status == "running" {
 				run.Status, run.EndedAt = "completed", ts
 			}
-			run = &ORun{ID: sanitizeCursorID(threadID + "@" + short), ThreadID: threadID, Index: len(runs), Prompt: text, Status: "running", StartedAt: ts}
+			turnID := ""
+			if m.ProviderOptions != nil && m.ProviderOptions.Cursor != nil {
+				turnID = strings.TrimSpace(m.ProviderOptions.Cursor.RequestID)
+			}
+			run = &ORun{ID: sanitizeCursorID(threadID + "@" + short), ThreadID: threadID, Index: len(runs), TurnID: turnID, Prompt: text, Status: "running", StartedAt: ts}
 			runs = append(runs, run)
 			add(short+".0", &OItem{Kind: "user", Status: "completed", Text: text, EndedAt: ts})
 		case "assistant":
@@ -1030,7 +1039,7 @@ func parseCursorTime(s string) int64 {
 func cursorChatCursor(items []*OItem, runs []*ORun) int64 {
 	h := sha256.New()
 	for _, r := range runs {
-		fmt.Fprintf(h, "r|%s|%s|%d\n", r.ID, r.Status, r.EndedAt)
+		fmt.Fprintf(h, "r|%s|%s|%d|%s\n", r.ID, r.Status, r.EndedAt, r.TurnID)
 	}
 	for _, it := range items {
 		fmt.Fprintf(h, "i|%s|%s|%s|%s\n", it.ID, it.Status, it.Text, it.Output)

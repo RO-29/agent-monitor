@@ -876,6 +876,7 @@ type cursorBubbleTool struct {
 
 type cursorBubble struct {
 	Type            int               `json:"type"`
+	RequestID       string            `json:"requestId"`
 	Text            string            `json:"text"`
 	Thinking        json.RawMessage   `json:"thinking"`
 	IsError         bool              `json:"isError"`
@@ -1112,7 +1113,7 @@ func cursorBubbleItems(db *sql.DB, threadID, composerID string, heads []cursorBu
 			if run != nil && run.Status == "running" {
 				run.Status, run.EndedAt = "completed", ts
 			}
-			run = &ORun{ID: sanitizeCursorID(threadID + "@" + bid), ThreadID: threadID, Index: len(runs), Prompt: text, Status: "running", StartedAt: ts}
+			run = &ORun{ID: sanitizeCursorID(threadID + "@" + bid), ThreadID: threadID, Index: len(runs), TurnID: strings.TrimSpace(b.RequestID), Prompt: text, Status: "running", StartedAt: ts}
 			runs = append(runs, run)
 			add(".0", &OItem{Kind: "user", Status: "completed", Text: text, EndedAt: ts})
 			continue
