@@ -145,8 +145,15 @@ func itemStampForPath(p string) string {
 				sig += fmt.Sprintf(";%s=%d:%d", f, fi.Size(), fi.ModTime().UnixNano())
 			}
 		}
+		if lp := cursorLivePromptStamp(filepath.Base(p)); lp != "" {
+			sig += lp
+		}
 		if ocSig := opencodeStorageWatchSig(p); ocSig != "" {
 			sig += ";oc=" + ocSig
+		}
+	} else if isCursorTranscript(p) {
+		if lp := cursorLivePromptStamp(cursorTranscriptSessionID(p)); lp != "" {
+			sig += lp
 		}
 	}
 	return sig
@@ -249,6 +256,10 @@ func threadParts(id string) map[string]string {
 		p := transcriptOfSession(id)
 		if st := itemStampForPath(p); st != "" {
 			out["items"] = st
+		} else if raw, ok := strings.CutPrefix(id, string(ToolCursor)+":"); ok {
+			if lp := cursorLivePromptStamp(raw); lp != "" {
+				out["items"] = "live" + lp
+			}
 		}
 		if cs := claudeSubagentsStamp(p); cs != "" {
 			out["children"] = cs

@@ -361,21 +361,24 @@ type hookPayload struct {
 	TurnID                string `json:"turn_id"`
 	ToolUseID             string `json:"tool_use_id"`
 	// Cursor hook fields
-	ConversationID   string   `json:"conversation_id"`
-	Command          string   `json:"command"`
-	WorkspaceRoots   []string `json:"workspace_roots"`
-	MCPServer        string   `json:"mcp_server_name"`
-	CursorVersion    string   `json:"cursor_version"`
-	SubagentType     string   `json:"subagent_type"`
-	SubagentID       string   `json:"subagent_id"`
-	ParentAgentID    string   `json:"parent_agent_id"`
-	ParentToolCallID string   `json:"parent_tool_call_id"`
-	Model            string   `json:"model"`
-	InputTokens      int64    `json:"input_tokens"`
-	OutputTokens     int64    `json:"output_tokens"`
-	CacheReadTokens  int64    `json:"cache_read_tokens"`
-	CacheWriteTokens int64    `json:"cache_write_tokens"`
-	Reason           string   `json:"reason"`
+	ConversationID   string                 `json:"conversation_id"`
+	Command          string                 `json:"command"`
+	WorkspaceRoots   []string               `json:"workspace_roots"`
+	MCPServer        string                 `json:"mcp_server_name"`
+	CursorVersion    string                 `json:"cursor_version"`
+	SubagentType     string                 `json:"subagent_type"`
+	SubagentID       string                 `json:"subagent_id"`
+	ParentAgentID    string                 `json:"parent_agent_id"`
+	ParentToolCallID string                 `json:"parent_tool_call_id"`
+	Model            string                 `json:"model"`
+	Prompt           string                 `json:"prompt"`
+	GenerationID     string                 `json:"generation_id"`
+	Attachments      []cursorHookAttachment `json:"attachments"`
+	InputTokens      int64                  `json:"input_tokens"`
+	OutputTokens     int64                  `json:"output_tokens"`
+	CacheReadTokens  int64                  `json:"cache_read_tokens"`
+	CacheWriteTokens int64                  `json:"cache_write_tokens"`
+	Reason           string                 `json:"reason"`
 	raw              map[string]any
 }
 
@@ -735,6 +738,9 @@ func (s *ApprovalStore) handleHook(hook string, w http.ResponseWriter, r *http.R
 	if hook == hookCursor {
 		_ = json.Unmarshal(body, &p.raw)
 		p = cursorPayload(p)
+		if p.SessionID != "" {
+			noteCursorHookPid(p.SessionID, r.URL.Query().Get("ppid"))
+		}
 		if p.SessionID != "" && cursorClearStopped(p.SessionID) {
 			publishCursorChat(p.SessionID)
 			publishV3("needs-you", "", nil)

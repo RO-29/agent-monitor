@@ -294,48 +294,50 @@ func (s *Store) emitLocked(e ServerEvent) {
 }
 
 type UpsertInput struct {
-	Tool                   Tool
-	SessionID              string
-	Cwd                    string
-	HasCwd                 bool
-	Pid                    int
-	HasPid                 bool
-	State                  State
-	HasState               bool
-	Message                string
-	HasMessage             bool
-	PermissionMessage      string
-	HasPerm                bool
-	EventKind              string
-	EventText              string
-	Title                  string
-	HasTitle               bool
-	FirstMessage           string
-	HasFirst               bool
-	Model                  string
-	HasModel               bool
-	Branch                 string
-	HasBranch              bool
-	Mode                   string
-	HasMode                bool
-	Entrypoint             string
-	HasEntrypoint          bool
-	StartedAtOverride      int64 // 0 = use existing or now
-	LastActivityAtOverride int64 // 0 = use existing or now (anchored to a file mtime when seeding from disk)
-	IncrementMsg           bool
-	MessageCountSet        int // absolute count to set (overrides existing)
-	HasMessageCount        bool
-	TranscriptPath         string
-	HasTranscript          bool
-	Tokens                 *TokenUsage // if set, replaces session tokens
-	ToolUsageDelta         map[string]int
-	SubagentDelta          int
-	FilesTouchedSet        int // absolute count to set
-	HasFiles               bool
-	BgTasksSet             int
-	HasBgTasks             bool
-	CLIQueued              int
-	HasCLIQueued           bool
+	Tool                       Tool
+	SessionID                  string
+	Cwd                        string
+	HasCwd                     bool
+	Pid                        int
+	HasPid                     bool
+	State                      State
+	HasState                   bool
+	PreserveAwaitingPermission bool
+	PreserveCompleted          bool
+	Message                    string
+	HasMessage                 bool
+	PermissionMessage          string
+	HasPerm                    bool
+	EventKind                  string
+	EventText                  string
+	Title                      string
+	HasTitle                   bool
+	FirstMessage               string
+	HasFirst                   bool
+	Model                      string
+	HasModel                   bool
+	Branch                     string
+	HasBranch                  bool
+	Mode                       string
+	HasMode                    bool
+	Entrypoint                 string
+	HasEntrypoint              bool
+	StartedAtOverride          int64 // 0 = use existing or now
+	LastActivityAtOverride     int64 // 0 = use existing or now (anchored to a file mtime when seeding from disk)
+	IncrementMsg               bool
+	MessageCountSet            int // absolute count to set (overrides existing)
+	HasMessageCount            bool
+	TranscriptPath             string
+	HasTranscript              bool
+	Tokens                     *TokenUsage // if set, replaces session tokens
+	ToolUsageDelta             map[string]int
+	SubagentDelta              int
+	FilesTouchedSet            int // absolute count to set
+	HasFiles                   bool
+	BgTasksSet                 int
+	HasBgTasks                 bool
+	CLIQueued                  int
+	HasCLIQueued               bool
 }
 
 func (s *Store) Upsert(in UpsertInput) *Session {
@@ -389,8 +391,17 @@ func (s *Store) Upsert(in UpsertInput) *Session {
 	case prev != nil:
 		next.Pid = prev.Pid
 	}
+	hasState := in.HasState
+	if hasState && prev != nil {
+		if in.PreserveAwaitingPermission && prev.State == StateAwaitingPermission && in.State != StateAwaitingPermission {
+			hasState = false
+		}
+		if in.PreserveCompleted && (prev.State == StateCompleted || prev.State == StateAbandoned) && in.State != prev.State {
+			hasState = false
+		}
+	}
 	switch {
-	case in.HasState:
+	case hasState:
 		next.State = in.State
 	case prev != nil:
 		next.State = prev.State
@@ -408,7 +419,7 @@ func (s *Store) Upsert(in UpsertInput) *Session {
 	switch {
 	case in.LastActivityAtOverride > 0:
 		next.LastActivityAt = in.LastActivityAtOverride
-	case in.HasState && (in.State == StateCompleted || in.State == StateAbandoned):
+	case hasState && (in.State == StateCompleted || in.State == StateAbandoned):
 		if prev != nil {
 			next.LastActivityAt = prev.LastActivityAt
 		} else {
@@ -427,7 +438,7 @@ func (s *Store) Upsert(in UpsertInput) *Session {
 	//   - entering awaiting-permission: take provided perm/message, fall back to prev
 	//   - any other state transition: clear it
 	//   - no state change: keep prev
-	if in.HasState && in.State == StateAwaitingPermission {
+	if hasState && in.State == StateAwaitingPermission {
 		switch {
 		case in.HasPerm:
 			next.PermissionMessage = in.PermissionMessage
@@ -436,7 +447,7 @@ func (s *Store) Upsert(in UpsertInput) *Session {
 		case prev != nil:
 			next.PermissionMessage = prev.PermissionMessage
 		}
-	} else if in.HasState {
+	} else if hasState {
 		next.PermissionMessage = ""
 	} else if prev != nil {
 		next.PermissionMessage = prev.PermissionMessage
@@ -730,8 +741,10 @@ func (s *Store) tick() {
 		blockers = activePermissionBlockers()
 	}
 	var wakelocks map[string]int64
+	var printChats map[string]bool
 	if needWakelocks {
 		wakelocks = cursorActiveWakelocks()
+		printChats = cursorAgentPrintSnapshot()
 	}
 
 	s.mu.Lock()
@@ -742,12 +755,12 @@ func (s *Store) tick() {
 		var next State
 		switch {
 		case v.State == StateRunning && dt > idleAfter && !(toolCallOpen(v) && dt <= completedAfter):
-			if v.Tool == ToolCursor && wakelocks[v.SessionID] > 0 {
+			if v.Tool == ToolCursor && (wakelocks[v.SessionID] > 0 || printChats[v.SessionID]) {
 				continue
 			}
 			next = StateIdle
 		case v.State == StateIdle && dt > completedAfter:
-			if v.Tool == ToolCursor && wakelocks[v.SessionID] > 0 {
+			if v.Tool == ToolCursor && (wakelocks[v.SessionID] > 0 || printChats[v.SessionID]) {
 				continue
 			}
 			next = StateCompleted

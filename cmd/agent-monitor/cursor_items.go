@@ -93,6 +93,14 @@ func stripXMLBlock(s, tag string) string {
 	}
 }
 
+func isNumberedImageLine(s string) bool {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	return i > 0 && i+1 < len(s) && s[i] == '.' && (s[i+1] == ' ' || s[i+1] == '\t')
+}
+
 func cursorImageNote(raw string) string {
 	inner := cursorTagInner(raw, "image_files")
 	if inner == "" {
@@ -100,10 +108,22 @@ func cursorImageNote(raw string) string {
 	}
 	n := strings.Count(inner, "<image_file>") + strings.Count(inner, "<image_file ")
 	if n == 0 {
+		numbered := 0
+		nonEmpty := 0
 		for _, ln := range strings.Split(inner, "\n") {
-			if strings.TrimSpace(ln) != "" {
-				n++
+			t := strings.TrimSpace(ln)
+			if t == "" {
+				continue
 			}
+			nonEmpty++
+			if isNumberedImageLine(t) {
+				numbered++
+			}
+		}
+		if numbered > 0 {
+			n = numbered
+		} else {
+			n = nonEmpty
 		}
 	}
 	if n <= 1 {
@@ -302,8 +322,9 @@ func cursorItemsFor(threadID, chatDir string) ([]*OItem, []*ORun, error) {
 	cacheKey := threadID + "\x00" + chatDir
 	cursorItemCache.mu.Lock()
 	if c, ok := cursorItemCache.m[cacheKey]; ok && c.stamp == stamp {
+		items, runs := c.items, c.runs
 		cursorItemCache.mu.Unlock()
-		return c.items, c.runs, nil
+		return items, runs, nil
 	}
 	cursorItemCache.mu.Unlock()
 

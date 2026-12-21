@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -65,6 +66,17 @@ func cursorTranscriptFirstPrompt(path string) string {
 	return ""
 }
 
+func cursorTranscriptSessionID(path string) string {
+	base := filepath.Base(path)
+	if id, ok := strings.CutSuffix(base, ".jsonl"); ok && terminalResumePattern.MatchString(id) {
+		return id
+	}
+	if parent := filepath.Base(filepath.Dir(path)); terminalResumePattern.MatchString(parent) {
+		return parent
+	}
+	return ""
+}
+
 func cursorTranscriptItems(threadID, path string) ([]*OItem, []*ORun, error) {
 	st, err := os.Stat(path)
 	if err != nil {
@@ -74,8 +86,9 @@ func cursorTranscriptItems(threadID, path string) ([]*OItem, []*ORun, error) {
 	cacheKey := threadID + "\x00" + path
 	cursorTCache.mu.Lock()
 	if c, ok := cursorTCache.m[cacheKey]; ok && c.stamp == stamp {
+		items, runs := c.items, c.runs
 		cursorTCache.mu.Unlock()
-		return c.items, c.runs, nil
+		return items, runs, nil
 	}
 	cursorTCache.mu.Unlock()
 	f, err := os.Open(path)

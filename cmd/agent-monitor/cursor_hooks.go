@@ -450,8 +450,16 @@ func (s *ApprovalStore) handleCursorEvent(w http.ResponseWriter, r *http.Request
 	}
 
 	if ev, ok := cursorEvents[p.HookEventName]; ok {
+		if p.HookEventName == "beforeSubmitPrompt" && raw != "" && !claudeOwnsID(raw) && p.ParentAgentID == "" && p.SubagentID == "" {
+			recordCursorLivePrompt(raw, p.GenerationID, p.Prompt, countCursorHookImages(p.Attachments), time.Now().UnixMilli())
+		}
 		if store != nil {
 			cursorLifecycle(store, ev, p.hookPayload)
+		}
+		if p.HookEventName == "stop" && raw != "" && !claudeOwnsID(raw) {
+			markCursorLivePromptSettled(raw, p.GenerationID)
+		} else if p.HookEventName == "sessionEnd" && raw != "" && !claudeOwnsID(raw) {
+			clearCursorLivePrompt(raw)
 		}
 		if p.HookEventName == "subagentStop" {
 			subID := p.SubagentID
@@ -497,12 +505,16 @@ func handleCursorAfterAgentThought(st *Store, raw string, p cursorEventPayload) 
 	recordCursorLiveActivity(raw, cursorHookActivity{Event: "afterAgentThought", Text: detail})
 	if st != nil {
 		st.Upsert(UpsertInput{
-			Tool:      ToolCursor,
-			SessionID: raw,
-			Cwd:       p.Cwd,
-			HasCwd:    p.Cwd != "",
-			EventKind: "AfterAgentThought",
-			EventText: detail,
+			Tool:                       ToolCursor,
+			SessionID:                  raw,
+			Cwd:                        p.Cwd,
+			HasCwd:                     p.Cwd != "",
+			State:                      StateRunning,
+			HasState:                   true,
+			PreserveAwaitingPermission: true,
+			PreserveCompleted:          true,
+			EventKind:                  "AfterAgentThought",
+			EventText:                  detail,
 		})
 		st.Touch(sid(ToolCursor, raw))
 	}
@@ -639,16 +651,19 @@ func handleCursorObservationEvent(st *Store, raw string, p cursorEventPayload) {
 		Text:     detail,
 	})
 	if st != nil {
-		in := UpsertInput{
-			Tool:           ToolCursor,
-			SessionID:      raw,
-			Cwd:            p.Cwd,
-			HasCwd:         p.Cwd != "",
-			EventKind:      kind,
-			EventText:      detail,
-			ToolUsageDelta: toolDelta,
-		}
-		st.Upsert(in)
+		st.Upsert(UpsertInput{
+			Tool:                       ToolCursor,
+			SessionID:                  raw,
+			Cwd:                        p.Cwd,
+			HasCwd:                     p.Cwd != "",
+			State:                      StateRunning,
+			HasState:                   true,
+			PreserveAwaitingPermission: true,
+			PreserveCompleted:          true,
+			EventKind:                  kind,
+			EventText:                  detail,
+			ToolUsageDelta:             toolDelta,
+		})
 	}
 	publishCursorChat(raw)
 }

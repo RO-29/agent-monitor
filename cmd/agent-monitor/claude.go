@@ -92,6 +92,9 @@ func handleHook(s *Store, tool Tool, p ClaudeHookPayload) {
 		in.State, in.HasState = StateRunning, true
 		in.EventKind, in.EventText = evt, txt
 		s.Upsert(in)
+		if evt == "UserPromptSubmit" {
+			wakeThreadPush()
+		}
 
 	case "Notification":
 		isPerm := p.NotificationType == "permission_prompt" || p.NotificationType == "elicitation_dialog" || permissionRe.MatchString(msg)

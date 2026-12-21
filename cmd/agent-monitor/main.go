@@ -1365,6 +1365,16 @@ func hookHandler(tool Tool) http.HandlerFunc {
 		}
 		if tool == ToolCursor {
 			adoptCursorPane(p.SessionID)
+			if p.HookEventName == "UserPromptSubmit" {
+				var cp struct {
+					Prompt       string                 `json:"prompt"`
+					GenerationID string                 `json:"generation_id"`
+					Attachments  []cursorHookAttachment `json:"attachments"`
+				}
+				if json.Unmarshal(raw, &cp) == nil {
+					recordCursorLivePrompt(p.SessionID, cp.GenerationID, cp.Prompt, countCursorHookImages(cp.Attachments), time.Now().UnixMilli())
+				}
+			}
 		}
 		if tool == ToolCursor && p.HookEventName == "Stop" {
 			// Cursor at its prompt is idle, not a terminal question waiting for an answer.

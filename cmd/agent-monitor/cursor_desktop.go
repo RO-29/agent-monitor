@@ -632,11 +632,12 @@ func cursorDesktopItemsStamp(composerID string) string {
 		return ""
 	}
 	runTag := cursorSessionRunTag(composerID)
+	liveTag := cursorLivePromptStamp(composerID)
 	key := cursorDesktopDir() + "\x00" + composerID
 	cursorDeskStampCache.mu.Lock()
 	if e, ok := cursorDeskStampCache.m[key]; ok && e.fileStamp == fileStamp {
 		cursorDeskStampCache.mu.Unlock()
-		return e.chatStamp + runTag
+		return e.chatStamp + runTag + liveTag
 	}
 	cursorDeskStampCache.mu.Unlock()
 
@@ -658,7 +659,7 @@ func cursorDesktopItemsStamp(composerID string) string {
 	}
 	cursorDeskStampCache.m[key] = cursorDeskStampEntry{fileStamp: fileStamp, chatStamp: chatStamp}
 	cursorDeskStampCache.mu.Unlock()
-	return chatStamp + runTag
+	return chatStamp + runTag + liveTag
 }
 
 // cursorDesktopItems reads one desktop chat; cached by DB/WAL fileStamp, per-chat chatStamp, and live running state.
@@ -672,8 +673,9 @@ func cursorDesktopItems(threadID, composerID string) ([]*OItem, []*ORun, error) 
 	if fileStamp != "" {
 		cursorDeskCache.mu.Lock()
 		if c, ok := cursorDeskCache.m[cacheKey]; ok && c.fileStamp == fileStamp {
+			items, runs := c.items, c.runs
 			cursorDeskCache.mu.Unlock()
-			return c.items, c.runs, nil
+			return items, runs, nil
 		}
 		cursorDeskCache.mu.Unlock()
 	}
@@ -695,8 +697,9 @@ func cursorDesktopItems(threadID, composerID string) ([]*OItem, []*ORun, error) 
 	if c, ok := cursorDeskCache.m[cacheKey]; ok && c.chatStamp == chatStamp {
 		c.fileStamp = fileStamp
 		cursorDeskCache.m[cacheKey] = c
+		items, runs := c.items, c.runs
 		cursorDeskCache.mu.Unlock()
-		return c.items, c.runs, nil
+		return items, runs, nil
 	}
 	cursorDeskCache.mu.Unlock()
 

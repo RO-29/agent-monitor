@@ -2731,11 +2731,17 @@ func handleCursorDaemonSend(w http.ResponseWriter, r *http.Request) {
 				sreq.TurnOptions = rawOpts
 			}
 		}
+		promptBaseline := captureCursorPromptBaseline(req.SessionID)
 		resp, err := cl.SendMessage(r.Context(), sreq)
 		if err != nil {
 			writeCursorDaemonError(w, err)
 			return
 		}
+		turnID := ""
+		if resp != nil {
+			turnID = strings.TrimSpace(resp.TurnID)
+		}
+		recordCursorLivePromptWithBaseline(req.SessionID, turnID, req.Message, 0, time.Now().UnixMilli(), promptBaseline)
 		writeJSON(w, map[string]any{"ok": true, "action": "send", "result": resp, "transport": "cursor-daemon"})
 	case "interrupt":
 		resp, err := cl.InterruptTurn(r.Context(), &CursorDaemonInterruptTurnRequest{

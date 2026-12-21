@@ -691,6 +691,9 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 	noteCursorHookPid(raw, r.URL.Query().Get("ppid"))
 	upsertCursorUsage(store, raw, p.Model, p.InputTokens, p.OutputTokens, p.CacheReadTokens, p.CacheWriteTokens)
 	markIdle := func() {
+		if !claudeOwnsID(raw) {
+			markCursorLivePromptSettled(raw, "")
+		}
 		if store != nil && !claudeOwnsID(raw) {
 			store.SetState(ToolCursor, raw, StateIdle, "")
 		}
@@ -908,6 +911,7 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 	}
 	title := sessionTitle(sid(ToolCursor, raw))
 	now := time.Now()
+	promptBaseline := captureCursorPromptBaseline(raw)
 
 	clearOnSend := func() {
 		if cursorClearStopped(raw) {
@@ -920,6 +924,9 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 	if cursorOfficialBridge() {
 		if st, err := cursorBridgeSend(raw, text, deliveryMode == "steer"); err == nil {
 			clearOnSend()
+			if st == "sent" {
+				recordCursorLivePromptWithBaseline(raw, "", text, 0, time.Now().UnixMilli(), promptBaseline)
+			}
 			return st, http.StatusOK, nil
 		}
 	}
@@ -927,6 +934,7 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 	if deliveryMode == "steer" && deskAXReady(now) {
 		if err := deskAXRunOp(deskAXOp{Op: "send", ComposerID: raw, TargetTabID: raw, Title: title, Text: text, DeliveryMode: "steer"}, 15*time.Second); err == nil {
 			clearOnSend()
+			recordCursorLivePromptWithBaseline(raw, "", text, 0, time.Now().UnixMilli(), promptBaseline)
 			return "sent", http.StatusOK, nil
 		}
 	}
@@ -962,6 +970,7 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 			if deliveryMode == "queue" {
 				return "queued", http.StatusOK, nil
 			}
+			recordCursorLivePromptWithBaseline(raw, "", text, 0, time.Now().UnixMilli(), promptBaseline)
 			return "sent", http.StatusOK, nil
 		} else {
 			deskErr = err
@@ -971,6 +980,7 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 	if cursorExtWindows(now) > 0 {
 		if err := cursorExtRun("send", raw, text, cwd, true, 12*time.Second); err == nil {
 			clearOnSend()
+			recordCursorLivePromptWithBaseline(raw, "", text, 0, time.Now().UnixMilli(), promptBaseline)
 			return "sent", http.StatusOK, nil
 		} else if deskErr == nil {
 			deskErr = err

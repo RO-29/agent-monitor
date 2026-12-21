@@ -192,8 +192,13 @@ func cursorRecordChat(s *Store, wsDir, chatID, cwd string, cutoff int64) {
 			cwd = c
 		}
 	}
+	prevSess := s.Get(sid(ToolCursor, chatID))
+	if prevSess != nil && strings.HasPrefix(prevSess.TranscriptPath, cursorHostPrefix) {
+		return
+	}
 	ageMs := time.Now().UnixMilli() - mtime
 	state := ClassifyAge(ageMs)
+	printRunning := prevSess != nil && prevSess.Pid > 0 && cursorAgentIsRunningPrintPid(prevSess.Pid)
 
 	in := UpsertInput{
 		Tool: ToolCursor, SessionID: chatID,
@@ -221,6 +226,15 @@ func cursorRecordChat(s *Store, wsDir, chatID, cwd string, cutoff int64) {
 		if state == StateRunning && len(items) > 0 && items[len(items)-1].Kind == "agent" {
 			in.State = StateIdle
 		}
+	}
+	if printRunning {
+		if prevSess.State == StateAwaitingPermission {
+			in.State = StateAwaitingPermission
+		} else {
+			in.State = StateRunning
+		}
+	} else if prevSess != nil && prevSess.State == StateRunning && cursorLivePromptStamp(chatID) != "" {
+		in.State = StateRunning
 	}
 	s.Upsert(in)
 }

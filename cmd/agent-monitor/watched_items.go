@@ -142,16 +142,35 @@ func serveWatchedItems(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	if ref.Path == "" {
-		writeJSON(w, &WatchedItems{ID: ref.ID, Agent: ref.Tool, Items: []*OItem{}, Runs: []*ORun{}})
+		items, runs := []*OItem{}, []*ORun{}
+		var cur int64
+		if ref.Tool == ToolCursor && ref.RawID != "" {
+			if li, lr := applyCursorLivePrompts(ref.ID, ref.RawID, nil, nil); len(li) > 0 {
+				items, runs, cur = li, lr, cursorChatCursor(li, lr)
+			}
+		}
+		res := &WatchedItems{ID: ref.ID, Agent: ref.Tool, Items: items, Runs: runs, Cursor: cur}
+		if after >= 0 && after == res.Cursor {
+			res.Items, res.Runs = []*OItem{}, []*ORun{}
+		} else if after >= 0 {
+			res.Reset = true
+		}
+		writeJSON(w, res)
 		return
 	}
 	if ref.Tool == ToolCursor {
 		read := func() ([]*OItem, []*ORun, error) { return cursorItemsFor(ref.ID, ref.Path) }
+		liveID := ref.RawID
 		if id, ok := strings.CutPrefix(ref.Path, cursorDeskPrefix); ok {
+			liveID = id
 			read = func() ([]*OItem, []*ORun, error) { return cursorDesktopItems(ref.ID, id) }
 		} else if id, ok := strings.CutPrefix(ref.Path, cursorHostPrefix); ok {
+			liveID = id
 			read = func() ([]*OItem, []*ORun, error) { return cursorHostItems(ref.ID, id) }
 		} else if isCursorTranscript(ref.Path) {
+			if sidFromPath := cursorTranscriptSessionID(ref.Path); sidFromPath != "" {
+				liveID = sidFromPath
+			}
 			read = func() ([]*OItem, []*ORun, error) { return cursorTranscriptItems(ref.ID, ref.Path) }
 		}
 		items, runs, err := read()
@@ -162,6 +181,8 @@ func serveWatchedItems(w http.ResponseWriter, r *http.Request, id string) {
 			writeJSONStatus(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
+		// Apply uncommitted in-flight prompts only at the presentation boundary, never inside committed readers.
+		items, runs = applyCursorLivePrompts(ref.ID, liveID, items, runs)
 		res := &WatchedItems{ID: ref.ID, Agent: ToolCursor, Items: items, Runs: runs, Cursor: cursorChatCursor(items, runs)}
 		if after >= 0 && after == res.Cursor {
 			res.Items, res.Runs = []*OItem{}, []*ORun{}

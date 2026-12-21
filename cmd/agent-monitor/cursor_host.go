@@ -144,11 +144,11 @@ func cursorHostFirstPrompt(threadID, sessionID string) string {
 	if dir == "" {
 		return ""
 	}
-	stamp := cursorHostItemsStamp(sessionID)
+	dirStamp := cursorHostDirFileStamp(dir)
 	cacheKey := dir + "\x00" + threadID
-	if stamp != "" {
+	if dirStamp != "" {
 		cursorHostCache.mu.Lock()
-		if c, ok := cursorHostCache.m[cacheKey]; ok && c.fileStamp == stamp && len(c.runs) > 0 && c.runs[0].Prompt != "" {
+		if c, ok := cursorHostCache.m[cacheKey]; ok && (c.fileStamp == dirStamp || strings.HasPrefix(c.fileStamp, dirStamp+"|")) && len(c.runs) > 0 && c.runs[0].Prompt != "" {
 			p := c.runs[0].Prompt
 			cursorHostCache.mu.Unlock()
 			return clipString(cursorPromptTitle(p), 80)
@@ -204,7 +204,7 @@ func cursorHostDirFileStamp(dir string) string {
 	return b.String()
 }
 
-// cursorHostItemsStamp detects SQLite, WAL, meta, or live state changes for a Grok Build session.
+// cursorHostItemsStamp detects SQLite, WAL, meta, live prompt, or run state changes for a Grok Build session.
 func cursorHostItemsStamp(sessionID string) string {
 	dir := cursorHostSessionDir(sessionID)
 	st := cursorHostDirFileStamp(dir)
@@ -215,7 +215,7 @@ func cursorHostItemsStamp(sessionID string) string {
 	if s := sessionFor(sid(ToolCursor, sessionID)); s != nil && s.State == StateAwaitingPermission {
 		stateTag += "|await=1"
 	}
-	return dir + ";" + st + stateTag
+	return dir + ";" + st + stateTag + cursorLivePromptStamp(sessionID)
 }
 
 var cursorHostCache = struct {
@@ -281,19 +281,40 @@ func readCursorHostDiskMeta(dir string) (cursorHostDiskMeta, bool) {
 	return m, true
 }
 
+func cursorHostFinalizeItems(threadID string, rawItems []*OItem, rawRuns []*ORun) ([]*OItem, []*ORun) {
+	runs := rawRuns
+	if s := sessionFor(threadID); s != nil && (s.State == StateRunning || s.State == StateAwaitingPermission) && len(runs) > 0 {
+		last := runs[len(runs)-1]
+		if last != nil && (last.Status != "running" || last.EndedAt != 0) {
+			outRuns := make([]*ORun, len(runs))
+			copy(outRuns, runs)
+			cp := *last
+			cp.Status, cp.EndedAt = "running", 0
+			outRuns[len(outRuns)-1] = &cp
+			runs = outRuns
+		}
+	}
+	return rawItems, runs
+}
+
 // cursorHostItems reads a Grok Build / agent-host-daemon session.sqlite transcript into OItems and ORuns.
 func cursorHostItems(threadID, sessionID string) ([]*OItem, []*ORun, error) {
 	dir := cursorHostSessionDir(sessionID)
 	if dir == "" {
 		return nil, nil, fmt.Errorf("cursor host session %s: %w", sessionID, os.ErrNotExist)
 	}
-	stamp := cursorHostItemsStamp(sessionID)
+	diskStamp := cursorHostDirFileStamp(dir)
+	if s := sessionFor(sid(ToolCursor, sessionID)); s != nil && (s.State == StateRunning || s.State == StateAwaitingPermission) {
+		diskStamp += "|active=1"
+	}
 	cacheKey := dir + "\x00" + threadID
-	if stamp != "" {
+	if diskStamp != "" {
 		cursorHostCache.mu.Lock()
-		if c, ok := cursorHostCache.m[cacheKey]; ok && c.fileStamp == stamp {
+		if c, ok := cursorHostCache.m[cacheKey]; ok && c.fileStamp == diskStamp {
+			cachedItems, cachedRuns := c.items, c.runs
 			cursorHostCache.mu.Unlock()
-			return c.items, c.runs, nil
+			outItems, outRuns := cursorHostFinalizeItems(threadID, cachedItems, cachedRuns)
+			return outItems, outRuns, nil
 		}
 		cursorHostCache.mu.Unlock()
 	}
@@ -428,9 +449,6 @@ func cursorHostItems(threadID, sessionID string) ([]*OItem, []*ORun, error) {
 	}
 
 	items, runs := cursorBuild(threadID, order, blobs, createdAtMs)
-	if s := sessionFor(threadID); s != nil && (s.State == StateRunning || s.State == StateAwaitingPermission) && len(runs) > 0 {
-		runs[len(runs)-1].Status, runs[len(runs)-1].EndedAt = "running", 0
-	}
 	if store != nil && len(items) > 0 {
 		if sess := store.Get(sid(ToolCursor, sessionID)); sess != nil && sess.MessageCount != len(items) {
 			store.Upsert(UpsertInput{
@@ -450,9 +468,10 @@ func cursorHostItems(threadID, sessionID string) ([]*OItem, []*ORun, error) {
 			}
 		}
 	}
-	cursorHostCache.m[cacheKey] = cursorDeskCached{fileStamp: stamp, items: items, runs: runs}
+	cursorHostCache.m[cacheKey] = cursorDeskCached{fileStamp: diskStamp, items: items, runs: runs}
 	cursorHostCache.mu.Unlock()
-	return items, runs, nil
+	outItems, outRuns := cursorHostFinalizeItems(threadID, items, runs)
+	return outItems, outRuns, nil
 }
 
 func parseCursorHostRFC3339Ms(s string) int64 {
@@ -528,7 +547,15 @@ func startCursorHostWatcher(s *Store) {
 			)
 			ctx, cancel := context.WithCancel(context.Background())
 			_ = client.WatchTurns(ctx, "agent-monitor-watcher", func(ev CursorDaemonWatchTurnsEvent) error {
-				if ev.Turn != nil || ev.Ready != nil {
+				if ev.Turn != nil {
+					if ev.Turn.Started != nil && ev.Turn.SessionID != "" {
+						scheduleCursorHostPromptProbe(sockPath, ev.Turn.SessionID, ev.Turn.Started.TurnID, 250*time.Millisecond)
+					} else if ev.Turn.Settled != nil && ev.Turn.SessionID != "" {
+						markCursorLivePromptSettled(ev.Turn.SessionID, ev.Turn.Settled.TurnID)
+					}
+					trigger()
+					wakeThreadPush()
+				} else if ev.Ready != nil {
 					trigger()
 				}
 				return nil
