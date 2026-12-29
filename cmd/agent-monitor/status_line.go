@@ -282,7 +282,7 @@ func codexStatusLine(screen string) []string {
 	var rev []string
 	for i := len(lines) - 1; i >= 0; i-- {
 		t := strings.TrimSpace(lines[i])
-		if t == "" || strings.HasPrefix(t, "›") {
+		if t == "" || isBoxRule(t) || strings.HasPrefix(t, "›") {
 			break
 		}
 		rev = append(rev, t)
@@ -305,11 +305,11 @@ func codexComposerState(screen string) (string, bool) {
 	if len(lines) == 0 {
 		return "", false
 	}
-	// Find the blank line separating the composer from the bottom footer block.
+	// Find the blank line or horizontal rule separating the composer from the bottom footer block.
 	footerStart := len(lines) - 1
 	for footerStart >= 0 {
 		t := strings.TrimSpace(lines[footerStart])
-		if t == "" {
+		if t == "" || isBoxRule(t) {
 			break
 		}
 		if strings.HasPrefix(t, "›") {
@@ -320,6 +320,7 @@ func codexComposerState(screen string) (string, bool) {
 	if footerStart < 0 || footerStart+1 >= len(lines) || !codexFooterBelow(lines[footerStart+1:]) {
 		return "", false
 	}
+	ruled := isBoxRule(strings.TrimSpace(lines[footerStart]))
 	minRow := max(0, len(lines)-20)
 	for i := footerStart - 1; i >= minRow; i-- {
 		// Flush-left assistant bullets mark history above the composer, not an indented draft line.
@@ -331,6 +332,10 @@ func codexComposerState(screen string) (string, bool) {
 			continue
 		}
 		if reCodexMenuRow.MatchString(t) {
+			return "", false
+		}
+		// A ruled composer must be framed by a matching top horizontal rule.
+		if ruled && (i == 0 || !isBoxRule(strings.TrimSpace(lines[i-1]))) {
 			return "", false
 		}
 		out := []string{strings.TrimSpace(strings.TrimPrefix(t, "›"))}

@@ -515,3 +515,60 @@ func TestCodexMultilineDraftAndAskCodexPrompt(t *testing.T) {
 		t.Fatalf("inputs=%v keys=%v", in, keys)
 	}
 }
+
+func TestCodexRuledComposerAndStatusLine(t *testing.T) {
+	withBoxRegistry(t)
+	rule := strings.Repeat("─", 80)
+	footer := "  01a2c0ab-2123-7203-b323-3dc4b1679706 · GPT-6.3-Astra medium · ~/repo · Ready · 0.178.0\n  Standard · 01a2c0ab-2123-7203-b323-3dc4b1679706\n  ← for agents · ? for shortcuts\n"
+	idle := "  >_ OpenAI Codex (v0.178.0)\n     ~/repo\n\n" + rule + "\n› Ask Codex to do anything\n" + rule + "\n" + footer
+
+	text, ready := codexComposerState(idle)
+	if !ready || text != "Ask Codex to do anything" {
+		t.Fatalf("codexComposerState(ruled idle) = (%q, %v), want (%q, true)", text, ready, "Ask Codex to do anything")
+	}
+	if boxDraftFor(ToolCodex, idle) {
+		t.Fatal("boxDraftFor treated ruled placeholder as user draft")
+	}
+	st := codexStatusLine(idle)
+	if len(st) != 3 || strings.HasPrefix(st[0], "─") {
+		t.Fatalf("codexStatusLine(ruled idle) = %q, want 3 footer lines without rule", st)
+	}
+
+	multi := rule + "\n› Review this change\n\n  • Check concurrency\n" + rule + "\n" + footer
+	mtext, mready := codexComposerState(multi)
+	if !mready || !strings.Contains(mtext, "Review this change") || !strings.Contains(mtext, "Check concurrency") {
+		t.Fatalf("codexComposerState(ruled multiline) = (%q, %v)", mtext, mready)
+	}
+
+	// History prompt above a single markdown rule without a top composer rule is not ready.
+	unframed := "› previous request\n" + rule + "\nSome output below\n"
+	if utxt, urdy := codexComposerState(unframed); urdy || utxt != "" {
+		t.Fatalf("unframed history above rule read as composer: (%q, %v)", utxt, urdy)
+	}
+
+	b := &boxHost{codex: true, drawn: true, echo: true}
+	h := serveBoxHost(t, b, os.Getpid(), "")
+	h, err := hostRegistry.Register(hostRegistration{
+		HostID: h.HostID, Pid: os.Getpid(), AgentPid: os.Getpid(), Agent: "codex", Cwd: "/tmp", Socket: h.Socket, TmuxPane: "%61",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevCap := tmuxCaptureFn
+	t.Cleanup(func() { tmuxCaptureFn = prevCap })
+	tmuxCaptureFn = func(string, int, bool) (string, error) {
+		b.mu.Lock()
+		txt := b.box
+		b.mu.Unlock()
+		if txt == "" {
+			txt = "Ask Codex to do anything"
+		}
+		return "  >_ OpenAI Codex (v0.178.0)\n\n" + rule + "\n› " + txt + "\n" + rule + "\n" + footer, nil
+	}
+	if done, err := typeFirstPrompt(h, "fix the ruled composer"); !done || err != nil {
+		t.Fatalf("typeFirstPrompt on ruled Codex box: done=%v err=%v", done, err)
+	}
+	if in, keys := b.got(); len(in) != 1 || in[0] != "fix the ruled composer" || len(keys) != 1 || keys[0] != "Enter" {
+		t.Fatalf("inputs=%v keys=%v", in, keys)
+	}
+}

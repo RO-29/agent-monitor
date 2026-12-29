@@ -1501,7 +1501,7 @@ func mutedInputLines(lines []string) (dropMuted, hasPrompt []bool) {
 			continue
 		}
 		for j := i + 1; j < n; j++ {
-			if strings.TrimSpace(lines[j]) != "" {
+			if sep := strings.TrimSpace(lines[j]); sep != "" && !isBoxRule(sep) {
 				continue
 			}
 			hasFooter := false
@@ -1881,7 +1881,7 @@ func codexQueued(screen string) []string {
 			continue
 		}
 		if inBlock {
-			if t == "" || strings.Contains(low, "tab to queue") || strings.Contains(low, "esc to interrupt") {
+			if t == "" || isBoxRule(t) || strings.Contains(low, "tab to queue") || strings.Contains(low, "esc to interrupt") {
 				inBlock = false
 				continue
 			}
