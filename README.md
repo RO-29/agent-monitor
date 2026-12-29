@@ -4,7 +4,7 @@
 
 agent-monitor is a local Go daemon (`cmd/agent-monitor`) paired with a Rust helper (`rust/am-helper`). It connects to Claude Code, Claude Desktop (Code and Cowork), Codex CLI, Codex Desktop, Cursor, Grok Build, OpenCode, Pi, and Hermes/ACP agents over native sockets, hooks, RPC, and HTTP streams. When an agent asks for permission, hits an error, or finishes a turn, the card appears in the Mac Desk app, the Web app, and the iOS app. Your answer goes straight back to the agent and closes the card on every device. All transcripts, indexes, approvals, and tokens stay on your machine.
 
-Website: [agent-monitor-5xo.pages.dev](https://agent-monitor-5xo.pages.dev)
+Website: [agent-monitor-app.pages.dev](https://agent-monitor-app.pages.dev)
 
 ![agent-monitor architecture and live approval flow](docs/assets/flow.svg)
 
@@ -119,7 +119,7 @@ For copy-paste CLI, hook, bridge, and REST recipes across all eight apps, see [d
 | `rust/am-helper` | Native Rust helper: `run`, `__pty-leader`, `mcp-perm-server`, `hook` |
 | `web` | React 18 + Vite + TypeScript Cursor Glass Workspace (`web/dist` embedded) |
 | `desk` / `ios` | Native macOS Swift app (`agent-monitor.app`) and SwiftUI iOS app |
-| `site` | Cloudflare Pages landing site (`https://agent-monitor-5xo.pages.dev`) |
+| `site` | Cloudflare Pages landing site (`https://agent-monitor-app.pages.dev`) |
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture overview, native transport hierarchy, and design invariants |
 | [docs/V3-SPEC.md](docs/V3-SPEC.md) | Full HTTP, WebSocket, SSE, MCP, and Wave 5 API specification |
 | [docs/EXAMPLES.md](docs/EXAMPLES.md) | Copy-paste CLI, hook, bridge, and REST recipes |
