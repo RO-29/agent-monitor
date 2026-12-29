@@ -267,16 +267,7 @@ func runServer() {
 		writeJSON(w, detail)
 	})
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		// Live tmux panes and drivable panes, for the crowded-terminal warning.
-		tmuxPanes := 0
-		if ps, err := listTmuxPanes(); err == nil {
-			tmuxPanes = len(ps)
-		}
-		writeJSON(w, map[string]any{
-			"ok": true, "sessions": store.Len(), "loading": !sessionsLoaded.Load(),
-			"tmuxPanes": tmuxPanes, "registeredPanes": len(paneRegistry.List()),
-			"machine": selfMachineName(), "level": callerLevel(r).String(),
-		})
+		writeJSON(w, daemonHealthPayload(r))
 	})
 	mux.HandleFunc("/events/claude", hookHandler(ToolClaude))
 	mux.HandleFunc("/events/codex", hookHandler(ToolCodex))
@@ -889,7 +880,7 @@ func runServer() {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(r.URL.Path, "/")
 		if strings.HasPrefix(p, "api/") { // an unknown API path is an error, not the app page
-			writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "no such API route"})
+			writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "no such API route", "code": "no_route"})
 			return
 		}
 		if p != "" && p != "index.html" {
@@ -1226,8 +1217,8 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	// Tells a new client that this daemon pushes needs-you and open-thread changes, and makes it read the list once.
-	send(V3Event{"kind": "needs-you", "push": true, "threads": true})
+	// Tells a new client this daemon's capabilities and makes it read the needs-you list once.
+	send(wsHelloEvent())
 	_ = c.SetReadDeadline(time.Now().Add(wsPongWait))
 	c.SetPongHandler(func(string) error {
 		_ = c.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -1593,4 +1584,60 @@ func handleSessionSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true, "transport": "tmux", "pane": rt.PaneID, "session": rt.SessionName, "host": rt.HostID})
+}
+
+const (
+	daemonAPIVersion       = 2
+	daemonMinClientVersion = 1
+)
+
+var daemonFeatures = []string{
+	"bgRedirect",
+	"continueCwd",
+	"livePrompt",
+	"resolve",
+	"threadWait",
+	"threadWaitSeq",
+}
+
+func daemonHealthPayload(r *http.Request) map[string]any {
+	tmuxPanes := 0
+	if ps, err := listTmuxPanes(); err == nil {
+		tmuxPanes = len(ps)
+	}
+	sessions := 0
+	if store != nil {
+		sessions = store.Len()
+	}
+	regPanes := 0
+	if paneRegistry != nil {
+		regPanes = len(paneRegistry.List())
+	}
+	level := "local"
+	if r != nil {
+		level = callerLevel(r).String()
+	}
+	return map[string]any{
+		"ok":               true,
+		"sessions":         sessions,
+		"loading":          !sessionsLoaded.Load(),
+		"tmuxPanes":        tmuxPanes,
+		"registeredPanes":  regPanes,
+		"machine":          selfMachineName(),
+		"level":            level,
+		"apiVersion":       daemonAPIVersion,
+		"minClientVersion": daemonMinClientVersion,
+		"features":         append([]string(nil), daemonFeatures...),
+	}
+}
+
+func wsHelloEvent() V3Event {
+	return V3Event{
+		"kind":             "needs-you",
+		"push":             true,
+		"threads":          true,
+		"apiVersion":       daemonAPIVersion,
+		"minClientVersion": daemonMinClientVersion,
+		"features":         append([]string(nil), daemonFeatures...),
+	}
 }

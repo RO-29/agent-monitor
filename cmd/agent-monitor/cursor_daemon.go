@@ -2320,10 +2320,7 @@ type CursorDaemonRuntimeSearchOptions struct {
 	AppBundles []string
 }
 
-var cursorDaemonDefaultAppBundles = []string{
-	"/Applications/Grok Build.app",
-	"/Applications/Cursor.app",
-}
+var cursorDaemonDefaultAppBundles = cursorAppBundleCandidates
 
 var (
 	cursorDaemonReVersion     = regexp.MustCompile(`cursorVersion:"([^"]+)"`)

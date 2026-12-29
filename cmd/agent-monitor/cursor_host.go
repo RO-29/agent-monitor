@@ -123,7 +123,7 @@ func cursorHostHasSession(sessionID string) bool {
 	return cursorHostSessionDir(sessionID) != ""
 }
 
-// cursorHostSessionReadable verifies session.sqlite is readable before preferring it over JSONL.
+// cursorHostSessionReadable verifies session.sqlite has both required tables before preferring it over JSONL.
 func cursorHostSessionReadable(sessionID string) bool {
 	dir := cursorHostSessionDir(sessionID)
 	if dir == "" {
@@ -135,7 +135,10 @@ func cursorHostSessionReadable(sessionID string) bool {
 	}
 	defer db.Close()
 	var n int
-	return db.QueryRow(`SELECT 1 FROM sqlite_master WHERE name IN ('ItemTable','cursorDiskKV') LIMIT 1`).Scan(&n) == nil
+	if err := db.QueryRow(`SELECT COUNT(DISTINCT name) FROM sqlite_master WHERE type='table' AND name IN ('ItemTable','cursorDiskKV')`).Scan(&n); err != nil {
+		return false
+	}
+	return n == 2
 }
 
 // cursorHostFirstPrompt returns a bounded title from the first prompt blobs without rebuilding the whole session.

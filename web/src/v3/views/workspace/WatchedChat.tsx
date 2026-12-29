@@ -8,6 +8,7 @@ import { openSubagentLink } from "../../lib/subagentLink";
 import { CostBadge } from "../../components/SpendBits";
 import { insertFor } from "../../../lib/insert";
 import { DetailsBtn, ListShowBtn, TopBarItem, TopReveal } from "./barToggles";
+import { ReaderBarControls, ReaderMenuItems } from "./ReaderControls";
 import { clearSent, useDraft } from "../../../lib/draft";
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -1092,6 +1093,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         <CostBadge cost={row.thread?.costUsd} est={row.thread?.costEstimated} tokens={row.thread?.tokens} />
         {!(paneOf === "main" && openTabs && onCloseTab) && <span className="sp" />}
         <div className="wbar-a">
+          <ReaderBarControls feedRef={scroller} />
           {row.cwd && (
             <button
               type="button"
@@ -1120,6 +1122,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             </button>
           )}
           <BarMenu>
+            <ReaderMenuItems />
+            <div className="wmenu-sep" />
             <TopBarItem />
             <NarrowBarItems status={status} onSide={onSide} />
             <button role="menuitem" onClick={() => shell.openPalette({ thread: row.id, scope: undefined })}>

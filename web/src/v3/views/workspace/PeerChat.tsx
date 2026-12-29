@@ -14,6 +14,7 @@ import { blocksOf, RunBlock, useTick } from "./DrivenChat";
 import { scrollFeedToBottom, syncFeedTopAttr, useKeepPlace, useStickBottom } from "./ScrollJump";
 import { Composer } from "./Composer";
 import { ListShowBtn, TopReveal } from "./barToggles";
+import { ReaderBarControls } from "./ReaderControls";
 import { TermQuestionCard, termQuestionShown, useTermQuestion } from "./TermQuestion";
 import { useWatchedFeed } from "./watched";
 import { PeerSessionNeeds } from "../peers";
@@ -92,6 +93,7 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
         </div>
         <span className="wstat">{row.status}</span>
         <span className="sp" />
+        <ReaderBarControls feedRef={scroller} />
         <span className="wmach" title={`This thread runs on ${machine}. This machine has ${levelText(row.level)} access there.`}>
           {machine} · {levelText(row.level)}
         </span>

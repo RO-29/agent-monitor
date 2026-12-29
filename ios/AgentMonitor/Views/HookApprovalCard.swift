@@ -23,6 +23,7 @@ struct HookApprovalCard: View {
     @State private var showInput = false
     @State private var groupOpen = false
     @State private var groupBusy = false
+    @State private var confirmPending: (body: DecideBody, label: String)?
 
     /// Pending requests that one Always rule would cover, this one included.
     private var sameGroup: [Approval] {
@@ -79,6 +80,29 @@ struct HookApprovalCard: View {
             default: return nil
             }
         }
+        .confirmationDialog(
+            "Allow high-risk action?",
+            isPresented: Binding(get: { confirmPending != nil }, set: { if !$0 { confirmPending = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let pending = confirmPending {
+                Button("Confirm \(pending.label)", role: .destructive) {
+                    confirmPending = nil
+                    commitSend(pending.body, label: pending.label)
+                }
+            }
+            Button("Cancel", role: .cancel) { confirmPending = nil }
+        } message: {
+            Text(highRiskConfirmMessage)
+        }
+    }
+
+    private var highRiskConfirmMessage: String {
+        let target = a.command ?? a.summary
+        if !a.riskReason.isEmpty {
+            return "\(a.riskReason)\n\n\(target)"
+        }
+        return target
     }
 
     private var sentToTerminalBody: some View {
@@ -590,11 +614,21 @@ struct HookApprovalCard: View {
 
     private func send(_ body: DecideBody) {
         guard !locked, store.pendingDecisions[a.id] == nil else { return }
+        let label = decisionLabel(body)
+        if a.needsConfirm(body) {
+            confirmPending = (body, label)
+            return
+        }
+        commitSend(body, label: label)
+    }
+
+    private func commitSend(_ body: DecideBody, label: String) {
+        guard !locked, store.pendingDecisions[a.id] == nil else { return }
         DraftStore.shared.clear(prefix: "ask:\(a.id):")
         error = nil
         denyOpen = false
         decided = body.behavior == "allow" ? "allow" : "deny"
-        withAnimation(.snappy) { store.queueDecision(a, body, label: decisionLabel(body)) }
+        withAnimation(.snappy) { store.queueDecision(a, body, label: label) }
     }
 
     private func decisionLabel(_ b: DecideBody) -> String {

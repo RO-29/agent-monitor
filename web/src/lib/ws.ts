@@ -192,9 +192,24 @@ function handle(e: ServerEvent) {
   let changed = true;
   let muxChanged = false;
   // A new socket sends the snapshot, then a hello saying whether the daemon pushes open-thread changes.
-  const k = (e as { kind: string; threads?: boolean }).kind;
-  if (k === "snapshot") threadPush = false;
-  else if (k === "needs-you" && (e as { threads?: boolean }).threads) threadPush = true;
+  const hello = e as { kind: string; threads?: boolean; apiVersion?: number; features?: string[]; peerPush?: Record<string, boolean> };
+  if (hello.kind === "snapshot") {
+    threadPush = false;
+    daemonApiVersion = 0;
+    daemonFeatures.clear();
+    peerPushMap.clear();
+  } else if (hello.kind === "needs-you") {
+    if (hello.threads) threadPush = true;
+    if (typeof hello.apiVersion === "number") daemonApiVersion = hello.apiVersion;
+    if (Array.isArray(hello.features)) {
+      daemonFeatures.clear();
+      for (const f of hello.features) if (typeof f === "string") daemonFeatures.add(f);
+    }
+    if (hello.peerPush && typeof hello.peerPush === "object") {
+      peerPushMap.clear();
+      for (const [m, ok] of Object.entries(hello.peerPush)) peerPushMap.set(m, !!ok);
+    }
+  }
   switch (e.kind) {
     case "snapshot":
       seenSnapshot = true;
@@ -416,8 +431,17 @@ export function onLiveMuxChange(cb: Listener): () => void {
   return () => muxListeners.delete(cb);
 }
 let threadPush = false;
-/** True while the socket is open to a daemon that pushes open-thread changes. */
-export const threadPushOn = () => threadPush && state.connected;
+let daemonApiVersion = 0;
+const daemonFeatures = new Set<string>();
+const peerPushMap = new Map<string, boolean>();
+/** True while the socket is open to a daemon (or push-capable peer) that pushes open-thread changes. */
+export const threadPushOn = (machine?: string) => {
+  if (!threadPush || !state.connected) return false;
+  if (!machine) return true;
+  return peerPushMap.get(machine) === true;
+};
+export const daemonVersion = () => daemonApiVersion;
+export const hasDaemonFeature = (name: string) => daemonFeatures.has(name);
 
 /** Subscribe to raw WS events (segment, chapter, perm-add, …). Returns unsubscribe. */
 export function onLiveEvent(l: EventListener): () => void {

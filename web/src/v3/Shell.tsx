@@ -4,7 +4,8 @@ import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import type { Session } from "../api/types";
 import { Boundary } from "./components/Boundary";
 import { useNotifications } from "../app/notify";
-import { KEYS, useBoolPref, useTheme } from "../app/prefs";
+import { KEYS, setProseFont, setReaderMode, useBoolPref, useProseFont, useReaderMode, useTheme, type ReaderMode } from "../app/prefs";
+import { registerDeskBridge } from "./bridge";
 import { dismissToast, showToast, useToasts } from "../app/toast";
 import { setNeedCount } from "../lib/title";
 import PaneBridge from "../components/bridge/PaneBridge";
@@ -105,10 +106,48 @@ function MenuBody({ path, onTheme, theme, notifyOn, onNotify }: { path: string; 
           <small>{r.note}</small>
         </Link>
       ))}
+      <div className="mh">Reading</div>
+      <ReadingMenuPrefs />
       <div className="mh">This browser</div>
       <Switch className="mi" flash on={theme === "dark"} label="Dark theme" onChange={() => onTheme()} />
       <Switch className="mi" flash on={notifyOn} label="Browser alerts" hint="New approvals while this tab is hidden" onChange={() => onNotify()} />
       <ApproveKeysToggle />
+    </>
+  );
+}
+
+const READER_MODES: { id: ReaderMode; label: string }[] = [
+  { id: "calm", label: "Calm" },
+  { id: "technical", label: "Technical" },
+  { id: "focus", label: "Focus" },
+];
+
+function ReadingMenuPrefs() {
+  const mode = useReaderMode();
+  const font = useProseFont();
+  return (
+    <>
+      <div className="wread-row">
+        <span>Reading mode</span>
+        <span className="wread-seg" role="group" aria-label="Reading mode">
+          {READER_MODES.map((m) => (
+            <button key={m.id} type="button" className={mode === m.id ? "on" : ""} onClick={() => setReaderMode(m.id)}>
+              {m.label}
+            </button>
+          ))}
+        </span>
+      </div>
+      <div className="wread-row">
+        <span>Prose font</span>
+        <span className="wread-seg" role="group" aria-label="Prose font">
+          <button type="button" className={font === "serif" ? "on" : ""} onClick={() => setProseFont("serif")}>
+            Serif
+          </button>
+          <button type="button" className={font === "sans" ? "on" : ""} onClick={() => setProseFont("sans")}>
+            Sans
+          </button>
+        </span>
+      </div>
     </>
   );
 }
@@ -177,11 +216,14 @@ function ThemeGlyph({ dark }: { dark: boolean }) {
 
 export default function V3Shell() {
   useEffect(startV3Live, []);
+  useEffect(() => registerDeskBridge({ layout: true, pause: false }), []);
   const live = useLive();
   const st = useV3();
   const loc = useLocation();
   const nav = useNavigate();
   const [theme, toggleTheme] = useTheme();
+  const reader = useReaderMode();
+  const proseFont = useProseFont();
   const [notifyOn, setNotify] = useBoolPref(KEYS.notify, true);
   const toasts = useToasts();
   // Escape closes the newest toast first.
@@ -348,7 +390,7 @@ export default function V3Shell() {
   return (
     <Ctx.Provider value={ctx}>
       <SubagentOpenCtx.Provider value={openSubagent}>
-      <div className="v3">
+      <div className="v3" data-reader={reader} data-prose-font={proseFont}>
         <div className="shell desk">
           <div className="main">
             {!onWorkspace && (

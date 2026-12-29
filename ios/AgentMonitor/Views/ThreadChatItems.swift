@@ -69,6 +69,7 @@ struct WorkingPulse: View {
 struct ChatItemView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.focusReader) private var focusReader
     @ScaledMetric(relativeTo: .subheadline) private var compactIconWidth: CGFloat = 16
     @ScaledMetric(relativeTo: .subheadline) private var compactDotBaseline: CGFloat = 4.5
     let item: WItem
@@ -143,14 +144,14 @@ struct ChatItemView: View {
             .onTapGesture { if selecting { onSelect() } }
             .accessibilityAddTraits(selecting && selected ? .isSelected : [])
         case "agent":
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
                     AgentGlyph(agent: agent, size: 11)
                     Text(agentName(agent)).font(.caption.weight(.medium)).foregroundStyle(Tok.muted)
-                    Text(clock(item.startedAt)).font(.caption2.monospacedDigit()).foregroundStyle(Tok.muted.opacity(0.8))
+                    Text(clock(item.startedAt)).font(.caption2.monospacedDigit()).foregroundStyle(Tok.muted)
                 }
                 .accessibilityElement(children: .combine)
-                FoldedProse(text: item.text, size: isCompact ? 17 : 15)
+                FoldedProse(text: item.text, size: isCompact ? 17 : (focusReader ? 17 : 15))
                     .contextMenu { CopyMenuItems(markdown: item.text) }
                 if !selecting && !item.text.isEmpty {
                     HStack(spacing: 2) {

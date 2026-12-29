@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -168,24 +169,35 @@ func opencodeDBAggregate(db *sql.DB, id string, detailOut *SessionDetail, maxMes
 		}
 		msgs = append(msgs, rec)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return opencodeAggregate{}, err
+	}
 	rows.Close()
 	parts := map[string][]opencodePartRec{}
 	prow, err := db.Query(`SELECT id, message_id, data FROM part WHERE session_id = ? AND length(data) <= ? ORDER BY id`, id, opencodeJSONMax)
-	if err == nil {
-		for prow.Next() {
-			var pid, mid, data string
-			if prow.Scan(&pid, &mid, &data) != nil {
-				continue
-			}
-			var p opencodePartRec
-			if json.Unmarshal([]byte(data), &p) != nil {
-				continue
-			}
-			p.ID, p.MessageID = pid, mid
-			parts[mid] = append(parts[mid], p)
-		}
-		prow.Close()
+	if err != nil {
+		return opencodeAggregate{}, err
 	}
+	for prow.Next() {
+		var pid, mid, data string
+		if err := prow.Scan(&pid, &mid, &data); err != nil {
+			prow.Close()
+			return opencodeAggregate{}, fmt.Errorf("opencode part scan: %w", err)
+		}
+		var p opencodePartRec
+		if err := json.Unmarshal([]byte(data), &p); err != nil {
+			prow.Close()
+			return opencodeAggregate{}, fmt.Errorf("opencode part %s decode: %w", pid, err)
+		}
+		p.ID, p.MessageID = pid, mid
+		parts[mid] = append(parts[mid], p)
+	}
+	if err := prow.Err(); err != nil {
+		prow.Close()
+		return opencodeAggregate{}, err
+	}
+	prow.Close()
 	return aggregateOpencode(msgs, func(mid string) []opencodePartRec { return parts[mid] }, detailOut, maxMessages), nil
 }
 

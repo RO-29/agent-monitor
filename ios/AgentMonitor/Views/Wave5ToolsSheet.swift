@@ -299,7 +299,12 @@ struct Wave5ToolsSheet: View {
                         Task {
                             await runAction(nil) {
                                 let res = try await api.codexHooksQueueFollowup(sessionId: rawSessionID, prompt: prompt)
-                                followupText = ""
+                                guard res.ok == true else {
+                                    throw APIError(message: res.error ?? "Codex did not confirm the follow-up. Your draft was kept.")
+                                }
+                                if followupText.trimmingCharacters(in: .whitespacesAndNewlines) == prompt {
+                                    followupText = ""
+                                }
                                 queuedFollowupCount = res.queued
                                 return "Queued Stop follow-up."
                             }
@@ -330,7 +335,12 @@ struct Wave5ToolsSheet: View {
                     Task {
                         await runAction(nil) {
                             let r = try await api.codexDesktopWake(threadId: rawSessionID, message: payload)
-                            wakeText = ""
+                            guard r.ok == true else {
+                                throw APIError(message: r.error ?? "Codex Desktop did not confirm wake. Your draft was kept.")
+                            }
+                            if !msg.isEmpty && wakeText.trimmingCharacters(in: .whitespacesAndNewlines) == msg {
+                                wakeText = ""
+                            }
                             let tr = Wave5Transport.info(for: r.transport)?.label ?? "Codex Wake"
                             return "Woke Desktop thread via \(tr)."
                         }
@@ -802,13 +812,14 @@ struct Wave5ToolsSheet: View {
 
     private func runAction(_ pendingMsg: String?, _ work: () async throws -> String) async {
         busy = true
-        if let pendingMsg { note = pendingMsg }
+        note = pendingMsg
         err = nil
         defer { busy = false }
         do {
             note = try await work()
             await refreshAll()
         } catch {
+            note = nil
             err = error.localizedDescription
         }
     }

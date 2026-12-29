@@ -413,6 +413,7 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
     st.current = { sessionId: "", items: new Map(), runs: new Map(), cursor: 0, more: false, earlier: undefined, loaded: false };
     setMode("probe");
     setError("");
+    setBusy(false);
     setVer((v) => v + 1);
     if (!sessionId) return;
     let alive = true;
@@ -450,12 +451,13 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
           probing = false;
           if (!alive || done) return;
           const routeMissing =
-            isMissing(e) &&
-            (!(e instanceof ApiError) ||
-              e.status === 405 ||
-              e.status === 501 ||
-              e.message === "endpoint not available" ||
-              /404 page not found/i.test(e.message));
+            (e instanceof ApiError && (e.code === "no_route" || e.code === "route_not_proxied")) ||
+            (isMissing(e) &&
+              (!(e instanceof ApiError) ||
+                e.status === 405 ||
+                e.status === 501 ||
+                e.message === "endpoint not available" ||
+                /no such api route|404 page not found/i.test(e.message)));
           if (routeMissing) {
             stopProbeWatch();
             if (machine) setError(`${machine} has no transcript for this session, or it runs an older agent-monitor (${e.message})`);
@@ -532,7 +534,7 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
         again.current = true;
         return;
       }
-      if (threadPushOn() && Date.now() - last < PUSHED_POLL_MS) return;
+      if (threadPushOn(machine) && Date.now() - last < PUSHED_POLL_MS) return;
       last = Date.now();
       void poll();
     }, live ? 2000 : 5000);
@@ -556,10 +558,12 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
 
   const loadEarlier = async () => {
     const s = st.current;
-    if (busy || s.earlier == null) return;
+    const reqSid = sessionId;
+    if (busy || s.earlier == null || !reqSid) return;
     setBusy(true);
     try {
-      const r = await p7.watchedItems(sessionId, { before: s.earlier }, machine);
+      const r = await p7.watchedItems(reqSid, { before: s.earlier }, machine);
+      if (st.current !== s) return;
       // Older items go first in the map, so items with equal start times keep their transcript order across the seam.
       const items = new Map<string, OItem>();
       for (const it of r.items || []) if (!s.items.has(it.id)) items.set(it.id, it);
@@ -570,9 +574,10 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
       s.earlier = r.earlier;
       setVer((v) => v + 1);
     } catch (e) {
-      setError((e as Error).message);
+      if (st.current === s) setError((e as Error).message);
+    } finally {
+      if (st.current === s) setBusy(false);
     }
-    setBusy(false);
   };
 
   const feed = useMemo<WatchedFeed | null>(() => {

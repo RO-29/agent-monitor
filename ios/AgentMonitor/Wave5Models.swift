@@ -282,6 +282,7 @@ struct CodexFollowupResponse: Decodable {
     var ok: Bool? = nil
     var sessionId: String? = nil
     var queued: Int? = nil
+    var error: String? = nil
 }
 
 struct CodexBridgePendingApproval: Decodable, Hashable {
@@ -353,6 +354,7 @@ struct CodexWakeResponse: Decodable {
     var ok: Bool? = nil
     var threadId: String? = nil
     var transport: String? = nil
+    var error: String? = nil
 }
 
 // MARK: - Cursor daemon responses

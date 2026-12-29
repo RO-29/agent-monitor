@@ -37,8 +37,12 @@ private let kFocusSearch = """
 const ws = document.querySelector('.ws');
 if (!ws) return false;
 if (window.matchMedia('(max-width:760px)').matches && ws.classList.contains('has-sel')) return false;
-if (ws.classList.contains('lay-l') && window.matchMedia('(min-width:761px)').matches && window.__amLayout?.().left && window.__amToggle) {
-  window.__amToggle('left');
+if (ws.classList.contains('lay-l') && window.matchMedia('(min-width:761px)').matches) {
+  const lay = window.__amBridge?.getLayout?.() ?? (typeof window.__amLayout === 'function' ? window.__amLayout() : null);
+  if (lay?.left) {
+    if (window.__amBridge?.toggleLayout) window.__amBridge.toggleLayout('left');
+    else if (typeof window.__amToggle === 'function') window.__amToggle('left');
+  }
 }
 const list = ws.querySelector('.wlist-col');
 const tryFocus = () => {
@@ -61,8 +65,8 @@ return await new Promise((resolve) => {
 });
 """
 
-private let kLightCanvas = NSColor(srgbRed: 249.0 / 255.0, green: 249.0 / 255.0, blue: 249.0 / 255.0, alpha: 1)
-private let kDarkCanvas = NSColor(srgbRed: 25.0 / 255.0, green: 25.0 / 255.0, blue: 25.0 / 255.0, alpha: 1)
+private let kLightCanvas = NSColor(srgbRed: 251.0 / 255.0, green: 250.0 / 255.0, blue: 247.0 / 255.0, alpha: 1)
+private let kDarkCanvas = NSColor(srgbRed: 26.0 / 255.0, green: 25.0 / 255.0, blue: 23.0 / 255.0, alpha: 1)
 
 private let kCanvasBg = NSColor(name: nil) { app in
     app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? kDarkCanvas : kLightCanvas
@@ -78,6 +82,13 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
     private var offlineShown = false
     private var crashes: [Date] = []
     private var lastWakeAt: Date = .distantPast
+    private(set) var bridgeReady = false
+    private(set) var bridgeVersion = 0
+    private(set) var bridgeFeatures: Set<String> = []
+
+    func supports(_ feature: String) -> Bool {
+        !bridgeReady || bridgeFeatures.contains(feature)
+    }
 
     // Path, query and fragment of the current daemon page, or nil for anything else.
     var path: String? {
@@ -210,7 +221,7 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         let now = Date()
         guard now.timeIntervalSince(lastWakeAt) >= 1.5 else { return }
         lastWakeAt = now
-        web.evaluateJavaScript("window.__amWake && window.__amWake()", completionHandler: nil)
+        web.evaluateJavaScript("(() => { const b = window.__amBridge; if (b && typeof b.wake === 'function') b.wake(); else if (typeof window.__amWake === 'function') window.__amWake(); })()", completionHandler: nil)
     }
 
     func windowWillClose(_ n: Notification) {
@@ -225,7 +236,8 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
     @objc func toggleLeft() { toggleBar("left") }
     @objc func toggleRight() { toggleBar("right") }
     private func toggleBar(_ b: String) {
-        web.evaluateJavaScript("window.__amToggle ? window.__amToggle('\(b)') : null") { r, _ in (NSApp.delegate as? AppDelegate)?.layoutRead(r) }
+        let js = "(() => { const br = window.__amBridge; if (br && typeof br.toggleLayout === 'function') return br.toggleLayout('\(b)'); return typeof window.__amToggle === 'function' ? window.__amToggle('\(b)') : null; })()"
+        web.evaluateJavaScript(js) { r, _ in (NSApp.delegate as? AppDelegate)?.layoutRead(r) }
     }
     func showLayout(_ l: [String: Bool]) {
         // Layout toggles live in the web sidebar and top tab bar.
@@ -289,19 +301,50 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         offline(e)
     }
 
-    // After each load, read the page's appearance and approval-key settings so the menus show them.
+    // After each load, probe the versioned bridge (with legacy fallback) so menus reflect supported capabilities.
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
         syncTitlebarInset()
-        w.evaluateJavaScript("[window.__amTheme ? window.__amTheme() : '', window.__amApproveKeys ? window.__amApproveKeys() : null, window.__amLayout ? window.__amLayout() : null]") { r, _ in
-            guard let a = r as? [Any], let d = NSApp.delegate as? AppDelegate else { return }
-            if let t = a.first as? String, !t.isEmpty { d.appearanceRead(t) }
-            if a.count > 1, let k = a[1] as? Bool { d.approveKeys = k }
-            if a.count > 2 { d.layoutRead(a[2]) }
+        let probe = """
+        (() => {
+          const b = window.__amBridge;
+          if (b && typeof b === 'object' && typeof b.version === 'number') {
+            const feats = Object.keys(b.features || {}).filter(k => !!b.features[k]);
+            return {
+              version: b.version,
+              features: feats,
+              theme: typeof b.getTheme === 'function' ? b.getTheme() : '',
+              approveKeys: typeof b.approveKeys === 'function' ? b.approveKeys() : null,
+              layout: typeof b.getLayout === 'function' ? b.getLayout() : null
+            };
+          }
+          const feats = [];
+          if (typeof window.__amTheme === 'function' || typeof window.__amSetTheme === 'function') feats.push('theme');
+          if (typeof window.__amLayout === 'function' && typeof window.__amToggle === 'function') feats.push('layout');
+          if (typeof window.__amApproveKeys === 'function') feats.push('approveKeys');
+          if (typeof window.__amWake === 'function') feats.push('wake');
+          return {
+            version: 0,
+            features: feats,
+            theme: typeof window.__amTheme === 'function' ? window.__amTheme() : '',
+            approveKeys: typeof window.__amApproveKeys === 'function' ? window.__amApproveKeys() : null,
+            layout: typeof window.__amLayout === 'function' ? window.__amLayout() : null
+          };
+        })()
+        """
+        w.evaluateJavaScript(probe) { [weak self] r, _ in
+            guard let self, let info = r as? [String: Any], let d = NSApp.delegate as? AppDelegate else { return }
+            self.bridgeReady = true
+            self.bridgeVersion = (info["version"] as? NSNumber)?.intValue ?? 0
+            self.bridgeFeatures = Set((info["features"] as? [String]) ?? [])
+            if let t = info["theme"] as? String, !t.isEmpty { d.appearanceRead(t) }
+            if let k = info["approveKeys"] as? Bool { d.approveKeys = k }
+            if let l = info["layout"] { d.layoutRead(l) }
         }
     }
 
     func setTheme(_ mode: String) {
-        web.evaluateJavaScript("window.__amSetTheme && window.__amSetTheme('\(mode)', true)", completionHandler: nil)
+        let js = "(() => { const b = window.__amBridge; if (b && typeof b.setTheme === 'function') b.setTheme('\(mode)', true); else if (typeof window.__amSetTheme === 'function') window.__amSetTheme('\(mode)', true); })()"
+        web.evaluateJavaScript(js, completionHandler: nil)
         applyAppearance(mode)
     }
     func applyAppearance(_ mode: String) {

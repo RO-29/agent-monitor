@@ -537,7 +537,8 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
     @objc private func closeClicked() { hide(user: true) }
 
     private func pause(_ on: Bool) {
-        web.evaluateJavaScript("window.__amPause && window.__amPause(\(on ? "true" : "false"))", completionHandler: nil)
+        let v = on ? "true" : "false"
+        web.evaluateJavaScript("(() => { const b = window.__amBridge; if (b && typeof b.pause === 'function') b.pause(\(v)); else if (typeof window.__amPause === 'function') window.__amPause(\(v)); })()", completionHandler: nil)
     }
 
     // canJoinAllSpaces can lapse for a regular app; ordering front on each Space change keeps it there.
@@ -605,7 +606,8 @@ final class ApprovalsWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWin
 
     // Sets the page's theme mode silently, then matches the frame to the page.
     func setTheme(_ mode: String) {
-        web.evaluateJavaScript("window.__amSetTheme && window.__amSetTheme('\(mode)', true)") { [weak self] _, _ in self?.syncFrame() }
+        let js = "(() => { const b = window.__amBridge; if (b && typeof b.setTheme === 'function') b.setTheme('\(mode)', true); else if (typeof window.__amSetTheme === 'function') window.__amSetTheme('\(mode)', true); })()"
+        web.evaluateJavaScript(js) { [weak self] _, _ in self?.syncFrame() }
     }
 
     // Reads the frame colors from the page's CSS variables, so the native strip matches either theme.

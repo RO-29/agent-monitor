@@ -13,6 +13,7 @@ import { SetupCard } from "./SetupCard";
 import { buildWRows, peerRows, treeOf, visualOrder } from "./rows";
 import { parsePeerKey, peerKey, useFleet, type PeerThread } from "../../api/fleet";
 import { rowFromSession } from "./handover";
+import { ApiError } from "../../api/client";
 import { p7, type ResolvedSession, type SessionChild } from "../../api/p7";
 import { cancelPendingSubagentNav } from "../../lib/subagentLink";
 import type { Tool } from "../../../api/types";
@@ -85,17 +86,27 @@ export default function Workspace() {
   const directWatched =
     peerSel ? undefined : selRow?.mode === "watched" ? selRow.watched : !orch.threads.has(sel || "") ? watchedRows.find((r) => r.id === sel) || (bareSession ? rowFromSession(bareSession) : undefined) : undefined;
   // Fallback resolve lets links to older or decayed local and peer subagent transcripts open instead of NotFound.
-  const [resolved, setResolved] = useState<{ sel: string; data: ResolvedSession | null } | null>(null);
+  const [resolved, setResolved] = useState<{ sel: string; nonce: number; data: ResolvedSession | null; state: "ok" | "not_found" | "error"; error?: string } | null>(null);
+  const [resolveNonce, setResolveNonce] = useState(0);
   const [resolvedTitles, setResolvedTitles] = useState<Record<string, string>>({});
   const needLocalResolve = !!sel && !peerSel && !directWatched && !orch.threads.has(sel);
   const needPeerResolve = !!sel && !!peerSel && !selRow?.peer && !!fleet.at && fleet.machines.some((m) => m.name === peerSel.machine && m.status === "online");
   const needResolve = needLocalResolve || needPeerResolve;
+  const retryResolve = () => {
+    setResolved(null);
+    setResolveNonce((n) => n + 1);
+  };
   useEffect(() => {
     cancelPendingSubagentNav();
   }, [sel]);
   useEffect(() => {
+    if (live.connected && resolved?.sel === sel && resolved?.state === "error") {
+      setResolveNonce((n) => n + 1);
+    }
+  }, [live.connected]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
     if (!needResolve || !sel) return;
-    if (resolved?.sel === sel) return;
+    if (resolved?.sel === sel && (resolved.state !== "error" || resolved.nonce === resolveNonce)) return;
     let alive = true;
     const reqId = peerSel ? peerSel.id : sel;
     const reqMachine = peerSel?.machine;
@@ -106,20 +117,25 @@ export default function Workspace() {
         const canonSel = ok ? (reqMachine ? peerKey(reqMachine, ok.id) : ok.id) : sel;
         if (ok?.title) setResolvedTitles((prev) => (prev[canonSel] === ok.title ? prev : { ...prev, [canonSel]: ok.title! }));
         if (ok && canonSel !== sel) {
-          setResolved({ sel: canonSel, data: ok });
+          setResolved({ sel: canonSel, nonce: resolveNonce, data: ok, state: "ok" });
           nav(`/w/${encodeURIComponent(canonSel)}${loc.search}`, { replace: true });
           return;
         }
-        setResolved({ sel, data: ok });
+        setResolved({ sel, nonce: resolveNonce, data: ok, state: ok ? "ok" : "not_found" });
       },
-      () => {
-        if (alive) setResolved({ sel, data: null });
+      (e: unknown) => {
+        if (!alive) return;
+        if (e instanceof ApiError && e.status === 404) {
+          setResolved({ sel, nonce: resolveNonce, data: null, state: "not_found" });
+        } else {
+          setResolved({ sel, nonce: resolveNonce, data: null, state: "error", error: (e as Error)?.message || "Resolve request failed" });
+        }
       },
     );
     return () => {
       alive = false;
     };
-  }, [needResolve, sel, peerSel?.id, peerSel?.machine, loc.search, nav, resolved?.sel]);
+  }, [needResolve, sel, peerSel?.id, peerSel?.machine, loc.search, nav, resolved?.sel, resolved?.state, resolved?.nonce, resolveNonce]);
   const resolvedRow = useMemo<Row | undefined>(() => {
     if (!needLocalResolve || !sel || resolved?.sel !== sel || !resolved.data?.resolved) return undefined;
     const d = resolved.data;
@@ -170,6 +186,7 @@ export default function Workspace() {
     };
     return peerRows([synth])[0];
   }, [needPeerResolve, peerSel, sel, resolved, fleet.machines]);
+  const resolveFailed = needResolve && resolved?.sel === sel && resolved.state === "error";
   const resolvingSel = needResolve && resolved?.sel !== sel;
   const rawWatchedSel = directWatched || resolvedRow;
   const drivenId = sel && !rawWatchedSel && !peerSel ? sel : undefined;
@@ -363,7 +380,12 @@ export default function Workspace() {
         <PeerChat key={activePeerRow.id} row={activePeerRow} onBack={back} />
       </Suspense>
     ) : (
-      <NotFoundChat status={resolvingSel ? "loading" : fleet.at ? (fleet.machines.some((m) => m.name === peerSel.machine && m.status === "online") ? "missing" : "error") : "loading"} onBack={back} />
+      <NotFoundChat
+        status={resolvingSel ? "loading" : resolveFailed ? "error" : fleet.at ? (fleet.machines.some((m) => m.name === peerSel.machine && m.status === "online") ? "missing" : "error") : "loading"}
+        error={resolveFailed ? resolved?.error : undefined}
+        onRetry={resolveFailed ? retryResolve : undefined}
+        onBack={back}
+      />
     );
   } else if (watchedSel) {
     main = <WatchedChat key={watchedSel.id} row={watchedSel} feed={wfeed} onBack={back} onSide={onSide} onSplit={fits ? toggleSplit : undefined} isSplit={split} tab={tabSid} onTab={setTab} hit={hit && (!hit.session || hit.session === tabSid || !members.includes(hit.session)) ? hit : null} kids={kids.data} linkedPage={linkedPage} openTabs={tabs} onCloseTab={closeTab} externalFocusKey={sideFocusKid} onExternalFocusHandled={() => setSideFocusKid("")} />;
@@ -371,7 +393,15 @@ export default function Workspace() {
   } else if (detail) {
     main = <DrivenChat key={detail.thread.id} detail={detail} onBack={back} onSide={onSide} onSplit={fits ? toggleSplit : undefined} isSplit={split} hit={hit} linkedPage={linkedPage} tabs={tabs} onCloseTab={closeTab} />;
     side = <DrivenSide key={"side:" + detail.thread.id} detail={detail} onClose={closeRightPanel} />;
-  } else main = <NotFoundChat status={(v.threadsStatus === "loading" && status !== "missing") || resolvingSel ? "loading" : status} onBack={back} />;
+  } else
+    main = (
+      <NotFoundChat
+        status={(v.threadsStatus === "loading" && status !== "missing") || resolvingSel ? "loading" : resolveFailed ? "error" : status}
+        error={resolveFailed ? resolved?.error : undefined}
+        onRetry={resolveFailed ? retryResolve : undefined}
+        onBack={back}
+      />
+    );
 
   const activeRightPanel = rightMode === "approvals" ? <ApprovalsSidePanel onClose={closeRightPanel} /> : side;
   const panelVisible = !split && !!activeRightPanel && (fits ? !lay.right : sideOpen);

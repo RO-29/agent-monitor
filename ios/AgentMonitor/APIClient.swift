@@ -174,13 +174,22 @@ struct APIClient {
 
     // The daemon wraps list snapshots in an object keyed by kind (and omits the
     // key entirely when empty), so decode a wrapper with an optional array.
-    private struct SessionsWrap: Decodable { var sessions: [Session]? }
+    private struct SessionsWrap: Decodable {
+        var sessions: [Lossy<Session>]?
+    }
     private struct PermsWrap: Decodable { var requests: [PermissionRequest]? }
     private struct TalksWrap: Decodable { var talks: [Talk]? }
     private struct PanesWrap: Decodable { var panes: [PaneRegistration]? }
 
     /// slim=1: ended or quiet sessions come without their event history (the full list is several MB).
-    func sessions() async throws -> [Session] { try await get("/api/sessions?slim=1", as: SessionsWrap.self).sessions ?? [] }
+    func sessions() async throws -> [Session] {
+        let raw = try await get("/api/sessions?slim=1", as: SessionsWrap.self).sessions ?? []
+        let decoded = raw.compactMap(\.value)
+        if !raw.isEmpty && decoded.isEmpty {
+            throw APIError(message: "Could not decode sessions snapshot.")
+        }
+        return decoded
+    }
     func permissions() async throws -> [PermissionRequest] { try await get("/api/permissions", as: PermsWrap.self).requests ?? [] }
     func talks() async throws -> [Talk] { try await get("/api/talks", as: TalksWrap.self).talks ?? [] }
     func panes() async throws -> [PaneRegistration] { try await get("/api/panes", as: PanesWrap.self).panes ?? [] }
@@ -200,9 +209,50 @@ struct APIClient {
     func chains() async throws -> ChainsResponse {
         try await get("/api/chains", as: ChainsResponse.self)
     }
+    struct HealthResponse: Decodable, Equatable {
+        var ok: Bool = true
+        var apiVersion: Int? = nil
+        var minClientVersion: String? = nil
+        var features: [String] = []
+
+        private enum K: String, CodingKey { case ok, apiVersion, minClientVersion, features }
+
+        init(ok: Bool = true, apiVersion: Int? = nil, minClientVersion: String? = nil, features: [String] = []) {
+            self.ok = ok
+            self.apiVersion = apiVersion
+            self.minClientVersion = minClientVersion
+            self.features = features
+        }
+
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: K.self)
+            ok = (try? c.decodeIfPresent(Bool.self, forKey: .ok)) ?? true
+            apiVersion = try? c.decodeIfPresent(Int.self, forKey: .apiVersion)
+            minClientVersion = try? c.decodeIfPresent(String.self, forKey: .minClientVersion)
+            if let arr = try? c.decodeIfPresent([String].self, forKey: .features) {
+                features = arr
+            } else if let map = try? c.decodeIfPresent([String: Bool].self, forKey: .features) {
+                features = map.filter(\.value).map(\.key).sorted()
+            } else {
+                features = []
+            }
+        }
+    }
+
+    func healthInfo() async throws -> HealthResponse {
+        var req = URLRequest(url: try url("/api/health"))
+        authorize(&req)
+        let (data, resp) = try await session.data(for: req)
+        try Self.check(resp, data)
+        if data.isEmpty { return HealthResponse(ok: true) }
+        guard let decoded = try? JSONDecoder().decode(HealthResponse.self, from: data) else {
+            throw APIError(message: "Unexpected response from /api/health.")
+        }
+        return decoded
+    }
+
     func health() async throws -> Bool {
-        _ = try await get("/api/health", as: JSONValue.self)
-        return true
+        try await healthInfo().ok
     }
 
     // MARK: Permission responses

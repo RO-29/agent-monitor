@@ -104,7 +104,7 @@ struct Approval: Codable, Identifiable, Hashable {
     var canAlways: Bool { kind == "permission" && (alwaysOk ?? (risk != "high")) }
     var highRisk: Bool { kind == "permission" && risk == "high" }
     var canWindow: Bool { !isWave5Approval && kind == "permission" && risk != "high" && !sessionId.isEmpty }
-    func needsConfirm(_ b: DecideBody) -> Bool { false }
+    func needsConfirm(_ b: DecideBody) -> Bool { b.behavior == "allow" && highRisk }
     var terminalShown: Bool { source == "terminal-shown" }
     /// A card decision was typed into the terminal and waits for the terminal to confirm it.
     var sentToTerminal: Bool { terminalShown && (sentAt ?? 0) > 0 }
@@ -349,6 +349,53 @@ struct Approval: Codable, Identifiable, Hashable {
     }
 }
 
+// Resilient decoder: only `id` is required so schema drift never drops approvals via Lossy.
+extension Approval {
+    private enum CodingKeys: String, CodingKey {
+        case id, agent, sessionId, cwd, kind, toolName, input, summary, risk, riskReason
+        case suggestions, questions, plan, createdAt, holdUntil, passable, state
+        case decidedAt, decidedBy, message, alwaysOk, group, groupPattern, drivenId
+        case options, source, sentAt, choice, notes, rootId, toolUseId, allowedPrompts, planOptions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        agent = (try? c.decodeIfPresent(String.self, forKey: .agent)) ?? ""
+        sessionId = (try? c.decodeIfPresent(String.self, forKey: .sessionId)) ?? ""
+        cwd = (try? c.decodeIfPresent(String.self, forKey: .cwd)) ?? ""
+        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "permission"
+        toolName = (try? c.decodeIfPresent(String.self, forKey: .toolName)) ?? ""
+        input = try? c.decodeIfPresent([String: JSONValue].self, forKey: .input)
+        summary = (try? c.decodeIfPresent(String.self, forKey: .summary)) ?? ""
+        risk = (try? c.decodeIfPresent(String.self, forKey: .risk)) ?? "high"
+        riskReason = (try? c.decodeIfPresent(String.self, forKey: .riskReason)) ?? ""
+        suggestions = try? c.decodeIfPresent([JSONValue].self, forKey: .suggestions)
+        questions = try? c.decodeIfPresent([JSONValue].self, forKey: .questions)
+        plan = try? c.decodeIfPresent(String.self, forKey: .plan)
+        createdAt = (try? c.decodeIfPresent(Int64.self, forKey: .createdAt)) ?? 0
+        holdUntil = (try? c.decodeIfPresent(Int64.self, forKey: .holdUntil)) ?? 0
+        passable = try? c.decodeIfPresent(Bool.self, forKey: .passable)
+        state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "pending"
+        decidedAt = try? c.decodeIfPresent(Int64.self, forKey: .decidedAt)
+        decidedBy = try? c.decodeIfPresent(String.self, forKey: .decidedBy)
+        message = try? c.decodeIfPresent(String.self, forKey: .message)
+        alwaysOk = try? c.decodeIfPresent(Bool.self, forKey: .alwaysOk)
+        group = try? c.decodeIfPresent(String.self, forKey: .group)
+        groupPattern = try? c.decodeIfPresent(String.self, forKey: .groupPattern)
+        drivenId = try? c.decodeIfPresent(String.self, forKey: .drivenId)
+        options = (try? c.decodeIfPresent([Lossy<PermOption>].self, forKey: .options))?.compactMap(\.value)
+        source = try? c.decodeIfPresent(String.self, forKey: .source)
+        sentAt = try? c.decodeIfPresent(Int64.self, forKey: .sentAt)
+        choice = try? c.decodeIfPresent(String.self, forKey: .choice)
+        notes = try? c.decodeIfPresent([String].self, forKey: .notes)
+        rootId = try? c.decodeIfPresent(String.self, forKey: .rootId)
+        toolUseId = try? c.decodeIfPresent(String.self, forKey: .toolUseId)
+        allowedPrompts = try? c.decodeIfPresent([String].self, forKey: .allowedPrompts)
+        planOptions = try? c.decodeIfPresent([String].self, forKey: .planOptions)
+    }
+}
+
 struct ApprovalsResponse: Decodable {
     var pending: [Approval]?
 
@@ -413,6 +460,36 @@ struct AlertItem: Codable, Identifiable, Hashable {
 
     var isRead: Bool { read ?? false }
     var isAlert: Bool { kind == "needs-you" || kind == "error" || kind == "spend" }
+}
+
+extension AlertItem {
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, subkind, title, body, threadId, sessionId, approvalId, promptKey, url
+        case at, read, count, quiet, atMac, resolved, prompt, highRisk, hasOptions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "needs-you"
+        subkind = try? c.decodeIfPresent(String.self, forKey: .subkind)
+        title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+        body = try? c.decodeIfPresent(String.self, forKey: .body)
+        threadId = try? c.decodeIfPresent(String.self, forKey: .threadId)
+        sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId)
+        approvalId = try? c.decodeIfPresent(String.self, forKey: .approvalId)
+        promptKey = try? c.decodeIfPresent(String.self, forKey: .promptKey)
+        url = try? c.decodeIfPresent(String.self, forKey: .url)
+        at = (try? c.decodeIfPresent(Int64.self, forKey: .at)) ?? 0
+        read = try? c.decodeIfPresent(Bool.self, forKey: .read)
+        count = try? c.decodeIfPresent(Int.self, forKey: .count)
+        quiet = try? c.decodeIfPresent(Bool.self, forKey: .quiet)
+        atMac = try? c.decodeIfPresent(Bool.self, forKey: .atMac)
+        resolved = try? c.decodeIfPresent(Bool.self, forKey: .resolved)
+        prompt = try? c.decodeIfPresent(Bool.self, forKey: .prompt)
+        highRisk = try? c.decodeIfPresent(Bool.self, forKey: .highRisk)
+        hasOptions = try? c.decodeIfPresent(Bool.self, forKey: .hasOptions)
+    }
 }
 
 struct AlertsResponse: Decodable {
@@ -508,6 +585,58 @@ struct V3Thread: Decodable, Identifiable, Hashable {
     }
 }
 
+extension V3Thread {
+    private enum CodingKeys: String, CodingKey {
+        case id, title, cwd, ref, tools, sessions, state, phase, startedAt, lastAt, turns
+        case attention, model, parentThread, childCount, childAttention, approvals
+        case liveActivity, display, repo, outcomeLine, drivenId, kind, status, group
+        case profile, machine, level, peerID, mark, handover, terminalSession
+        case pinned, settledAt, snoozedUntil, liveStatus, liveName, claudeUdsReady
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+        cwd = (try? c.decodeIfPresent(String.self, forKey: .cwd)) ?? ""
+        ref = try? c.decodeIfPresent(String.self, forKey: .ref)
+        tools = try? c.decodeIfPresent([String].self, forKey: .tools)
+        sessions = try? c.decodeIfPresent([String].self, forKey: .sessions)
+        state = (try? c.decodeIfPresent(AgentState.self, forKey: .state)) ?? .unknown
+        phase = try? c.decodeIfPresent(String.self, forKey: .phase)
+        startedAt = (try? c.decodeIfPresent(Int64.self, forKey: .startedAt)) ?? 0
+        lastAt = (try? c.decodeIfPresent(Int64.self, forKey: .lastAt)) ?? 0
+        turns = try? c.decodeIfPresent(Int.self, forKey: .turns)
+        attention = try? c.decodeIfPresent(Bool.self, forKey: .attention)
+        model = try? c.decodeIfPresent(String.self, forKey: .model)
+        parentThread = try? c.decodeIfPresent(String.self, forKey: .parentThread)
+        childCount = try? c.decodeIfPresent(Int.self, forKey: .childCount)
+        childAttention = try? c.decodeIfPresent(Int.self, forKey: .childAttention)
+        approvals = try? c.decodeIfPresent(Int.self, forKey: .approvals)
+        liveActivity = try? c.decodeIfPresent(String.self, forKey: .liveActivity)
+        display = try? c.decodeIfPresent(String.self, forKey: .display)
+        repo = try? c.decodeIfPresent(String.self, forKey: .repo)
+        outcomeLine = try? c.decodeIfPresent(String.self, forKey: .outcomeLine)
+        drivenId = try? c.decodeIfPresent(String.self, forKey: .drivenId)
+        kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+        status = try? c.decodeIfPresent(String.self, forKey: .status)
+        group = try? c.decodeIfPresent(String.self, forKey: .group)
+        profile = try? c.decodeIfPresent(String.self, forKey: .profile)
+        machine = try? c.decodeIfPresent(String.self, forKey: .machine)
+        level = try? c.decodeIfPresent(String.self, forKey: .level)
+        peerID = try? c.decodeIfPresent(String.self, forKey: .peerID)
+        mark = try? c.decodeIfPresent(V3ThreadMark.self, forKey: .mark)
+        handover = try? c.decodeIfPresent(String.self, forKey: .handover)
+        terminalSession = try? c.decodeIfPresent(String.self, forKey: .terminalSession)
+        pinned = try? c.decodeIfPresent(Bool.self, forKey: .pinned)
+        settledAt = try? c.decodeIfPresent(Int64.self, forKey: .settledAt)
+        snoozedUntil = try? c.decodeIfPresent(Int64.self, forKey: .snoozedUntil)
+        liveStatus = try? c.decodeIfPresent(String.self, forKey: .liveStatus)
+        liveName = try? c.decodeIfPresent(String.self, forKey: .liveName)
+        claudeUdsReady = try? c.decodeIfPresent(Bool.self, forKey: .claudeUdsReady)
+    }
+}
+
 struct ThreadsResponse: Decodable {
     var threads: [V3Thread]?
     var threadOf: [String: String]?
@@ -585,6 +714,35 @@ struct WItem: Codable, Identifiable, Hashable {
         let cmp = a.id.compare(b.id, options: .numeric)
         if cmp != .orderedSame { return cmp == .orderedAscending }
         return a.id < b.id
+    }
+}
+
+extension WItem {
+    private enum CodingKeys: String, CodingKey {
+        case id, runId, kind, status, text, command, exitCode, output, files, by, bg
+        case startedAt, endedAt, `repeat`, attachments, parentId, wakeRuns, wakeSince
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        runId = (try? c.decodeIfPresent(String.self, forKey: .runId)) ?? ""
+        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "other"
+        status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? ""
+        text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
+        command = try? c.decodeIfPresent(String.self, forKey: .command)
+        exitCode = try? c.decodeIfPresent(Int.self, forKey: .exitCode)
+        output = try? c.decodeIfPresent(String.self, forKey: .output)
+        files = (try? c.decodeIfPresent([Lossy<WFile>].self, forKey: .files))?.compactMap(\.value)
+        by = try? c.decodeIfPresent(String.self, forKey: .by)
+        bg = try? c.decodeIfPresent(Bool.self, forKey: .bg)
+        startedAt = (try? c.decodeIfPresent(Int64.self, forKey: .startedAt)) ?? 0
+        endedAt = try? c.decodeIfPresent(Int64.self, forKey: .endedAt)
+        `repeat` = try? c.decodeIfPresent(Int.self, forKey: .`repeat`)
+        attachments = (try? c.decodeIfPresent([Lossy<OAttachment>].self, forKey: .attachments))?.compactMap(\.value)
+        parentId = try? c.decodeIfPresent(String.self, forKey: .parentId)
+        wakeRuns = try? c.decodeIfPresent(Int.self, forKey: .wakeRuns)
+        wakeSince = try? c.decodeIfPresent(Int64.self, forKey: .wakeSince)
     }
 }
 
@@ -1165,6 +1323,39 @@ struct NeedsYouItem: Decodable, Identifiable {
     var displayTitle: String {
         if let t = title, !t.isEmpty { return t }
         return project.isEmpty ? "\(agentName(agent ?? "")) session" : project
+    }
+}
+
+extension NeedsYouItem {
+    private enum CodingKeys: String, CodingKey {
+        case kind, key, sessionId, threadId, agent, cwd, title, at, answerable, why
+        case approval, mcp, question, message, promptKey, menu, legacy
+        case subagent, subagentSessionId, queueIndex, queueTotal
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "approval"
+        sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId)
+        threadId = try? c.decodeIfPresent(String.self, forKey: .threadId)
+        agent = try? c.decodeIfPresent(String.self, forKey: .agent)
+        cwd = try? c.decodeIfPresent(String.self, forKey: .cwd)
+        title = try? c.decodeIfPresent(String.self, forKey: .title)
+        at = (try? c.decodeIfPresent(Int64.self, forKey: .at)) ?? 0
+        answerable = (try? c.decodeIfPresent(Bool.self, forKey: .answerable)) ?? false
+        why = try? c.decodeIfPresent(String.self, forKey: .why)
+        approval = try? c.decodeIfPresent(Approval.self, forKey: .approval)
+        mcp = try? c.decodeIfPresent(PermissionRequest.self, forKey: .mcp)
+        question = try? c.decodeIfPresent(TermQuestion.self, forKey: .question)
+        message = try? c.decodeIfPresent(String.self, forKey: .message)
+        promptKey = try? c.decodeIfPresent(String.self, forKey: .promptKey)
+        menu = try? c.decodeIfPresent(OHostPrompt.self, forKey: .menu)
+        legacy = try? c.decodeIfPresent(Bool.self, forKey: .legacy)
+        subagent = try? c.decodeIfPresent(String.self, forKey: .subagent)
+        subagentSessionId = try? c.decodeIfPresent(String.self, forKey: .subagentSessionId)
+        queueIndex = try? c.decodeIfPresent(Int.self, forKey: .queueIndex)
+        queueTotal = try? c.decodeIfPresent(Int.self, forKey: .queueTotal)
     }
 }
 

@@ -3,66 +3,293 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"hash/fnv"
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-// SessionDB is a local SQLite mirror of the in-memory session store. The store
-// is otherwise volatile — a daemon restart or the decay GC drops history. We
-// snapshot every few minutes (and on shutdown) so session history survives for
-// far longer than the live store keeps it, and reload it on startup.
+const sessionDBSchemaVersion = 1
+
+var structJSONKeysCache sync.Map // reflect.Type -> map[string]bool
+
+// structJSONFields returns top-level JSON field names mapped to their field types.
+func structJSONFields(t reflect.Type) map[string]reflect.Type {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if cached, ok := structJSONKeysCache.Load(t); ok {
+		return cached.(map[string]reflect.Type)
+	}
+	fields := map[string]reflect.Type{}
+	var collect func(reflect.Type)
+	collect = func(rt reflect.Type) {
+		if rt.Kind() != reflect.Struct {
+			return
+		}
+		for i := 0; i < rt.NumField(); i++ {
+			f := rt.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			tag := f.Tag.Get("json")
+			if tag == "-" {
+				continue
+			}
+			name, _, _ := strings.Cut(tag, ",")
+			if f.Anonymous && name == "" {
+				ft := f.Type
+				for ft.Kind() == reflect.Pointer {
+					ft = ft.Elem()
+				}
+				collect(ft)
+				continue
+			}
+			if name == "" {
+				name = f.Name
+			}
+			fields[name] = f.Type
+		}
+	}
+	collect(t)
+	structJSONKeysCache.Store(t, fields)
+	return fields
+}
+
+// extractUnknownJSONFields returns unknown JSON entries, recursing into nested struct objects.
+func extractUnknownJSONFields(blob []byte, t reflect.Type) map[string]json.RawMessage {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(blob, &raw) != nil || len(raw) == 0 {
+		return nil
+	}
+	known := structJSONFields(t)
+	var extras map[string]json.RawMessage
+	for k, v := range raw {
+		ft, ok := known[k]
+		if !ok {
+			if extras == nil {
+				extras = map[string]json.RawMessage{}
+			}
+			extras[k] = v
+			continue
+		}
+		for ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		if ft.Kind() == reflect.Struct {
+			if sub := extractUnknownJSONFields(v, ft); len(sub) > 0 {
+				if encoded, err := json.Marshal(sub); err == nil {
+					if extras == nil {
+						extras = map[string]json.RawMessage{}
+					}
+					extras[k] = encoded
+				}
+			}
+		}
+	}
+	return extras
+}
+
+// mergeUnknownJSONFields preserves unknown top-level and nested struct fields in a JSON object.
+func mergeUnknownJSONFields(blob []byte, extras map[string]json.RawMessage) []byte {
+	if len(extras) == 0 {
+		return blob
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(blob, &obj) != nil || obj == nil {
+		return blob
+	}
+	changed := false
+	for k, v := range extras {
+		existing, exists := obj[k]
+		if !exists {
+			obj[k] = v
+			changed = true
+			continue
+		}
+		var subExtras map[string]json.RawMessage
+		if json.Unmarshal(v, &subExtras) == nil && len(subExtras) > 0 {
+			mergedSub := mergeUnknownJSONFields(existing, subExtras)
+			if string(mergedSub) != string(existing) {
+				obj[k] = mergedSub
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return blob
+	}
+	merged, err := json.Marshal(obj)
+	if err != nil {
+		return blob
+	}
+	return merged
+}
+
+// probeSQLiteUserVersion reads PRAGMA user_version in read-only mode without modifying WAL or schema.
+func probeSQLiteUserVersion(dbPath string) (ver int, exists bool, err error) {
+	fi, statErr := os.Stat(dbPath)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return 0, false, nil
+		}
+		return 0, false, statErr
+	}
+	if fi.Size() == 0 {
+		return 0, true, nil
+	}
+	roDB, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)")
+	if err != nil {
+		return 0, true, err
+	}
+	defer roDB.Close()
+	if err := roDB.QueryRow(`PRAGMA user_version`).Scan(&ver); err != nil {
+		return 0, true, err
+	}
+	return ver, true, nil
+}
+
+// backupSQLiteFile writes a consistent snapshot including WAL frames before a schema migration.
+func backupSQLiteFile(db *sql.DB, dbPath string, fromVersion int) error {
+	fi, err := os.Stat(dbPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if fi.Size() == 0 {
+		return nil
+	}
+	bakPath := fmt.Sprintf("%s.bak-v%d", dbPath, fromVersion)
+	if _, err := os.Stat(bakPath); err == nil {
+		return nil
+	}
+	tmp := bakPath + ".tmp"
+	_ = os.Remove(tmp)
+	if _, err := db.Exec(`VACUUM INTO ?`, tmp); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("backup %s: %w", filepath.Base(dbPath), err)
+	}
+	if err := os.Rename(tmp, bakPath); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("backup rename %s: %w", filepath.Base(dbPath), err)
+	}
+	return nil
+}
+
+// SessionDB is a local SQLite mirror of the in-memory session store.
 type SessionDB struct {
-	db      *sql.DB
-	savedMu sync.Mutex
-	saved   map[string]uint64 // id to a hash of the last saved record
+	db        *sql.DB
+	readOnly  bool
+	savedMu   sync.Mutex
+	saved     map[string]uint64 // id to a hash of the last saved record
+	rawExtras map[string]map[string]json.RawMessage
 }
 
 func sessionDBPath() string { return filepath.Join(stateDir(), "sessions.db") }
 
 func OpenSessionDB() (*SessionDB, error) {
-	dir := stateDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	return openSessionDBAt(sessionDBPath())
+}
+
+func openSessionDBAt(dbPath string) (*SessionDB, error) {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, err
 	}
-	// _busy_timeout so a concurrent read never errors mid-snapshot; WAL for
-	// crash-safe incremental writes.
-	db, err := sql.Open("sqlite", sessionDBPath()+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	ver, exists, err := probeSQLiteUserVersion(dbPath)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1) // SQLite is single-writer; serialize to avoid SQLITE_BUSY.
-	if _, err := db.Exec(`
-		CREATE TABLE IF NOT EXISTS sessions (
-			id               TEXT PRIMARY KEY,
-			tool             TEXT,
-			session_id       TEXT,
-			cwd              TEXT,
-			state            TEXT,
-			title            TEXT,
-			started_at       INTEGER,
-			last_activity_at INTEGER,
-			message_count    INTEGER,
-			updated_at       INTEGER,
-			data             TEXT NOT NULL
-		);
-		CREATE INDEX IF NOT EXISTS idx_sessions_last ON sessions(last_activity_at);
-	`); err != nil {
+	if exists && ver > sessionDBSchemaVersion {
+		roDB, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)")
+		if err != nil {
+			return nil, err
+		}
+		roDB.SetMaxOpenConns(1)
+		log.Printf("sessions.db: schema version %d is newer than supported %d; opening read-only", ver, sessionDBSchemaVersion)
+		return &SessionDB{db: roDB, readOnly: true}, nil
+	}
+	// _busy_timeout avoids SQLITE_BUSY mid-snapshot; WAL enables crash-safe incremental writes.
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
 		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&ver); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if ver > sessionDBSchemaVersion {
+		db.Close()
+		roDB, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)")
+		if err != nil {
+			return nil, err
+		}
+		roDB.SetMaxOpenConns(1)
+		log.Printf("sessions.db: schema version %d is newer than supported %d; opening read-only", ver, sessionDBSchemaVersion)
+		return &SessionDB{db: roDB, readOnly: true}, nil
+	}
+	if ver < sessionDBSchemaVersion {
+		var hasSessions int
+		_ = db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='sessions'`).Scan(&hasSessions)
+		if ver > 0 || hasSessions > 0 {
+			if err := backupSQLiteFile(db, dbPath, ver); err != nil {
+				db.Close()
+				return nil, err
+			}
+		}
+		tx, err := db.Begin()
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		if _, err := tx.Exec(`
+			CREATE TABLE IF NOT EXISTS sessions (
+				id               TEXT PRIMARY KEY,
+				tool             TEXT,
+				session_id       TEXT,
+				cwd              TEXT,
+				state            TEXT,
+				title            TEXT,
+				started_at       INTEGER,
+				last_activity_at INTEGER,
+				message_count    INTEGER,
+				updated_at       INTEGER,
+				data             TEXT NOT NULL
+			);
+			CREATE INDEX IF NOT EXISTS idx_sessions_last ON sessions(last_activity_at);
+		`); err != nil {
+			_ = tx.Rollback()
+			db.Close()
+			return nil, err
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, sessionDBSchemaVersion)); err != nil {
+			_ = tx.Rollback()
+			db.Close()
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	return &SessionDB{db: db}, nil
 }
 
-// Save upserts every session by id. Called on a ticker and at shutdown. The
-// full record is stored as a JSON blob (so the schema never has to track every
-// Session field) plus a few promoted columns for querying/sorting.
+// Save upserts every session by id, preserving unknown JSON fields from newer versions.
 func (d *SessionDB) Save(sessions []*Session) (int, error) {
+	if d.readOnly {
+		return 0, nil
+	}
 	tx, err := d.db.Begin()
 	if err != nil {
 		return 0, err
@@ -92,6 +319,9 @@ func (d *SessionDB) Save(sessions []*Session) (int, error) {
 		blob, err := json.Marshal(s)
 		if err != nil {
 			continue
+		}
+		if extras := d.rawExtras[s.ID]; len(extras) > 0 {
+			blob = mergeUnknownJSONFields(blob, extras)
 		}
 		h := fnv.New64a()
 		h.Write(blob)
@@ -126,6 +356,8 @@ func (d *SessionDB) LoadAll() ([]*Session, error) {
 	var out []*Session
 	in := interner{}
 	projCache := map[string]string{}
+	loadedExtras := map[string]map[string]json.RawMessage{}
+	sessType := reflect.TypeOf(Session{})
 	for rows.Next() {
 		var blob []byte
 		if err := rows.Scan(&blob); err != nil {
@@ -133,12 +365,25 @@ func (d *SessionDB) LoadAll() ([]*Session, error) {
 		}
 		var s Session
 		if json.Unmarshal(blob, &s) == nil && s.ID != "" {
+			if extras := extractUnknownJSONFields(blob, sessType); len(extras) > 0 {
+				loadedExtras[s.ID] = extras
+			}
 			if s.Tool == ToolClaude {
 				s.Cwd = repairClaudeCwdCached(s.Cwd, s.TranscriptPath, projCache)
 			}
 			in.session(&s)
 			out = append(out, &s)
 		}
+	}
+	if len(loadedExtras) > 0 {
+		d.savedMu.Lock()
+		if d.rawExtras == nil {
+			d.rawExtras = map[string]map[string]json.RawMessage{}
+		}
+		for id, ex := range loadedExtras {
+			d.rawExtras[id] = ex
+		}
+		d.savedMu.Unlock()
 	}
 	return out, rows.Err()
 }
@@ -179,8 +424,10 @@ func (d *SessionDB) Count() int {
 func (d *SessionDB) Close() error { return d.db.Close() }
 
 // dropCursorProcessRows deletes rows the process scan made; a live run comes back within one scan.
-// Older rows kept whole command lines, some with a Cursor API key in them.
 func (d *SessionDB) dropCursorProcessRows() {
+	if d.readOnly {
+		return
+	}
 	if r, err := d.db.Exec(`DELETE FROM sessions WHERE tool = ? AND session_id LIKE 'pid-%'`, string(ToolCursorAgent)); err == nil {
 		if n, _ := r.RowsAffected(); n > 0 {
 			log.Printf("sessions.db: dropped %d cursor-agent process row(s)", n)

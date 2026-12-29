@@ -4,6 +4,8 @@ import { useSyncExternalStore } from "react";
 
 export const KEYS = {
   theme: "agent-monitor-theme",
+  reader: "agent-monitor-reader",
+  proseFont: "agent-monitor-prose-font",
   notify: "agent-monitor-notify",
   sound: "agent-monitor-sound",
   collapsed: "agent-monitor-collapsed",
@@ -46,6 +48,8 @@ function usePrefsVersion() {
 
 export type Theme = "dark" | "light";
 export type ThemeMode = Theme | "system";
+export type ReaderMode = "calm" | "technical" | "focus";
+export type ProseFont = "serif" | "sans";
 function systemTheme(): Theme {
   try {
     return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
@@ -82,10 +86,52 @@ export function useTheme(): [Theme, () => void] {
   const t = getTheme();
   return [t, () => setTheme(t === "dark" ? "light" : "dark")];
 }
+export function useThemeMode(): [ThemeMode, (m: ThemeMode) => void] {
+  usePrefsVersion();
+  return [getThemeMode(), (m) => setThemeMode(m)];
+}
+
+export function getReaderMode(): ReaderMode {
+  const v = read(KEYS.reader);
+  return v === "technical" || v === "focus" ? v : "calm";
+}
+export function setReaderMode(m: ReaderMode) {
+  write(KEYS.reader, m);
+  document.documentElement.dataset.reader = m;
+}
+export function useReaderMode(): ReaderMode {
+  usePrefsVersion();
+  return getReaderMode();
+}
+
+export function getProseFont(): ProseFont {
+  return read(KEYS.proseFont) === "sans" ? "sans" : "serif";
+}
+export function setProseFont(f: ProseFont) {
+  write(KEYS.proseFont, f);
+  document.documentElement.dataset.proseFont = f;
+}
+export function useProseFont(): ProseFont {
+  usePrefsVersion();
+  return getProseFont();
+}
+
+if (typeof document !== "undefined") {
+  document.documentElement.dataset.reader = getReaderMode();
+  document.documentElement.dataset.proseFont = getProseFont();
+}
+
 window.addEventListener("storage", (e) => {
-  if (e.key !== KEYS.theme) return;
-  document.documentElement.dataset.theme = getTheme();
-  bump();
+  if (e.key === KEYS.theme) {
+    document.documentElement.dataset.theme = getTheme();
+    bump();
+  } else if (e.key === KEYS.reader) {
+    document.documentElement.dataset.reader = getReaderMode();
+    bump();
+  } else if (e.key === KEYS.proseFont) {
+    document.documentElement.dataset.proseFont = getProseFont();
+    bump();
+  }
 });
 // "system" follows the OS; the Mac app drives the choice through these hooks.
 try {

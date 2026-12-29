@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -191,13 +192,19 @@ const (
 	orchDeltaWindow = 250 * time.Millisecond
 )
 
-var errOrchNotFound = errors.New("not found")
+const orchDBSchemaVersion = 2
+
+var (
+	errOrchNotFound = errors.New("not found")
+	errOrchReadOnly = errors.New("orch db is read-only: schema version is newer than this daemon")
+)
 
 // OrchStore persists the orchestrator state and its event log; writes are serialized.
 type OrchStore struct {
-	mu  sync.Mutex
-	db  *sql.DB
-	hub *OrchHub
+	mu       sync.Mutex
+	db       *sql.DB
+	hub      *OrchHub
+	readOnly bool
 
 	dmu     sync.Mutex
 	deltas  map[string]*orchDelta
@@ -216,39 +223,93 @@ func openOrchStore(dir string, hub *OrchHub) (*OrchStore, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", filepath.Join(dir, "orch.db")+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if hub == nil {
+		hub = newOrchHub()
+	}
+	dbPath := filepath.Join(dir, "orch.db")
+	ver, exists, err := probeSQLiteUserVersion(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("orch db user_version: %w", err)
+	}
+	if exists && ver > orchDBSchemaVersion {
+		roDB, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)")
+		if err != nil {
+			return nil, err
+		}
+		roDB.SetMaxOpenConns(1)
+		log.Printf("orch.db: schema version %d is newer than supported %d; opening read-only", ver, orchDBSchemaVersion)
+		return &OrchStore{db: roDB, hub: hub, deltas: map[string]*orchDelta{}, readOnly: true}, nil
+	}
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	for _, q := range []string{
-		`CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, created_at INTEGER, json TEXT)`,
-		`CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, thread_id TEXT, idx INTEGER, json TEXT)`,
-		`CREATE INDEX IF NOT EXISTS runs_thread ON runs(thread_id, idx)`,
-		`CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, ord INTEGER, json TEXT)`,
-		`CREATE INDEX IF NOT EXISTS items_thread ON items(thread_id, ord)`,
-		`CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, thread_id TEXT, approval_id TEXT, json TEXT)`,
-		`CREATE INDEX IF NOT EXISTS requests_thread ON requests(thread_id)`,
-		`CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT, at INTEGER, type TEXT, data TEXT)`,
-		`CREATE INDEX IF NOT EXISTS events_at ON events(at)`,
-		`CREATE TABLE IF NOT EXISTS checkpoints(ref TEXT PRIMARY KEY, thread_id TEXT, root TEXT, at INTEGER, json TEXT)`,
-		`CREATE INDEX IF NOT EXISTS checkpoints_thread ON checkpoints(thread_id)`,
-		`CREATE TABLE IF NOT EXISTS queue(id TEXT PRIMARY KEY, thread_id TEXT, ord REAL, json TEXT)`,
-		`CREATE INDEX IF NOT EXISTS queue_thread ON queue(thread_id, ord)`,
-		`CREATE TABLE IF NOT EXISTS bang_ctx(seq INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT, block TEXT)`,
-		`CREATE INDEX IF NOT EXISTS bang_ctx_thread ON bang_ctx(thread_id, seq)`,
-	} {
-		if _, err := db.Exec(q); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("orch db: %w", err)
-		}
-	}
-	if err := migrateOrchDB(db); err != nil {
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&ver); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("orch db migrate: %w", err)
+		return nil, fmt.Errorf("orch db user_version: %w", err)
 	}
-	if hub == nil {
-		hub = newOrchHub()
+	if ver > orchDBSchemaVersion {
+		db.Close()
+		roDB, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)")
+		if err != nil {
+			return nil, err
+		}
+		roDB.SetMaxOpenConns(1)
+		log.Printf("orch.db: schema version %d is newer than supported %d; opening read-only", ver, orchDBSchemaVersion)
+		return &OrchStore{db: roDB, hub: hub, deltas: map[string]*orchDelta{}, readOnly: true}, nil
+	}
+	if ver < orchDBSchemaVersion {
+		var hasThreads int
+		_ = db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='threads'`).Scan(&hasThreads)
+		if ver > 0 || hasThreads > 0 {
+			if err := backupSQLiteFile(db, dbPath, ver); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("orch db backup: %w", err)
+			}
+		}
+		tx, err := db.Begin()
+		if err != nil {
+			db.Close()
+			return nil, fmt.Errorf("orch db begin: %w", err)
+		}
+		for _, q := range []string{
+			`CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, created_at INTEGER, json TEXT)`,
+			`CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, thread_id TEXT, idx INTEGER, json TEXT)`,
+			`CREATE INDEX IF NOT EXISTS runs_thread ON runs(thread_id, idx)`,
+			`CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, ord INTEGER, json TEXT)`,
+			`CREATE INDEX IF NOT EXISTS items_thread ON items(thread_id, ord)`,
+			`CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, thread_id TEXT, approval_id TEXT, json TEXT)`,
+			`CREATE INDEX IF NOT EXISTS requests_thread ON requests(thread_id)`,
+			`CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT, at INTEGER, type TEXT, data TEXT)`,
+			`CREATE INDEX IF NOT EXISTS events_at ON events(at)`,
+			`CREATE TABLE IF NOT EXISTS checkpoints(ref TEXT PRIMARY KEY, thread_id TEXT, root TEXT, at INTEGER, json TEXT)`,
+			`CREATE INDEX IF NOT EXISTS checkpoints_thread ON checkpoints(thread_id)`,
+			`CREATE TABLE IF NOT EXISTS queue(id TEXT PRIMARY KEY, thread_id TEXT, ord REAL, json TEXT)`,
+			`CREATE INDEX IF NOT EXISTS queue_thread ON queue(thread_id, ord)`,
+			`CREATE TABLE IF NOT EXISTS bang_ctx(seq INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT, block TEXT)`,
+			`CREATE INDEX IF NOT EXISTS bang_ctx_thread ON bang_ctx(thread_id, seq)`,
+		} {
+			if _, err := tx.Exec(q); err != nil {
+				_ = tx.Rollback()
+				db.Close()
+				return nil, fmt.Errorf("orch db: %w", err)
+			}
+		}
+		if err := migrateOrchDBTx(tx); err != nil {
+			_ = tx.Rollback()
+			db.Close()
+			return nil, fmt.Errorf("orch db migrate: %w", err)
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, orchDBSchemaVersion)); err != nil {
+			_ = tx.Rollback()
+			db.Close()
+			return nil, fmt.Errorf("orch db version: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("orch db commit: %w", err)
+		}
 	}
 	return &OrchStore{db: db, hub: hub, deltas: map[string]*orchDelta{}}, nil
 }
@@ -258,22 +319,36 @@ func (s *OrchStore) Close() error {
 	return s.db.Close()
 }
 
-// migrateOrchDB adds the phase 3 columns to a phase 1-2 database.
-func migrateOrchDB(db *sql.DB) error {
+// migrateOrchDBTx adds phase 3 columns inside the schema migration transaction.
+func migrateOrchDBTx(tx *sql.Tx) error {
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('threads') WHERE name='parent_id'`).Scan(&n); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('threads') WHERE name='parent_id'`).Scan(&n); err != nil {
 		return err
 	}
 	if n == 0 {
-		if _, err := db.Exec(`ALTER TABLE threads ADD COLUMN parent_id TEXT`); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE threads ADD COLUMN parent_id TEXT`); err != nil {
 			return err
 		}
-		if _, err := db.Exec(`UPDATE threads SET parent_id=NULLIF(json_extract(json,'$.parentId'),'')`); err != nil {
+		if _, err := tx.Exec(`UPDATE threads SET parent_id=NULLIF(json_extract(json,'$.parentId'),'')`); err != nil {
 			return err
 		}
 	}
-	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS threads_parent ON threads(parent_id)`)
+	_, err := tx.Exec(`CREATE INDEX IF NOT EXISTS threads_parent ON threads(parent_id)`)
 	return err
+}
+
+// marshalPreservingOrchJSON preserves unknown JSON fields from an existing row on update.
+func marshalPreservingOrchJSON(tx *sql.Tx, table, id string, v any) []byte {
+	b, _ := json.Marshal(v)
+	var existing string
+	if err := tx.QueryRow(`SELECT json FROM `+table+` WHERE id=?`, id).Scan(&existing); err != nil || existing == "" {
+		return b
+	}
+	extras := extractUnknownJSONFields([]byte(existing), reflect.TypeOf(v))
+	if len(extras) == 0 {
+		return b
+	}
+	return mergeUnknownJSONFields(b, extras)
 }
 
 // orchTx is one write transaction; emitted events get their seq at commit.
@@ -301,7 +376,7 @@ func (t *orchTx) putThread(th *OThread) error {
 }
 
 func (t *orchTx) storeThread(th *OThread) error {
-	b, _ := json.Marshal(th)
+	b := marshalPreservingOrchJSON(t.tx, "threads", th.ID, th)
 	_, err := t.tx.Exec(`INSERT INTO threads(id, created_at, json, parent_id) VALUES(?,?,?,NULLIF(?,''))
 		ON CONFLICT(id) DO UPDATE SET json=excluded.json, parent_id=excluded.parent_id`, th.ID, th.CreatedAt, string(b), th.ParentID)
 	return err
@@ -309,7 +384,7 @@ func (t *orchTx) storeThread(th *OThread) error {
 
 func (t *orchTx) putRun(r *ORun) error {
 	t.touch(r.ThreadID)
-	b, _ := json.Marshal(r)
+	b := marshalPreservingOrchJSON(t.tx, "runs", r.ID, r)
 	_, err := t.tx.Exec(`INSERT INTO runs(id, thread_id, idx, json) VALUES(?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET json=excluded.json`, r.ID, r.ThreadID, r.Index, string(b))
 	return err
@@ -319,7 +394,7 @@ func (t *orchTx) putItem(it *OItem) error {
 	if len(it.Output) > orchOutputCap {
 		it.Output = it.Output[len(it.Output)-orchOutputCap:]
 	}
-	b, _ := json.Marshal(it)
+	b := marshalPreservingOrchJSON(t.tx, "items", it.ID, it)
 	_, err := t.tx.Exec(`INSERT INTO items(id, thread_id, run_id, ord, json) VALUES(?,?,?,
 		(SELECT COALESCE(MAX(ord),0)+1 FROM items WHERE thread_id=?),?)
 		ON CONFLICT(id) DO UPDATE SET json=excluded.json`, it.ID, it.ThreadID, it.RunID, it.ThreadID, string(b))
@@ -328,7 +403,7 @@ func (t *orchTx) putItem(it *OItem) error {
 
 func (t *orchTx) putRequest(r *ORequest) error {
 	t.touch(r.ThreadID)
-	b, _ := json.Marshal(r)
+	b := marshalPreservingOrchJSON(t.tx, "requests", r.ID, r)
 	_, err := t.tx.Exec(`INSERT INTO requests(id, thread_id, approval_id, json) VALUES(?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET json=excluded.json`, r.ID, r.ThreadID, r.ApprovalID, string(b))
 	return err
@@ -370,6 +445,9 @@ func (t *orchTx) item(id string) (*OItem, error) {
 
 // write runs fn in a transaction, assigns seqs to its events and publishes them in order.
 func (s *OrchStore) write(fn func(t *orchTx) error) error {
+	if s.readOnly {
+		return errOrchReadOnly
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
@@ -548,6 +626,9 @@ func (s *OrchStore) EventsAfter(after int64, limit int) ([]OEvent, error) {
 
 // Prune drops events older than the keep window.
 func (s *OrchStore) Prune(now time.Time) (int64, error) {
+	if s.readOnly {
+		return 0, errOrchReadOnly
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.db.Exec(`DELETE FROM events WHERE at < ?`, now.Add(-orchEventKeep).UnixMilli())

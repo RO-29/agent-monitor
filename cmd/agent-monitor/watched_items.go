@@ -166,7 +166,17 @@ func serveWatchedItems(w http.ResponseWriter, r *http.Request, id string) {
 			read = func() ([]*OItem, []*ORun, error) { return cursorDesktopItems(ref.ID, id) }
 		} else if id, ok := strings.CutPrefix(ref.Path, cursorHostPrefix); ok {
 			liveID = id
-			read = func() ([]*OItem, []*ORun, error) { return cursorHostItems(ref.ID, id) }
+			read = func() ([]*OItem, []*ORun, error) {
+				items, runs, err := cursorHostItems(ref.ID, id)
+				if err != nil {
+					if fb := firstOf(cursorSubTranscript(id), cursorSubagentJSONL(id)); fb != "" {
+						if fi, fr, ferr := cursorTranscriptItems(ref.ID, fb); ferr == nil {
+							return fi, fr, nil
+						}
+					}
+				}
+				return items, runs, err
+			}
 		} else if isCursorTranscript(ref.Path) {
 			if sidFromPath := cursorTranscriptSessionID(ref.Path); sidFromPath != "" {
 				liveID = sidFromPath

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { setProseFont, setReaderMode, useProseFont, useReaderMode } from "../../app/prefs";
 import { fmtAgo, fmtUsd, projectName } from "../../lib/format";
 import { isMissing, v3 } from "../api/client";
 import type { AskResponse, Chip, ContextDoc, ContextResponse, Hit, SearchResponse, SearchStatus } from "../api/types";
@@ -61,6 +62,8 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
   const nav = useNavigate();
   const st = useV3();
   const orch = useOrch();
+  const readerMode = useReaderMode();
+  const proseFont = useProseFont();
   const drivenOf = (h: Hit) => h.drivenId || (h.threadId && orch.threads.has(h.threadId) ? h.threadId : undefined);
   const [text, setText] = useState(initial.q || "");
   const [scope, setScope] = useState<string | undefined>(initial.scope);
@@ -174,6 +177,20 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
       : [...(ctx.before || []).map((d) => ({ d, hit: false })), ...(ctx.doc ? [{ d: ctx.doc, hit: true }] : []), ...(ctx.after || []).map((d) => ({ d, hit: false }))]
     : [];
 
+  const qLow = text.trim().toLowerCase();
+  const readerActions = useMemo(() => {
+    const all = [
+      { id: "calm", label: "Reading mode: Calm Reader", hint: readerMode === "calm" ? "Current" : "Default warm reading layout", keys: "reading calm reader mode", run: () => setReaderMode("calm") },
+      { id: "technical", label: "Reading mode: Technical", hint: readerMode === "technical" ? "Current" : "Denser rows and tool timing", keys: "reading technical dense mode", run: () => setReaderMode("technical") },
+      { id: "focus", label: "Reading mode: Focus Reader", hint: readerMode === "focus" ? "Current" : "Single column, no sidebars", keys: "reading focus reader distraction free mode", run: () => setReaderMode("focus") },
+      { id: "serif", label: "Prose font: Serif", hint: proseFont === "serif" ? "Current" : "Charter / Georgia reading prose", keys: "font prose serif reading", run: () => setProseFont("serif") },
+      { id: "sans", label: "Prose font: Sans", hint: proseFont === "sans" ? "Current" : "System sans reading prose", keys: "font prose sans reading", run: () => setProseFont("sans") },
+    ];
+    if (!qLow) return [];
+    const words = qLow.split(/\s+/).filter(Boolean);
+    return all.filter((a) => words.every((w) => a.keys.includes(w) || a.label.toLowerCase().includes(w)));
+  }, [qLow, readerMode, proseFont]);
+
   const onKey = (e: React.KeyboardEvent) => {
     e.stopPropagation();
     if (e.key === "Escape") onClose();
@@ -187,7 +204,10 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
       e.preventDefault();
       if (e.metaKey || e.ctrlKey) runAsk();
       else if (hit) open(hit);
-      else if (showResumeAction) openResumeAll();
+      else if (readerActions.length > 0) {
+        readerActions[0].run();
+        onClose();
+      } else if (showResumeAction) openResumeAll();
     } else if (e.key === "Backspace" && e.shiftKey) {
       e.preventDefault();
       if (thread) setThread(undefined);
@@ -301,6 +321,32 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
                 </div>
               </div>
             )}
+            {readerActions.map((a) => (
+              <div
+                key={a.id}
+                className="hit"
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  a.run();
+                  onClose();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    a.run();
+                    onClose();
+                  }
+                }}
+              >
+                <div className="hh">
+                  <span className="kind" style={{ color: "var(--accent)" }}>
+                    view
+                  </span>
+                  <span className="trunc">{a.label}</span>
+                  <span className="ml-auto xs muted">{a.hint}</span>
+                </div>
+              </div>
+            ))}
             {showResumeAction && (
               <div className="hit" role="button" tabIndex={0} onClick={openResumeAll} onKeyDown={(e) => e.key === "Enter" && openResumeAll()}>
                 <div className="hh">
@@ -313,7 +359,7 @@ export function Palette({ initial, onClose }: { initial: { q?: string; scope?: s
                 <div className="snip">Review and restore stopped terminal CLI sessions from before a Mac restart or recent hours.</div>
               </div>
             )}
-            {!missing && !err && res && hits.length === 0 && !loading && !showResumeAction && <div className="state"><b>No matches</b><div>Remove a filter or widen the scope.</div></div>}
+            {!missing && !err && res && hits.length === 0 && !loading && !showResumeAction && readerActions.length === 0 && <div className="state"><b>No matches</b><div>Remove a filter or widen the scope.</div></div>}
             {hits.map((h, i) => (
               <div key={String(h.id)} className={`hit ${i === sel ? "sel" : ""}`} onMouseEnter={() => setSel(i)} onClick={() => open(h)}>
                 <div className="hh">

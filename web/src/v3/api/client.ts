@@ -37,10 +37,14 @@ export interface SetupResponse {
 export class ApiError extends Error {
   status: number;
   body: unknown;
+  code?: string;
   constructor(status: number, msg: string, body?: unknown) {
     super(msg);
     this.status = status;
     this.body = body;
+    if (body && typeof body === "object" && typeof (body as { code?: unknown }).code === "string") {
+      this.code = (body as { code: string }).code;
+    }
   }
 }
 export const isMissing = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 405 || e.status === 501);

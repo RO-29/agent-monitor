@@ -2092,6 +2092,12 @@ struct Composer: View {
         defer { acting = false }
         do {
             let res = try await api.codexDesktopWake(threadId: raw, message: body.isEmpty ? "Continue." : body)
+            guard res.ok == true else {
+                let msg = res.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                error = msg.isEmpty ? "Codex Desktop did not confirm wake. Your text stays in the box." : msg
+                status = nil
+                return
+            }
             if !body.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines) == body {
                 text = ""
                 DraftStore.shared.clear(draftKey)
@@ -2103,6 +2109,7 @@ struct Composer: View {
             await loadCapabilities()
         } catch {
             self.error = error.localizedDescription
+            status = nil
         }
     }
 

@@ -42,17 +42,15 @@ export function useOpenTabs(sel: string | undefined, rows: WRow[], sessions?: Ma
   }, [sel]);
 
   const closeTab = (id: string) => {
-    setIds((prev) => {
-      const idx = prev.indexOf(id);
-      if (idx < 0) return prev;
-      const next = prev.filter((x) => x !== id);
-      writeTabs(next);
-      if (id === sel) {
-        const fallback = next[Math.min(idx, next.length - 1)];
-        nav(fallback ? `/w/${encodeURIComponent(fallback)}` : "/w");
-      }
-      return next;
-    });
+    const idx = ids.indexOf(id);
+    if (idx < 0) return;
+    const next = ids.filter((x) => x !== id);
+    setIds(next);
+    writeTabs(next);
+    if (id === sel) {
+      const fallback = next[Math.min(idx, next.length - 1)];
+      nav(fallback ? `/w/${encodeURIComponent(fallback)}` : "/w");
+    }
   };
 
   const tabs = ids.map((id) => {
@@ -62,7 +60,7 @@ export function useOpenTabs(sel: string | undefined, rows: WRow[], sessions?: Ma
     return {
       id,
       title: row?.title || sessTitle || extraTitles?.[id] || id,
-      dot: row ? STATUS_META[rowThreadStatus(row)].dotCls : sess?.state === "running" ? "running" : "ready",
+      dot: row ? STATUS_META[rowThreadStatus(row)].dotCls : sess?.state === "running" ? "run" : "ready",
     };
   });
 

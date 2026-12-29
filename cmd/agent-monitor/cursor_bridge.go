@@ -22,8 +22,8 @@ import (
 var errNoCursorDesktopBridge = errors.New("no active Cursor desktopBridge descriptor")
 
 var cursorAppBundleCandidates = []string{
-	"/Applications/Cursor.app",
 	"/Applications/Grok Build.app",
+	"/Applications/Cursor.app",
 }
 
 type cursorDesktopBridgeDescriptor struct {

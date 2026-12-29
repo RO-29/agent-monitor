@@ -37,6 +37,7 @@ struct RemoteNeedCard: View {
     let item: NeedsYouItem
     @State private var working = false
     @State private var error: String?
+    @State private var confirmHighRisk = false
 
     private var canDecide: Bool { item.answerable && ["approval", "mcp", "prompt"].contains(item.kind) }
     private var detail: String {
@@ -61,7 +62,13 @@ struct RemoteNeedCard: View {
             }
             if canDecide {
                 HStack(spacing: 10) {
-                    Button { decide(true) } label: { Text("Allow").frame(maxWidth: .infinity) }
+                    Button {
+                        if let a = item.approval, a.needsConfirm(.allow()) {
+                            confirmHighRisk = true
+                        } else {
+                            decide(true)
+                        }
+                    } label: { Text("Allow").frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent).tint(Tok.ok)
                     Button { decide(false) } label: { Text("Deny").frame(maxWidth: .infinity) }
                         .buttonStyle(.bordered).tint(Tok.err)
@@ -73,6 +80,12 @@ struct RemoteNeedCard: View {
             if let error { Text(error).font(Typo.ui(12.5)).foregroundStyle(Tok.err) }
         }
         .askCard(item.approval?.highRisk == true ? Tok.err : Tok.need)
+        .confirmationDialog("Allow high-risk action?", isPresented: $confirmHighRisk, titleVisibility: .visible) {
+            Button("Confirm Allow", role: .destructive) { decide(true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(item.approval?.riskReason.isEmpty == false ? "\(item.approval!.riskReason)\n\n\(detail)" : detail)
+        }
     }
 
     private func decide(_ allow: Bool) {

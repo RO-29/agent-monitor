@@ -175,17 +175,7 @@
 .v3 .ws .wcmd-h .wcpy{margin-left:auto}
 .v3 .ws .wbang-c{position:relative;padding-right:96px}
 .v3 .ws .wbang-c .wcpy{position:absolute;right:0;top:-2px}
-/* code blocks: Copy sits in a header strip, so it never covers the end of a long line */
-.v3 .md .mdcode-w{border:1px solid var(--line);border-radius:10px;margin:12px 0;overflow:hidden;max-width:100%;min-width:0;background:var(--panel)}
-.v3 .md .mdcode-h{display:flex;align-items:center;gap:8px;min-height:28px;padding:3px 6px 3px 12px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--panel-2) 55%,var(--panel));font:11.5px var(--f-mono);color:var(--muted)}
-.v3 .md .mdcode-h .mdlang{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.v3 .md .mdcode-w .mdcpy,.v3 .md .mdcode-w .mdfill{padding:2px 7px;opacity:1;border-color:transparent;background:none;color:var(--muted)}
-.v3 .md:not(.can-fill) .mdfill{display:none}
-.v3 .md .mdcode-w .mdfill:hover{border-color:var(--line-2);background:var(--panel)}
-.v3 .md .mdcode-w .mdcpy:hover,.v3 .md .mdcode-w .mdcpy.on{border-color:var(--line-2);background:var(--panel)}
-.v3 .md .mdcode-b{display:flex;align-items:stretch;min-width:0;max-width:100%;background:var(--panel-2)}
-.v3 .md .mdcode-ln{flex:none;padding:10px 10px 10px 12px;font:12.5px/20px var(--f-mono);text-align:right;white-space:pre;color:var(--muted);opacity:.7;user-select:none;-webkit-user-select:none;font-variant-numeric:tabular-nums;border-right:1px solid var(--line)}
-.v3 .md .mdcode-b > pre.mdcode{flex:1;min-width:0;border:0;border-radius:0;margin:0}
+/* code block styles moved to v3.css so Approvals and Needs You share them */
 .v3 .ws .wlnk-n{display:none;align-items:center;gap:3px;font-variant-numeric:tabular-nums}
 @media (max-width:519px){
   .v3 .ws .wlnk-full{display:none}
@@ -201,7 +191,6 @@
 .v3 .ws .wlnk-page .wlnk-q{width:100%;margin:4px 0 6px}
 .v3 .ws .wlnk-page .wcx-t{margin:2px 4px 8px 20px}
 @media (max-width:760px){
-  .v3 .md .mdcode-ln{display:none}
   .v3 .ws .wlnk-page{padding:12px 12px 24px}
   .v3 .ws .wlnk-acts a.btn:last-child{display:none}
 }

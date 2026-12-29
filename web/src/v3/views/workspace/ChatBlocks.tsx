@@ -1,6 +1,7 @@
 // Shared chat item renderers, run blocks, and subagent cards used by DrivenChat and WatchedChat.
 import { createContext, Fragment, memo, useContext, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { useReaderMode } from "../../../app/prefs";
 import { splitFileNote } from "../../../lib/fileNote";
 import { cleanMessageText, fmtDuration, fmtUsd } from "../../../lib/format";
 import { agentCls, agentLabel, agentVar, toMs, type OItem, type ORun, type OThread } from "../../api/orch";
@@ -96,18 +97,18 @@ export function MsgMeta({ it, mine }: { it: OItem; mine?: boolean }) {
   );
 }
 
-export const ItemRow = memo(function ItemRow({ it, now }: { it: OItem; now?: number }) {
+export const ItemRow = memo(function ItemRow({ it, now, hideMeta }: { it: OItem; now?: number; hideMeta?: boolean }) {
   const hl = useContext(HitCtx) === it.id;
   if (isReviewItem(it)) return null;
   return (
     <div className={`wit ${hl ? "whit" : ""}`} data-iid={it.id}>
-      <ItemBody it={it} hl={hl} now={now} />
+      <ItemBody it={it} hl={hl} now={now} hideMeta={hideMeta} />
       <ChildChips itemId={it.id} />
     </div>
   );
 });
 
-function ItemBody({ it, hl, now }: { it: OItem; hl: boolean; now?: number }) {
+function ItemBody({ it, hl, now, hideMeta }: { it: OItem; hl: boolean; now?: number; hideMeta?: boolean }) {
   const [open, setOpen] = useState(false);
   const [cmdAll, setCmdAll] = useState(false);
   const full = useCmdPref();
@@ -203,7 +204,7 @@ function ItemBody({ it, hl, now }: { it: OItem; hl: boolean; now?: number }) {
         data-turn-status={it.status === "started" ? "run" : "ok"}
         data-turn-time={clockOf(it.startedAt)}
       >
-        <MsgMeta it={it} />
+        {!hideMeta && <MsgMeta it={it} />}
         {it.text ? <Markdown text={it.text} collapseAt={0} /> : <span className="wcaret" />}
         {it.text && it.status !== "started" && <MsgCopy text={it.text} />}
       </div>
@@ -566,6 +567,32 @@ function UserText({ text }: { text: string }) {
   );
 }
 
+const isInlineNote = (i: OItem) => (i.kind === "agent" && !!i.text?.trim()) || i.kind === "error" || isAsk(i);
+
+type FoldChunk = { kind: "item"; item: OItem } | { kind: "work"; items: OItem[] };
+
+// Keeps interim agent notes, errors, and questions in chronological order when work is folded.
+function splitFoldChunks(items: OItem[]): FoldChunk[] {
+  const out: FoldChunk[] = [];
+  let buf: OItem[] = [];
+  const flush = () => {
+    if (buf.length) {
+      out.push({ kind: "work", items: buf });
+      buf = [];
+    }
+  };
+  for (const it of items) {
+    if (isInlineNote(it)) {
+      flush();
+      out.push({ kind: "item", item: it });
+    } else {
+      buf.push(it);
+    }
+  }
+  flush();
+  return out;
+}
+
 function WorkGroup({
   items,
   kids,
@@ -594,49 +621,111 @@ function WorkGroup({
   const [open, setOpen] = useState<boolean | null>(null);
   const hl = useContext(HitCtx);
   const fold = useFoldPref();
+  const reader = useReaderMode();
   const segAll = items.flatMap((it) => [it, ...(kids.get(it.id) || [])]);
-  const expanded = open ?? (running || !fold || (!!hl && segAll.some((i) => i.id === hl)));
-  // What the agent said between steps is for the reader: folding hides the tool calls, not the messages.
-  const notes = expanded ? [] : items.filter((i) => i.kind === "agent" && i.text?.trim());
+  const hitInside = !!hl && segAll.some((i) => i.id === hl);
+  const expanded = open ?? (reader === "focus" ? hitInside : running || !fold || hitInside);
   const segStart = toMs(segAll[0]?.startedAt);
   const segEnd = running ? now : segAll.reduce((m, i) => Math.max(m, toMs(i.endedAt) || toMs(i.startedAt)), segStart);
   const durLabel = took !== undefined ? took : segStart && segEnd > segStart ? fmtDuration(segEnd - segStart) : "";
+  if (!expanded) {
+    const chunks = splitFoldChunks(items);
+    const workChunks = chunks.filter((c): c is Extract<FoldChunk, { kind: "work" }> => c.kind === "work");
+    const lastWork = workChunks[workChunks.length - 1];
+    let seenAgent = false;
+    return (
+      <>
+        {chunks.map((c) => {
+          if (c.kind === "item") {
+            const hide = c.item.kind === "agent" && seenAgent;
+            if (c.item.kind === "agent") seenAgent = true;
+            return <ItemRow key={c.item.id} it={c.item} hideMeta={hide} />;
+          }
+          const cAll = c.items.flatMap((it) => [it, ...(kids.get(it.id) || [])]);
+          const isLastChunk = c === lastWork;
+          const cStart = toMs(cAll[0]?.startedAt);
+          const cActive = running && isLastChunk;
+          const cEnd = cActive ? now : cAll.reduce((m, i) => Math.max(m, toMs(i.endedAt) || toMs(i.startedAt)), cStart);
+          const cDur = workChunks.length === 1 ? durLabel : cStart && cEnd > cStart ? fmtDuration(cEnd - cStart) : "";
+          if (reader === "focus") {
+            return (
+              <div className="wgroup" key={c.items[0].id}>
+                <div className="worked-row">
+                  <button className="wfocus-pill" onClick={() => setOpen(true)} aria-expanded={false}>
+                    {running && isLastChunk ? <span className="wpulse run-t">●</span> : null}
+                    {cAll.length} {cAll.length === 1 ? "step" : "steps"}
+                    {cDur && ` · ${cDur}`}
+                    <TrailBar items={cAll} />
+                  </button>
+                  {isLastChunk && diff && onDiff && (
+                    <button className="wdiffl" onClick={() => onDiff(diff)} title={`Diff of turn ${runIndex ?? ""}`}>
+                      Diff
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          }
+          return (
+            <div className="wgroup" key={c.items[0].id}>
+              <div className="worked-row">
+                <button className="worked" onClick={() => setOpen(true)} aria-expanded={false}>
+                  {running && isLastChunk ? <span className="wpulse run-t">●</span> : null}
+                  {running && isLastChunk ? "Working" : "Worked"}
+                  {cDur && ` for ${cDur}`}
+                  {isLastChunk ? tail : ""}
+                  <span className="muted"> · {cAll.length} {cAll.length === 1 ? "step" : "steps"}</span>
+                  {isLastChunk && cost && <span className="muted"> · {cost}</span>}
+                  <TrailBar items={cAll} />
+                  <span className="wchev">▸</span>
+                </button>
+                {isLastChunk && diff && onDiff && (
+                  <button className="wdiffl" onClick={() => onDiff(diff)} title={`Diff of turn ${runIndex ?? ""}`}>
+                    Diff
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </>
+    );
+  }
   return (
-    <>
-      <div className="wgroup">
-        <div className="worked-row">
-          <button className="worked" onClick={() => setOpen(!expanded)} aria-expanded={expanded}>
-            {running ? <span className="wpulse run-t">●</span> : null}
-            {running ? "Working" : "Worked"}
-            {durLabel && ` for ${durLabel}`}
-            {tail}
-            <span className="muted"> · {segAll.length} {segAll.length === 1 ? "step" : "steps"}</span>
-            {cost && <span className="muted"> · {cost}</span>}
-            {!expanded && <TrailBar items={segAll} />}
-            <span className="wchev">{expanded ? "▾" : "▸"}</span>
+    <div className="wgroup">
+      <div className="worked-row">
+        <button className="worked" onClick={() => setOpen(false)} aria-expanded={true}>
+          {running ? <span className="wpulse run-t">●</span> : null}
+          {running ? "Working" : "Worked"}
+          {durLabel && ` for ${durLabel}`}
+          {tail}
+          <span className="muted"> · {segAll.length} {segAll.length === 1 ? "step" : "steps"}</span>
+          {cost && <span className="muted"> · {cost}</span>}
+          <span className="wchev">▾</span>
+        </button>
+        {diff && onDiff && (
+          <button className="wdiffl" onClick={() => onDiff(diff)} title={`Diff of turn ${runIndex ?? ""}`}>
+            Diff
           </button>
-          {diff && onDiff && (
-            <button className="wdiffl" onClick={() => onDiff(diff)} title={`Diff of turn ${runIndex ?? ""}`}>
-              Diff
-            </button>
-          )}
-        </div>
-        {expanded && (
-          <div className="wsteps">
-            {trailSegments(items).map((g) =>
-              Array.isArray(g) ? (
-                <StepTrail key={g[0].id} items={g} kids={kids} now={now} live={running} row={stepRow} />
-              ) : (
-                <Fragment key={g.id}>{stepRow(g)}</Fragment>
-              ),
-            )}
-          </div>
         )}
       </div>
-      {notes.map((n) => (
-        <ItemRow key={n.id} it={n} />
-      ))}
-    </>
+      <div className="wsteps">
+        {(() => {
+          let seenAgent = false;
+          return trailSegments(items).map((g) => {
+            if (Array.isArray(g)) {
+              return <StepTrail key={g[0].id} items={g} kids={kids} now={now} live={running} row={stepRow} />;
+            }
+            if (g.kind === "agent" && g.text?.trim()) {
+              const hide = seenAgent;
+              seenAgent = true;
+              return <ItemRow key={g.id} it={g} now={g.status === "started" ? now : undefined} hideMeta={hide} />;
+            }
+            return <Fragment key={g.id}>{stepRow(g)}</Fragment>;
+          });
+        })()}
+      </div>
+    </div>
   );
 }
 
@@ -791,6 +880,8 @@ function RunBlockImpl({ run, items, now, after, diff, onDiff, idle, boxed }: Run
         "data-turn-speaker": turnSpeaker,
       }
     : {};
+  const lastBeforeFinal = beforeFinal[beforeFinal.length - 1];
+  const finalHasPrevAgent = !!lastBeforeFinal && lastBeforeFinal.kind === "work" && lastBeforeFinal.items.some((i) => i.kind === "agent" && !!i.text?.trim());
   return (
     <Box {...boxProps}>
       <TurnGroupCtx.Provider value={turnKey}>
@@ -799,7 +890,7 @@ function RunBlockImpl({ run, items, now, after, diff, onDiff, idle, boxed }: Run
       ))}
       {users.map(bubble)}
       {beforeFinal.map(renderSeg)}
-      {final && <ItemRow it={final} />}
+      {final && <ItemRow it={final} hideMeta={finalHasPrevAgent} />}
       {afterFinal.map(renderSeg)}
       {work.length === 0 && final && (cost || (diff && onDiff)) && (
         <div className="wrunmeta">

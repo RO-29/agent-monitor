@@ -100,16 +100,18 @@ var fleetGetFn = fleetGet
 
 // fleetGet reads one GET route from a peer with this machine's grant token; only JSON is accepted.
 func fleetGet(p Peer, route string) (json.RawMessage, error) {
-	if _, err := peerURLAllowed(p.URL); err != nil {
+	u, ips, err := peerURLAllowedIPs(p.URL)
+	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest(http.MethodGet, p.URL+"/api/"+route, nil)
+	req, err := http.NewRequest(http.MethodGet, u.String()+"/api/"+route, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+p.Token)
 	req.Header.Set("Accept", "application/json")
-	c := &http.Client{Timeout: fleetPeerTimeout, CheckRedirect: peerClient.CheckRedirect}
+	c, tr := peerHTTPClientForIPs(u, ips, fleetPeerTimeout)
+	defer tr.CloseIdleConnections()
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, err
@@ -118,8 +120,8 @@ func fleetGet(p Peer, route string) (json.RawMessage, error) {
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
 		return nil, &fleetErr{resp.Status}
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil || !json.Valid(b) {
+	b, err := io.ReadAll(io.LimitReader(resp.Body, peerMaxResponseBytes+1))
+	if err != nil || len(b) > peerMaxResponseBytes || !json.Valid(b) {
 		return nil, &fleetErr{"bad JSON"}
 	}
 	return b, nil

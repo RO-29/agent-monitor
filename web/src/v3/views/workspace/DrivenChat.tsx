@@ -8,6 +8,7 @@ import { insertFor } from "../../../lib/insert";
 import { useDocTitle } from "../../../lib/title";
 import { useViewing } from "../../../lib/viewing";
 import { useLive } from "../../../lib/ws";
+import { ReaderBarControls, ReaderMenuItems } from "./ReaderControls";
 import { ApiError } from "../../api/client";
 import { useThreadCapabilities } from "../../api/capabilities";
 import { drivenNeedIds, useNeedsYou } from "../../api/needsYou";
@@ -519,6 +520,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
         <CostBadge cost={detail.runs.reduce((n, r) => n + (r.usage?.costUsd || 0), 0)} />
         {!showTabs && <span className="sp" />}
         <div className="wbar-a">
+          <ReaderBarControls feedRef={feed} />
           {!noGit && (
             <button
               type="button"
@@ -547,6 +549,8 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
             </button>
           )}
           <BarMenu>
+            <ReaderMenuItems />
+            <div className="wmenu-sep" />
             <TopBarItem />
             <NarrowBarItems status={stCls !== "ok" || closed ? { cls: closed ? "mute" : stCls, l: label } : null} onSide={onSide} />
             {nativeSid(t) && (
@@ -1035,7 +1039,7 @@ export function NarrowBarItems({ status, onSide }: { status?: { cls: string; l: 
   );
 }
 
-export function NotFoundChat({ status, onBack }: { status: string; onBack?: () => void }) {
+export function NotFoundChat({ status, onBack, onRetry, error }: { status: string; onBack?: () => void; onRetry?: () => void; error?: string }) {
   return (
     <section className="wchat">
       {onBack && (
@@ -1056,6 +1060,17 @@ export function NotFoundChat({ status, onBack }: { status: string; onBack?: () =
           <div className="state">
             <b>Orchestrator API not available on this daemon</b>
             <div>This build of agent-monitor does not serve /api/orch yet. Watched threads still work.</div>
+          </div>
+        ) : status === "error" ? (
+          <div className="state err">
+            <b>Could not load thread</b>
+            {error && <div>{error}</div>}
+            {onRetry && (
+              <button type="button" className="btn" onClick={onRetry}>
+                Retry
+              </button>
+            )}
+            <Link to="/w">Back to the Workspace</Link>
           </div>
         ) : (
           <div className="state">

@@ -35,7 +35,14 @@ extension APIClient {
     @discardableResult
     func codexHooksQueueFollowup(sessionId: String, prompt: String) async throws -> CodexFollowupResponse {
         let data = try await post("/api/codex-hooks/followup", body: ["sessionId": sessionId, "prompt": prompt])
-        return (try? JSONDecoder().decode(CodexFollowupResponse.self, from: data)) ?? CodexFollowupResponse(ok: true, sessionId: sessionId, queued: nil)
+        guard let res = try? JSONDecoder().decode(CodexFollowupResponse.self, from: data) else {
+            throw APIError(message: "Unexpected response from Codex follow-up. Your draft was kept.")
+        }
+        guard res.ok == true else {
+            let msg = res.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            throw APIError(message: msg.isEmpty ? "Codex did not confirm the follow-up. Your draft was kept." : msg)
+        }
+        return res
     }
 
     func codexHooksClearFollowup(sessionId: String) async throws {
@@ -45,7 +52,14 @@ extension APIClient {
     @discardableResult
     func codexDesktopWake(threadId: String, message: String) async throws -> CodexWakeResponse {
         let data = try await post("/api/codex-desktop/wake", body: ["threadId": threadId, "message": message], timeout: 30)
-        return (try? JSONDecoder().decode(CodexWakeResponse.self, from: data)) ?? CodexWakeResponse(ok: true, threadId: threadId, transport: "codex-desktop-wake")
+        guard let res = try? JSONDecoder().decode(CodexWakeResponse.self, from: data) else {
+            throw APIError(message: "Unexpected response from Codex Desktop wake. Your draft was kept.")
+        }
+        guard res.ok == true else {
+            let msg = res.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            throw APIError(message: msg.isEmpty ? "Codex Desktop did not confirm wake. Your draft was kept." : msg)
+        }
+        return res
     }
 
     func codexBridgeStatus() async throws -> CodexBridgeStatusResponse {

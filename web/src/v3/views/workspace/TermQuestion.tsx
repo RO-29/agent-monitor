@@ -296,24 +296,46 @@ export function PlanBody({ q, busy, canSend, send }: TermBody) {
   const opts = q.planOptions || [];
   const fb = opts.find((o) => o.feedback);
   const [msg, setMsg] = useState("");
+  const [armedOpt, setArmedOpt] = useState<number | null>(null);
+  useEffect(() => setArmedOpt(null), [q.toolUseId]);
+  useEffect(() => {
+    if (armedOpt === null) return;
+    const t = window.setTimeout(() => setArmedOpt(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [armedOpt]);
   const off = busy || !canSend;
+  const pickPlan = (n: number) => {
+    if (armedOpt !== n) {
+      setArmedOpt(n);
+      return;
+    }
+    setArmedOpt(null);
+    void send({ planOption: n });
+  };
   return (
     <>
       {opts.length > 0 && (
         <div className="btns">
           {opts.map((o) =>
             o.feedback ? (
-              <button key={o.n} className="btn" disabled={off || !msg.trim()} onClick={() => void send({ planOption: o.n, text: msg })}>
+              <button key={o.n} className="btn" disabled={off || !msg.trim()} onClick={() => (setArmedOpt(null), void send({ planOption: o.n, text: msg }))}>
                 {o.label}
               </button>
             ) : (
-              <button key={o.n} className={`btn ${o.n === 1 ? "allow" : ""}`} disabled={off} onClick={() => void send({ planOption: o.n })}>
-                {o.label}
+              <button
+                key={o.n}
+                className={`btn ${o.n === 1 ? "allow" : ""}`}
+                disabled={off}
+                onKeyDown={(e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); }}
+                onClick={() => pickPlan(o.n)}
+              >
+                {armedOpt === o.n ? `Confirm: ${o.label}` : o.label}
               </button>
             ),
           )}
         </div>
       )}
+      {armedOpt !== null && <div className="warmed">Plan approval: press again to confirm.</div>}
       {fb && (
         <textarea
           className="inp wkeep"

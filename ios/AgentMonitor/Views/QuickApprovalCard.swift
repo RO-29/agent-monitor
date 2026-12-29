@@ -5,6 +5,7 @@ import SwiftUI
 struct QuickApprovalCard: View {
     @Environment(AppStore.self) private var store
     let a: Approval
+    @State private var confirmPending: (body: DecideBody, label: String)?
 
     private var tint: Color { a.highRisk ? Tok.err : Tok.need }
     private var pending: PendingDecision? { store.pendingDecisions[a.id] }
@@ -52,6 +53,22 @@ struct QuickApprovalCard: View {
             if a.canAlways, a.options == nil, !locked {
                 Button { send(DecideBody(behavior: "allow", always: true), label: "Always allow") } label: { Label("Always Allow \(a.displayTool)", systemImage: "checkmark.seal") }
             }
+        }
+        .confirmationDialog(
+            "Allow high-risk action?",
+            isPresented: Binding(get: { confirmPending != nil }, set: { if !$0 { confirmPending = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let pending = confirmPending {
+                Button("Confirm \(pending.label)", role: .destructive) {
+                    confirmPending = nil
+                    commitSend(pending.body, label: pending.label)
+                }
+            }
+            Button("Cancel", role: .cancel) { confirmPending = nil }
+        } message: {
+            let target = a.command ?? a.summary
+            Text(a.riskReason.isEmpty ? target : "\(a.riskReason)\n\n\(target)")
         }
     }
 
@@ -213,6 +230,15 @@ struct QuickApprovalCard: View {
     private func open() { store.openThread(store.threadID(of: a)) }
 
     private func send(_ body: DecideBody, label: String) {
+        guard !locked else { return }
+        if a.needsConfirm(body) {
+            confirmPending = (body, label)
+            return
+        }
+        commitSend(body, label: label)
+    }
+
+    private func commitSend(_ body: DecideBody, label: String) {
         guard !locked else { return }
         withAnimation(.snappy) { store.queueDecision(a, body, label: label) }
     }

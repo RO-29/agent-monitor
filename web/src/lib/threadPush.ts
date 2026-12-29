@@ -32,11 +32,11 @@ export function onThreadChange(ids: (string | undefined)[], parts: ThreadPart[],
 }
 
 /** everyVisible, except that while push is on it runs at most every pushedMs. */
-export function pollUnlessPushed(fn: () => void, ms: number, pushedMs = PUSHED_POLL_MS): () => void {
+export function pollUnlessPushed(fn: () => void, ms: number, pushedMs = PUSHED_POLL_MS, machine?: string): () => void {
   let last = 0;
   const run = () => {
     if (document.hidden) return;
-    if (threadPushOn() && Date.now() - last < pushedMs) return;
+    if (threadPushOn(machine) && Date.now() - last < pushedMs) return;
     last = Date.now();
     fn();
   };

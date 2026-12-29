@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -170,6 +171,8 @@ var (
 	sessionRestore       *SessionRestoreManager
 )
 
+const sessionRestoreSchemaVersion = 1
+
 var (
 	errResumeJobRunning = errors.New("a resume batch is already running")
 	errBootGuardPersist = errors.New("persist boot restore guard")
@@ -186,17 +189,19 @@ type SessionRestoreManager struct {
 	publishFn        func(job *ResumeJob)
 	notifyFn         func(ev notifyEvent)
 
-	mu                sync.Mutex
-	state             SessionRestoreState
-	missingSince      map[string]time.Time
-	initPersistFailed bool
-	snapshotDirty     bool
-	activeJob         *ResumeJob
-	activeCancel      context.CancelFunc
-	activeDone        chan struct{}
-	baseCtx           context.Context
-	changeCh          chan struct{}
-	started           bool
+	mu                 sync.Mutex
+	state              SessionRestoreState
+	missingSince       map[string]time.Time
+	initPersistFailed  bool
+	persistBlockedErr  error
+	persistBlockedPath string
+	snapshotDirty      bool
+	activeJob          *ResumeJob
+	activeCancel       context.CancelFunc
+	activeDone         chan struct{}
+	baseCtx            context.Context
+	changeCh           chan struct{}
+	started            bool
 }
 
 func NewSessionRestoreManager(path string) *SessionRestoreManager {
@@ -243,14 +248,66 @@ func (sr *SessionRestoreManager) loadFromDisk() {
 	}
 	raw, err := os.ReadFile(sr.path)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		log.Printf("session-restore: read %s failed: %v", sr.path, err)
+		sr.mu.Lock()
+		sr.persistBlockedErr = fmt.Errorf("read session-restore state: %w", err)
+		sr.persistBlockedPath = sr.path
+		sr.mu.Unlock()
+		return
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		badPath := sr.path + ".bad"
+		rerr := os.Rename(sr.path, badPath)
+		sr.mu.Lock()
+		if rerr != nil {
+			sr.persistBlockedErr = fmt.Errorf("empty session-restore state (rename failed: %w)", rerr)
+		} else {
+			sr.persistBlockedErr = fmt.Errorf("empty session-restore state moved to %s", badPath)
+		}
+		sr.persistBlockedPath = sr.path
+		sr.mu.Unlock()
+		return
+	}
+	// Decode version first so a future schema with changed field shapes is never renamed as corrupt.
+	var hdr struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &hdr); err == nil && hdr.Version > sessionRestoreSchemaVersion {
+		log.Printf("session-restore: unsupported future schema version %d (max %d); refusing overwrite", hdr.Version, sessionRestoreSchemaVersion)
+		sr.mu.Lock()
+		sr.persistBlockedErr = fmt.Errorf("unsupported session-restore schema version %d", hdr.Version)
+		sr.persistBlockedPath = sr.path
+		sr.mu.Unlock()
 		return
 	}
 	var st SessionRestoreState
-	if json.Unmarshal(raw, &st) != nil {
+	if err := json.Unmarshal(raw, &st); err != nil {
+		badPath := sr.path + ".bad"
+		rerr := os.Rename(sr.path, badPath)
+		log.Printf("session-restore: corrupt %s moved to %s (rename err=%v): %v", sr.path, badPath, rerr, err)
+		sr.mu.Lock()
+		if rerr != nil {
+			sr.persistBlockedErr = fmt.Errorf("corrupt session-restore state (rename failed: %w)", rerr)
+		} else {
+			sr.persistBlockedErr = fmt.Errorf("session-restore state was corrupt and moved to %s", badPath)
+		}
+		sr.persistBlockedPath = sr.path
+		sr.mu.Unlock()
+		return
+	}
+	if st.Version > sessionRestoreSchemaVersion {
+		log.Printf("session-restore: unsupported future schema version %d (max %d); refusing overwrite", st.Version, sessionRestoreSchemaVersion)
+		sr.mu.Lock()
+		sr.persistBlockedErr = fmt.Errorf("unsupported session-restore schema version %d", st.Version)
+		sr.persistBlockedPath = sr.path
+		sr.mu.Unlock()
 		return
 	}
 	if st.Version == 0 {
-		st.Version = 1
+		st.Version = sessionRestoreSchemaVersion
 	}
 	if st.Current == nil {
 		st.Current = []ActiveSessionSnap{}
@@ -261,6 +318,9 @@ func (sr *SessionRestoreManager) loadFromDisk() {
 }
 
 func (sr *SessionRestoreManager) persistLocked() error {
+	if sr.persistBlockedErr != nil && sr.persistBlockedPath == sr.path {
+		return sr.persistBlockedErr
+	}
 	if sr.path == "" {
 		return nil
 	}

@@ -15,6 +15,11 @@ struct ThreadChatView: View {
     let threadID: String
     private var isCompact: Bool { sizeClass == .compact }
     private var fullscreen: Bool { store.chatFullscreen }
+    private var chromeHidden: Bool { fullscreen || focusReader }
+
+    @State private var focusReader = false
+    @State private var openStepGroups: Set<String> = []
+    @State private var focusAnswerIndex = 0
 
     @State private var items: [String: WItem] = [:]
     @State private var itemOrder: [String: Int] = [:]
@@ -300,13 +305,21 @@ struct ThreadChatView: View {
                         .accessibilityHint("Opens the thread details and actions")
                         .background { threadMenu.accessibilityHidden(true) }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { toggleFocusReader() } label: {
+                        Image(systemName: focusReader ? "book.closed.fill" : "book")
+                            .foregroundStyle(focusReader ? Tok.accent : Tok.fg2)
+                    }
+                    .accessibilityLabel(focusReader ? "Exit Focus Reader" : "Focus Reader")
+                }
             }
         }
         .toolbarBackground(Tok.canvas, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .toolbar(fullscreen ? .hidden : .visible, for: .navigationBar)
+        .toolbar(chromeHidden ? .hidden : .visible, for: .navigationBar)
         .statusBarHidden(fullscreen)
-        .overlay(alignment: .top) { if fullscreen { exitStrip } }
+        .overlay(alignment: .top) { if fullscreen && !focusReader { exitStrip } }
+        .environment(\.focusReader, focusReader)
         .sheet(isPresented: $showScreen) { if let sid = sessionID { TerminalScreen(sessionID: sid) } }
         .sheet(isPresented: $showHistory) {
             if let sid = sessionID {
@@ -457,6 +470,77 @@ struct ThreadChatView: View {
 
     private func setFullscreen(_ on: Bool) {
         withAnimation(.snappy) { store.chatFullscreen = on }
+    }
+
+    private func toggleFocusReader() {
+        withAnimation(.snappy) {
+            focusReader.toggle()
+            if focusReader {
+                focusAnswerIndex = max(agentAnswerIDs.count - 1, 0)
+            }
+        }
+    }
+
+    private var agentAnswerIDs: [String] {
+        scriptTree.top.filter { $0.kind == "agent" && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map(\.id)
+    }
+
+    private func focusExitStrip(proxy: ScrollViewProxy) -> some View {
+        let answers = agentAnswerIDs
+        let clamped = answers.isEmpty ? 0 : min(max(focusAnswerIndex, 0), answers.count - 1)
+        let btnH: CGFloat = isCompact ? 44 : 36
+        let navW: CGFloat = isCompact ? 44 : 34
+        return HStack(spacing: 8) {
+            Button { toggleFocusReader() } label: {
+                Label("Exit Focus", systemImage: "book.closed")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Tok.fg)
+                    .padding(.horizontal, 14).frame(height: btnH)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Tok.line2, lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Exit Focus Reader")
+            if answers.count > 1 {
+                HStack(spacing: 2) {
+                    Button {
+                        let next = max(clamped - 1, 0)
+                        focusAnswerIndex = next
+                        withAnimation(.snappy) { proxy.scrollTo(answers[next], anchor: .top) }
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.footnote.weight(.semibold))
+                            .frame(width: navW, height: btnH)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(clamped == 0)
+                    .accessibilityLabel("Previous answer")
+                    Text("\(clamped + 1)/\(answers.count)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Tok.muted)
+                        .padding(.horizontal, 2)
+                    Button {
+                        let next = min(clamped + 1, answers.count - 1)
+                        focusAnswerIndex = next
+                        withAnimation(.snappy) { proxy.scrollTo(answers[next], anchor: .top) }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.footnote.weight(.semibold))
+                            .frame(width: navW, height: btnH)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(clamped >= answers.count - 1)
+                    .accessibilityLabel("Next answer")
+                }
+                .foregroundStyle(Tok.fg2)
+                .padding(.horizontal, 6)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().stroke(Tok.line2, lineWidth: 0.75))
+            }
+        }
+        .padding(.top, 8)
+        .frame(maxWidth: .infinity)
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     /// In full screen: a tap on the top edge or the pill brings the bars back.
@@ -625,6 +709,7 @@ struct ThreadChatView: View {
     private var threadActions: [ThreadAction] {
         let n = linked.count
         var a: [ThreadAction] = [
+            ThreadAction(title: focusReader ? "Exit Focus Reader" : "Focus Reader", icon: focusReader ? "book.closed" : "book") { toggleFocusReader() },
             ThreadAction(title: "Read Full Screen", icon: "arrow.up.left.and.arrow.down.right") { setFullscreen(true) },
             ThreadAction(title: "Find in Chat", icon: "magnifyingglass") { withAnimation(.snappy) { finding = true } },
             ThreadAction(title: "Select Messages", icon: "checkmark.circle") { withAnimation(.snappy) { selecting = true; selected = [] } },
@@ -841,9 +926,54 @@ struct ThreadChatView: View {
         }
     }
 
+    private enum ChatDisplayRow: Identifiable {
+        case item(WItem)
+        case stepGroup(id: String, items: [WItem])
+
+        var id: String {
+            switch self {
+            case .item(let it): return it.id
+            case .stepGroup(let id, _): return id
+            }
+        }
+    }
+
+    private static func isStepKind(_ kind: String) -> Bool {
+        kind != "user" && kind != "agent" && kind != "error" && kind != "plan"
+    }
+
+    private static func isItemRunning(_ it: WItem) -> Bool {
+        ["started", "running", "inProgress"].contains(it.status)
+    }
+
+    private func buildDisplayRows(_ top: [WItem]) -> [ChatDisplayRow] {
+        var rows: [ChatDisplayRow] = []
+        var buf: [WItem] = []
+        let minFold = focusReader ? 1 : 2
+        func flush() {
+            guard !buf.isEmpty else { return }
+            if buf.count >= minFold {
+                rows.append(.stepGroup(id: "grp:\(buf[0].id)", items: buf))
+            } else {
+                for x in buf { rows.append(.item(x)) }
+            }
+            buf.removeAll(keepingCapacity: true)
+        }
+        for it in top {
+            if Self.isStepKind(it.kind) {
+                buf.append(it)
+            } else {
+                flush()
+                rows.append(.item(it))
+            }
+        }
+        flush()
+        return rows
+    }
+
     @ViewBuilder private func chatItemsStack(_ target: ChatTarget) -> some View {
-        LazyVStack(alignment: .leading, spacing: isCompact ? 14 : 11) {
-            Color.clear.frame(height: 1).id("top")
+        LazyVStack(alignment: .leading, spacing: isCompact ? 14 : 10) {
+            Color.clear.frame(height: focusReader ? 48 : 1).id("top")
                 .onAppear { atTop = true }
                 .onDisappear { atTop = false }
             if earlier != nil, let sid = earlierSID(target) {
@@ -885,33 +1015,105 @@ struct ThreadChatView: View {
                 }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, isCompact ? 16 : 14)
+        .padding(.vertical, isCompact ? 16 : 18)
+        .frame(maxWidth: isCompact ? .infinity : 680, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    @ViewBuilder private func singleItemRow(_ it: WItem, tree: (top: [WItem], kids: [String: [WItem]]), curHit: String?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if it.id == newMark { NewLine() }
+            ChatItemView(item: it, expanded: expanded.contains(it.id), agent: agent,
+                         selecting: selecting, selected: selected.contains(it.id)) {
+                withAnimation(.snappy(duration: 0.2)) {
+                    if expanded.contains(it.id) { expanded.remove(it.id) } else { expanded.insert(it.id) }
+                }
+            } onSelect: {
+                if selected.contains(it.id) { selected.remove(it.id) } else { selected.insert(it.id) }
+            }
+            if let kids = tree.kids[it.id] { scriptCalls(it.id, kids) }
+        }
+        .id(it.id)
+        .overlay {
+            if curHit == it.id {
+                RoundedRectangle(cornerRadius: 8).stroke(Tok.accent, lineWidth: 2).padding(-4)
+            }
+        }
+    }
+
+    @ViewBuilder private func stepGroupRow(id: String, items group: [WItem], tree: (top: [WItem], kids: [String: [WItem]]), curHit: String?) -> some View {
+        let hasHit = curHit != nil && group.contains { $0.id == curHit }
+        let hasRunning = group.contains { Self.isItemRunning($0) }
+        let open = openStepGroups.contains(id) || hasHit || (hasRunning && !focusReader)
+        let failed = group.filter(\.failed).count
+        let startMs = group.map(\.startedAt).filter { $0 > 0 }.min() ?? 0
+        let endMs = group.compactMap { $0.endedAt ?? ($0.startedAt > 0 ? $0.startedAt : nil) }.max() ?? 0
+        let spanMs = (startMs > 0 && endMs > startMs) ? (endMs - startMs) : 0
+        let verb = hasRunning ? "Working" : "Worked"
+        let spanText = (!hasRunning && spanMs >= 1000) ? " \(fmtDuration(spanMs))" : ""
+        let countText = "\(group.count) \(group.count == 1 ? "step" : "steps")"
+        VStack(alignment: .leading, spacing: 4) {
+            if !open, let nm = newMark, group.contains(where: { $0.id == nm }) { NewLine() }
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    if openStepGroups.contains(id) { openStepGroups.remove(id) } else { openStepGroups.insert(id) }
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    if hasRunning {
+                        WorkingPulse(size: isCompact ? 6 : 5)
+                    } else {
+                        Circle()
+                            .fill(failed > 0 ? Tok.err : Tok.muted)
+                            .frame(width: 5, height: 5)
+                    }
+                    (Text("\(verb)\(spanText) · \(countText)").foregroundStyle(Tok.muted)
+                        + Text(failed > 0 ? " · \(failed) failed" : "").foregroundStyle(Tok.err))
+                        .font(Typo.ui(sizeClass, compact: 14.5, regular: 13, .medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(Tok.muted)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                }
+                .padding(.horizontal, 10)
+                .frame(minHeight: isCompact ? 44 : 34)
+                .background(Tok.panel2.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(verb)\(spanText), \(countText)" + (failed > 0 ? ", \(failed) failed" : ""))
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            if open {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(group) { it in
+                        singleItemRow(it, tree: tree, curHit: curHit)
+                    }
+                }
+                .padding(.leading, 10)
+                .overlay(alignment: .leading) { Rectangle().fill(Tok.line).frame(width: 1) }
+                .padding(.leading, 4)
+            }
+        }
+        .id(id)
     }
 
     @ViewBuilder private var chatItemRows: some View {
         let tree = scriptTree
-        let firstID = sorted.first?.id
+        let rows = buildDisplayRows(tree.top)
+        let firstID = rows.first?.id
         let curHit = finding && findHits.indices.contains(findAt) ? findHits[findAt] : nil
-        ForEach(tree.top) { it in
-            VStack(alignment: .leading, spacing: 4) {
-                if it.id == newMark { NewLine() }
-                ChatItemView(item: it, expanded: expanded.contains(it.id), agent: agent,
-                             selecting: selecting, selected: selected.contains(it.id)) {
-                    withAnimation(.snappy(duration: 0.2)) {
-                        if expanded.contains(it.id) { expanded.remove(it.id) } else { expanded.insert(it.id) }
-                    }
-                } onSelect: {
-                    if selected.contains(it.id) { selected.remove(it.id) } else { selected.insert(it.id) }
-                }
-                if let kids = tree.kids[it.id] { scriptCalls(it.id, kids) }
+        // Extra top padding above each new user turn keeps 34pt (Calm) or 36-38pt (Focus) separation.
+        let turnPad: CGFloat = focusReader ? (isCompact ? 22 : 28) : (isCompact ? 20 : 24)
+        ForEach(rows) { row in
+            switch row {
+            case .item(let it):
+                singleItemRow(it, tree: tree, curHit: curHit)
+                    .padding(.top, it.kind == "user" && row.id != firstID ? turnPad : 0)
+            case .stepGroup(let id, let group):
+                stepGroupRow(id: id, items: group, tree: tree, curHit: curHit)
             }
-            .id(it.id)
-            .overlay {
-                if curHit == it.id {
-                    RoundedRectangle(cornerRadius: 8).stroke(Tok.accent, lineWidth: 2).padding(-4)
-                }
-            }
-            .padding(.top, it.kind == "user" && it.id != firstID ? 12 : 0)
         }
         ForEach(pending) { p in
             PendingBubble(msg: p).onTapGesture { withAnimation { pending.removeAll { $0.id == p.id } } }
@@ -1008,14 +1210,14 @@ struct ThreadChatView: View {
     @ViewBuilder private func chatBottomInset(_ target: ChatTarget, proxy: ScrollViewProxy) -> some View {
         if selecting {
             selectBar
-        } else if !fullscreen, let p = peer, thread?.canAct == false {
+        } else if !chromeHidden, let p = peer, thread?.canAct == false {
             Label("View only on \(p). Ask its owner for Full access to answer or send.", systemImage: "eye")
                 .font(.footnote).foregroundStyle(Tok.fg2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(Tok.panel, in: RoundedRectangle(cornerRadius: 8))
                 .padding(.horizontal, 12).padding(.bottom, 8)
-        } else if !fullscreen {
+        } else if !chromeHidden {
             VStack(spacing: 6) {
                 RunningWorkBar(api: api, sessionID: drivenID == nil ? sessionID : nil, kids: drivenID == nil ? kids : [],
                                drivenKids: drivenID == nil ? [] : drivenKids,
@@ -1087,7 +1289,7 @@ struct ThreadChatView: View {
     }
 
     @ViewBuilder private func turnScrubberOverlay(_ proxy: ScrollViewProxy) -> some View {
-        if sizeClass == .regular && loaded && !finding && !selecting {
+        if sizeClass == .regular && loaded && !finding && !selecting && !focusReader {
             let visiblePrompts = asks.isEmpty
                 ? sessionPrompts
                 : sessionPrompts.filter {
@@ -1201,6 +1403,7 @@ struct ThreadChatView: View {
     private func chat(_ target: ChatTarget) -> some View {
         ScrollViewReader { proxy in
             chatScroll(target, proxy: proxy)
+                .overlay(alignment: .top) { if focusReader { focusExitStrip(proxy: proxy) } }
                 // A new request scrolls into view only for a reader at the bottom; others get the jump button.
                 .onChange(of: asks.count) { old, new in
                     if new > old, atBottom || Date().timeIntervalSince(bottomLeftAt) < 0.5 { withAnimation { proxy.scrollTo("bottom", anchor: .bottom) } }
@@ -1498,6 +1701,12 @@ struct ThreadChatView: View {
             await loadEarlier(sid)
         }
         guard let hit = sortedItems.min(by: { abs($0.startedAt - j.ts) < abs($1.startedAt - j.ts) }) else { return }
+        if let parent = hit.parentId { openScripts.insert(parent) }
+        for row in buildDisplayRows(scriptTree.top) {
+            if case .stepGroup(let gid, let group) = row, group.contains(where: { $0.id == hit.id || $0.id == hit.parentId }) {
+                openStepGroups.insert(gid)
+            }
+        }
         try? await Task.sleep(for: .milliseconds(150))
         withAnimation { proxy.scrollTo(hit.id, anchor: .center) }
     }

@@ -66,9 +66,9 @@ enum WSEvent {
 
     private struct KindPeek: Codable { let kind: String }
 
-    private struct ServerEvent: Codable {
+    private struct ServerEvent: Decodable {
         let kind: String
-        let sessions: [Session]?
+        let sessions: [Lossy<Session>]?
         let session: Session?
         let id: String?
     }
@@ -95,8 +95,10 @@ enum WSEvent {
         guard let peek = try? dec.decode(KindPeek.self, from: data) else { return nil }
         switch peek.kind {
         case "snapshot":
-            let e = try? dec.decode(ServerEvent.self, from: data)
-            self = .snapshot(e?.sessions ?? [])
+            guard let e = try? dec.decode(ServerEvent.self, from: data), let raw = e.sessions else { return nil }
+            let decoded = raw.compactMap(\.value)
+            if !raw.isEmpty && decoded.isEmpty { return nil }
+            self = .snapshot(decoded)
         case "upsert":
             guard let s = (try? dec.decode(ServerEvent.self, from: data))?.session else { return nil }
             self = .upsert(s)

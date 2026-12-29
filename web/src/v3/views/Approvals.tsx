@@ -6,7 +6,8 @@ import { SecretCards } from "./SecretCards";
 import { settleThread } from "../api/orch";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { setTheme, useTheme } from "../../app/prefs";
+import { setTheme, useProseFont, useReaderMode, useTheme } from "../../app/prefs";
+import { registerDeskBridge } from "../bridge";
 import { showToast } from "../../app/toast";
 import { api } from "../../api/client";
 import { fmtAgo, projectName, shortCwd } from "../../lib/format";
@@ -102,6 +103,8 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
   const peerFeed = usePeerFeed();
   useEffect(() => (embedded ? undefined : startV3Live()), [embedded]);
   const [theme, toggleTheme] = useTheme();
+  const reader = useReaderMode();
+  const proseFont = useProseFont();
   useEffect(() => {
     if (embedded) return;
     try {
@@ -119,7 +122,11 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
     if (embedded) return;
     const w = window as unknown as { __amPause?: (on: boolean) => void };
     w.__amPause = (on) => setPaused(!!on);
-    return () => void delete w.__amPause;
+    const unregister = registerDeskBridge({ pause: true, layout: false });
+    return () => {
+      unregister();
+      delete w.__amPause;
+    };
   }, [embedded]);
   const ny = useNeedsYou({ fast: true, paused });
   // Live approval and MCP events re-read the list at once instead of waiting for the next poll.
@@ -228,6 +235,11 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
     if (!target) return;
     const onKey = (ev: Event) => {
       const e = ev as KeyboardEvent;
+      if (e.repeat && e.key === "Enter") {
+        const el = e.target as HTMLElement | null;
+        if (el?.closest(".apv-btn, .wask .btn, .btn.allow")) e.preventDefault();
+        return;
+      }
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat || chord.pending) return;
       if (e.key === "Escape") {
         if (inField(document.activeElement)) (document.activeElement as HTMLElement).blur();
@@ -235,7 +247,7 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
         return;
       }
       if (inField(e.target) || inField(document.activeElement) || overlayOpen()) return;
-      const k = e.key.toLowerCase();
+      const k = e.key === "A" ? "A" : e.key.toLowerCase();
       const claim = () => {
         e.preventDefault();
         if (embedded) e.stopPropagation();
@@ -244,7 +256,7 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
       if (k === "k" || e.key === "ArrowUp") return claim(), moveRef.current(-1);
       const t = e.target as HTMLElement | null;
       if (e.key === "Enter" && t && t !== document.body && (t.tagName === "BUTTON" || t.tagName === "A" || t.tagName === "SUMMARY")) return;
-      if ((k === "a" || k === "d") && !approveKeysOn()) return;
+      if ((k === "a" || k === "A" || k === "d") && !approveKeysOn()) return;
       const a = acts.current;
       const decide = e.key === "Enter" || k === "a" || k === "d" || /^[1-9]$/.test(e.key);
       if (!decide) return;
@@ -263,7 +275,7 @@ export default function ApprovalsPage({ embedded = false, showEmpty = false }: {
   const hasPeerNeeds = Object.values(peerFeed.needs).some((list) => list.length > 0);
 
   return (
-    <div ref={rootRef} tabIndex={embedded ? -1 : undefined} className={`v3 apv ${inMac() ? "apv-mac" : ""} ${embedded ? "apv-emb" : ""}`}>
+    <div ref={rootRef} tabIndex={embedded ? -1 : undefined} className={`v3 apv ${inMac() ? "apv-mac" : ""} ${embedded ? "apv-emb" : ""}`} data-reader={reader} data-prose-font={proseFont}>
       {!embedded && <header className="apv-top">
         <span className={`dot ${live.connected ? "d-ok" : "d-err"}`} title={live.connected ? "Live" : "Reconnecting"} />
         <b>Needs you</b>
@@ -460,23 +472,44 @@ function permSummary(p: Perm): string {
 
 function PermFocus({ req, title, pos, total, commit, acts }: FocusProps<Extract<Req, { type: "perm" }>>) {
   const { p } = req;
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    setArmed(false);
+  }, [p.id]);
+  useEffect(() => {
+    if (!armed) return;
+    const t = window.setTimeout(() => setArmed(false), 4000);
+    return () => window.clearTimeout(t);
+  }, [armed]);
   const short = (str(p.input?.command) || permSummary(p)).slice(0, 80);
   const send = (b: "allow" | "deny") => commit(`${b === "allow" ? "Allowed" : "Denied"}: ${short}`, () => sendPerm(p, b));
-  const allow = () => send("allow");
-  const deny = () => send("deny");
+  const high = p.risk === "high";
+  const allow = () => {
+    if (high && !armed) {
+      setArmed(true);
+      return;
+    }
+    setArmed(false);
+    send("allow");
+  };
+  const deny = () => {
+    setArmed(false);
+    send("deny");
+  };
   acts.current = { primary: allow, deny };
   const verb = SHELL.has(p.toolName) ? "wants to run" : diffLines(p.toolName, p.input || {}) ? "wants to edit a file" : `wants to use ${p.toolName}`;
   return (
     <>
       <Head agent={agentOf(req)} verb={verb} title={title} at={p.createdAt} pos={pos} total={total} risk={p.risk} />
       <div className="apv-acts">
-        <button className="apv-btn yes" onClick={allow}>
-          Allow <span className="kbd">↵</span>
+        <button className="apv-btn yes" onKeyDown={(e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); }} onClick={allow}>
+          {armed ? "Confirm allow" : "Allow"} <span className="kbd">↵</span>
         </button>
         <button className="apv-btn no" onClick={deny}>
           Deny <span className="kbd">D</span>
         </button>
       </div>
+      {armed && <div className="warmed">High-risk request: press again or Enter to allow.</div>}
       {p.riskReason && p.risk && p.risk !== "low" && (
         <div className={`apv-why r-${p.risk}`}>
           <b>Why {p.risk} risk:</b> {p.riskReason}

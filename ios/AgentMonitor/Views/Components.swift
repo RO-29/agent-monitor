@@ -472,12 +472,12 @@ private struct ProseBlocks: View {
         }
     }
 
-    // Matches Cursor Glass block rhythm scaled to body size.
+    // Tight internal heading margins keep turns visually distinct from sections inside a reply.
     private func topGap(prev: MDBlock?, cur: MDBlock) -> CGFloat {
         guard let prev else { return 0 }
         switch cur {
         case .heading(_, let level):
-            return level == 1 ? size * 1.35 : level <= 3 ? size * 1.15 : size * 0.95
+            return level == 1 ? size * 1.05 : level <= 3 ? size * 0.9 : size * 0.75
         case .list:
             if case .heading(_, let hl) = prev { return hl <= 2 ? size * 0.5 : size * 0.35 }
             return depth > 0 ? size * 0.4 : size * 0.5
@@ -559,33 +559,39 @@ extension Notification.Name {
 }
 
 private struct CanFillComposerKey: EnvironmentKey { static let defaultValue = false }
+private struct FocusReaderKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     /// True inside a chat that has a composer, so code blocks offer Insert.
     var canFillComposer: Bool {
         get { self[CanFillComposerKey.self] }
         set { self[CanFillComposerKey.self] = newValue }
     }
+    /// True when the per-thread Focus Reader mode is active.
+    var focusReader: Bool {
+        get { self[FocusReaderKey.self] }
+        set { self[FocusReaderKey.self] = newValue }
+    }
 }
 
-
-
-/// A fenced code block: a header row with language (when present) and copy control, line numbers, and scrollable code.
+/// A fenced code block: a header row with language (when present) and copy control, line numbers above 15 lines, and code.
 struct CodeFence: View {
     let lang: String
     let code: String
     @Environment(\.canFillComposer) private var canFill
+    @Environment(\.focusReader) private var focusReader
     @Environment(\.horizontalSizeClass) private var sizeClass
     var body: some View {
         let isCompact = sizeClass == .compact
         let lines = code.isEmpty ? [] : code.split(separator: "\n", omittingEmptySubsequences: false)
-        let lineNums = lines.count <= 500 && !lines.isEmpty ? (1...lines.count).map(String.init).joined(separator: "\n") : ""
+        let showNums = !isCompact && !focusReader && lines.count > 15 && lines.count <= 500
+        let lineNums = showNums ? (1...lines.count).map(String.init).joined(separator: "\n") : ""
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 if !lang.isEmpty {
                     Text(lang).font(Typo.mono(11.5, .medium)).foregroundStyle(Tok.muted)
                 }
                 Spacer()
-                if canFill {
+                if canFill && !focusReader {
                     Button("Insert") {
                         NotificationCenter.default.post(name: .amFillComposer, object: nil, userInfo: ["code": code, "lang": lang])
                     }
@@ -599,31 +605,40 @@ struct CodeFence: View {
             .background(Tok.panel2.opacity(0.65))
             Rectangle().fill(Tok.line).frame(height: 1)
             HStack(alignment: .top, spacing: 0) {
-                if !isCompact && !lineNums.isEmpty {
+                if showNums {
                     Text(lineNums)
                         .font(Typo.mono(13))
                         .lineSpacing(3)
-                        .foregroundStyle(Tok.muted.opacity(0.65))
+                        .foregroundStyle(Tok.muted)
                         .multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 9).padding(.vertical, 10)
                         .overlay(alignment: .trailing) { Rectangle().fill(Tok.line).frame(width: 1) }
                         .accessibilityHidden(true)
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
+                if focusReader {
                     Text(code)
-                        .font(Typo.mono(sizeClass, compact: 14, regular: 13))
+                        .font(Typo.mono(sizeClass, compact: 14, regular: 13.5))
                         .lineSpacing(3)
                         .foregroundStyle(Tok.fg)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Tok.s3).padding(.vertical, 10)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(code)
+                            .font(Typo.mono(sizeClass, compact: 14, regular: 13))
+                            .lineSpacing(3)
+                            .foregroundStyle(Tok.fg)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, Tok.s3).padding(.vertical, 10)
+                    }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.box))
+        .background(Tok.panel2, in: RoundedRectangle(cornerRadius: Radius.box))
         .clipShape(RoundedRectangle(cornerRadius: Radius.box))
-        .overlay(RoundedRectangle(cornerRadius: Radius.box).stroke(Tok.line, lineWidth: 1))
         .contextMenu { CopyMenuItems(markdown: cleanCommand(code), isCode: true) }
     }
 }
@@ -686,9 +701,6 @@ struct MarkdownTable: View {
                                 .padding(.horizontal, 11).padding(.vertical, 8)
                                 .frame(maxHeight: .infinity, alignment: frameAlignment(colAlign))
                                 .background(r == 0 ? Tok.panel2.opacity(0.65) : Color.clear)
-                                .overlay(alignment: .trailing) {
-                                    if c < n - 1 { Rectangle().fill(Tok.line).frame(width: 1) }
-                                }
                         }
                     }
                     if r == 0 {
@@ -717,12 +729,13 @@ struct MarkdownTable: View {
     }
 }
 
-/// Long prose folds to a fixed height with Show more; short prose renders as is.
+/// Very long prose folds to a fixed height with Show more; Focus Reader always renders unfolded.
 struct FoldedProse: View {
     let text: String
     var size: CGFloat = 15
+    @Environment(\.focusReader) private var focusReader
     @State private var open = false
-    private var long: Bool { text.count > 1800 || text.components(separatedBy: "\n").count > 40 }
+    private var long: Bool { !focusReader && (text.count > 3600 || text.components(separatedBy: "\n").count > 80) }
 
     var body: some View {
         if !long {

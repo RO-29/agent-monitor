@@ -376,8 +376,16 @@ struct SettingsView: View {
     private func checkHealth() async {
         checking = true; defer { checking = false }
         do {
-            _ = try await APIClient.shared.health()
-            healthMsg = ("The daemon answers.", true)
+            let info = try await APIClient.shared.healthInfo()
+            guard info.ok else {
+                healthMsg = ("The daemon reported unhealthy.", false)
+                return
+            }
+            if let v = info.apiVersion {
+                healthMsg = ("The daemon answers (API v\(v)).", true)
+            } else {
+                healthMsg = ("The daemon answers.", true)
+            }
         } catch {
             healthMsg = ("Failed: \(error.localizedDescription)", false)
         }

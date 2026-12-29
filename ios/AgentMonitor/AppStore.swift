@@ -897,6 +897,10 @@ final class AppStore {
             for (k, v) in approvalsByID where k.hasPrefix("sample-") { next[k] = v }
             #endif
             approvalsByID = next
+            for (id, p) in pendingDecisions where p.phase == .waiting && next[id] == nil {
+                decisionTimers.removeValue(forKey: id)?.cancel()
+                pendingDecisions.removeValue(forKey: id)
+            }
         } catch {
             // An older daemon has no /api/approvals; the other tabs still work.
         }
@@ -973,6 +977,10 @@ final class AppStore {
     }
 
     func dropApproval(_ id: String) {
+        if pendingDecisions[id]?.phase == .waiting {
+            decisionTimers.removeValue(forKey: id)?.cancel()
+            pendingDecisions.removeValue(forKey: id)
+        }
         approvalsByID.removeValue(forKey: id)
         pruneNeedsYou { $0.kind == "approval" && $0.key == id }
         clearApprovalNotification(Self.needDropId(key: id, promptKey: nil))
@@ -1154,12 +1162,19 @@ final class AppStore {
 
     static let undoWindow: TimeInterval = 3
 
-    /// Posts a decision immediately with no undo wait.
+    /// Holds a decision for the undo window before posting; Undo cancels it cleanly.
     func queueDecision(_ a: Approval, _ body: DecideBody, label: String) {
         guard pendingDecisions[a.id] == nil else { return }
         decisionErrors[a.id] = nil
         pendingDecisions[a.id] = PendingDecision(approval: a, body: body, label: label, start: Date())
-        flushDecision(a.id)
+        let id = a.id
+        let ns = UInt64(Self.undoWindow * 1_000_000_000)
+        decisionTimers[id]?.cancel()
+        decisionTimers[id] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: ns)
+            guard !Task.isCancelled else { return }
+            self?.flushDecision(id)
+        }
     }
 
     func undoDecision(_ id: String) {

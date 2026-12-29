@@ -142,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 w.notifyWake()
             }
             if self.approvals.isShown {
-                self.approvals.web.evaluateJavaScript("window.__amWake && window.__amWake()", completionHandler: nil)
+                self.approvals.web.evaluateJavaScript("(() => { const b = window.__amBridge; if (b && typeof b.wake === 'function') b.wake(); else if (typeof window.__amWake === 'function') window.__amWake(); })()", completionHandler: nil)
             }
         }
     }
@@ -304,11 +304,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func toggleApproveKeys() {
         approveKeys.toggle()
         let on = approveKeys ? "true" : "false"
-        windows.forEach { $0.web.evaluateJavaScript("window.__amApproveKeys && window.__amApproveKeys(\(on))", completionHandler: nil) }
+        let js = "(() => { const b = window.__amBridge; if (b && typeof b.approveKeys === 'function') b.approveKeys(\(on)); else if (typeof window.__amApproveKeys === 'function') window.__amApproveKeys(\(on)); })()"
+        windows.forEach { $0.web.evaluateJavaScript(js, completionHandler: nil) }
+        approvals.web.evaluateJavaScript(js, completionHandler: nil)
     }
     @objc func toggleBar(_ i: NSMenuItem) {
-        guard let b = i.representedObject as? String, let w = front else { return NSSound.beep() }
-        w.web.evaluateJavaScript("window.__amToggle ? window.__amToggle('\(b)') : null") { [weak self] r, _ in self?.layoutRead(r) }
+        guard let b = i.representedObject as? String, let w = front, w.supports("layout") else { return NSSound.beep() }
+        let js = "(() => { const br = window.__amBridge; if (br && typeof br.toggleLayout === 'function') return br.toggleLayout('\(b)'); return typeof window.__amToggle === 'function' ? window.__amToggle('\(b)') : null; })()"
+        w.web.evaluateJavaScript(js) { [weak self] r, _ in self?.layoutRead(r) }
     }
     func layoutRead(_ r: Any?) {
         guard let d = r as? [String: Any] else { return }
@@ -396,7 +399,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             accessibilityItem?.state = CursorAXBridge.isTrusted ? .on : .off
             return
         }
-        front?.web.evaluateJavaScript("window.__amLayout ? window.__amLayout() : null") { [weak self] r, _ in self?.layoutRead(r) }
+        let js = "(() => { const b = window.__amBridge; if (b && typeof b.getLayout === 'function') return b.getLayout(); return typeof window.__amLayout === 'function' ? window.__amLayout() : null; })()"
+        front?.web.evaluateJavaScript(js) { [weak self] r, _ in self?.layoutRead(r) }
     }
 
     @objc func openInBrowser() { if let u = front?.web.url { openExternal(u) } }
@@ -416,7 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return true
         case #selector(toggleApproveKeys):
             item.state = approveKeys ? .on : .off
-            return true
+            return front?.supports("approveKeys") ?? true
         case #selector(toggleApprovals):
             item.state = approvals.isShown ? .on : .off
             return true
@@ -435,7 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return true
         case #selector(toggleBar(_:)):
             if let k = item.representedObject as? String { item.title = barTitle(k) }
-            return front != nil
+            return front?.supports("layout") ?? false
         case #selector(back): return front?.web.canGoBack ?? false
         case #selector(forward): return front?.web.canGoForward ?? false
         default: return true

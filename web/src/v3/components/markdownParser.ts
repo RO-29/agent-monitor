@@ -297,7 +297,8 @@ function parseTableSep(line: string, headLen: number): string[] | null {
 function renderCodeBlock(lang: string, body: string[]): string {
   const nums = body.length ? Array.from({ length: body.length }, (_, idx) => String(idx + 1)).join("\n") : "";
   const gutter = nums ? `<div class="mdcode-ln" aria-hidden="true">${nums}</div>` : "";
-  return `<div class="mdcode-w"><div class="mdcode-h"><span class="mdlang">${esc(lang)}</span><button type="button" class="wcpy mdfill" title="Put this in the message box; it is not sent">Insert</button><button type="button" class="wcpy mdcpy" aria-label="Copy code" title="Copy code">Copy</button></div><div class="mdcode-b">${gutter}<pre class="mdcode"${lang ? ` data-lang="${esc(lang)}"` : ""}><code>${esc(body.join("\n"))}</code></pre></div></div>`;
+  const shortAttr = body.length <= 15 ? ' data-short="1"' : "";
+  return `<div class="mdcode-w"><div class="mdcode-h"><span class="mdlang">${esc(lang)}</span><button type="button" class="wcpy mdfill" title="Put this in the message box; it is not sent">Insert</button><button type="button" class="wcpy mdcpy" aria-label="Copy code" title="Copy code">Copy</button></div><div class="mdcode-b"${shortAttr}>${gutter}<pre class="mdcode"${lang ? ` data-lang="${esc(lang)}"` : ""}><code>${esc(body.join("\n"))}</code></pre></div></div>`;
 }
 
 function startsBlock(lines: string[], i: number): boolean {

@@ -185,7 +185,7 @@ export function decideAsk(ask: AskInfo, how: How, mock: boolean, opt?: PermOptio
 // the newest card in view, which carries a focus ring. Cards register themselves while mounted.
 interface Slot {
   el: HTMLElement | null;
-  act: (k: "a" | "d") => void;
+  act: (k: "a" | "A" | "d") => void;
 }
 const slots = new Map<string, Slot>();
 let cur: string | null = null;
@@ -214,7 +214,7 @@ const schedule = () => {
   if (!raf) raf = requestAnimationFrame(() => ((raf = 0), pickCur()));
 };
 function onKey(e: KeyboardEvent) {
-  if (e.key !== "a" && e.key !== "d") return;
+  if (e.key !== "a" && e.key !== "A" && e.key !== "d") return;
   if ((document.activeElement as HTMLElement | null)?.closest(".apv")) return;
   if (!approvalKeyOk(e)) return;
   pickCur();
@@ -246,7 +246,7 @@ export const AskKeysCtx = createContext(true);
 export const AskHeadCtx = createContext(true);
 export const DecideHookCtx = createContext<((label: string, fire: () => Promise<true | string>) => void) | null>(null);
 
-function useAskSlot(id: string, act: (k: "a" | "d") => void) {
+function useAskSlot(id: string, act: (k: "a" | "A" | "d") => void) {
   const on = useContext(AskKeysCtx);
   const actRef = useRef(act);
   actRef.current = act;
@@ -271,6 +271,35 @@ function useAskSlot(id: string, act: (k: "a" | "d") => void) {
     () => on && cur === id,
   );
   return { ref, isCur };
+}
+
+/** Two-press confirmation guard for high-risk permissions and plans (4 s window). */
+function useTwoStepConfirm(id: string) {
+  const [armedKey, setArmedKey] = useState<string | null>(null);
+  const armedRef = useRef<{ key: string; at: number } | null>(null);
+  const timer = useRef<number>(0);
+  const clear = () => {
+    window.clearTimeout(timer.current);
+    armedRef.current = null;
+    setArmedKey(null);
+  };
+  useEffect(() => {
+    clear();
+    return clear;
+  }, [id]);
+  const check = (key: string): boolean => {
+    const curArmed = armedRef.current;
+    if (curArmed && curArmed.key === key && Date.now() - curArmed.at < 4000) {
+      clear();
+      return true;
+    }
+    window.clearTimeout(timer.current);
+    armedRef.current = { key, at: Date.now() };
+    setArmedKey(key);
+    timer.current = window.setTimeout(clear, 4000);
+    return false;
+  };
+  return { armedKey, check, clear };
 }
 
 /** Per card: one decision in flight. */
@@ -524,7 +553,7 @@ function QuestionAsk({ ask }: { ask: AskInfo }) {
   const decline = () => void d.run(() => decideAskBody(ask, { behavior: "deny", message: "The user declined to answer." }, mock, d.hasHook), "Declined", "deny");
   const { ref, isCur } = useAskSlot(ask.approvalId, (k) => {
     if (k === "a") showToast("Pick an answer", "Questions need an option or a typed answer.");
-    else decline();
+    else if (k === "d") decline();
   });
   const answered = qs.filter((q) => (picked[qKey(q)] || []).length || other[qKey(q)]?.trim()).length;
 
@@ -676,7 +705,9 @@ function PlanAsk({ ask }: { ask: AskInfo }) {
     setPickedMode(modeChoices[0]?.id || "manual");
   }, [ask.approvalId]); // eslint-disable-line react-hooks/exhaustive-deps
   const planMeta = extractPlanMeta(ask.approval?.input);
+  const confirm = useTwoStepConfirm(ask.approvalId);
   const approve = () => {
+    if (!confirm.check("allow")) return;
     const sel = modeChoices.find((m) => m.id === pickedMode);
     const updatedInput =
       ask.agent === "claude"
@@ -693,6 +724,7 @@ function PlanAsk({ ask }: { ask: AskInfo }) {
     void d.run(fire, "Plan approved", "allow");
   };
   const keepPlanning = (m?: string) => {
+    confirm.clear();
     const reason = (m ?? msg).trim() || "Keep planning. Do not start yet.";
     const fire = () => decideAskBody(ask, { behavior: "deny", message: reason }, mock, d.hasHook);
     void d.run(fire, "Keep planning", "deny");
@@ -702,13 +734,13 @@ function PlanAsk({ ask }: { ask: AskInfo }) {
     if (k === "a") {
       if (!ask.loaded) return showToast("Still loading", "Wait for the plan to load, then approve it.");
       approve();
-    } else keepPlanning("");
+    } else if (k === "d") keepPlanning("");
   });
   return (
     <Card ask={ask} label="Plan approval" isCur={isCur} slotRef={ref}>
       <div className="btns">
-        <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onClick={approve}>
-          {d.busyKey === "allow" ? "Approving…" : <>Approve plan <KeyHint k="a" show={isCur && keysOn} /></>}
+        <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onKeyDown={(e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); }} onClick={approve}>
+          {d.busyKey === "allow" ? "Approving…" : <>{confirm.armedKey === "allow" ? "Confirm plan" : "Approve plan"} <KeyHint k="a" show={isCur && keysOn} /></>}
         </button>
         {keep ? (
           <button className="btn" data-k="d" disabled={d.busy} onClick={() => keepPlanning()}>
@@ -720,6 +752,7 @@ function PlanAsk({ ask }: { ask: AskInfo }) {
           </button>
         )}
       </div>
+      {confirm.armedKey === "allow" && <div className="warmed">Press again to confirm plan approval</div>}
       {keep && (
         <textarea
           className="inp wkeep"
@@ -852,14 +885,17 @@ function PermAsk({ ask }: { ask: AskInfo }) {
   const keysOn = useApproveKeys();
   const d = useDecide();
   const high = ask.risk === "high";
+  const confirm = useTwoStepConfirm(ask.approvalId);
   const go = (how: How, o?: PermOption, extra?: Partial<DecideBody>, actKey?: string) => {
+    const key = actKey || (o ? `opt:${o.optionId}` : how);
+    if (how !== "deny" && high && !confirm.check(key)) return;
+    if (how === "deny") confirm.clear();
     let merged = extra;
     if (editOpen && how !== "deny") {
       const edited = buildEditedInput();
       if (!edited) return;
       merged = { ...extra, updatedInput: edited };
     }
-    const key = actKey || (o ? `opt:${o.optionId}` : how);
     void d.run(() => decideAsk(ask, how, mock, o, merged, d.hasHook), o ? o.name : how === "deny" ? "Denied" : how === "always" ? "Always allowed" : "Allowed", key);
   };
   const denyWith = (stop: boolean) => {
@@ -867,14 +903,20 @@ function PermAsk({ ask }: { ask: AskInfo }) {
     closeDeny();
   };
   const firstAllow = ask.options?.find((o) => howOf(o) === "allow");
+  const firstAlways = ask.options?.find((o) => howOf(o) === "always");
   const firstDeny = ask.options?.find((o) => howOf(o) === "deny");
   const { ref, isCur } = useAskSlot(ask.approvalId, (k) => {
     if (d.flight.current) return;
     if (k === "d") return ask.options ? (firstDeny ? go("deny", firstDeny) : undefined) : go("deny");
     if (!ask.loaded) return showToast("Still loading", "Wait for the full request to load, then allow it.");
     if (editOpen) return showToast("Editing input", "Use the Allow button to send your edited input.");
+    if (k === "A") {
+      if (ask.options) return firstAlways ? go("always", firstAlways) : undefined;
+      if (ask.always) go("always", undefined, undefined, "always");
+      return;
+    }
     if (ask.options && !firstAllow) return;
-    go("allow", ask.options ? firstAllow : undefined);
+    go("allow", ask.options ? firstAllow : undefined, undefined, ask.options ? `opt:${firstAllow!.optionId}` : "allow");
   });
   const hint = (k: string) => <KeyHint k={k} show={isCur && keysOn} />;
   // A Claude request that carries permission_suggestions can also write the CLI's own rule.
@@ -887,11 +929,12 @@ function PermAsk({ ask }: { ask: AskInfo }) {
   const renderOpt = ({ o, i }: { o: PermOption; i: number }) => {
     const how = howOf(o);
     const k = `opt:${o.optionId}`;
+    const armed = confirm.armedKey === k;
     return (
-      <button key={o.optionId} className={`btn ${how === "allow" ? "allow" : how === "deny" ? "deny" : ""}`} data-k={o === firstAllow ? "a" : o === firstDeny ? "d" : undefined} data-n={i + 1} disabled={d.busy || (how !== "deny" && !ask.loaded)} onClick={() => go(how, o, undefined, k)}>
+      <button key={o.optionId} className={`btn ${how === "allow" ? "allow" : how === "deny" ? "deny" : ""}`} data-k={o === firstAllow ? "a" : o === firstDeny ? "d" : undefined} data-n={i + 1} disabled={d.busy || (how !== "deny" && !ask.loaded)} onKeyDown={(e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); }} onClick={() => go(how, o, undefined, k)}>
         {d.busyKey === k ? (how === "deny" ? "Denying…" : "Allowing…") : (
           <>
-            {o.name} {o === firstAllow && hint("a")}
+            {armed ? `Confirm ${o.name}` : o.name} {o === firstAllow && hint("a")}
             {o === firstDeny && hint("d")}
           </>
         )}
@@ -907,8 +950,8 @@ function PermAsk({ ask }: { ask: AskInfo }) {
           priOpts.map(renderOpt)
         ) : (
           <>
-            <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onClick={() => go("allow", undefined, undefined, "allow")}>
-              {d.busyKey === "allow" ? "Allowing…" : <>{editOpen ? "Allow edited" : "Allow"} {hint("a")}</>}
+            <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onKeyDown={(e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); }} onClick={() => go("allow", undefined, undefined, "allow")}>
+              {d.busyKey === "allow" ? "Allowing…" : <>{confirm.armedKey === "allow" ? "Confirm allow" : editOpen ? "Allow edited" : "Allow"} {hint("a")}</>}
             </button>
             <button className="btn deny" data-k="d" disabled={d.busy} onClick={() => go("deny", undefined, undefined, "deny")}>
               {d.busyKey === "deny" ? "Denying…" : <>Deny {hint("d")}</>}
@@ -916,6 +959,7 @@ function PermAsk({ ask }: { ask: AskInfo }) {
           </>
         )}
       </div>
+      {confirm.armedKey && <div className="warmed">Press again to confirm high-risk allow</div>}
       {secOpts.length > 0 && <div className="btns-sec">{secOpts.map(renderOpt)}</div>}
       {hasSecondary && (
         <div className="btns-sec">

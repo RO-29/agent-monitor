@@ -432,13 +432,20 @@ func startThreadPush() {
 type threadChange struct {
 	ID    string   `json:"id"`
 	Parts []string `json:"parts"`
+	Seq   int64    `json:"seq,omitempty"`
 }
+
+const threadWaitRecentCap = 256
+
+var threadWaitGen = randHex(6)
 
 // threadWaiters: peers that wait in POST /api/thread-wait for a change to threads they show.
 var threadWaiters = struct {
 	sync.Mutex
-	m map[chan threadChange]bool
-}{m: map[chan threadChange]bool{}}
+	m      map[chan struct{}]bool
+	seq    int64
+	recent []threadChange
+}{m: map[chan struct{}]bool{}}
 
 func threadWaiterCount() int {
 	threadWaiters.Lock()
@@ -449,9 +456,15 @@ func threadWaiterCount() int {
 func wakeThreadWaiters(c threadChange) {
 	threadWaiters.Lock()
 	defer threadWaiters.Unlock()
+	threadWaiters.seq++
+	c.Seq = threadWaiters.seq
+	threadWaiters.recent = append(threadWaiters.recent, c)
+	if len(threadWaiters.recent) > threadWaitRecentCap {
+		threadWaiters.recent = append([]threadChange(nil), threadWaiters.recent[len(threadWaiters.recent)-threadWaitRecentCap:]...)
+	}
 	for ch := range threadWaiters.m {
 		select {
-		case ch <- c:
+		case ch <- struct{}{}:
 		default:
 		}
 	}
@@ -459,11 +472,30 @@ func wakeThreadWaiters(c threadChange) {
 
 const threadWaitMax = 25 * time.Second
 
-// serveThreadWait marks ids as shown for the caller, then answers with the first changes to them (or none after 25 s).
+// drainThreadChangesLocked returns retained changes for want after cursor, or reset=true if history overflowed.
+func drainThreadChangesLocked(cursor int64, want map[string]bool) (changes []threadChange, nextSeq int64, reset bool) {
+	nextSeq = threadWaiters.seq
+	if cursor > 0 && len(threadWaiters.recent) > 0 && cursor < threadWaiters.recent[0].Seq-1 {
+		return nil, nextSeq, true
+	}
+	if cursor > threadWaiters.seq {
+		return nil, nextSeq, true
+	}
+	for _, c := range threadWaiters.recent {
+		if c.Seq > cursor && want[c.ID] {
+			changes = append(changes, c)
+		}
+	}
+	return changes, nextSeq, false
+}
+
+// serveThreadWait marks ids as shown for the caller, then answers with changes after in.After (or none after 25 s).
 func serveThreadWait(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Client string   `json:"client"`
 		IDs    []string `json:"ids"`
+		After  int64    `json:"after"`
+		Gen    string   `json:"gen"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&in); err != nil || len(in.IDs) == 0 {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "ids required"})
@@ -474,24 +506,54 @@ func serveThreadWait(w http.ResponseWriter, r *http.Request) {
 	for _, id := range in.IDs {
 		want[id] = true
 	}
-	ch := make(chan threadChange, 16)
+	out := []threadChange{}
+	sigCh := make(chan struct{}, 1)
 	threadWaiters.Lock()
-	threadWaiters.m[ch] = true
+	if in.Gen != "" && in.Gen != threadWaitGen {
+		curSeq := threadWaiters.seq
+		threadWaiters.Unlock()
+		writeJSON(w, map[string]any{"changes": out, "seq": curSeq, "gen": threadWaitGen, "reset": true})
+		return
+	}
+	cursor := threadWaiters.seq
+	if in.After > 0 {
+		replayed, curSeq, reset := drainThreadChangesLocked(in.After, want)
+		if reset {
+			threadWaiters.Unlock()
+			writeJSON(w, map[string]any{"changes": out, "seq": curSeq, "gen": threadWaitGen, "reset": true})
+			return
+		}
+		if len(replayed) > 0 {
+			threadWaiters.Unlock()
+			writeJSON(w, map[string]any{"changes": replayed, "seq": curSeq, "gen": threadWaitGen})
+			return
+		}
+		cursor = curSeq
+	}
+	threadWaiters.m[sigCh] = true
 	threadWaiters.Unlock()
 	defer func() {
 		threadWaiters.Lock()
-		delete(threadWaiters.m, ch)
+		delete(threadWaiters.m, sigCh)
 		threadWaiters.Unlock()
 	}()
-	out := []threadChange{}
 	timeout := time.NewTimer(threadWaitMax)
 	defer timeout.Stop()
 	var settle <-chan time.Time
+	reset := false
 	for {
 		select {
-		case c := <-ch:
-			if want[c.ID] {
-				out = append(out, c)
+		case <-sigCh:
+			threadWaiters.Lock()
+			got, nextSeq, overflow := drainThreadChangesLocked(cursor, want)
+			cursor = nextSeq
+			threadWaiters.Unlock()
+			if overflow {
+				reset = true
+				break
+			}
+			if len(got) > 0 {
+				out = append(out, got...)
 				if settle == nil {
 					settle = time.After(300 * time.Millisecond)
 				}
@@ -504,7 +566,11 @@ func serveThreadWait(w http.ResponseWriter, r *http.Request) {
 		}
 		break
 	}
-	writeJSON(w, map[string]any{"changes": out})
+	resp := map[string]any{"changes": out, "seq": cursor, "gen": threadWaitGen}
+	if reset {
+		resp["reset"] = true
+	}
+	writeJSON(w, resp)
 }
 
 // startPeerThreadRelay long-polls each peer for changes to its threads that a device here shows,
@@ -512,6 +578,8 @@ func serveThreadWait(w http.ResponseWriter, r *http.Request) {
 func startPeerThreadRelay() {
 	go func() {
 		running := map[string]bool{}
+		peerSeq := map[string]int64{}
+		peerGen := map[string]string{}
 		var mu sync.Mutex
 		for {
 			time.Sleep(time.Second)
@@ -522,21 +590,37 @@ func startPeerThreadRelay() {
 				mu.Lock()
 				busy := running[name]
 				running[name] = true
+				after := peerSeq[name]
+				gen := peerGen[name]
 				mu.Unlock()
 				if busy {
 					continue
 				}
-				go func(name string, ids []string) {
+				go func(name string, ids []string, after int64, gen string) {
 					defer func() { mu.Lock(); delete(running, name); mu.Unlock() }()
-					changes, err := peerThreadWait(name, ids)
+					changes, seq, newGen, reset, err := peerThreadWait(name, ids, after, gen)
 					if err != nil {
 						time.Sleep(10 * time.Second)
+						return
+					}
+					mu.Lock()
+					if newGen != "" && newGen != peerGen[name] {
+						peerGen[name] = newGen
+						peerSeq[name] = seq
+					} else if seq > peerSeq[name] || reset {
+						peerSeq[name] = seq
+					}
+					mu.Unlock()
+					if reset {
+						for _, id := range ids {
+							publishV3Event(V3Event{"kind": "thread", "id": id, "machine": name, "parts": []string{"items", "queue", "question", "children"}})
+						}
 						return
 					}
 					for _, c := range changes {
 						publishV3Event(V3Event{"kind": "thread", "id": c.ID, "machine": name, "parts": c.Parts})
 					}
-				}(name, ids)
+				}(name, ids, after, gen)
 			}
 		}
 	}()
@@ -564,35 +648,46 @@ func peerViewedIDs(now time.Time) map[string][]string {
 	return out
 }
 
-var peerWaitClient = &http.Client{Timeout: threadWaitMax + 10*time.Second}
-
-func peerThreadWait(name string, ids []string) ([]threadChange, error) {
+func peerThreadWait(name string, ids []string, after int64, gen string) ([]threadChange, int64, string, bool, error) {
 	p, ok := peerByName(name)
 	if !ok {
-		return nil, fmt.Errorf("no peer %s", name)
+		return nil, 0, "", false, fmt.Errorf("no peer %s", name)
 	}
-	if _, err := peerURLAllowed(p.URL); err != nil {
-		return nil, err
+	u, ips, err := peerURLAllowedIPs(p.URL)
+	if err != nil {
+		return nil, 0, "", false, err
 	}
 	host, _ := os.Hostname()
-	body, _ := json.Marshal(map[string]any{"client": host, "ids": ids})
-	req, err := http.NewRequest(http.MethodPost, p.URL+"/api/thread-wait", bytes.NewReader(body))
+	payload := map[string]any{"client": host, "ids": ids}
+	if after > 0 {
+		payload["after"] = after
+	}
+	if gen != "" {
+		payload["gen"] = gen
+	}
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequest(http.MethodPost, u.String()+"/api/thread-wait", bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, 0, "", false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+p.Token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := peerWaitClient.Do(req)
+	c, tr := peerHTTPClientForIPs(u, ips, threadWaitMax+10*time.Second)
+	defer tr.CloseIdleConnections()
+	resp, err := c.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, "", false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("peer %s: %s", name, resp.Status)
+		return nil, 0, "", false, fmt.Errorf("peer %s: %s", name, resp.Status)
 	}
 	var out struct {
 		Changes []threadChange `json:"changes"`
+		Seq     int64          `json:"seq"`
+		Gen     string         `json:"gen"`
+		Reset   bool           `json:"reset"`
 	}
 	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out)
-	return out.Changes, err
+	return out.Changes, out.Seq, out.Gen, out.Reset, err
 }
