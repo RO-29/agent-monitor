@@ -152,4 +152,38 @@ func TestCodexForkedSubagentHiddenFromTopLevelAndCleanlyTitled(t *testing.T) {
 	if !resolved.Resolved || resolved.ID != sid(ToolCodex, childRaw) || resolved.Title != "boardfix · Ohm" {
 		t.Fatalf("resolve = %+v", resolved)
 	}
+
+	// A forked Codex subagent sharing a handoff plan reference must stay a child lane, not merge into the parent thread.
+	handoffChildRaw := "test-cx-handoff-child-001"
+	resetCodexSubagentTestState(t, handoffChildRaw)
+	handoffFile := filepath.Join(dir, "rollout-handoff-child.jsonl")
+	handoffMeta := `{"timestamp":"2026-12-30T12:53:10.000Z","type":"session_meta","payload":{"id":"` + handoffChildRaw + `","parent_thread_id":"` + parentRaw + `","cwd":"/Users/rohit","source":{"subagent":{"thread_spawn":{"parent_thread_id":"` + parentRaw + `","depth":1,"agent_path":"/root/native","agent_nickname":"Leibniz","agent_role":"worker"}}},"thread_source":"subagent"}}`
+	handoffPrompt := `{"timestamp":"2026-12-30T12:53:10.100Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Follow REVIEW_PLAN.md and fix issues"}]}}`
+	if err := os.WriteFile(handoffFile, []byte(handoffMeta+"\n"+handoffPrompt+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		codexMu.Lock()
+		delete(codexSessionMeta, handoffFile)
+		codexMu.Unlock()
+	})
+	store.Upsert(UpsertInput{
+		Tool: ToolCodex, SessionID: parentRaw,
+		FirstMessage: "Follow REVIEW_PLAN.md and review orchestration", HasFirst: true,
+	})
+	codexHandleLine(store, handoffFile, handoffMeta)
+	invalidateChildLinks()
+	invalidateThreads()
+
+	topResp2 := threadsResponse(false, false)
+	topThreads2 := topResp2["threads"].([]ThreadV3)
+	if len(topThreads2) != 1 || topThreads2[0].ID != sid(ToolCodex, parentRaw) {
+		t.Fatalf("top-level threads after handoff subagent: %+v", topThreads2)
+	}
+	if len(topThreads2[0].Sessions) != 1 || topThreads2[0].Title != "Review agent monitor orchestration" {
+		t.Fatalf("subagent merged into parent or overwrote title: sessions=%v title=%q", topThreads2[0].Sessions, topThreads2[0].Title)
+	}
+	if topThreads2[0].ChildCount != 2 {
+		t.Fatalf("parent ChildCount = %d, want 2", topThreads2[0].ChildCount)
+	}
 }

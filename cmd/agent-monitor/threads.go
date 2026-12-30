@@ -86,7 +86,7 @@ func computeThreads(sessions []*Session, panes map[string]string) ([]Thread, map
 		sort.Slice(g, func(i, j int) bool { return g[i].StartedAt < g[j].StartedAt })
 		for i := 1; i < len(g); i++ {
 			cur := g[i]
-			if !startedWithClear(cur.ID) {
+			if (cur.Tool == ToolCodex && codexIsSubagent(cur.SessionID)) || !startedWithClear(cur.ID) {
 				continue
 			}
 			// candidate predecessor: the latest earlier session in the cwd
@@ -94,7 +94,7 @@ func computeThreads(sessions []*Session, panes map[string]string) ([]Thread, map
 			var best *Session
 			for j := i - 1; j >= 0; j-- {
 				prev := g[j]
-				if prev.Tool != cur.Tool {
+				if prev.Tool != cur.Tool || (prev.Tool == ToolCodex && codexIsSubagent(prev.SessionID)) {
 					continue
 				}
 				samePane := panes[prev.ID] != "" && panes[prev.ID] == panes[cur.ID]
@@ -125,9 +125,12 @@ func computeThreads(sessions []*Session, panes map[string]string) ([]Thread, map
 		}
 	}
 
-	// (3) shared handoff reference within a cwd.
+	// (3) shared handoff reference within a cwd (subagents are child lanes, not continuation members).
 	byRef := map[string][]*Session{}
 	for _, s := range sessions {
+		if s.Tool == ToolCodex && codexIsSubagent(s.SessionID) {
+			continue
+		}
 		if r := chainRef(s); r != "" {
 			byRef[s.Cwd+"::"+r] = append(byRef[s.Cwd+"::"+r], s)
 		}
