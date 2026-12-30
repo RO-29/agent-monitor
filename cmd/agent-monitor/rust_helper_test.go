@@ -810,3 +810,23 @@ func TestRustPanicRestoresTerminal(t *testing.T) {
 		t.Fatalf("terminal left changed: lflag %x -> %x", before.Lflag, after.Lflag)
 	}
 }
+
+func TestRustMCPControlReads(t *testing.T) {
+	bin := rustHelperBin(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Errorf("unexpected method %s", r.Method)
+		}
+		writeJSON(w, map[string]string{"path": r.URL.Path})
+	}))
+	defer srv.Close()
+	out, _ := runRustMCP(t, bin, srv.URL, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"board_get","arguments":{"taskId":"tk_a"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"thread_receipts","arguments":{"threadId":"ot_a"}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"thread_controls","arguments":{"threadId":"ot_a"}}}
+`)
+	for _, path := range []string{"/api/board/tasks/tk_a", "/api/receipts/ot_a", "/api/thread/ot_a/capabilities"} {
+		if !strings.Contains(out, path) {
+			t.Errorf("missing %s from %s", path, out)
+		}
+	}
+}
