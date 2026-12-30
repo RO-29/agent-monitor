@@ -12,51 +12,132 @@ import (
 
 // codexLinks indexes subagent rollouts (children) and plain continuations (parents) by parent_thread_id.
 var codexLinks = struct {
-	mu        sync.Mutex
-	children  map[string][]codexChildRef // parent thread id → children
-	parentOf  map[string]string          // child session id → parent (continuation)
-	subagents map[string]bool            // any rollout whose session_meta source is a subagent
-}{children: map[string][]codexChildRef{}, parentOf: map[string]string{}, subagents: map[string]bool{}}
+	mu           sync.Mutex
+	children     map[string][]codexChildRef // parent thread id -> children
+	parentOf     map[string]string          // child session id -> parent (continuation)
+	subagents    map[string]bool            // any rollout whose session_meta source is a subagent
+	subagentMeta map[string]codexChildRef   // subagent session id -> metadata (parent, path, nickname, role)
+}{
+	children:     map[string][]codexChildRef{},
+	parentOf:     map[string]string{},
+	subagents:    map[string]bool{},
+	subagentMeta: map[string]codexChildRef{},
+}
 
 type codexChildRef struct {
 	SessionID string
+	ParentID  string
 	Path      string
+	AgentPath string
 	Nickname  string
 	Role      string
 	Depth     int
 	FirstTs   int64
 }
 
+func cleanCodexAgentPath(p string) string {
+	p = strings.TrimSpace(p)
+	p = strings.TrimPrefix(p, "/root/")
+	p = strings.TrimLeft(p, "/")
+	return strings.TrimSpace(p)
+}
+
+func codexChildLabel(r codexChildRef) string {
+	ap := cleanCodexAgentPath(r.AgentPath)
+	nick := strings.TrimSpace(r.Nickname)
+	if ap != "" && nick != "" && !strings.EqualFold(ap, nick) {
+		return ap + " · " + nick
+	}
+	return firstOf(ap, nick, strings.TrimSpace(r.Role))
+}
+
 func codexRecordLinks(sessionID, path string, payload map[string]any, ts int64) {
 	src, _ := payload["source"].(map[string]any)
 	sub, _ := src["subagent"].(map[string]any)
+	threadSrc, _ := payload["thread_source"].(string)
+	isSub := sub != nil || strings.EqualFold(strings.TrimSpace(threadSrc), "subagent")
+	spawn, _ := sub["thread_spawn"].(map[string]any)
 	parent, _ := payload["parent_thread_id"].(string)
-	if sub == nil && parent == "" {
+	if parent == "" && spawn != nil {
+		parent, _ = spawn["parent_thread_id"].(string)
+	}
+	if parent == "" && isSub {
+		parent, _ = payload["forked_from_id"].(string)
+	}
+	if !isSub && parent == "" {
 		return
 	}
+	changed := false
 	codexLinks.mu.Lock()
-	defer codexLinks.mu.Unlock()
-	if sub != nil {
-		codexLinks.subagents[sessionID] = true
-		if parent == "" {
-			return
+	if isSub {
+		if !codexLinks.subagents[sessionID] {
+			changed = true
 		}
-		spawn, _ := sub["thread_spawn"].(map[string]any)
-		ref := codexChildRef{SessionID: sessionID, Path: path, FirstTs: ts}
+		codexLinks.subagents[sessionID] = true
+		ref := codexChildRef{SessionID: sessionID, ParentID: parent, Path: path, FirstTs: ts}
 		if spawn != nil {
 			ref.Nickname, _ = spawn["agent_nickname"].(string)
 			ref.Role, _ = spawn["agent_role"].(string)
+			ref.AgentPath, _ = spawn["agent_path"].(string)
 			ref.Depth = int(toFloat(spawn["depth"]))
 		}
-		for _, c := range codexLinks.children[parent] {
-			if c.SessionID == sessionID {
-				return
+		if ref.Nickname == "" {
+			ref.Nickname, _ = payload["agent_nickname"].(string)
+		}
+		if ref.Role == "" {
+			ref.Role, _ = payload["agent_role"].(string)
+		}
+		if ref.AgentPath == "" {
+			ref.AgentPath, _ = payload["agent_path"].(string)
+		}
+		ref.AgentPath = cleanCodexAgentPath(ref.AgentPath)
+		codexLinks.subagentMeta[sessionID] = ref
+		if parent != "" {
+			found := false
+			for i, c := range codexLinks.children[parent] {
+				if c.SessionID == sessionID {
+					codexLinks.children[parent][i] = ref
+					found = true
+					break
+				}
+			}
+			if !found {
+				codexLinks.children[parent] = append(codexLinks.children[parent], ref)
+				changed = true
 			}
 		}
-		codexLinks.children[parent] = append(codexLinks.children[parent], ref)
+		codexLinks.mu.Unlock()
+		if changed {
+			invalidateChildLinks()
+		}
 		return
 	}
 	codexLinks.parentOf[sessionID] = parent
+	codexLinks.mu.Unlock()
+}
+
+func codexIsSubagent(sessionID string) bool {
+	codexLinks.mu.Lock()
+	defer codexLinks.mu.Unlock()
+	return codexLinks.subagents[sessionID]
+}
+
+func codexSubagentParentOf(sessionID string) string {
+	codexLinks.mu.Lock()
+	defer codexLinks.mu.Unlock()
+	if r, ok := codexLinks.subagentMeta[sessionID]; ok {
+		return r.ParentID
+	}
+	return ""
+}
+
+func codexSubagentLabel(sessionID string) string {
+	codexLinks.mu.Lock()
+	defer codexLinks.mu.Unlock()
+	if r, ok := codexLinks.subagentMeta[sessionID]; ok {
+		return codexChildLabel(r)
+	}
+	return ""
 }
 
 func codexParentOf(sessionID string) string {
@@ -148,7 +229,9 @@ func buildCodexTraceIO(sess *Session, all bool) *SessionTrace {
 		case "session_meta":
 			if payload != nil {
 				id, _ := payload["id"].(string)
-				codexRecordLinks(id, sess.TranscriptPath, payload, ts)
+				if id != "" && (sess.SessionID == "" || id == sess.SessionID) {
+					codexRecordLinks(id, sess.TranscriptPath, payload, ts)
+				}
 			}
 			kind := "start"
 			if payload != nil {

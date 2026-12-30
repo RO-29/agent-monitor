@@ -118,6 +118,27 @@ func matchSpawns(sessions []*Session) (map[string]string, map[string][]SpawnChil
 			}
 		}
 	}
+
+	// Include Codex forked/spawned subagents recorded via session_meta.
+	byID := make(map[string]*Session, len(sessions))
+	for _, s := range sessions {
+		byID[s.ID] = s
+	}
+	for _, c := range sessions {
+		if c.Tool != ToolCodex || parentOf[c.ID] != "" {
+			continue
+		}
+		p := codexSubagentParentOf(c.SessionID)
+		if p == "" {
+			continue
+		}
+		pid := sid(ToolCodex, p)
+		if pid == c.ID || byID[pid] == nil {
+			continue
+		}
+		parentOf[c.ID] = pid
+		childrenOf[pid] = append(childrenOf[pid], SpawnChild{ID: c.ID, Name: codexSubagentLabel(c.SessionID)})
+	}
 	return parentOf, childrenOf
 }
 

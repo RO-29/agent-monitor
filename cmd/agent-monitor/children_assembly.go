@@ -226,6 +226,9 @@ func (s *childScan) codexSubagent(ch *SessionChild, c *childCall, used map[strin
 	ch.Key = firstOf(ch.Key, ch.SessionID)
 	used[ch.SessionID] = true
 	ch.LinkBasis = "spawn_agent call + agent_id"
+	if ch.Description == "" {
+		ch.Description = codexSubagentLabel(c.agentID)
+	}
 	sess := sessionFor(ch.SessionID)
 	fillFromSession(ch, sess)
 	if n, ok := s.subNote[c.agentID]; ok && noteStatus(n.status) != "" {
@@ -247,7 +250,7 @@ func (s *childScan) codexOrphans(ref watchedRef, used map[string]bool, now int64
 			continue
 		}
 		used[id] = true
-		ch := &SessionChild{Key: id, Kind: "subagent", Agent: string(ToolCodex), SessionID: id, SubagentType: r.Role, Description: r.Nickname, StartedAt: r.FirstTs, LinkBasis: "parent_thread_id"}
+		ch := &SessionChild{Key: id, Kind: "subagent", Agent: string(ToolCodex), SessionID: id, SubagentType: r.Role, Description: firstOf(codexChildLabel(r), r.Nickname), StartedAt: r.FirstTs, LinkBasis: "parent_thread_id"}
 		sess := sessionFor(id)
 		fillFromSession(ch, sess)
 		if n, ok := s.subNote[r.SessionID]; ok && noteStatus(n.status) != "" {

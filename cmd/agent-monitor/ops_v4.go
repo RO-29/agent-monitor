@@ -92,12 +92,24 @@ type thCached struct {
 	res map[string]any
 }
 
+func isCodexSubagentThread(t ThreadV3) bool {
+	if len(t.Sessions) == 0 {
+		return false
+	}
+	for _, id := range t.Sessions {
+		if !strings.HasPrefix(id, "codex:") || !codexIsSubagent(strings.TrimPrefix(id, "codex:")) {
+			return false
+		}
+	}
+	return true
+}
+
 // filterTopThreadsResponse derives the all=false payload from an all=true build.
 func filterTopThreadsResponse(full map[string]any) map[string]any {
 	allOut, _ := full["threads"].([]ThreadV3)
 	top := make([]ThreadV3, 0, len(allOut))
 	for _, t := range allOut {
-		if t.ParentThread == "" {
+		if t.ParentThread == "" && !isCodexSubagentThread(t) {
 			top = append(top, t)
 		}
 	}
@@ -187,7 +199,7 @@ func threadsResponse(all, driven bool) map[string]any {
 	if !all {
 		top := out[:0:0]
 		for _, t := range out {
-			if t.ParentThread == "" {
+			if t.ParentThread == "" && !isCodexSubagentThread(t) {
 				top = append(top, t)
 			}
 		}

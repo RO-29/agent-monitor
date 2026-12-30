@@ -148,12 +148,17 @@ func codexHandleLine(s *Store, fp, line string) {
 		if sessionID == "" {
 			return
 		}
+		// Ignore copied parent session_meta lines that appear later in forked subagent rollouts.
+		codexMu.Lock()
+		if prev, ok := codexSessionMeta[fp]; ok && prev.SessionID != "" && prev.SessionID != sessionID {
+			codexMu.Unlock()
+			return
+		}
+		codexSessionMeta[fp] = struct{ SessionID, Cwd string }{sessionID, cwd}
+		codexMu.Unlock()
 		// Record parent_thread_id links (continuations + subagent spawns) so
 		// threads and traces can use them before any trace is built.
 		codexRecordLinks(sessionID, fp, payload, parseTimestamp(j["timestamp"]))
-		codexMu.Lock()
-		codexSessionMeta[fp] = struct{ SessionID, Cwd string }{sessionID, cwd}
-		codexMu.Unlock()
 		// Classify state by the rollout file's mtime — otherwise every old
 		// rollout we tail at startup gets seeded as "running" (since the
 		// session_meta line triggers an upsert and decay only kicks in after
@@ -218,6 +223,11 @@ func codexHandleLine(s *Store, fp, line string) {
 			in.MessageCountSet, in.HasMessageCount = agg.MessageCount, true
 		}
 		codexTitleInput(s, &in)
+		if in.Title == "" {
+			if lbl := codexSubagentLabel(sessionID); lbl != "" {
+				in.Title, in.HasTitle = lbl, true
+			}
+		}
 		s.Upsert(in)
 		return
 	}

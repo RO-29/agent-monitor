@@ -38,6 +38,13 @@ var childCache = struct {
 
 const childLookback = 3 * 24 * time.Hour
 
+func invalidateChildLinks() {
+	childCache.Lock()
+	childCache.links = nil
+	childCache.at = 0
+	childCache.Unlock()
+}
+
 // childLinks returns every parent→child link among recent sessions, cached for 30 s.
 func childLinks() []ChildLink {
 	childCache.Lock()
@@ -58,7 +65,7 @@ func computeChildLinks(sessions []*Session, now int64) []ChildLink {
 	for _, s := range sessions {
 		if s.Tool == ToolCodex {
 			codex = append(codex, s)
-			if p := codexParentOf(s.SessionID); p != "" {
+			if p := firstOf(codexSubagentParentOf(s.SessionID), codexParentOf(s.SessionID)); p != "" {
 				links = append(links, ChildLink{Parent: "codex:" + p, Child: s.ID, Kind: "subagent", Ts: s.StartedAt})
 				used[s.ID] = true
 			}
