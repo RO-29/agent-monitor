@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -14,10 +15,27 @@ func activeStatus(s string) bool { return s == "starting" || s == "running" || s
 func subtreeTx(q interface {
 	Query(string, ...any) (*sql.Rows, error)
 }, id string) ([]OThread, error) {
-	return scanJSONRows[OThread](q.Query(`WITH RECURSIVE d(id) AS (
+	rows, err := q.Query(`WITH RECURSIVE d(id) AS (
 		SELECT id FROM threads WHERE parent_id=?
 		UNION SELECT t.id FROM threads t JOIN d ON t.parent_id=d.id)
-		SELECT json FROM threads WHERE id IN (SELECT id FROM d)`, id))
+		SELECT id,json FROM threads WHERE id IN (SELECT id FROM d)`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []OThread{}
+	for rows.Next() {
+		var childID, raw string
+		var th OThread
+		if err := rows.Scan(&childID, &raw); err != nil {
+			return nil, err
+		}
+		if json.Unmarshal([]byte(raw), &th) != nil || th.ID != childID || th.Status == "" {
+			return nil, errors.New("cannot verify child thread state")
+		}
+		out = append(out, th)
+	}
+	return out, rows.Err()
 }
 
 // ancestorsTx returns the parent chain of id, nearest first.

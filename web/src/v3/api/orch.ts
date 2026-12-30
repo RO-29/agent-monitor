@@ -393,7 +393,7 @@ export const orchApi = {
   threads: () => req<OThreadsResponse>("GET", "/api/orch/threads"),
   create: (b: OCreateBody) => req<{ thread: OThread }>("POST", "/api/orch/threads", b),
   thread: (id: string) => req<OThreadDetail>("GET", `/api/orch/threads/${enc(id)}`),
-  message: (id: string, text: string, attachments?: string[], generation?: string, commandId = crypto.randomUUID?.()) =>
+  message: (id: string, text: string, attachments?: string[], generation?: string, commandId: string | undefined = crypto.randomUUID?.()) =>
     req<unknown>("POST", `/api/orch/threads/${enc(id)}/messages`, { text, attachments: attachments?.length ? attachments : undefined, commandId }, generation),
   interrupt: (id: string, cascade?: boolean) => req<unknown>("POST", `/api/orch/threads/${enc(id)}/interrupt`, cascade ? { cascade: true } : undefined),
   settle: (id: string, settled: boolean) => req<{ thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/settle`, { settled }),
@@ -1033,7 +1033,7 @@ export function useOrchThread(id: string | undefined): { detail?: ODetail; statu
 // ---- actions (mock-aware) ----
 
 /** Sends a message. A 402 marks the thread blocked by a spend limit, then rethrows. */
-export async function sendMessage(id: string, text: string, attachments?: string[], generation?: string, commandId?: ReturnType<Crypto["randomUUID"]>) {
+export async function sendMessage(id: string, text: string, attachments?: string[], generation?: string, commandId?: string) {
   try {
     if (s.mock && mockHooks) await mockHooks.send(id, text, attachments);
     else await orchApi.message(id, text, attachments, generation, commandId);

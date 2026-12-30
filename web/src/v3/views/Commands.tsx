@@ -1,3 +1,5 @@
+import { deliver } from "../api/delivery";
+import { fetchThreadCapabilities } from "../api/capabilities";
 // History of ! commands from every session: filter, copy, open the thread, or run again where it ran.
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -140,7 +142,11 @@ function Commands() {
   const run = async (c: CmdRun) => {
     setConfirm(null);
     try {
-      const queued = await cliApi.send(c.sessionId!, "!" + c.cmd);
+      const thread = c.sessionId!;
+      const text = "!" + c.cmd;
+      const { data } = await fetchThreadCapabilities(thread);
+      const { queued } = await deliver({ thread, text, generation: data?.generation }, "cli:" + thread,
+        (cmd) => cliApi.sendFull(thread, text, [], cmd));
       showToast(queued ? "The agent is busy; it runs the command next." : "Sent to the terminal.");
       setTimeout(load, 3000);
     } catch (e) {

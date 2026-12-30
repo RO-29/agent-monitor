@@ -39,10 +39,11 @@ type OrchManager struct {
 	holdFor func() time.Duration
 	trace   func(line []byte)
 
-	mu       sync.Mutex
-	stopping atomic.Bool // daemon shutdown: child exits are not recorded as failures
-	drivers  map[string]orchDriver
-	natives  map[string]string
+	mu             sync.Mutex
+	stopping       atomic.Bool // daemon shutdown: child exits are not recorded as failures
+	drivers        map[string]orchDriver
+	driverVersions map[string]uint64
+	natives        map[string]string
 	// procEnd is when each thread's process last exited (ms), for the handover rule.
 	procEnd map[string]int64
 
@@ -718,14 +719,19 @@ func (m *OrchManager) FollowUp(ctx context.Context, id, text string, attachments
 		return drv.FollowUp(text, imgs)
 	case *codexDriver:
 		if len(imgs) == 0 && drv.live() {
-			if _, err := drv.QueueAdd(ctx, text); err != nil {
+			if _, err := drv.QueueAdd(ctx, text); err == nil {
+				return "queued", nil
+			} else if err != errQueueUnsupported || m.queue == nil {
 				return "", err
 			}
-			return "queued", nil
 		}
 	}
 	if m.queue != nil {
-		if _, err := m.queue.Add(id, queueAdd{Text: text, Attachments: attachments}); err != nil {
+		var reserved string
+		if ctx != nil {
+			reserved, _ = ctx.Value(deliveryReservationKey{}).(string)
+		}
+		if _, err := m.queue.add(id, queueAdd{Text: text, Attachments: attachments}, reserved); err != nil {
 			return "", err
 		}
 		return "queued", nil

@@ -35,6 +35,7 @@ type BTask struct {
 	RequireReview bool           `json:"requireReview,omitempty"`
 	Attempts      []boardAttempt `json:"attempts,omitempty"`
 	Stopping      bool           `json:"stopping,omitempty"`
+	StopReadError bool           `json:"stopReadError,omitempty"`
 	StopTree      bool           `json:"stopTree,omitempty"`
 	FinishAs      string         `json:"finishAs,omitempty"`
 	// Derived on read.
@@ -196,6 +197,19 @@ func (b *boardStore) list() ([]BTask, error) {
 		return nil, err
 	}
 	return b.derive(ts), nil
+}
+
+func (b *boardStore) detail(id string) (*BTask, error) {
+	ts, err := b.list()
+	if err != nil {
+		return nil, err
+	}
+	for i := range ts {
+		if ts[i].ID == id {
+			return &ts[i], nil
+		}
+	}
+	return nil, &orchHTTPError{404, "no task " + id}
 }
 
 type boardCreateIn struct {
@@ -563,12 +577,17 @@ func registerBoardRoutes(mux *http.ServeMux) {
 		if !ready(w) {
 			return
 		}
-		t, err := board.get(r.PathValue("id"))
+		t, err := board.detail(r.PathValue("id"))
 		if err != nil {
 			orchWriteErr(w, err)
 			return
 		}
-		writeJSON(w, map[string]any{"task": t, "events": board.events(t.ID)})
+		paused, err := board.paused()
+		if err != nil {
+			orchWriteErr(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"task": t, "events": board.events(t.ID), "paused": paused})
 	})
 	mux.HandleFunc("POST /api/board/tasks", func(w http.ResponseWriter, r *http.Request) {
 		if !ready(w) {

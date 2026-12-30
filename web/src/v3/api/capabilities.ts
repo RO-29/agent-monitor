@@ -113,7 +113,7 @@ export interface CapabilitiesState {
   data: ThreadCapabilities | null;
   loading: boolean;
   missing: boolean;
-  reload: () => void;
+  reload: () => Promise<void>;
 }
 
 const GLOBAL_EVENTS = new Set(["snapshot", "wake", "needs-you"]);
@@ -268,10 +268,10 @@ export function useThreadCapabilities(id: string | undefined, enabled = true, se
 
   const snap = useSyncExternalStore(subscribe, getSnap, getSnap);
 
-  const reload = useCallback(() => {
+  const reload = useCallback(async () => {
     if (!activeId) return;
     const e = capEntries.get(activeId);
-    if (e) void loadCapEntry(e, true);
+    if (e) await loadCapEntry(e, true);
   }, [activeId]);
 
   useEffect(() => {

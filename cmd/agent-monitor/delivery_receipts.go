@@ -21,6 +21,7 @@ type deliveryReceipt struct {
 }
 
 type deliveryContextKey struct{}
+type deliveryReservationKey struct{}
 
 var commandIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
@@ -89,29 +90,43 @@ func (s *OrchStore) runDelivery(ctx context.Context, thread, id, action string, 
 	if err != nil || replay {
 		return r, err
 	}
+	ctx = context.WithValue(ctx, deliveryReservationKey{}, id)
 	mode, sendErr := send(context.WithValue(ctx, deliveryContextKey{}, r.nativeID))
 	r.Mode, r.State = firstOf(mode, action), deliveryState(sendErr)
 	if mode == "queued" && sendErr == nil {
 		r.State = "queued"
 	}
-	err = s.write(func(t *orchTx) error {
+	// A queue worker or native event can finish before the submit call returns.
+	finish := func(t *orchTx) error {
 		r.UpdatedAt = t.now
-		if err := setDelivery(t, id, r.State, r.Mode); err != nil {
+		res, err := t.tx.Exec(`UPDATE delivery_receipts SET state=?,mode=?,updated_at=?
+			WHERE id=? AND state='pending' AND mode=?`, r.State, r.Mode, t.now, id, action)
+		if err != nil {
 			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return t.tx.QueryRow(`SELECT state,mode,updated_at FROM delivery_receipts WHERE id=?`, id).
+				Scan(&r.State, &r.Mode, &r.UpdatedAt)
 		}
 		t.emit(thread, "delivery.updated", r)
 		return nil
-	})
-	if err != nil {
+	}
+	// Retry only the receipt transaction. Never repeat the external send.
+	if err := s.write(finish); err != nil && s.write(finish) != nil {
 		r.State = "unknown"
-		_ = s.write(func(t *orchTx) error { return setDelivery(t, id, r.State, r.Mode) })
 		return r, deliveryUnknown()
 	}
 	return r, sendErr
 }
 
 func readReceipts(tx *sql.Tx, thread string) ([]deliveryReceipt, error) {
-	rows, err := tx.Query(`SELECT id,state,mode,updated_at FROM delivery_receipts WHERE thread_id=? ORDER BY updated_at DESC,rowid DESC LIMIT 50`, thread)
+	return readSessionReceipts(tx, thread, "")
+}
+
+func readSessionReceipts(tx *sql.Tx, thread, session string) ([]deliveryReceipt, error) {
+	rows, err := tx.Query(`SELECT id,thread_id,state,mode,updated_at FROM delivery_receipts WHERE thread_id IN (?,?) ORDER BY updated_at DESC,rowid DESC LIMIT 50`, thread, firstOf(session, thread))
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +134,7 @@ func readReceipts(tx *sql.Tx, thread string) ([]deliveryReceipt, error) {
 	out := []deliveryReceipt{}
 	for rows.Next() {
 		r := deliveryReceipt{ThreadID: thread}
-		if err := rows.Scan(&r.ID, &r.State, &r.Mode, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.ThreadID, &r.State, &r.Mode, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -137,5 +152,38 @@ func watchedDelivery(r *http.Request, thread, id, action string, payload any, se
 	}
 	return orchMgr.store.runDelivery(r.Context(), thread, id, action, payload, func(context.Context) (string, error) {
 		return send()
+	})
+}
+
+func (s *OrchStore) finishNative(thread, client, submission, state string) error {
+	if client == "" && submission == "" {
+		return nil
+	}
+	return s.write(func(t *orchTx) error {
+		if submission != "" {
+			err := t.tx.QueryRow(`SELECT client_id FROM native_submissions WHERE thread_id=? AND submission_id=?`, thread, submission).Scan(&client)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+		r := deliveryReceipt{ThreadID: thread, State: state, Mode: "native-queue", UpdatedAt: t.now}
+		err := t.tx.QueryRow(`SELECT id FROM delivery_receipts WHERE thread_id=? AND native_id=? AND state IN ('pending','queued','unknown')`, thread, client).Scan(&r.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := setDelivery(t, r.ID, state, r.Mode); err != nil {
+			return err
+		}
+		if _, err := t.tx.Exec(`DELETE FROM native_submissions WHERE thread_id=? AND client_id=?`, thread, client); err != nil {
+			return err
+		}
+		t.emit(thread, "delivery.updated", r)
+		return nil
 	})
 }

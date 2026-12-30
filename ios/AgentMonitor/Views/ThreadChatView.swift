@@ -914,7 +914,7 @@ struct ThreadChatView: View {
     }
 
     private func resume(_ sid: String) async {
-        let key = "chat:" + threadID
+        let key = "chat:" + api.pushKey(threadID)
         let draft = DraftStore.shared.get(key)
         let prompt = draft?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let files = draft?.attachments.map(\.id) ?? []

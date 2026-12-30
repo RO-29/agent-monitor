@@ -426,6 +426,10 @@ func (m *OrchManager) ContinueInParent(id string) (*OThread, error) {
 	m.mu.Lock()
 	d := m.drivers[id]
 	delete(m.drivers, id)
+	if m.driverVersions == nil {
+		m.driverVersions = make(map[string]uint64)
+	}
+	m.driverVersions[id]++
 	m.mu.Unlock()
 	if d != nil {
 		d.shutdown()

@@ -1,3 +1,4 @@
+import { deliver } from "../../api/delivery";
 import { Delivery } from "./Delivery";
 // Chat for a driven (orchestrator) thread: items grouped per run, inline approvals, composer.
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -312,13 +313,14 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
     : !att.ids.length && /^\/side\s+\S/.test(text.trim()) ? "Ask separately"
     : !att.ids.length && /^\/model(?:\s|$)/i.test(text.trim()) ? "Model"
     : queueing ? "Queue next" : running && canSteer ? "Steer now" : "Send";
-  const retry = useRef<{ key: string; id: ReturnType<Crypto["randomUUID"]> } | null>(null);
   const send = async () => {
     const body = text.trim();
     if ((!body && !att.ids.length) || busy || closed || wtGone || !canSend || att.uploading) return;
     if (att.failed) return void showToast("A file did not upload", "Retry it or remove it, then send.", { kind: "alert" });
-    const key = JSON.stringify([t.id, body, att.ids, actionLabel, caps.data?.generation]);
-    const commandId = retry.current?.key === key ? retry.current.id : crypto.randomUUID?.();
+    const draft = {
+      thread: t.id, text: body, attachments: att.ids, receipts: q.receipts,
+      generation: orch.mock ? "mock" : caps.data?.generation,
+    };
     setBusy(true);
     try {
       // A side question, /model hook, and ! command never wait for the agent: none starts a turn in this thread.
@@ -338,34 +340,32 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
         showToast("Model switched", nextModel);
         return;
       }
-      if (side) {
-        await sendMessage(t.id, body, undefined, caps.data?.generation, commandId);
-        retry.current = null;
-        setText(clearSent(body));
-        showToast("Side question sent", `A read-only ${agentName(t.agent)} answers it. This thread keeps working.`);
-        return;
-      }
-      if (queueing && !bang) {
-        await queueApi.add(t.id, body, { attachments: att.ids, generation: caps.data?.generation, commandId });
-        retry.current = null;
+      if (queueing && !bang && !side) {
+        await deliver(draft, "queue", ({ generation, commandId }) =>
+          queueApi.add(t.id, body, { attachments: att.ids, generation, commandId }));
         setText(clearSent(body));
         att.clear();
         return;
       }
-      await sendMessage(t.id, body, att.ids, caps.data?.generation, commandId);
-      retry.current = null;
+      await deliver(draft, "messages", ({ generation, commandId }) =>
+        sendMessage(t.id, body, side ? undefined : att.ids, generation, commandId));
+      if (side) {
+        setText(clearSent(body));
+        showToast("Side question sent", `A read-only ${agentName(t.agent)} answers it. This thread keeps working.`);
+        return;
+      }
       sent.add(body, false);
       setText(clearSent(body));
       att.clear();
       pinned.current = true;
     } catch (e) {
       if (spendBlockOf(e)) return;
-      if (commandId && (!(e instanceof ApiError) || !e.status || e.status >= 500)) retry.current = { key, id: commandId };
       if (e instanceof ApiError && e.status === 409 && (e.body as { error?: string } | undefined)?.error === "live") setLiveRefused(true);
       else if (e instanceof ApiError && e.status === 409) showToast("Action blocked", e.message, { kind: "alert" });
       else showToast("Send failed", (e as Error).message, { kind: "alert" });
     } finally {
       void queueApi.load(t.id);
+      await caps.reload();
       setBusy(false);
     }
   };

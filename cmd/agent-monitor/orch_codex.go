@@ -944,7 +944,24 @@ func (d *codexDriver) QueueAdd(ctx context.Context, text string) (*CodexQueuedSu
 	return sub, err
 }
 
+var errQueueUnsupported = orchBadRequest("Codex does not support the native queue")
+
 func (d *codexDriver) queueSubmit(ctx context.Context, text, clientID string) (*CodexQueuedSubmission, error) {
+	sub, err := d.submitOnce(ctx, text, clientID)
+	if err == nil && sub.ID != "" {
+		err = d.m.store.write(func(t *orchTx) error {
+			_, err := t.tx.Exec(`INSERT OR REPLACE INTO native_submissions(thread_id,submission_id,client_id)
+				SELECT thread_id,?,native_id FROM delivery_receipts WHERE thread_id=? AND native_id=? AND state IN ('pending','queued')`, sub.ID, d.id, clientID)
+			return err
+		})
+		if err != nil {
+			return nil, deliveryUnknown()
+		}
+	}
+	return sub, err
+}
+
+func (d *codexDriver) submitOnce(ctx context.Context, text, clientID string) (*CodexQueuedSubmission, error) {
 	rctx, cancel := d.rpcCtx(ctx)
 	defer cancel()
 	conn, native, err := d.ensureConn(rctx)
@@ -972,7 +989,14 @@ func (d *codexDriver) queueSubmit(ctx context.Context, text, clientID string) (*
 			}
 		}
 	}
-	// A failed reply can follow acceptance. Only an exact client ID proves delivery.
+	var rejection *rpcError
+	if errors.As(err, &rejection) {
+		if rejection.Code == -32601 {
+			return nil, errQueueUnsupported
+		}
+		return nil, orchBadRequest(fmt.Sprintf("Codex rejected the queued message (RPC %d)", rejection.Code))
+	}
+	// A lost reply can follow acceptance. Only an exact client ID proves delivery.
 	check, stop := context.WithTimeout(context.Background(), 4*time.Second)
 	defer stop()
 	if queue, e := d.QueueList(check); e == nil {
@@ -999,6 +1023,9 @@ func (d *codexDriver) queueSubmit(ctx context.Context, text, clientID string) (*
 			for _, turn := range result.Thread.Turns {
 				for _, item := range turn.Items {
 					if item.Type == "userMessage" && (item.ID == clientID || item.ClientID == clientID) {
+						if err := d.m.store.finishNative(d.id, clientID, "", "sent"); err != nil {
+							return nil, deliveryUnknown()
+						}
 						return &CodexQueuedSubmission{ID: item.ID, ClientUserMessageID: clientID, Text: text}, nil
 					}
 				}
@@ -1107,6 +1134,11 @@ func (d *codexDriver) QueueDelete(ctx context.Context, itemID string) (bool, err
 		Deleted bool `json:"deleted"`
 	}
 	_ = json.Unmarshal(res, &r)
+	if r.Deleted {
+		if err := d.m.store.finishNative(d.id, "", itemID, "cancelled"); err != nil {
+			return true, deliveryUnknown()
+		}
+	}
 	return r.Deleted, nil
 }
 

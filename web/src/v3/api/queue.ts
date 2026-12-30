@@ -1,3 +1,4 @@
+import type { Command } from "./delivery";
 // Per-thread message queue (GET/POST/PATCH/DELETE /api/queue/{thread}); live through queue.updated on the orch stream.
 import { useEffect, useSyncExternalStore } from "react";
 import { mockWanted, queueSink, req, sendMessage } from "./orch";
@@ -160,12 +161,8 @@ export const queueApi = {
 /** The CLI's own queue: typing goes to the CLI as if typed; the other actions press its keys. */
 export const cliApi = {
   /** Types the message into the CLI; a 409 means the terminal cannot take it now. Answers whether the CLI queued it. */
-  async send(session: string, text: string, attachments?: string[]) {
-    return (await cliApi.sendFull(session, text, attachments)).queued;
-  },
-  /** As send, plus the panel a Claude slash command drew (/usage); menu means it waits for an answer in the terminal. */
-  async sendFull(session: string, text: string, attachments?: string[]) {
-    const r = await req<{ queued?: boolean; panel?: string; menu?: boolean; transport?: string }>("POST", `/api/session/${enc(session)}/cli-queue/send`, { text, attachments: attachments?.length ? attachments : undefined, commandId: crypto.randomUUID?.() });
+  async sendFull(session: string, text: string, attachments: string[], command: Command) {
+    const r = await req<{ queued?: boolean; panel?: string; menu?: boolean; transport?: string }>("POST", `/api/session/${enc(session)}/cli-queue/send`, { text, attachments: attachments?.length ? attachments : undefined, commandId: command.commandId }, command.generation);
     return { queued: !!r.queued, panel: r.panel || "", menu: !!r.menu, transport: r.transport || "" };
   },
   /** Deletes the text in the terminal's input box; refused while a prompt is open. */

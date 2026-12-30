@@ -257,7 +257,7 @@ func (b *boardStore) launchFailed(t *BTask, reason string) error {
 	if t.Stopping {
 		t.Status = "cancelled"
 	}
-	t.Stopping, t.StopTree, t.FinishAs = false, false, ""
+	t.Stopping, t.StopTree, t.StopReadError, t.FinishAs = false, false, false, ""
 	if err := b.put(t); err != nil {
 		return err
 	}
@@ -307,7 +307,8 @@ func (b *boardStore) reconcile(t *BTask) bool {
 	}
 	th, err := orchMgr.store.Thread(t.ThreadID)
 	if err != nil {
-		return errors.Is(err, errOrchNotFound) && t.LeaseTill <= b.now() && b.launchFailed(t, "No thread found after restart. Check the agent before retrying.") == nil
+		// The launching map protects live reservations. A missing thread after restart has no launcher.
+		return errors.Is(err, errOrchNotFound) && b.launchFailed(t, "No thread found after restart. Check the agent before retrying.") == nil
 	}
 	if t.LeaseTill != 0 {
 		t.LeaseTill = 0
@@ -321,12 +322,24 @@ func (b *boardStore) reconcile(t *BTask) bool {
 	}
 	if t.StopTree {
 		kids, err := orchMgr.store.Subtree(th.ID)
+		changed := t.StopReadError != (err != nil)
+		if changed {
+			t.StopReadError = err != nil
+			if b.put(t) != nil {
+				return false
+			}
+			if err != nil {
+				b.event(t.ID, "board", "stop-error", "Cannot check child threads. The board will retry before it confirms cancellation.")
+			} else {
+				b.event(t.ID, "board", "stop-check", "Child thread status is available again.")
+			}
+		}
 		if err != nil {
-			return false
+			return changed
 		}
 		for _, k := range kids {
 			if activeStatus(k.Status) {
-				return false
+				return changed
 			}
 		}
 	}

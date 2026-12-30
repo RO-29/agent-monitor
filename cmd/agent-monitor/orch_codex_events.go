@@ -190,30 +190,31 @@ type codexFileChange struct {
 }
 
 type codexItem struct {
-	Type              string            `json:"type"`
-	ID                string            `json:"id"`
-	Text              string            `json:"text"`
-	Command           string            `json:"command"`
-	Cwd               string            `json:"cwd"`
-	ExitCode          *int              `json:"exitCode"`
-	AggregatedOutput  *string           `json:"aggregatedOutput"`
-	Status            string            `json:"status"`
-	Summary           []string          `json:"summary"`
-	Content           json.RawMessage   `json:"content"`
-	Changes           []codexFileChange `json:"changes"`
-	Server            string            `json:"server"`
-	Tool              string            `json:"tool"`
-	Result            json.RawMessage   `json:"result"`
-	Error             json.RawMessage   `json:"error"`
-	Query             string            `json:"query"`
-	Path              string            `json:"path"`
-	Kind              string            `json:"kind"`
-	AgentThreadID     string            `json:"agentThreadId"`
-	SenderThreadID    string            `json:"senderThreadId"`
-	ReceiverThreadIDs []string          `json:"receiverThreadIds"`
-	Prompt            string            `json:"prompt"`
-	AgentNickname     string            `json:"agentNickname"`
-	AgentRole         string            `json:"agentRole"`
+	ClientUserMessageID string            `json:"clientUserMessageId"`
+	Type                string            `json:"type"`
+	ID                  string            `json:"id"`
+	Text                string            `json:"text"`
+	Command             string            `json:"command"`
+	Cwd                 string            `json:"cwd"`
+	ExitCode            *int              `json:"exitCode"`
+	AggregatedOutput    *string           `json:"aggregatedOutput"`
+	Status              string            `json:"status"`
+	Summary             []string          `json:"summary"`
+	Content             json.RawMessage   `json:"content"`
+	Changes             []codexFileChange `json:"changes"`
+	Server              string            `json:"server"`
+	Tool                string            `json:"tool"`
+	Result              json.RawMessage   `json:"result"`
+	Error               json.RawMessage   `json:"error"`
+	Query               string            `json:"query"`
+	Path                string            `json:"path"`
+	Kind                string            `json:"kind"`
+	AgentThreadID       string            `json:"agentThreadId"`
+	SenderThreadID      string            `json:"senderThreadId"`
+	ReceiverThreadIDs   []string          `json:"receiverThreadIds"`
+	Prompt              string            `json:"prompt"`
+	AgentNickname       string            `json:"agentNickname"`
+	AgentRole           string            `json:"agentRole"`
 }
 
 func codexChangesPatch(changes []codexFileChange) string {
@@ -389,6 +390,9 @@ func (d *codexDriver) onNotify(c *codexConn, method string, params json.RawMessa
 		var ci codexItem
 		if json.Unmarshal(p.Item, &ci) != nil {
 			return
+		}
+		if ci.Type == "userMessage" {
+			_ = store.finishNative(d.id, firstOf(ci.ClientUserMessageID, ci.ID), "", "sent")
 		}
 		runID := d.runFor(p.TurnID)
 		if runID == "" {

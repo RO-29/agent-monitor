@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import { deliver } from "../src/v3/api/delivery.ts";
+
+const draft = { thread: "root", text: "hello", generation: "first" };
+const seen = [];
+const send = async (cmd) => seen.push(cmd);
+const reject = (status) => async (cmd) => {
+  await send(cmd);
+  throw Object.assign(new Error("rejected"), { status });
+};
+await assert.rejects(deliver({ ...draft, generation: undefined }, "cli", send), /verify/);
+await assert.rejects(deliver(draft, "cli", reject(502)));
+await assert.rejects(deliver(draft, "cli", reject(409)));
+await assert.rejects(deliver({ ...draft, generation: "next" }, "cli", send), /changed/);
+await assert.rejects(deliver(draft, "queue", send), /changed/);
+await deliver(draft, "cli", send);
+assert.equal(seen.length, 3);
+assert.deepEqual(seen[0], seen[1]);
+assert.deepEqual(seen[1], seen[2]);
+assert.ok(seen[0].commandId);
+assert.equal(seen[0].generation, draft.generation);
+await assert.rejects(deliver(draft, "cli", reject(400)));
+await deliver(draft, "cli", send);
+assert.notEqual(seen[2].commandId, seen[3].commandId);
+assert.notEqual(seen[3].commandId, seen[4].commandId);
+await assert.rejects(deliver(draft, "cli", reject(0)));
+const receipts = [{ id: seen[5].commandId, state: "sent" }];
+await assert.rejects(deliver({ ...draft, receipts }, "queue", send), /already accepted/);
+assert.equal(seen.length, 6);
+console.log("Delivery retry checks passed");

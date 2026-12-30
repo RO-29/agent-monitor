@@ -105,6 +105,10 @@ func (f *wave4FakeCodex) handle(m rpcMsg) {
 		}
 		reply(map[string]any{"thread": map[string]any{"id": f.thread}, "model": "gpt-5.4"})
 	case "thread/queue/add":
+		if code := os.Getenv("WAVE4_REJECT_QUEUE"); code != "" {
+			f.send(map[string]any{"id": m.ID, "error": map[string]any{"code": json.Number(code), "message": "rejected"}})
+			return
+		}
 		f.nextQID++
 		qid := fmt.Sprintf("q_%d", f.nextQID)
 		sub := map[string]any{

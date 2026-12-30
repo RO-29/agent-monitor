@@ -10,8 +10,8 @@ import (
 
 var controlEpoch = orchID("")
 
-func driverInstance(d orchDriver) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%p", controlEpoch, d)))
+func driverInstance(id string, version uint64) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%d", controlEpoch, id, version)))
 	return fmt.Sprintf("%x", sum[:8])
 }
 

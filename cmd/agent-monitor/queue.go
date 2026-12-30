@@ -134,7 +134,7 @@ func queuePutTx(t *orchTx, it *QItem, ord float64) error {
 		state = "unknown"
 	}
 	if _, err := t.tx.Exec(`INSERT INTO delivery_receipts(id,thread_id,digest,state,mode,updated_at,native_id) VALUES(?,?,'',?,'queue',?,'')
-		ON CONFLICT(id) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at`, it.ID, it.ThreadID, state, t.now); err != nil {
+		ON CONFLICT(id) DO UPDATE SET state=excluded.state,mode=excluded.mode,updated_at=excluded.updated_at`, it.ID, it.ThreadID, state, t.now); err != nil {
 		return err
 	}
 	b, _ := json.Marshal(it)
@@ -208,6 +208,10 @@ type queueAdd struct {
 
 // Add appends a message; a thread that is idle now gets it at once.
 func (q *QueueManager) Add(threadID string, in queueAdd) (*QItem, error) {
+	return q.add(threadID, in, "")
+}
+
+func (q *QueueManager) add(threadID string, in queueAdd, reserved string) (*QItem, error) {
 	in.Text = strings.TrimRight(in.Text, " \t\r\n")
 	if strings.TrimSpace(in.Text) == "" && len(in.Attachments) == 0 {
 		return nil, orchBadRequest("text is required")
@@ -218,7 +222,7 @@ func (q *QueueManager) Add(threadID string, in queueAdd) (*QItem, error) {
 	if len(in.Attachments) > 10 {
 		return nil, orchBadRequest("at most 10 attachments")
 	}
-	it := &QItem{ID: firstOf(in.CommandID, orchID("q_")), ThreadID: threadID, Text: in.Text, CreatedAt: q.now(), State: "queued"}
+	it := &QItem{ID: firstOf(reserved, in.CommandID, orchID("q_")), ThreadID: threadID, Text: in.Text, CreatedAt: q.now(), State: "queued"}
 	if isDrivenID(threadID) {
 		if !q.driven.exists(threadID) {
 			return nil, errOrchNotFound
@@ -233,18 +237,24 @@ func (q *QueueManager) Add(threadID string, in queueAdd) (*QItem, error) {
 	}
 	var replay bool
 	err := q.store.write(func(t *orchTx) error {
-		r, exists, err := beginDelivery(t, threadID, it.ID, "queue", in)
-		if err != nil {
-			return err
-		}
-		if exists {
-			replay = true
-			if r.State == "sent" {
-				it.State, it.Mode, it.SentAt = r.State, r.Mode, r.UpdatedAt
-				return nil
+		if reserved != "" {
+			if err := t.tx.QueryRow(`SELECT id FROM delivery_receipts WHERE id=? AND thread_id=? AND state='pending' AND mode='follow-up'`, reserved, threadID).Scan(&it.ID); err != nil {
+				return err
 			}
-			it, err = queueItemTx(t, threadID, it.ID)
-			return err
+		} else {
+			r, exists, err := beginDelivery(t, threadID, it.ID, "queue", in)
+			if err != nil {
+				return err
+			}
+			if exists {
+				replay = true
+				if r.State == "sent" {
+					it.State, it.Mode, it.SentAt = r.State, r.Mode, r.UpdatedAt
+					return nil
+				}
+				it, err = queueItemTx(t, threadID, it.ID)
+				return err
+			}
 		}
 		var n int
 		if err := t.tx.QueryRow(`SELECT COUNT(*) FROM queue WHERE thread_id=?`, threadID).Scan(&n); err != nil {
@@ -617,7 +627,7 @@ func (q *QueueManager) View(threadID, session string) (*QueueView, error) {
 		if err != nil {
 			return err
 		}
-		v.Receipts, err = readReceipts(tx, threadID)
+		v.Receipts, err = readSessionReceipts(tx, threadID, session)
 		return err
 	})
 	if err != nil {
@@ -763,9 +773,6 @@ func (paneQueueWatched) phase(session string) (string, string) {
 	if err != nil {
 		return "off", ""
 	}
-	if !restoreAllowsInput(session, p.HostID, content) {
-		return "off", content
-	}
 	var s *Session
 	if store != nil {
 		s = store.Get(p.AgentID)
@@ -773,7 +780,7 @@ func (paneQueueWatched) phase(session string) (string, string) {
 			s = store.Get(resolveWatched(session).ID)
 		}
 	}
-	return watchedPhaseOf(s, true, content), content
+	return watchedInputPhase(session, p.Target(), content, s), content
 }
 
 // send types through cliSend, the one path every client uses: lock, prompt and box checks, the Cursor pause, ! tracking.

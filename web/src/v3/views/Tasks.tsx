@@ -193,7 +193,7 @@ export default function Tasks() {
               <Column key={c.key} c={c} list={c.list} open={open} byId={byId} setOpen={setOpen} narrow={narrow} />
             ))}
         </div>
-        {sel && <TaskDetail key={sel.id} t={sel} tasks={tasks || []} byId={byId} onClose={() => setOpen(null)} />}
+        {sel && <TaskDetail key={sel.id} t={sel} paused={!!paused || changing || !!err} tasks={tasks || []} byId={byId} onClose={() => setOpen(null)} />}
       </div>
       )}
     </div>
@@ -215,9 +215,8 @@ function Column({ c, list, open, byId, setOpen, narrow }: { narrow: boolean; c: 
         setOver(false);
         const id = e.dataTransfer.getData("text/x-task");
         const t = byId.get(id);
-        if (!c.drop || !t || c.has(t) || t.stopping || t.status === "claimed" || t.requireReview) return;
+        if (!c.drop || !t || c.has(t) || !canMove(t, c.drop)) return;
         e.preventDefault();
-        if (c.drop === "reopen" && t.status === "open") return;
         void run(boardApi.act(id, c.drop));
       }}
     >
@@ -236,9 +235,19 @@ function Column({ c, list, open, byId, setOpen, narrow }: { narrow: boolean; c: 
   );
 }
 
+function manualClaim(t: BTask) {
+  return t.status === "claimed" && !t.threadId && t.claimer !== "starting" && !t.stopping;
+}
+
+function canMove(t: BTask, action: string) {
+  if (t.stopping || t.requireReview) return false;
+  if (action === "complete") return !t.blocked && (t.status === "open" || manualClaim(t) || t.status === "review");
+  return action === "reopen" && t.status !== "claimed" && t.status !== "open";
+}
+
 function MoveMenu({ t }: { t: BTask }) {
-  const to = COLS.filter((c) => c.drop && !c.has(t) && !(c.drop === "reopen" && t.status === "open"));
-  if (!to.length || t.stopping || t.status === "claimed" || t.requireReview) return null;
+  const to = COLS.filter((c) => c.drop && !c.has(t) && canMove(t, c.drop));
+  if (!to.length) return null;
   return (
     <select className="tk-move" value="" aria-label={`Move ${t.title}`} onChange={(e) => e.target.value && void run(boardApi.act(t.id, e.target.value))}>
       <option value="">Move to</option>
@@ -269,7 +278,7 @@ function TaskCard({ t, sel, byId, onOpen }: { t: BTask; sel: boolean; byId: Map<
     <button
       className={`tc tk-card ${sel ? "on" : ""}`}
       data-task={t.id}
-      draggable
+      draggable={COLS.some(c => c.drop && canMove(t, c.drop))}
       onDragStart={(e) => {
         e.dataTransfer.setData("text/x-task", t.id);
         e.dataTransfer.effectAllowed = "move";
@@ -300,9 +309,10 @@ function TaskCard({ t, sel, byId, onOpen }: { t: BTask; sel: boolean; byId: Map<
   );
 }
 
-function TaskDetail({ t, tasks, byId, onClose }: { t: BTask; tasks: BTask[]; byId: Map<string, BTask>; onClose: () => void }) {
+function TaskDetail({ t, paused, tasks, byId, onClose }: { t: BTask; paused: boolean; tasks: BTask[]; byId: Map<string, BTask>; onClose: () => void }) {
   const events = useTaskEvents(t.id, t.updatedAt);
   const [note, setNote] = useState("");
+  const [result, setResult] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const act = async (action: string, text = "") => {
@@ -384,14 +394,20 @@ function TaskDetail({ t, tasks, byId, onClose }: { t: BTask; tasks: BTask[]; byI
       {t.status === "review" && <div className="xs">Edit the task instructions before requesting changes.{t.agent && " The agent restarts when ready."}</div>}
       <div className="tk-acts">
         {ready && t.cwd && (
-          <button className="btn sm" disabled={busy} onClick={() => act("start")}>
+          <button className="btn sm" disabled={busy || paused} onClick={() => act("start")}>
             Start {t.agent || "claude"} on it
           </button>
         )}
-        {(t.status === "review" || (!t.requireReview && ready)) && (
+        {!t.blocked && (t.status === "review" || (!t.requireReview && (ready || manualClaim(t)))) && (
           <button className="btn sm" disabled={busy} onClick={() => act("complete")}>
             {t.status === "review" ? "Accept" : "Mark done"}
           </button>
+        )}
+        {manualClaim(t) && t.requireReview && !t.blocked && (
+          <>
+            <textarea aria-label="Result for review" placeholder="Result for review" value={result} onChange={(e) => setResult(e.target.value)} />
+            <button className="btn sm" disabled={busy || !result.trim()} onClick={() => act("complete", result.trim())}>Submit for review</button>
+          </>
         )}
         {(t.status === "review" || t.status === "failed" || t.status === "cancelled" || t.status === "done") && (
           <button className="btn sm" disabled={busy} onClick={() => act("reopen")}>

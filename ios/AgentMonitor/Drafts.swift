@@ -10,17 +10,22 @@ final class DraftStore {
         var text: String
         var attachments: [OAttachment] = []
         var commandId: String?
+        var useQueue: Bool?
         var at: Double = Date().timeIntervalSince1970
     }
 
     private var map: [String: Draft] = [:]
-    private let url: URL? = {
+    private let url: URL?
+    private static let defaultURL: URL? = {
         guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("drafts.json")
     }()
 
-    private init() {
+    private convenience init() { self.init(url: Self.defaultURL) }
+
+    init(url: URL?) {
+        self.url = url
         guard let url, let d = try? Data(contentsOf: url), let m = try? JSONDecoder().decode([String: Draft].self, from: d) else { return }
         let cutoff = Date().timeIntervalSince1970 - 30 * 86_400
         map = m.filter { $0.value.at > cutoff }
@@ -42,17 +47,21 @@ final class DraftStore {
         }
     }
 
-    func prepareSend(_ key: String, text: String, attachments: [OAttachment]) -> String {
+    func prepareSend(_ key: String, text: String, attachments: [OAttachment], useQueue: Bool) -> (id: String, useQueue: Bool) {
         set(key, text: text, attachments: attachments)
         let id = map[key]?.commandId ?? UUID().uuidString
+        let route = map[key]?.useQueue ?? useQueue
         map[key]?.commandId = id
+        map[key]?.useQueue = route
         flush()
-        return id
+        return (id, route)
     }
 
-    func releaseCommand(_ key: String, id: String) {
+    func reconcile(_ key: String, id: String, state: String) {
+        guard state == "failed" || state == "cancelled" else { return }
         guard map[key]?.commandId == id else { return }
         map[key]?.commandId = nil
+        map[key]?.useQueue = nil
         flush()
     }
 

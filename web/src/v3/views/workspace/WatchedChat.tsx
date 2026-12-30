@@ -1,3 +1,4 @@
+import { deliver } from "../../api/delivery";
 import { Delivery } from "./Delivery";
 // Watched (terminal) sessions in the same conversation view as driven threads.
 import { scrollFeedToBottom, ScrollJump, syncFeedTopAttr, useKeepPlace, useStickBottom } from "./ScrollJump";
@@ -501,9 +502,12 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       setKeyBusy("");
     }
   };
-  const amQueue = async (body: string) => {
-    await queueApi.add(row.id, body, { session: pane.target || sid, generation: caps.data?.threadId === row.id ? caps.data.generation : undefined });
-  };
+  const draft = (body: string, attachments?: string[]) => ({
+    thread: row.id, text: body, attachments, receipts: q.receipts,
+    generation: caps.data?.threadId === row.id ? caps.data.generation : undefined,
+  });
+  const amQueue = (body: string) => deliver(draft(body), "queue:" + sid, ({ generation, commandId }) =>
+    queueApi.add(row.id, body, { session: pane.target || sid, generation, commandId }));
   const att = useAttachments(row.id, "new");
   const cur = useCursorChat(sid, mode === "cursor");
   const cd = useClaudeDeskChat(sid, mode === "claude-desktop");
@@ -624,13 +628,14 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     setText(clearSent(body));
     pinned.current = true;
     try {
-      const r = await claudeDeskApi.send(sid, body);
+      const r = await deliver(draft(body), "claude:" + sid, (cmd) => claudeDeskApi.send(sid, body, cmd));
       showToast(r.status === "queued" ? "Queued for Claude Desktop" : "Sent to Claude Desktop");
     } catch (e) {
       if (pendId) sent.drop(pendId);
       if (!textRef.current.trim()) setText(body);
       showToast("Send failed", (e as Error).message, { kind: "alert" });
     } finally {
+      void caps.reload();
       void queueApi.load(row.id, sid, cliAll);
       cd.reload();
     }
@@ -759,7 +764,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     setText(clearSent(body));
     pinned.current = true;
     try {
-      const r = await cursorApi.send(sid, body);
+      const r = await deliver(draft(body), "cursor:" + sid, (cmd) => cursorApi.send(sid, body, cmd));
       if (r.status === "sent") {
         setOptListening(false);
         setOptQueued(null);
@@ -772,7 +777,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       setOptQueued(null);
       const hasNewDraft = textRef.current.trim().length > 0;
       if (!hasNewDraft) setText(body);
-      if ((e as { status?: number }).status === 409 && !/command|delivery|receipt|generation/i.test((e as Error).message)) {
+      if ((e as { status?: number }).status === 409 && !/command|delivery|receipt|generation|control changed/i.test((e as Error).message)) {
         const openLbl = body ? "Copy draft & open Cursor" : "Open in Cursor";
         showToast(
           "Chat is idle",
@@ -787,6 +792,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         );
       }
     } finally {
+      void caps.reload();
       void queueApi.load(row.id, sid, cliAll);
       void cur.reload();
     }
@@ -836,7 +842,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     try {
       if (mode === "tmux") {
         try {
-          const r = await cliApi.sendFull(sid, body, ids);
+          const r = await deliver(draft(body, ids), "cli:" + sid, (cmd) => cliApi.sendFull(sid, body, ids, cmd));
           if (r.transport) sentTransport.note(r.transport);
           if (!again) sent.add(body, busyNow);
           if (r.panel) showToast(body.split(/\s/)[0], r.menu ? "A menu is open in the terminal. Answer it there." : undefined, { output: r.panel });
@@ -844,14 +850,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           const st = (e as { status?: number }).status;
           // Files need the direct route: the fallbacks below type only text.
           if (ids.length) throw e;
-          // An older daemon has no direct route; a prompt on screen (409) leaves it for agent-monitor's queue.
-          if (isMissing(e)) {
-            if (busyNow && q.status !== "missing") await amQueue(body);
-            else {
-              const sr = await api.sendText(pane.target!, body, true);
-              if (sr.transport) sentTransport.note(sr.transport);
-            }
-          } else if (st === 409 && busyNow && q.status !== "missing" && !/command|delivery|receipt|generation/i.test((e as Error).message)) {
+          if (st === 409 && busyNow && q.status !== "missing" && /prompt is open|input box has text/i.test((e as Error).message)) {
             await amQueue(body);
             showToast("Queued in agent-monitor", `${(e as Error).message}. It goes when the turn ends.`);
           } else throw e;
@@ -878,6 +877,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     } catch (e) {
       showToast(mode === "tmux" ? "Send failed" : "Could not continue here", (e as Error).message, { kind: "alert" });
     } finally {
+      void caps.reload();
       void queueApi.load(row.id, sid, cliAll);
       setBusy(false);
     }

@@ -123,3 +123,93 @@ func TestCodexDeliveryLostQueueReply(t *testing.T) {
 		})
 	}
 }
+
+func TestDeliveryFollowUpLifecycle(t *testing.T) {
+	s := newTestOrchStore(t)
+	m := newOrchManager(s, nil)
+	th := &OThread{ID: "ot_lazy", Kind: "driven", Agent: "codex", Status: "idle"}
+	putTestThread(t, s, th)
+	m.queue = testQueue(t, s, &fakeQDriven{st: "running"}, &fakeQWatched{})
+	before := drivenCapabilities(m, th)
+	ctx := context.Background()
+	for _, id := range []string{"cancel", "send"} {
+		r, err := s.runDelivery(ctx, th.ID, id, "follow-up", id, func(c context.Context) (string, error) {
+			return m.FollowUp(c, th.ID, id, nil)
+		})
+		m.queue.kicks.Wait()
+		if err != nil || r.State != "queued" || r.ID != id {
+			t.Fatalf("follow-up: %+v %v", r, err)
+		}
+		if id == "cancel" {
+			err = m.queue.Remove(th.ID, id)
+		} else {
+			_, _, err = m.queue.SendNow(th.ID, id)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, err := m.queue.View(th.ID, "")
+	if err != nil || len(v.Receipts) != 2 || v.Receipts[0].State != "sent" || v.Receipts[1].State != "cancelled" {
+		t.Fatalf("final receipts: %+v %v", v, err)
+	}
+	if after := drivenCapabilities(m, th); before.Generation == "" || after.Generation != before.Generation {
+		t.Fatal("lazy driver initialization changed generation")
+	}
+}
+
+func TestDeliverySessionView(t *testing.T) {
+	s := newTestOrchStore(t)
+	q := testQueue(t, s, &fakeQDriven{}, &fakeQWatched{})
+	for _, thread := range []string{"root", "child", "other"} {
+		if _, err := s.runDelivery(context.Background(), thread, thread, "cli", "hello", func(context.Context) (string, error) {
+			return "pane", nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, err := q.View("root", "child")
+	if err != nil || len(v.Receipts) != 2 || v.Receipts[0].ThreadID != "child" || v.Receipts[1].ThreadID != "root" {
+		t.Fatalf("session receipts: %+v %v", v, err)
+	}
+}
+
+func TestDeliveryNativeOutcomes(t *testing.T) {
+	e, _ := newWave4CodexEnv(t)
+	th := e.create("hello")
+	e.waitRunEnd()
+	drv, err := e.m.driver(th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := drv.(*codexDriver)
+	ctx := context.Background()
+	for _, state := range []string{"cancelled", "sent"} {
+		sub, err := d.QueueAdd(ctx, state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state == "sent" {
+			err = e.store.finishNative(th.ID, sub.ClientUserMessageID, "", "sent")
+		} else {
+			_, err = d.QueueDelete(ctx, sub.ID)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := e.store.db.QueryRow(`SELECT state FROM delivery_receipts WHERE native_id=?`, sub.ClientUserMessageID).Scan(&got); err != nil || got != state {
+			t.Fatalf("got %s, want %s: %v", got, state, err)
+		}
+	}
+}
+
+func TestDeliveryCodexRejection(t *testing.T) {
+	t.Setenv("WAVE4_REJECT_QUEUE", "-32602")
+	e, _ := newWave4CodexEnv(t)
+	th := e.create("hello")
+	e.waitRunEnd()
+	if _, err := e.m.NativeQueueAdd(context.Background(), th.ID, "bad"); err == nil || deliveryState(err) != "failed" {
+		t.Fatalf("explicit rejection: %v", err)
+	}
+}

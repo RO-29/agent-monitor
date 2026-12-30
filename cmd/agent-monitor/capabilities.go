@@ -474,6 +474,7 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 
 	m.mu.Lock()
 	drv := m.drivers[th.ID]
+	version := m.driverVersions[th.ID]
 	m.mu.Unlock()
 
 	controls := emptyControls()
@@ -646,8 +647,8 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 	if h := m.handover(th.ID); h.Terminal {
 		cap.Controller = "terminal"
 		bindPane(&cap, watchedPane(h.SessionID))
-	} else if drv != nil {
-		cap.Instance = driverInstance(drv)
+	} else {
+		cap.Instance = driverInstance(th.ID, version)
 	}
 	describeControls(&cap)
 	return cap

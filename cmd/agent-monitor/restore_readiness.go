@@ -16,24 +16,45 @@ func resumeReadiness(it ResumeJobItem, h *HostInfo, screen string, responded boo
 	if it.HostID != h.HostID || it.SessionID == "" || h.SessionID != it.SessionID || normalizeHostTool(it.Tool) != normalizeHostTool(h.Tool) || !responded {
 		return "unverified"
 	}
-	if detectStartPrompt(screen, h.Agent) != nil || panePromptOpen(screen) || reTUIBusy.MatchString(lastLines(screen, 12)) {
-		return "connected"
-	}
-	switch h.Tool {
-	case ToolCodex:
-		if _, drawn := codexComposerState(screen); drawn {
-			return "ready"
-		}
-	case ToolClaude:
-		if strings.Contains(cliInputBox(screen), "❯") {
-			return "ready"
-		}
-	case ToolCursor, ToolCursorAgent:
-		if cursorInputLine(screen) {
-			return "ready"
-		}
+	if restoredComposerPhase(h.Tool, h.Agent, screen) == "ready" {
+		return "ready"
 	}
 	return "connected"
+}
+
+func restoredComposerPhase(tool Tool, agent, screen string) string {
+	if detectStartPrompt(screen, agent) != nil || panePromptOpen(screen) {
+		return "prompt"
+	}
+	tail := strings.ToLower(lastLines(screen, 12))
+	busy := reTUIBusy.MatchString(tail)
+	drawn := false
+	switch tool {
+	case ToolCodex:
+		_, drawn = codexComposerState(screen)
+	case ToolClaude:
+		drawn = strings.Contains(cliInputBox(screen), "❯")
+	case ToolCursor, ToolCursorAgent:
+		drawn = cursorInputLine(screen)
+	case ToolOpencode:
+		drawn = strings.Contains(tail, "ask anything") ||
+			(strings.Contains(tail, "tab agents") && strings.Contains(tail, "commands"))
+	case ToolPi:
+		rules := 0
+		for _, line := range strings.Split(tail, "\n") {
+			if isBoxRule(strings.TrimSpace(line)) {
+				rules++
+			}
+		}
+		drawn = rules >= 2 && strings.TrimSpace(cliInputBox(tail)) == ""
+	}
+	if !drawn {
+		return "off"
+	}
+	if busy {
+		return "busy"
+	}
+	return "ready"
 }
 
 func refreshResumeReadiness(j *ResumeJob) {
@@ -67,9 +88,13 @@ func refreshResumeReadiness(j *ResumeJob) {
 	wg.Wait()
 }
 
-func restoreAllowsInput(session, hostID, screen string) bool {
+func watchedInputPhase(session, target, screen string, s *Session) string {
+	hostID, hosted := strings.CutPrefix(target, hostTargetPrefix)
+	if !hosted {
+		hostID = ""
+	}
 	if sessionRestore == nil {
-		return true
+		return watchedPhaseOf(s, true, screen)
 	}
 	sr := sessionRestore
 	sr.mu.Lock()
@@ -94,20 +119,42 @@ func restoreAllowsInput(session, hostID, screen string) bool {
 	}
 	sr.mu.Unlock()
 	if found == nil {
-		return true
+		return watchedPhaseOf(s, true, screen)
 	}
-	if hostRegistry == nil {
-		return false
+	if hostRegistry == nil || found.SessionID == "" {
+		return "off"
 	}
-	if hostID != found.HostID {
-		if hostRegistry.Get(found.HostID) != nil || hostID == "" {
-			return false
+	if hostID != found.HostID && hostRegistry.Get(found.HostID) != nil {
+		return "off"
+	}
+	agent := string(found.Tool)
+	if hosted {
+		h := hostRegistry.Get(hostID)
+		if h == nil || normalizeHostTool(h.Tool) != normalizeHostTool(found.Tool) ||
+			(hostID != found.HostID && h.RegisteredAt < found.StartedAt) {
+			return "off"
 		}
-		replacement := hostRegistry.Get(hostID)
-		if replacement == nil || replacement.RegisteredAt < found.StartedAt {
-			return false
+		// After /clear only the newly linked session may address the same host.
+		if h.SessionID != found.SessionID {
+			if h.SessionID == "" || session != h.AgentID || session != sid(h.Tool, h.SessionID) {
+				return "off"
+			}
+		} else if _, raw := splitAgentID(session); raw != h.SessionID {
+			return "off"
 		}
-		found.HostID = hostID
+		agent = h.Agent
+	} else {
+		if paneRegistry == nil {
+			return "off"
+		}
+		reg := paneRegistry.Get(session)
+		if reg == nil || reg.PaneID != target || reg.SessionID != found.SessionID ||
+			normalizeHostTool(reg.Tool) != normalizeHostTool(found.Tool) || reg.RegisteredAt < found.StartedAt {
+			return "off"
+		}
 	}
-	return resumeReadiness(*found, hostRegistry.Get(hostID), screen, true) == "ready"
+	if s != nil && s.State == StateAwaitingPermission {
+		return "prompt"
+	}
+	return restoredComposerPhase(found.Tool, agent, screen)
 }

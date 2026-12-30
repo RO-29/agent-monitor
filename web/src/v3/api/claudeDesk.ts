@@ -1,3 +1,4 @@
+import type { Command } from "./delivery";
 // Claude Code Desktop chats: /api/claude-desk/chat/{sessionId}.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { everyVisible } from "../../lib/poll";
@@ -24,7 +25,7 @@ const base = (sid: string) => `/api/claude-desk/chat/${enc(sid)}`;
 
 export const claudeDeskApi = {
   get: (sid: string) => req<ClaudeDeskChat>("GET", base(sid)),
-  send: (sid: string, text: string) => req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, { text, commandId: crypto.randomUUID?.() }),
+  send: (sid: string, text: string, command: Command) => req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, { text, commandId: command.commandId }, command.generation),
   stop: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/stop`, {}),
   open: (sid: string, text = "") => req<{ ok: boolean }>("POST", `${base(sid)}/open`, text ? { text } : {}),
   clear: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/clear`, {}),

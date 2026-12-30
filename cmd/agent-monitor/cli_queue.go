@@ -1098,11 +1098,10 @@ func cliSendMode(id, text, mode string, attachments ...string) (cliSent, error) 
 	if err != nil {
 		return cliSent{}, &orchHTTPError{http.StatusBadGateway, err.Error()}
 	}
-	hostID, _ := strings.CutPrefix(target, hostTargetPrefix)
-	if cliIO.target(sessID) != target || !restoreAllowsInput(sessID, hostID, screen) {
+	ph := watchedInputPhase(sessID, target, screen, cliIO.session(sessID))
+	if cliIO.target(sessID) != target || ph == "off" {
 		return cliSent{}, orchConflict("The terminal changed or the resumed conversation is not ready.")
 	}
-	ph := watchedPhaseOf(cliIO.session(sessID), true, screen)
 	if ph == "prompt" {
 		return cliSent{}, orchConflict("a question or permission prompt is open in the terminal")
 	}

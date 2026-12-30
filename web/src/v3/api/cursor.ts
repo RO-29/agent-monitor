@@ -1,3 +1,4 @@
+import type { Command } from "./delivery";
 // Cursor desktop chats: /api/cursor/chat/{sessionId}. Live through v3 events of kind "cursor" (key = sessionId).
 import { useCallback, useEffect, useRef, useState } from "react";
 import { everyVisible } from "../../lib/poll";
@@ -54,8 +55,8 @@ export type CursorNativeQueueAction = "steer" | "send_now" | "edit" | "remove" |
 
 export const cursorApi = {
   get: (sid: string) => req<CursorChat>("GET", base(sid)),
-  send: (sid: string, text: string, deliveryMode?: "send" | "queue" | "steer") =>
-    req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, { text, deliveryMode, commandId: crypto.randomUUID?.() }),
+  send: (sid: string, text: string, command: Command, deliveryMode?: "send" | "queue" | "steer") =>
+    req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, { text, deliveryMode, commandId: command.commandId }, command.generation),
   stop: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/stop`, {}),
   stopSubagents: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/stop-subagents`, {}),
   resume: (sid: string, key?: string) =>

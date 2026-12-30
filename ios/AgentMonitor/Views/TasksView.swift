@@ -51,7 +51,7 @@ struct BEvent: Codable, Hashable {
 }
 
 private struct BList: Decodable { var tasks: [BTask]?; var paused: Bool? }
-private struct BOne: Decodable { var task: BTask; var events: [BEvent]? }
+private struct BOne: Decodable { var task: BTask; var events: [BEvent]?; var paused: Bool? }
 private struct BCreate: Encodable { var title: String; var body: String; var cwd: String; var agent: String; var after: [String]; var requireReview: Bool }
 private struct BText: Encodable { var text: String }
 
@@ -122,13 +122,13 @@ struct TasksSheet: View {
                                 } catch { pauseError = error.localizedDescription }
                             }
                         } label: {
-                            Label(paused ? "Resume automatic starts" : "Pause automatic starts",
+                            Label(paused ? "Resume task starts" : "Pause task starts",
                                   systemImage: paused ? "play.circle" : "pause.circle")
                         }
                         .disabled(changingPause)
                         if let pauseError { Text(pauseError).foregroundStyle(Tok.err) }
                     } footer: {
-                        Text(paused ? "Automatic starts are paused. Running tasks continue." : "Pausing affects all new automatic starts on this Mac.")
+                        Text(paused ? "New task starts are paused. Running tasks continue." : "Pause blocks manual and automatic agent starts on this Mac.")
                     }
                 }
                 if let tasks, !tasks.isEmpty { UpdatedAgo(date: loadedAt).listRowBackground(Tok.bg) }
@@ -257,6 +257,9 @@ private struct TaskDetail: View {
     let tasks: [BTask]
     let onChange: () async -> Void
     @State private var task: BTask?
+    @State private var paused = true
+    @State private var evidence = ""
+    private var manualClaim: Bool { t.status == "claimed" && (t.threadId ?? "").isEmpty && t.claimer != "starting" }
     @State private var events: [BEvent] = []
     @State private var note = ""
     @State private var busy = false
@@ -323,11 +326,17 @@ private struct TaskDetail: View {
                         Label("Open thread", systemImage: "bubble.left.and.text.bubble.right")
                     }
                 }
-                if t.lane == "ready" && !(t.agent ?? "").isEmpty && !(t.cwd ?? "").isEmpty {
-                    Button { act("start") } label: { Label("Start now", systemImage: "play.fill") }
+                if t.lane == "ready" && !(t.cwd ?? "").isEmpty {
+                    Button { act("start") } label: { Label(paused ? "Starts paused" : "Start now", systemImage: "play.fill") }
+                        .disabled(paused)
                 }
-                if (t.status == "review" || (t.status == "open" && t.requireReview != true)) && t.blocked != true {
-                    Button { act("complete") } label: { Label("Mark done", systemImage: "checkmark.circle") }
+                if (t.status == "review" || ((t.status == "open" || manualClaim) && t.requireReview != true)) && t.blocked != true {
+                    Button { act("complete") } label: { Label(t.status == "review" ? "Accept" : "Mark done", systemImage: "checkmark.circle") }
+                }
+                if manualClaim && t.requireReview == true && t.blocked != true {
+                    TextField("Result for review", text: $evidence, axis: .vertical)
+                    Button("Submit for review") { act("complete", text: evidence) }
+                        .disabled(evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 if ["review", "done", "failed", "cancelled"].contains(t.status) {
                     Button { act("reopen") } label: { Label("Reopen", systemImage: "arrow.uturn.backward") }
@@ -369,17 +378,18 @@ private struct TaskDetail: View {
         .task(id: store.boardTick) { await load() }
         .confirmationDialog("Cancel this task?", isPresented: $confirmCancel, titleVisibility: .visible) {
             Button("Cancel task", role: .destructive) { act("cancel") }
-            if !children.isEmpty {
-                Button("Cancel task and all dependent tasks", role: .destructive) { act("cancel-tree") }
+            if t.status == "claimed" && !(t.threadId ?? "").isEmpty {
+                Button("Stop the agent and its child threads", role: .destructive) { act("cancel-tree") }
             }
             Button("Keep", role: .cancel) {}
         } message: {
-            Text("Cancellation requests a stop for each running agent in the selection.")
+            Text("This leaves dependent tasks on the board.")
         }
     }
 
     private func load() async {
         guard let r = try? await APIClient.shared.boardTask(id) else { return }
+        paused = r.paused ?? false
         task = r.task
         events = r.events ?? []
     }

@@ -201,7 +201,7 @@ struct Composer: View {
         if claudeDesktop { return claudeDeskActive && (capabilities?.canStop ?? true) }
         return busyCLI && sessionID != nil && !isCursorDesktopSession && !isClaudeDesktopSession && reachable && (capabilities?.canStop ?? (pane?.sendable ?? true))
     }
-    private var draftKey: String { "chat:" + (draftID ?? sessionID ?? drivenID ?? "") }
+    private var draftKey: String { "chat:" + api.pushKey(draftID ?? sessionID ?? drivenID ?? "") }
     /// Claude Code and Codex run a line that starts with ! as a shell command in their terminal.
     private var bashCapable: Bool { sessionID != nil && ["claude", "codex"].contains(agentKey(agent)) }
     /// Agents with slash commands and skill completion in driven threads or sendable terminal panes.
@@ -950,8 +950,8 @@ struct Composer: View {
 
     private func updateReceipts(_ r: QueueResponse) {
         receipts = r.receipts ?? []
-        for r in receipts where r.state == "failed" || r.state == "cancelled" {
-            DraftStore.shared.releaseCommand(draftKey, id: r.id)
+        for r in receipts {
+            DraftStore.shared.reconcile(draftKey, id: r.id, state: r.state)
         }
     }
 
@@ -1401,7 +1401,7 @@ struct Composer: View {
 
     private func loadCapabilities() async {
         guard let id = capabilityID, !id.isEmpty else { return }
-        if let cap = try? await api.threadCapabilities(id), id == capabilityID {
+        if let cap = try? await api.threadCapabilities(id), id == capabilityID, !Task.isCancelled {
             capabilities = cap
         }
     }
@@ -2036,7 +2036,6 @@ struct Composer: View {
 
     private func send() async {
         var refreshSid: String?
-        var refreshDriven: String?
         guard !sending else { return }
         let originalKey = draftKey
         sending = true
@@ -2050,7 +2049,12 @@ struct Composer: View {
         sending = true
         defer { sending = false }
         let position = sendPosition()
-        let commandId = DraftStore.shared.prepareSend(key, text: text, attachments: tray.uploadedList)
+        if capabilities?.generation == nil { await loadCapabilities() }
+        guard restoredKey == key, text.trimmingCharacters(in: .whitespacesAndNewlines) == body, ids == tray.ids else { return }
+        guard let generation = capabilities?.generation, !generation.isEmpty else {
+            error = "Cannot verify the controller. Check the connection and daemon version before sending."
+            return
+        }
         do {
             // A side question, /model hook, and ! command never wait: none starts a turn in this thread.
             let lowerBody = body.lowercased()
@@ -2058,6 +2062,10 @@ struct Composer: View {
             let now = ids.isEmpty && (body.hasPrefix("!") || (body.hasPrefix("/side ") && body.count > 6))
             let allowQueue = capabilities?.canQueue ?? true
             let allowSteer = capabilities?.canSteer ?? false
+            let useQueue = drivenID != nil && !now && (busyCLI || drivenStatus == "waiting" || !daemonQueue.isEmpty)
+                && (allowQueue || !daemonQueue.isEmpty || !allowSteer)
+            let command = DraftStore.shared.prepareSend(key, text: text, attachments: tray.uploadedList, useQueue: useQueue)
+            let commandId = command.id
             if let d = drivenID, isModelSlash {
                 let arg = String(body.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
                 if arg.isEmpty {
@@ -2065,18 +2073,16 @@ struct Composer: View {
                 } else {
                     try await api.drivenModel(d, model: arg)
                     status = "Model switched to \(arg)."
-                    refreshDriven = d
                 }
             } else if let d = drivenID, now {
-                try await api.drivenSend(d, text: body, attachments: [], commandId: commandId, generation: capabilities?.generation)
+                try await api.drivenSend(d, text: body, attachments: [], commandId: commandId, generation: generation)
                 status = body.hasPrefix("/side ") ? "Side question sent: a read-only agent answers it." : nil
-            } else if let d = drivenID, (busyCLI || drivenStatus == "waiting" || !daemonQueue.isEmpty), (allowQueue || !daemonQueue.isEmpty || !allowSteer) {
+            } else if let d = drivenID, command.useQueue {
                 // Queue while working when supported; direct steer runs below when canQueue is false.
-                try await api.drivenQueue(d, text: body, attachments: ids, commandId: commandId, generation: capabilities?.generation)
+                try await api.drivenQueue(d, text: body, attachments: ids, commandId: commandId, generation: generation)
                 status = "Queued: it goes when the turn ends."
-                refreshDriven = d
             } else if let d = drivenID {
-                try await api.drivenSend(d, text: body, attachments: ids, commandId: commandId, generation: capabilities?.generation)
+                try await api.drivenSend(d, text: body, attachments: ids, commandId: commandId, generation: generation)
                 status = (busyCLI && allowSteer) ? "Steered into the running turn." : nil
             } else if let sid = sessionID, claudeDesktop {
                 if isModelSlash {
@@ -2087,7 +2093,7 @@ struct Composer: View {
                     error = "Claude Desktop takes text only from the phone. Remove the files and send again."
                     return
                 }
-                let queued = try await api.claudeDeskSend(sid, text: body, commandId: commandId, generation: capabilities?.generation)
+                let queued = try await api.claudeDeskSend(sid, text: body, commandId: commandId, generation: generation)
                 status = queued ? "Queued in Claude Desktop." : "Sent to Claude Desktop."
                 NotificationCenter.default.post(name: .chatSent, object: nil,
                                                 userInfo: ["sid": sid, "text": body, "position": position, "queued": queued, "destination": "Claude Desktop"])
@@ -2104,7 +2110,7 @@ struct Composer: View {
                     error = "Cursor takes text only from the phone. Remove the files and send again."
                     return
                 }
-                let queued = try await api.cursorSend(sid, text: body, commandId: commandId, generation: capabilities?.generation)
+                let queued = try await api.cursorSend(sid, text: body, commandId: commandId, generation: generation)
                 status = queued ? "Queued. Cursor gets it when this turn ends." : "Sent to Cursor."
                 NotificationCenter.default.post(name: .chatSent, object: nil,
                                                 userInfo: ["sid": sid, "text": body, "position": position, "queued": queued, "destination": "Cursor"])
@@ -2115,7 +2121,7 @@ struct Composer: View {
                 // Initial cursorChat state is still loading; never fall back to tmux cliSendFull.
                 return
             } else if let sid = sessionID {
-                let sent = try await api.cliSendFull(sid, text: body, attachments: ids, commandId: commandId, generation: capabilities?.generation)
+                let sent = try await api.cliSendFull(sid, text: body, attachments: ids, commandId: commandId, generation: generation)
                 let viaLabel = Wave5Transport.info(for: sent.transport)?.label
                 if sent.queued {
                     status = viaLabel.map { "\(cliName) queued the message via \($0)." } ?? "\(cliName) is busy and queued the message."
@@ -2149,30 +2155,28 @@ struct Composer: View {
             error = nil
             // The box clears first; the queue refresh must not hold the sent text on screen.
             if let refreshSid { await loadQueue(refreshSid) }
-            if let refreshDriven { await loadDrivenQueue(refreshDriven) }
-        } catch let e as APIError where e.status == 409 && e.message.contains("Control changed") {
-            await loadCapabilities()
-            error = e.message
-            status = nil
-        } catch let e as APIError where e.status == 402 {
-            if let b = e.spendBlock { onSpendBlock?(b) }
-            error = e.message
-            status = nil
-        } catch let e as APIError where !ids.isEmpty && (e.status == 400 || e.status == 415) {
-            error = "This daemon did not take the attachments (\(e.message)). Update agent-monitor on the Mac, or send text only."
-            status = nil
-        } catch let e as APIError where e.status == 409 && cursorDesktop {
-            // Preserve the server's HTTP 409 reason and keep the text in the box.
-            cursorIdle = true
-            let msg = e.message.trimmingCharacters(in: .whitespacesAndNewlines)
-            error = msg.isEmpty ? "Cursor could not accept the message. Your text stays in the box." : msg
-            status = nil
-            if let sid = sessionID { await loadCursor(sid) }
+            if let d = drivenID {
+                await loadCapabilities()
+                await loadDrivenQueue(d)
+            }
         } catch {
-            if let d = drivenID { await loadDrivenQueue(d) } else if let sid = sessionID { await loadQueue(sid) }
             guard restoredKey == key else { return }
-            self.error = error.localizedDescription
             status = nil
+            self.error = error.localizedDescription
+            if let e = error as? APIError {
+                if e.status == 409 && e.message.contains("Control changed") {
+                    await loadCapabilities()
+                } else if e.status == 402, let block = e.spendBlock {
+                    onSpendBlock?(block)
+                } else if !ids.isEmpty && (e.status == 400 || e.status == 415) {
+                    self.error = "This daemon did not take the attachments (\(e.message)). Update agent-monitor on the Mac, or send text only."
+                } else if e.status == 409 && cursorDesktop {
+                    cursorIdle = true
+                    if let sid = sessionID { await loadCursor(sid) }
+                }
+            }
+            // Only an explicit failure or cancellation receipt releases the draft for another attempt.
+            if let d = drivenID { await loadDrivenQueue(d) } else if let sid = sessionID { await loadQueue(sid) }
         }
     }
 
@@ -2260,12 +2264,13 @@ struct Composer: View {
         guard sid == sessionID else { return }
         queueSeq += 1
         let seq = queueSeq
+        let tid = draftID ?? sid
         if isCursorDesktopSession || isClaudeDesktopSession {
-            if let tid = draftID, let r = try? await api.threadQueue(tid, session: sid),
+            if let r = try? await api.threadQueue(tid, session: sid),
                seq == queueSeq, !Task.isCancelled { updateReceipts(r) }
             return
         }
-        if api.via == nil, let tid = draftID, let r = try? await api.threadQueue(tid, session: sid, cliAll: cliAll), seq == queueSeq {
+        if let r = try? await api.threadQueue(tid, session: sid, cliAll: cliAll), seq == queueSeq, !Task.isCancelled {
             updateReceipts(r)
             if var c = r.cli {
                 if c.statusLine == nil { c.statusLine = r.statusLine }

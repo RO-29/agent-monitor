@@ -288,6 +288,7 @@ func openOrchStore(dir string, hub *OrchHub) (*OrchStore, error) {
 			`CREATE TABLE IF NOT EXISTS queue(id TEXT PRIMARY KEY, thread_id TEXT, ord REAL, json TEXT)`,
 			`CREATE INDEX IF NOT EXISTS queue_thread ON queue(thread_id, ord)`,
 			`CREATE TABLE IF NOT EXISTS delivery_receipts(id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL, mode TEXT NOT NULL, updated_at INTEGER NOT NULL, native_id TEXT NOT NULL)`,
+			`CREATE TABLE IF NOT EXISTS native_submissions(thread_id TEXT, submission_id TEXT, client_id TEXT, PRIMARY KEY(thread_id, submission_id))`,
 			`CREATE INDEX IF NOT EXISTS delivery_thread ON delivery_receipts(thread_id, updated_at DESC)`,
 			`INSERT OR IGNORE INTO delivery_receipts(id,thread_id,digest,state,mode,updated_at,native_id)
 			 SELECT id,thread_id,'',json_extract(json,'$.state'),'queue',COALESCE(json_extract(json,'$.createdAt'),0),'' FROM queue`,
