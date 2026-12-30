@@ -281,11 +281,11 @@ extension APIClient {
     }
 
     /// Answers true when Cursor queued the message because its turn still runs; a 409 error means Cursor is idle.
-    func cursorSend(_ sessionID: String, text: String, deliveryMode: String? = nil, commandId: String = UUID().uuidString) async throws -> Bool {
+    func cursorSend(_ sessionID: String, text: String, deliveryMode: String? = nil, commandId: String = UUID().uuidString, generation: String? = nil) async throws -> Bool {
         struct R: Decodable { var status: String? }
         var body: [String: Any] = ["text": text, "commandId": commandId]
         if let deliveryMode, !deliveryMode.isEmpty { body["deliveryMode"] = deliveryMode }
-        let data = try await post("/api/cursor/chat/\(enc(sessionID))/send", body: body, timeout: 30)
+        let data = try await post("/api/cursor/chat/\(enc(sessionID))/send", body: body, timeout: 30, generation: generation)
         return (try? JSONDecoder().decode(R.self, from: data))?.status == "queued"
     }
 
@@ -363,9 +363,9 @@ extension APIClient {
     }
 
     /// Returns true when Claude Desktop queued the message while running.
-    func claudeDeskSend(_ sessionID: String, text: String, commandId: String = UUID().uuidString) async throws -> Bool {
+    func claudeDeskSend(_ sessionID: String, text: String, commandId: String = UUID().uuidString, generation: String? = nil) async throws -> Bool {
         struct R: Decodable { var status: String? }
-        let data = try await post("/api/claude-desk/chat/\(enc(sessionID))/send", body: ["text": text, "commandId": commandId], timeout: 30)
+        let data = try await post("/api/claude-desk/chat/\(enc(sessionID))/send", body: ["text": text, "commandId": commandId], timeout: 30, generation: generation)
         return (try? JSONDecoder().decode(R.self, from: data))?.status == "queued"
     }
 

@@ -129,7 +129,7 @@ export default function Tasks() {
   const empty = !!tasks && tasks.length === 0;
   return (
     <div className="view tk-view">
-      <div className="bbar">
+      <div className="bbar tk-actions">
         <b className="hidephone" style={{ fontSize: 14 }}>Tasks</b>
         {paused !== undefined && (
           <button className="btn sm" disabled={changing || !!err} aria-pressed={paused} onClick={async () => {

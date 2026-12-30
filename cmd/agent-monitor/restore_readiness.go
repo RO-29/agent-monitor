@@ -79,7 +79,10 @@ func restoreAllowsInput(session, hostID, screen string) bool {
 			continue
 		}
 		for _, it := range job.Items {
-			if it.AgentID == session && it.Status == ResumeItemStarted && it.HostID != "" {
+			if it.AgentID == session || (hostID != "" && it.HostID == hostID) {
+				if it.Status != ResumeItemStarted || it.HostID == "" {
+					continue
+				}
 				cp := it
 				found = &cp
 				break
@@ -97,7 +100,14 @@ func restoreAllowsInput(session, hostID, screen string) bool {
 		return false
 	}
 	if hostID != found.HostID {
-		return hostRegistry.Get(found.HostID) == nil && time.Since(time.UnixMilli(found.EndedAt)) > 30*time.Second
+		if hostRegistry.Get(found.HostID) != nil || hostID == "" {
+			return false
+		}
+		replacement := hostRegistry.Get(hostID)
+		if replacement == nil || replacement.RegisteredAt < found.StartedAt {
+			return false
+		}
+		found.HostID = hostID
 	}
 	return resumeReadiness(*found, hostRegistry.Get(hostID), screen, true) == "ready"
 }

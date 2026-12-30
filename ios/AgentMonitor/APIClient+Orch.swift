@@ -100,10 +100,10 @@ extension APIClient {
         }
     }
 
-    func drivenSend(_ id: String, text: String, attachments: [String], commandId: String = UUID().uuidString) async throws {
+    func drivenSend(_ id: String, text: String, attachments: [String], commandId: String = UUID().uuidString, generation: String? = nil) async throws {
         var body: [String: Any] = ["text": text, "commandId": commandId]
         if !attachments.isEmpty { body["attachments"] = attachments }
-        try await post("/api/orch/threads/\(enc(id))/messages", body: body)
+        try await post("/api/orch/threads/\(enc(id))/messages", body: body, generation: generation)
     }
 
     /// Stops the running turn of a driven thread; cascade stops subagents too.
@@ -148,10 +148,10 @@ extension APIClient {
     }
 
     /// Adds a message to a driven thread's queue: it goes when the running turn ends.
-    func drivenQueue(_ id: String, text: String, attachments: [String], commandId: String = UUID().uuidString) async throws {
+    func drivenQueue(_ id: String, text: String, attachments: [String], commandId: String = UUID().uuidString, generation: String? = nil) async throws {
         var body: [String: Any] = ["text": text, "commandId": commandId]
         if !attachments.isEmpty { body["attachments"] = attachments }
-        try await post("/api/queue/\(enc(id))", body: body)
+        try await post("/api/queue/\(enc(id))", body: body, generation: generation)
     }
 
     func drivenQueue(thread: String) async throws -> DrivenQueueView {
@@ -223,11 +223,11 @@ extension APIClient {
     struct CLISent { var queued: Bool; var panel: String; var menu: Bool; var transport: String? = nil }
 
     /// As cliSend, plus the panel a Claude slash command drew (/usage); menu means it waits in the terminal.
-    func cliSendFull(_ sessionID: String, text: String, attachments: [String], commandId: String = UUID().uuidString) async throws -> CLISent {
+    func cliSendFull(_ sessionID: String, text: String, attachments: [String], commandId: String = UUID().uuidString, generation: String? = nil) async throws -> CLISent {
         struct R: Decodable { var queued: Bool?; var panel: String?; var menu: Bool?; var transport: String? }
         var body: [String: Any] = ["text": text, "commandId": commandId]
         if !attachments.isEmpty { body["attachments"] = attachments }
-        let data = try await post("/api/session/\(enc(sessionID))/cli-queue/send", body: body)
+        let data = try await post("/api/session/\(enc(sessionID))/cli-queue/send", body: body, generation: generation)
         let r = try? JSONDecoder().decode(R.self, from: data)
         return CLISent(queued: r?.queued ?? false, panel: r?.panel ?? "", menu: r?.menu ?? false, transport: r?.transport)
     }

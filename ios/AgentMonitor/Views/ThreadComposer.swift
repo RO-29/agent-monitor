@@ -75,7 +75,7 @@ struct Composer: View {
     @State private var resumeHaptic = 0
     @State private var queueExpanded = false
 
-    private var capabilityID: String? { draftID ?? drivenID ?? sessionID }
+    private var capabilityID: String? { drivenID ?? sessionID ?? draftID }
     private var activeTransport: Wave5Transport? {
         let uds = session?.claudeUdsReady == true || draftID.flatMap { store.thread($0)?.claudeUdsReady } == true
         return Wave5Transport.active(agent: agent, caps: capabilities, driven: drivenID != nil, claudeUdsReady: uds, paneSendable: pane?.sendable == true)
@@ -2068,15 +2068,15 @@ struct Composer: View {
                     refreshDriven = d
                 }
             } else if let d = drivenID, now {
-                try await api.drivenSend(d, text: body, attachments: [], commandId: commandId)
+                try await api.drivenSend(d, text: body, attachments: [], commandId: commandId, generation: capabilities?.generation)
                 status = body.hasPrefix("/side ") ? "Side question sent: a read-only agent answers it." : nil
             } else if let d = drivenID, (busyCLI || drivenStatus == "waiting" || !daemonQueue.isEmpty), (allowQueue || !daemonQueue.isEmpty || !allowSteer) {
                 // Queue while working when supported; direct steer runs below when canQueue is false.
-                try await api.drivenQueue(d, text: body, attachments: ids, commandId: commandId)
+                try await api.drivenQueue(d, text: body, attachments: ids, commandId: commandId, generation: capabilities?.generation)
                 status = "Queued: it goes when the turn ends."
                 refreshDriven = d
             } else if let d = drivenID {
-                try await api.drivenSend(d, text: body, attachments: ids, commandId: commandId)
+                try await api.drivenSend(d, text: body, attachments: ids, commandId: commandId, generation: capabilities?.generation)
                 status = (busyCLI && allowSteer) ? "Steered into the running turn." : nil
             } else if let sid = sessionID, claudeDesktop {
                 if isModelSlash {
@@ -2087,7 +2087,7 @@ struct Composer: View {
                     error = "Claude Desktop takes text only from the phone. Remove the files and send again."
                     return
                 }
-                let queued = try await api.claudeDeskSend(sid, text: body, commandId: commandId)
+                let queued = try await api.claudeDeskSend(sid, text: body, commandId: commandId, generation: capabilities?.generation)
                 status = queued ? "Queued in Claude Desktop." : "Sent to Claude Desktop."
                 NotificationCenter.default.post(name: .chatSent, object: nil,
                                                 userInfo: ["sid": sid, "text": body, "position": position, "queued": queued, "destination": "Claude Desktop"])
@@ -2104,7 +2104,7 @@ struct Composer: View {
                     error = "Cursor takes text only from the phone. Remove the files and send again."
                     return
                 }
-                let queued = try await api.cursorSend(sid, text: body, commandId: commandId)
+                let queued = try await api.cursorSend(sid, text: body, commandId: commandId, generation: capabilities?.generation)
                 status = queued ? "Queued. Cursor gets it when this turn ends." : "Sent to Cursor."
                 NotificationCenter.default.post(name: .chatSent, object: nil,
                                                 userInfo: ["sid": sid, "text": body, "position": position, "queued": queued, "destination": "Cursor"])
@@ -2115,7 +2115,7 @@ struct Composer: View {
                 // Initial cursorChat state is still loading; never fall back to tmux cliSendFull.
                 return
             } else if let sid = sessionID {
-                let sent = try await api.cliSendFull(sid, text: body, attachments: ids, commandId: commandId)
+                let sent = try await api.cliSendFull(sid, text: body, attachments: ids, commandId: commandId, generation: capabilities?.generation)
                 let viaLabel = Wave5Transport.info(for: sent.transport)?.label
                 if sent.queued {
                     status = viaLabel.map { "\(cliName) queued the message via \($0)." } ?? "\(cliName) is busy and queued the message."
@@ -2150,6 +2150,10 @@ struct Composer: View {
             // The box clears first; the queue refresh must not hold the sent text on screen.
             if let refreshSid { await loadQueue(refreshSid) }
             if let refreshDriven { await loadDrivenQueue(refreshDriven) }
+        } catch let e as APIError where e.status == 409 && e.message.contains("Control changed") {
+            await loadCapabilities()
+            error = e.message
+            status = nil
         } catch let e as APIError where e.status == 402 {
             if let b = e.spendBlock { onSpendBlock?(b) }
             error = e.message

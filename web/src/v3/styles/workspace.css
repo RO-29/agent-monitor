@@ -1074,9 +1074,8 @@
 .v3 .ws .w-delivery summary{cursor:pointer}
 .v3 .ws .w-receipts{max-height:18vh;overflow:auto}
 .v3 .ws .w-delivery details[open]{flex-basis:100%}
-.v3 .ws .wcomp-f{flex-wrap:wrap}
 
 .v3 .ws .w-review-draft{flex:none;min-width:0}
 .v3 .ws .w-review-draft>summary{padding:8px 12px;cursor:pointer}
 .v3 .ws .w-review-draft[open]>summary{display:none}
-.v3 .tk-view .bbar{flex-wrap:wrap;height:auto}
+.v3 .tk-view .tk-actions{flex-wrap:wrap;height:auto}

@@ -31,7 +31,11 @@ func describeControls(c *ThreadCapabilities) {
 	if !c.CanSend && !c.CanStop && !c.CanQueue {
 		c.Controller = "reader"
 	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%q", []string{controlEpoch, c.Machine, c.Agent, c.ThreadID, c.NativeID, c.Controller, c.Instance})))
+	target := c.ThreadID
+	if c.Kind != "driven" && c.NativeID != "" {
+		target = sid(Tool(c.Agent), c.NativeID)
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%q", []string{controlEpoch, c.Machine, c.Agent, target, c.NativeID, c.Controller, c.Instance})))
 	c.Generation = fmt.Sprintf("%x", sum[:16])
 	c.Reasons = map[string]string{}
 	if !c.CanSend {
@@ -64,7 +68,7 @@ func checkGeneration(w http.ResponseWriter, r *http.Request, id string) bool {
 	}
 	c, ok := computeThreadCapabilities(id)
 	if !ok || c.Generation != expected {
-		writeJSONStatus(w, http.StatusConflict, map[string]string{"code": "controller_changed", "error": "Control changed. Refresh the conversation before sending."})
+		writeJSONStatus(w, http.StatusConflict, map[string]string{"code": "controller_changed", "error": "Control changed. Refresh the conversation before sending this command."})
 		return false
 	}
 	return true

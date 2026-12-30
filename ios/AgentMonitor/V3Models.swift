@@ -1481,6 +1481,7 @@ struct ThreadDegradedCapability: Decodable, Hashable {
 }
 
 struct ThreadCapabilities: Decodable, Hashable {
+    var generation: String?
     var controller: String?
     var machine: String?
     var nativeId: String?
@@ -1509,7 +1510,7 @@ struct ThreadCapabilities: Decodable, Hashable {
     var wave5: ThreadWave5Cap? = nil
 
     private enum K: String, CodingKey {
-        case controller, machine, nativeId, observedAt, reasons
+        case generation, controller, machine, nativeId, observedAt, reasons
         case threadId, kind, agent, cwd, cwdExists, cwdFallback
         case canSend, canStop, canResume, canQueue, canSteer, canFork, canRevert, canReview, canCompact, canContinueIn
         case controls, context, usage, degraded, wave5
@@ -1517,6 +1518,7 @@ struct ThreadCapabilities: Decodable, Hashable {
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
+        generation = try? c.decode(String.self, forKey: .generation)
         controller = try? c.decode(String.self, forKey: .controller)
         machine = try? c.decode(String.self, forKey: .machine)
         nativeId = try? c.decode(String.self, forKey: .nativeId)

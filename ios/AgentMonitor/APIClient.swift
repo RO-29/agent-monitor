@@ -81,10 +81,11 @@ struct APIClient {
     }
 
     @discardableResult
-    func post(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval? = nil) async throws -> Data {
+    func post(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval? = nil, generation: String? = nil) async throws -> Data {
         var req = URLRequest(url: try url(path))
         if let timeout { req.timeoutInterval = timeout }
         req.httpMethod = "POST"
+        if let generation { req.setValue(generation, forHTTPHeaderField: "X-Agent-Generation") }
         authorize(&req)
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
