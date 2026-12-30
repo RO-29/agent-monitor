@@ -294,11 +294,132 @@ function parseTableSep(line: string, headLen: number): string[] | null {
   return aligns;
 }
 
-function renderCodeBlock(lang: string, body: string[]): string {
+const HL_MAX_LEN = 80_000;
+
+const LANG_ALIASES: Record<string, string> = {
+  js: "js", javascript: "js", mjs: "js", cjs: "js", ts: "js", typescript: "js", tsx: "js", jsx: "js",
+  go: "go", golang: "go",
+  rs: "rust", rust: "rust",
+  py: "py", python: "py", py3: "py",
+  swift: "swift",
+  sh: "sh", bash: "sh", zsh: "sh", shell: "sh",
+  json: "json", jsonc: "json",
+  yaml: "yaml", yml: "yaml",
+  css: "css", scss: "css",
+  sql: "sql",
+  html: "html", xml: "html", svg: "html",
+};
+
+interface TokRule {
+  re: RegExp;
+  cls: (m: RegExpExecArray) => string | null;
+}
+
+const KW_SETS: Record<string, Set<string>> = {
+  js: new Set(["async","await","break","case","catch","class","const","continue","debugger","default","delete","do","else","enum","export","extends","false","finally","for","from","function","if","implements","import","in","instanceof","interface","let","new","null","of","private","protected","public","readonly","return","static","super","switch","this","throw","true","try","type","typeof","undefined","var","void","while","yield"]),
+  go: new Set(["break","case","chan","const","continue","default","defer","else","fallthrough","false","for","func","go","goto","if","import","interface","iota","map","nil","package","range","return","select","struct","switch","true","type","var"]),
+  rust: new Set(["as","async","await","break","const","continue","crate","dyn","else","enum","extern","false","fn","for","if","impl","in","let","loop","match","mod","move","mut","pub","ref","return","self","Self","static","struct","super","trait","true","type","unsafe","use","where","while"]),
+  py: new Set(["and","as","assert","async","await","break","class","continue","def","del","elif","else","except","False","finally","for","from","global","if","import","in","is","lambda","None","nonlocal","not","or","pass","raise","return","True","try","while","with","yield"]),
+  swift: new Set(["actor","as","async","await","break","case","catch","class","continue","default","defer","do","else","enum","extension","false","fileprivate","for","func","guard","if","import","in","init","inout","internal","is","let","nil","open","override","private","protocol","public","repeat","return","self","Self","static","struct","super","switch","throw","throws","true","try","typealias","var","where","while"]),
+  sh: new Set(["case","do","done","elif","else","esac","exit","export","false","fi","for","function","if","in","local","readonly","return","set","shift","then","true","unset","until","while"]),
+  sql: new Set(["all","alter","and","as","asc","between","by","case","create","delete","desc","distinct","drop","else","end","exists","false","foreign","from","group","having","in","index","inner","insert","into","is","join","key","left","like","limit","not","null","offset","on","or","order","outer","primary","references","right","select","set","table","then","true","union","update","values","when","where","with"]),
+};
+
+const TY_SETS: Record<string, Set<string>> = {
+  js: new Set(["Array","Boolean","Date","Error","Map","Number","Object","Promise","Record","RegExp","Set","String","Symbol","Uint8Array","unknown","never","any","boolean","number","string","bigint"]),
+  go: new Set(["any","bool","byte","comparable","complex64","complex128","error","float32","float64","int","int8","int16","int32","int64","rune","string","uint","uint8","uint16","uint32","uint64","uintptr"]),
+  rust: new Set(["bool","char","f32","f64","i8","i16","i32","i64","i128","isize","str","u8","u16","u32","u64","u128","usize","Box","Option","Result","String","Vec"]),
+  py: new Set(["bool","bytes","dict","float","frozenset","int","list","object","set","str","tuple","type"]),
+  swift: new Set(["Any","AnyObject","Bool","Character","Double","Error","Float","Int","Never","Optional","Result","String","UInt","Void"]),
+  sql: new Set(["bigint","bool","boolean","char","date","decimal","double","float","int","integer","json","jsonb","numeric","real","smallint","text","time","timestamp","uuid","varchar"]),
+};
+
+function scanTokens(code: string, re: RegExp, classify: (m: RegExpExecArray) => string | null): string {
+  re.lastIndex = 0;
+  let out = "";
+  let pos = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(code)) !== null) {
+    if (m.index > pos) out += esc(code.slice(pos, m.index));
+    const cls = classify(m);
+    const raw = m[0];
+    out += cls ? `<span class="${cls}">${esc(raw)}</span>` : esc(raw);
+    pos = m.index + raw.length;
+    if (raw.length === 0) re.lastIndex++;
+  }
+  if (pos < code.length) out += esc(code.slice(pos));
+  return out;
+}
+
+const C_LIKE_RE = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\b(0x[0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)\b|\b([A-Za-z_]\w*)(?=\s*\()|\b([A-Za-z_]\w*)\b/g;
+const PY_RE = /(#[^\n]*)|("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(0x[0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?)\b|\b([A-Za-z_]\w*)(?=\s*\()|\b([A-Za-z_]\w*)\b/g;
+const SH_RE = /(#[^\n]*)|("(?:\\.|[^"\\])*"|'[^']*')|(\$\{[^}\n]+\}|\$[A-Za-z_]\w*)|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_][\w-]*)(?=\s*\()|\b([A-Za-z_]\w*)\b/g;
+const JSON_RE = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*")(?=\s*:)|("(?:\\.|[^"\\\n])*")|\b(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|\b(true|false|null)\b/g;
+const YAML_RE = /(#[^\n]*)|("(?:\\.|[^"\\\n])*"|'[^'\n]*')|(^[\t -]*)([A-Za-z_][\w.-]*)(?=:)|\b(true|false|null|yes|no)\b|\b(\d+(?:\.\d+)?)\b/gm;
+const CSS_RE = /(\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(@[A-Za-z-]+)|(#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|deg|fr)?\b)|([A-Za-z-]+)(?=\s*:)|([A-Za-z_-][\w-]*)(?=\s*\()/g;
+const SQL_RE = /(--[^\n]*|\/\*[\s\S]*?\*\/)|('(?:''|[^'])*'|"(?:\\.|[^"\\\n])*")|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_]\w*)(?=\s*\()|\b([A-Za-z_]\w*)\b/g;
+const HTML_RE = /(<!--[\s\S]*?-->)|(<\/?[A-Za-z][\w:-]*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|\b([A-Za-z_:][\w:.-]*)(?=\s*=)/g;
+
+const RULES: Record<string, TokRule> = {
+  js: { re: C_LIKE_RE, cls: (m) => (m[1] ? "tok-cm" : m[2] ? "tok-str" : m[3] ? "tok-num" : m[4] ? (KW_SETS.js.has(m[4]) ? "tok-kw" : "tok-fn") : m[5] ? (KW_SETS.js.has(m[5]) ? "tok-kw" : TY_SETS.js.has(m[5]) || /^[A-Z][A-Za-z0-9_]*$/.test(m[5]) ? "tok-ty" : null) : null) },
+  go: { re: C_LIKE_RE, cls: (m) => (m[1] ? "tok-cm" : m[2] ? "tok-str" : m[3] ? "tok-num" : m[4] ? (KW_SETS.go.has(m[4]) ? "tok-kw" : "tok-fn") : m[5] ? (KW_SETS.go.has(m[5]) ? "tok-kw" : TY_SETS.go.has(m[5]) || /^[A-Z][A-Za-z0-9_]*$/.test(m[5]) ? "tok-ty" : null) : null) },
+  rust: { re: C_LIKE_RE, cls: (m) => (m[1] ? "tok-cm" : m[2] ? "tok-str" : m[3] ? "tok-num" : m[4] ? (KW_SETS.rust.has(m[4]) ? "tok-kw" : "tok-fn") : m[5] ? (KW_SETS.rust.has(m[5]) ? "tok-kw" : TY_SETS.rust.has(m[5]) || /^[A-Z][A-Za-z0-9_]*$/.test(m[5]) ? "tok-ty" : null) : null) },
+  swift: { re: C_LIKE_RE, cls: (m) => (m[1] ? "tok-cm" : m[2] ? "tok-str" : m[3] ? "tok-num" : m[4] ? (KW_SETS.swift.has(m[4]) ? "tok-kw" : "tok-fn") : m[5] ? (KW_SETS.swift.has(m[5]) ? "tok-kw" : TY_SETS.swift.has(m[5]) || /^[A-Z][A-Za-z0-9_]*$/.test(m[5]) ? "tok-ty" : null) : null) },
+  py: { re: PY_RE, cls: (m) => (m[1] ? "tok-cm" : m[2] ? "tok-str" : m[3] ? "tok-num" : m[4] ? (KW_SETS.py.has(m[4]) ? "tok-kw" : "tok-fn") : m[5] ? (KW_SETS.py.has(m[5]) ? "tok-kw" : TY_SETS.py.has(m[5]) || /^[A-Z][A-Za-z0-9_]*$/.test(m[5]) ? "tok-ty" : null) : null) },
+  sh: { re: SH_RE, cls: (m) => (m[1] ? "tok-cm" : m[2] ? "tok-str" : m[3] ? "tok-ty" : m[4] ? "tok-num" : m[5] ? "tok-fn" : m[6] && KW_SETS.sh.has(m[6]) ? "tok-kw" : null) },
+  json: { re: JSON_RE, cls: (m) => (m[1] ? "tok-cm" : m[2] ? "tok-kw" : m[3] ? "tok-str" : m[4] ? "tok-num" : m[5] ? "tok-kw" : null) },
+  css: { re: CSS_RE, cls: (m) => (m[1] ? "tok-cm" : m[2] ? "tok-str" : m[3] ? "tok-kw" : m[4] ? "tok-num" : m[5] ? "tok-ty" : m[6] ? "tok-fn" : null) },
+  sql: {
+    re: SQL_RE,
+    cls: (m) => {
+      if (m[1]) return "tok-cm";
+      if (m[2]) return "tok-str";
+      if (m[3]) return "tok-num";
+      if (m[4]) return KW_SETS.sql.has(m[4].toLowerCase()) ? "tok-kw" : "tok-fn";
+      if (m[5]) {
+        const lo = m[5].toLowerCase();
+        return KW_SETS.sql.has(lo) ? "tok-kw" : TY_SETS.sql.has(lo) ? "tok-ty" : null;
+      }
+      return null;
+    },
+  },
+  html: { re: HTML_RE, cls: (m) => (m[1] ? "tok-cm" : m[2] ? "tok-kw" : m[3] ? "tok-str" : m[4] ? "tok-ty" : null) },
+};
+
+/** Highlights common languages with semantic .tok-* classes; every character passes through esc(). */
+export function highlightCode(code: string, lang: string): string {
+  const fam = LANG_ALIASES[lang.trim().toLowerCase()];
+  if (!fam || !code || code.length > HL_MAX_LEN) return esc(code);
+  if (fam === "yaml") {
+    YAML_RE.lastIndex = 0;
+    let out = "";
+    let pos = 0;
+    let m: RegExpExecArray | null;
+    while ((m = YAML_RE.exec(code)) !== null) {
+      if (m.index > pos) out += esc(code.slice(pos, m.index));
+      if (m[1]) out += `<span class="tok-cm">${esc(m[1])}</span>`;
+      else if (m[2]) out += `<span class="tok-str">${esc(m[2])}</span>`;
+      else if (m[4]) out += `${esc(m[3] || "")}<span class="tok-kw">${esc(m[4])}</span>`;
+      else if (m[5]) out += `<span class="tok-kw">${esc(m[5])}</span>`;
+      else if (m[6]) out += `<span class="tok-num">${esc(m[6])}</span>`;
+      else out += esc(m[0]);
+      pos = m.index + m[0].length;
+      if (m[0].length === 0) YAML_RE.lastIndex++;
+    }
+    if (pos < code.length) out += esc(code.slice(pos));
+    return out;
+  }
+  const rule = RULES[fam];
+  return rule ? scanTokens(code, rule.re, rule.cls) : esc(code);
+}
+
+function renderCodeBlock(lang: string, body: string[], highlight = false): string {
   const nums = body.length ? Array.from({ length: body.length }, (_, idx) => String(idx + 1)).join("\n") : "";
   const gutter = nums ? `<div class="mdcode-ln" aria-hidden="true">${nums}</div>` : "";
   const shortAttr = body.length <= 15 ? ' data-short="1"' : "";
-  return `<div class="mdcode-w"><div class="mdcode-h"><span class="mdlang">${esc(lang)}</span><button type="button" class="wcpy mdfill" title="Put this in the message box; it is not sent">Insert</button><button type="button" class="wcpy mdcpy" aria-label="Copy code" title="Copy code">Copy</button></div><div class="mdcode-b"${shortAttr}>${gutter}<pre class="mdcode"${lang ? ` data-lang="${esc(lang)}"` : ""}><code>${esc(body.join("\n"))}</code></pre></div></div>`;
+  const raw = body.join("\n");
+  const codeHtml = highlight ? highlightCode(raw, lang) : esc(raw);
+  return `<div class="mdcode-w"><div class="mdcode-h"><span class="mdlang">${esc(lang)}</span><button type="button" class="wcpy mdwrap" aria-pressed="false" title="Toggle line wrap">Wrap</button><button type="button" class="wcpy mdfill" title="Put this in the message box; it is not sent">Insert</button><button type="button" class="wcpy mdcpy" aria-label="Copy code" title="Copy code">Copy</button></div><div class="mdcode-b"${shortAttr}>${gutter}<pre class="mdcode"${lang ? ` data-lang="${esc(lang)}"` : ""}><code>${codeHtml}</code></pre></div></div>`;
 }
 
 function startsBlock(lines: string[], i: number): boolean {
@@ -331,7 +452,7 @@ function parseMarker(line: string): ParsedMarker | null {
   return { lead, ordered, delim, start, contentIndent, rest: sp > 4 && rest ? " ".repeat(sp - 1) + rest : rest };
 }
 
-function parseList(lines: string[], startIdx: number, depth: number): [string, number] {
+function parseList(lines: string[], startIdx: number, depth: number, highlight = false): [string, number] {
   const first = parseMarker(lines[startIdx])!;
   const items: { lines: string[]; task: boolean | null }[] = [];
   let loose = false;
@@ -440,7 +561,7 @@ function parseList(lines: string[], startIdx: number, depth: number): [string, n
   }
 
   const rendered = items.map(({ lines: il, task }) => {
-    let body = il.length ? renderBlocks(il, depth + 1) : "";
+    let body = il.length ? renderBlocks(il, depth + 1, highlight) : "";
     if (!loose) {
       const m = /^<p>((?:(?!<\/p>)[\s\S])*?)<\/p>(<(?:ul|ol)[\s>][\s\S]*)?$/.exec(body);
       if (m) body = m[1] + (m[2] || "");
@@ -457,7 +578,7 @@ function parseList(lines: string[], startIdx: number, depth: number): [string, n
   return [`<${tag}${attrs}>${rendered.join("")}</${tag}>`, i];
 }
 
-function renderBlocks(lines: string[], depth = 0): string {
+function renderBlocks(lines: string[], depth = 0, highlight = false): string {
   const out: string[] = [];
   let para: string[] = [];
   const flush = () => {
@@ -477,7 +598,7 @@ function renderBlocks(lines: string[], depth = 0): string {
         body.push(fence.lead ? dedentCols(line, fence.lead) : line);
       }
       if (i < lines.length) i++;
-      out.push(renderCodeBlock(fence.lang, body));
+      out.push(renderCodeBlock(fence.lang, body, highlight));
       continue;
     }
     if (!l.trim()) {
@@ -505,12 +626,12 @@ function renderBlocks(lines: string[], depth = 0): string {
       flush();
       const q: string[] = [];
       while (i < lines.length && QUOTE_RE.test(lines[i])) q.push(lines[i++].replace(/^ {0,3}> ?/, ""));
-      out.push(`<blockquote>${renderBlocks(q, depth + 1)}</blockquote>`);
+      out.push(`<blockquote>${renderBlocks(q, depth + 1, highlight)}</blockquote>`);
       continue;
     }
     if (depth < MAX_DEPTH && LIST_ITEM_RE.test(l)) {
       flush();
-      const [html, n] = parseList(lines, i, depth);
+      const [html, n] = parseList(lines, i, depth, highlight);
       out.push(html);
       i = n;
       continue;
@@ -547,7 +668,7 @@ function renderBlocks(lines: string[], depth = 0): string {
 }
 
 /** Markdown to safe HTML: headings, paragraphs, emphasis, code, fenced code, nested lists, blockquotes, GFM tables, http(s) links. */
-export function mdToHtml(src: string): string {
+export function mdToHtml(src: string, opts?: { highlight?: boolean }): string {
   if (!src) return "";
-  return renderBlocks(src.replace(/\r\n?/g, "\n").split("\n"));
+  return renderBlocks(src.replace(/\r\n?/g, "\n").split("\n"), 0, !!opts?.highlight);
 }

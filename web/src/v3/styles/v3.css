@@ -24,6 +24,7 @@
   --cn-border-soft:rgba(236,232,225,.07); --cn-chip-bg:rgba(236,232,225,.07);
   --cn-tick:rgba(236,232,225,.20); --cn-tick-user:rgba(236,232,225,.36); --cn-tick-active:#ece8e1;
   --cn-btn-pri:#ece8e1; --cn-btn-pri-fg:#141311;
+  --tok-kw:#c792ea; --tok-str:#a3d977; --tok-num:#f78c6c; --tok-cm:#7e786f; --tok-ty:#ffcb6b; --tok-fn:#82aaff;
   color-scheme:dark;
 }
 :root[data-theme=light] {
@@ -46,6 +47,7 @@
   --cn-border-soft:rgba(36,33,29,.07); --cn-chip-bg:rgba(36,33,29,.055);
   --cn-tick:rgba(36,33,29,.18); --cn-tick-user:rgba(36,33,29,.32); --cn-tick-active:#24211d;
   --cn-btn-pri:#24211d; --cn-btn-pri-fg:#fbfaf7;
+  --tok-kw:#7c3aed; --tok-str:#15803d; --tok-num:#c2410c; --tok-cm:#78716c; --tok-ty:#b45309; --tok-fn:#1d4ed8;
   color-scheme:light;
 }
 :root[data-reader=technical] {
@@ -655,10 +657,18 @@
 .v3 .md .mdcode-w{border:0;border-radius:10px;margin:14px 0;overflow:hidden;max-width:100%;min-width:0;background:var(--panel-2)}
 .v3 .md .mdcode-h{display:flex;align-items:center;gap:8px;min-height:28px;padding:3px 6px 3px 12px;border-bottom:1px solid var(--cn-border-soft);background:transparent;font:11.5px var(--f-mono);color:var(--muted)}
 .v3 .md .mdcode-h .mdlang{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.v3 .md .mdcode-w .mdcpy,.v3 .md .mdcode-w .mdfill{padding:2px 7px;opacity:1;border-color:transparent;background:none;color:var(--muted)}
+.v3 .md .mdcode-w .mdcpy,.v3 .md .mdcode-w .mdfill,.v3 .md .mdcode-w .mdwrap{padding:2px 7px;opacity:1;border-color:transparent;background:none;color:var(--muted)}
 .v3 .md:not(.can-fill) .mdfill{display:none}
 .v3 .md .mdcode-w .mdfill:hover{border-color:var(--line-2);background:var(--panel)}
-.v3 .md .mdcode-w .mdcpy:hover,.v3 .md .mdcode-w .mdcpy.on{border-color:var(--line-2);background:var(--panel)}
+.v3 .md .mdcode-w .mdcpy:hover,.v3 .md .mdcode-w .mdcpy.on,.v3 .md .mdcode-w .mdwrap:hover,.v3 .md .mdcode-w .mdwrap.on{border-color:var(--line-2);background:var(--panel);color:var(--fg)}
+.v3 .md .mdcode-w.is-wrap pre.mdcode,.v3 .md .mdcode-w.is-wrap pre.mdcode code{white-space:pre-wrap;overflow-wrap:anywhere}
+.v3 .md .mdcode-w.is-wrap .mdcode-ln{display:none}
+.v3 .md pre.mdcode .tok-kw{color:var(--tok-kw)}
+.v3 .md pre.mdcode .tok-str{color:var(--tok-str)}
+.v3 .md pre.mdcode .tok-num{color:var(--tok-num)}
+.v3 .md pre.mdcode .tok-cm{color:var(--tok-cm);font-style:italic}
+.v3 .md pre.mdcode .tok-ty{color:var(--tok-ty)}
+.v3 .md pre.mdcode .tok-fn{color:var(--tok-fn)}
 .v3 .md .mdcode-b{display:flex;align-items:stretch;min-width:0;max-width:100%;background:var(--panel-2)}
 .v3 .md .mdcode-ln{flex:none;padding:10px 10px 10px 12px;font:var(--code-size,13px)/1.58 var(--f-mono);text-align:right;white-space:pre;color:var(--muted);opacity:.7;user-select:none;-webkit-user-select:none;font-variant-numeric:tabular-nums;border-right:1px solid var(--line)}
 .v3 .md .mdcode-b > pre.mdcode{flex:1;min-width:0;border:0;border-radius:0;margin:0}

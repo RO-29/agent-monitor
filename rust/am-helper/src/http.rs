@@ -269,17 +269,18 @@ fn dechunk(b: &[u8]) -> Vec<u8> {
 }
 
 /// A hung daemon must not freeze an MCP tool forever; the long waits pass their own limit to request.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const JSON_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// httpJSON: GET and decode; status >= 400 becomes "HTTP <code>: <body>".
 pub fn get_json(url: &str) -> Result<crate::json::Json, String> {
-    let r = request("GET", url, None, Some(JSON_TIMEOUT))?;
+    let r = request_ct("GET", url, None, Some(CONNECT_TIMEOUT), Some(JSON_TIMEOUT))?;
     decode(r)
 }
 
 /// httpPostJSON.
 pub fn post_json(url: &str, body: &[u8]) -> Result<crate::json::Json, String> {
-    let r = request("POST", url, Some(body), Some(JSON_TIMEOUT))?;
+    let r = request_ct("POST", url, Some(body), Some(CONNECT_TIMEOUT), Some(JSON_TIMEOUT))?;
     decode(r)
 }
 

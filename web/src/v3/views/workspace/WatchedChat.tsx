@@ -8,7 +8,7 @@ import { openSubagentLink } from "../../lib/subagentLink";
 import { CostBadge } from "../../components/SpendBits";
 import { insertFor } from "../../../lib/insert";
 import { DetailsBtn, ListShowBtn, TopBarItem, TopReveal } from "./barToggles";
-import { ReaderBarControls, ReaderMenuItems } from "./ReaderControls";
+import { ReaderBarControls, ReaderMenuItems, ThreadFindBar } from "./ReaderControls";
 import { clearSent, useDraft } from "../../../lib/draft";
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -1220,6 +1220,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       <SelectCtx.Provider value={sel}>
       <HitCtx.Provider value={hlId}>
       <ChatAgentCtx.Provider value={row.agent}>
+      <ThreadFindBar feedRef={scroller} threadKey={`${row.id}:${curTab}`} active={paneOf === "main"} />
       <div className="cn-feed-stage">
       <MessageJumpRail feedRef={scroller} threadKey={`${row.id}:${curTab}`} />
       <div

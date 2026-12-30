@@ -10,6 +10,8 @@ struct SettingsView: View {
     @State private var savedToken = PairLink.mask(Config.password)
     @State private var pairedHaptic = 0
     @AppStorage("voice.cleanup") private var voiceCleanup = VoiceCleanup.always.rawValue
+    @AppStorage(ReaderMode.storageKey) private var readerModeRaw = ReaderMode.calm.rawValue
+    @AppStorage(ReaderMode.prevStorageKey) private var readerPrevModeRaw = ReaderMode.calm.rawValue
     @AppStorage(kAppLockKey) private var appLock = false
     @AppStorage(AgentsGlance.liveKey) private var liveOn = true
     @State private var bioOn = Bio.enabled
@@ -219,6 +221,27 @@ struct SettingsView: View {
                     }
                     NavigationLink(value: SettingsRoute.storage) {
                         row("Storage", "externaldrive", Tok.codex, badge: 0, total: nil)
+                    }
+                    Picker(selection: Binding(
+                        get: { ReaderMode(rawValue: readerModeRaw) ?? .calm },
+                        set: { next in
+                            if next == .focus {
+                                let cur = ReaderMode(rawValue: readerModeRaw) ?? .calm
+                                if cur != .focus { readerPrevModeRaw = cur.rawValue }
+                            } else {
+                                readerPrevModeRaw = next.rawValue
+                            }
+                            readerModeRaw = next.rawValue
+                        }
+                    )) {
+                        ForEach(ReaderMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    } label: {
+                        Label { Text("Reading mode") } icon: {
+                            Image(systemName: "text.book.closed").font(.footnote.weight(.semibold)).foregroundStyle(Tok.onAccent)
+                                .frame(width: 28, height: 28).background(Tok.sub, in: RoundedRectangle(cornerRadius: 7))
+                        }
                     }
                     Picker(selection: $voiceCleanup) {
                         ForEach(VoiceCleanup.allCases) { Text($0.label).tag($0.rawValue) }

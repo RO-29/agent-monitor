@@ -70,6 +70,7 @@ struct ChatItemView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.focusReader) private var focusReader
+    @Environment(\.readerMode) private var readerMode
     @ScaledMetric(relativeTo: .subheadline) private var compactIconWidth: CGFloat = 16
     @ScaledMetric(relativeTo: .subheadline) private var compactDotBaseline: CGFloat = 4.5
     let item: WItem
@@ -151,7 +152,13 @@ struct ChatItemView: View {
                     Text(clock(item.startedAt)).font(.caption2.monospacedDigit()).foregroundStyle(Tok.muted)
                 }
                 .accessibilityElement(children: .combine)
-                FoldedProse(text: item.text, size: isCompact ? 17 : (focusReader ? 17 : 15))
+                let proseSize: CGFloat = switch readerMode {
+                case .technical: isCompact ? 15.5 : 14
+                case .calm: isCompact ? 17 : 15.5
+                case .focus: isCompact ? 17.5 : 17
+                }
+                FoldedProse(text: item.text, size: proseSize)
+                    .fontDesign(readerMode == .technical ? .default : .serif)
                     .contextMenu { CopyMenuItems(markdown: item.text) }
                 if !selecting && !item.text.isEmpty {
                     HStack(spacing: 2) {
@@ -561,7 +568,8 @@ struct FindFollow: ViewModifier {
             .onChange(of: f.at) { _, _ in view.jump(proxy) }
             .onChange(of: f.hits) { _, n in view.clampFind(n) }
             // A streamed reply grows one item: follow its text, not only new ids.
-            .onChange(of: view.lastLen) { _, _ in view.follow(proxy); if f.on { view.refreshFind() } }
+            .onChange(of: view.lastLen) { _, _ in view.follow(proxy) }
+            .onChange(of: view.searchCacheKey) { _, _ in if f.on { view.refreshFind() } }
             .onChange(of: f.on) { _, _ in view.refreshFind() }
             .safeAreaInset(edge: .top, spacing: 0) { if f.on { view.findBarView } }
             .environment(\.chatAPI, view.chatAPI)

@@ -855,7 +855,12 @@ function PermAsk({ ask }: { ask: AskInfo }) {
   const a = ask.approval;
   const isShellCmd = !!a && SHELL.has(a.toolName) && typeof a.input?.command === "string";
   const canEditInput = ask.agent === "claude" && ask.loaded && !!a && !ask.options && a.source !== "terminal-shown";
+  const keysOn = useApproveKeys();
+  const d = useDecide();
+  const high = ask.risk === "high";
+  const confirm = useTwoStepConfirm(ask.approvalId);
   const toggleEdit = () => {
+    confirm.clear();
     if (editOpen) {
       setEditOpen(false);
       setEditErr("");
@@ -882,13 +887,11 @@ function PermAsk({ ask }: { ask: AskInfo }) {
       return null;
     }
   };
-  const keysOn = useApproveKeys();
-  const d = useDecide();
-  const high = ask.risk === "high";
-  const confirm = useTwoStepConfirm(ask.approvalId);
+  const editSig = editOpen ? `\0edit:${editDraft}` : "";
   const go = (how: How, o?: PermOption, extra?: Partial<DecideBody>, actKey?: string) => {
     const key = actKey || (o ? `opt:${o.optionId}` : how);
-    if (how !== "deny" && high && !confirm.check(key)) return;
+    const confirmKey = `${key}${editSig}`;
+    if (how !== "deny" && high && !confirm.check(confirmKey)) return;
     if (how === "deny") confirm.clear();
     let merged = extra;
     if (editOpen && how !== "deny") {
@@ -929,7 +932,7 @@ function PermAsk({ ask }: { ask: AskInfo }) {
   const renderOpt = ({ o, i }: { o: PermOption; i: number }) => {
     const how = howOf(o);
     const k = `opt:${o.optionId}`;
-    const armed = confirm.armedKey === k;
+    const armed = confirm.armedKey === `${k}${editSig}`;
     return (
       <button key={o.optionId} className={`btn ${how === "allow" ? "allow" : how === "deny" ? "deny" : ""}`} data-k={o === firstAllow ? "a" : o === firstDeny ? "d" : undefined} data-n={i + 1} disabled={d.busy || (how !== "deny" && !ask.loaded)} onKeyDown={(e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); }} onClick={() => go(how, o, undefined, k)}>
         {d.busyKey === k ? (how === "deny" ? "Denying…" : "Allowing…") : (
@@ -951,7 +954,7 @@ function PermAsk({ ask }: { ask: AskInfo }) {
         ) : (
           <>
             <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onKeyDown={(e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); }} onClick={() => go("allow", undefined, undefined, "allow")}>
-              {d.busyKey === "allow" ? "Allowing…" : <>{confirm.armedKey === "allow" ? "Confirm allow" : editOpen ? "Allow edited" : "Allow"} {hint("a")}</>}
+              {d.busyKey === "allow" ? "Allowing…" : <>{confirm.armedKey === `allow${editSig}` ? "Confirm allow" : editOpen ? "Allow edited" : "Allow"} {hint("a")}</>}
             </button>
             <button className="btn deny" data-k="d" disabled={d.busy} onClick={() => go("deny", undefined, undefined, "deny")}>
               {d.busyKey === "deny" ? "Denying…" : <>Deny {hint("d")}</>}
@@ -1033,7 +1036,10 @@ function PermAsk({ ask }: { ask: AskInfo }) {
             className="inp mono"
             rows={isShellCmd ? 3 : 6}
             value={editDraft}
-            onChange={(e) => setEditDraft(e.target.value)}
+            onChange={(e) => {
+              setEditDraft(e.target.value);
+              confirm.clear();
+            }}
             onKeyDown={(e) => e.stopPropagation()}
           />
           {editErr && <div className="wa-edit-e">{editErr}</div>}

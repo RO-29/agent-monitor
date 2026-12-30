@@ -17,7 +17,16 @@ struct ThreadChatView: View {
     private var fullscreen: Bool { store.chatFullscreen }
     private var chromeHidden: Bool { fullscreen || focusReader }
 
-    @State private var focusReader = false
+    @AppStorage(ReaderMode.storageKey) private var readerModeRaw = ReaderMode.calm.rawValue
+    @AppStorage(ReaderMode.prevStorageKey) private var readerPrevModeRaw = ReaderMode.calm.rawValue
+    private var readerMode: ReaderMode { ReaderMode(rawValue: readerModeRaw) ?? .calm }
+    private var readerPrevMode: ReaderMode {
+        let prev = ReaderMode(rawValue: readerPrevModeRaw) ?? .calm
+        return prev == .focus ? .calm : prev
+    }
+    private var focusReader: Bool { readerMode == .focus }
+
+    @State private var showCompactScrubber = false
     @State private var openStepGroups: Set<String> = []
     @State private var focusAnswerIndex = 0
 
@@ -306,11 +315,20 @@ struct ThreadChatView: View {
                         .background { threadMenu.accessibilityHidden(true) }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { toggleFocusReader() } label: {
-                        Image(systemName: focusReader ? "book.closed.fill" : "book")
-                            .foregroundStyle(focusReader ? Tok.accent : Tok.fg2)
+                    Menu {
+                        Picker("Reading Mode", selection: Binding(
+                            get: { readerMode },
+                            set: { setReaderMode($0) }
+                        )) {
+                            ForEach(ReaderMode.allCases) { mode in
+                                Label(mode.label, systemImage: mode.icon).tag(mode)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: readerMode.icon)
+                            .foregroundStyle(readerMode == .calm ? Tok.fg2 : Tok.accent)
                     }
-                    .accessibilityLabel(focusReader ? "Exit Focus Reader" : "Focus Reader")
+                    .accessibilityLabel("Reading Mode: \(readerMode.label)")
                 }
             }
         }
@@ -320,6 +338,7 @@ struct ThreadChatView: View {
         .statusBarHidden(fullscreen)
         .overlay(alignment: .top) { if fullscreen && !focusReader { exitStrip } }
         .environment(\.focusReader, focusReader)
+        .environment(\.readerMode, readerMode)
         .sheet(isPresented: $showScreen) { if let sid = sessionID { TerminalScreen(sessionID: sid) } }
         .sheet(isPresented: $showHistory) {
             if let sid = sessionID {
@@ -472,13 +491,27 @@ struct ThreadChatView: View {
         withAnimation(.snappy) { store.chatFullscreen = on }
     }
 
-    private func toggleFocusReader() {
+    private func setReaderMode(_ next: ReaderMode) {
         withAnimation(.snappy) {
-            focusReader.toggle()
-            if focusReader {
+            let current = readerMode
+            if next == .focus {
+                if current != .focus { readerPrevModeRaw = current.rawValue }
+                readerModeRaw = ReaderMode.focus.rawValue
                 focusAnswerIndex = max(agentAnswerIDs.count - 1, 0)
+            } else {
+                readerModeRaw = next.rawValue
+                readerPrevModeRaw = next.rawValue
+                showCompactScrubber = false
             }
         }
+    }
+
+    private func exitFocusReader() {
+        setReaderMode(readerPrevMode)
+    }
+
+    private func toggleFocusReader() {
+        if focusReader { exitFocusReader() } else { setReaderMode(.focus) }
     }
 
     private var agentAnswerIDs: [String] {
@@ -487,11 +520,12 @@ struct ThreadChatView: View {
 
     private func focusExitStrip(proxy: ScrollViewProxy) -> some View {
         let answers = agentAnswerIDs
+        let hasScrubber = scrubberTurns.count >= 2
         let clamped = answers.isEmpty ? 0 : min(max(focusAnswerIndex, 0), answers.count - 1)
         let btnH: CGFloat = isCompact ? 44 : 36
         let navW: CGFloat = isCompact ? 44 : 34
         return HStack(spacing: 8) {
-            Button { toggleFocusReader() } label: {
+            Button { exitFocusReader() } label: {
                 Label("Exit Focus", systemImage: "book.closed")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Tok.fg)
@@ -536,6 +570,20 @@ struct ThreadChatView: View {
                 .padding(.horizontal, 6)
                 .background(.regularMaterial, in: Capsule())
                 .overlay(Capsule().stroke(Tok.line2, lineWidth: 0.75))
+            }
+            if hasScrubber {
+                Button {
+                    withAnimation(.snappy) { showCompactScrubber.toggle() }
+                } label: {
+                    Image(systemName: showCompactScrubber ? "xmark" : "slider.vertical.3")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(showCompactScrubber ? Tok.accent : Tok.fg2)
+                        .frame(width: navW, height: btnH)
+                        .background(.regularMaterial, in: Circle())
+                        .overlay(Circle().stroke(showCompactScrubber ? Tok.accent.opacity(0.6) : Tok.line2, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showCompactScrubber ? "Hide turn scrubber" : "Show turn scrubber")
             }
         }
         .padding(.top, 8)
@@ -640,21 +688,45 @@ struct ThreadChatView: View {
         return h.count
     }
 
+    private func itemMatchesQuery(_ it: WItem, query q: String) -> Bool {
+        if it.text.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil { return true }
+        if let cmd = it.command, cmd.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil { return true }
+        if let out = it.output, out.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil { return true }
+        if let files = it.files, files.contains(where: { $0.path.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil }) { return true }
+        if let atts = it.attachments, atts.contains(where: { ($0.name ?? "").range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil }) { return true }
+        return false
+    }
+
     private func scanFind() -> [String] {
         let q = findText.trimmingCharacters(in: .whitespaces)
         guard finding, q.count >= 2 else { return [] }
         return scriptTree.top.filter { it in
-            [it.text, it.command ?? "", it.output ?? ""].contains { $0.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+            if itemMatchesQuery(it, query: q) { return true }
+            if let kids = scriptTree.kids[it.id], kids.contains(where: { itemMatchesQuery($0, query: q) }) { return true }
+            return false
         }.map(\.id)
     }
 
     var lastLen: Int { sorted.last.map { $0.text.count + ($0.output?.count ?? 0) } ?? 0 }
+    /// Includes first ID, total count, last ID and last text length so paging older items always refreshes search.
+    var searchCacheKey: String {
+        "\(sorted.first?.id ?? "")|\(sorted.count)|\(sorted.last?.id ?? "")|\(lastLen)"
+    }
+
+    private func revealNestedMatchIfNeeded(_ id: String) {
+        let q = findText.trimmingCharacters(in: .whitespaces)
+        guard q.count >= 2, let kids = scriptTree.kids[id], kids.contains(where: { itemMatchesQuery($0, query: q) }) else { return }
+        openScripts.insert(id)
+    }
 
     func onFindText(_ proxy: ScrollViewProxy) {
         let h = scanFind()
         findHitIDs = h
         findAt = max(h.count - 1, 0)
-        if let id = h.last { withAnimation { proxy.scrollTo(id, anchor: .center) } }
+        if let id = h.last {
+            revealNestedMatchIfNeeded(id)
+            withAnimation { proxy.scrollTo(id, anchor: .center) }
+        }
     }
     func clampFind(_ n: Int) { if findAt >= n { findAt = max(n - 1, 0) } }
     func follow(_ proxy: ScrollViewProxy) {
@@ -667,7 +739,9 @@ struct ThreadChatView: View {
 
     func jump(_ proxy: ScrollViewProxy) {
         guard findHits.indices.contains(findAt) else { return }
-        withAnimation { proxy.scrollTo(findHits[findAt], anchor: .center) }
+        let id = findHits[findAt]
+        revealNestedMatchIfNeeded(id)
+        withAnimation { proxy.scrollTo(id, anchor: .center) }
         AccessibilityNotification.Announcement("Match \(findAt + 1) of \(findHits.count)").post()
     }
 
@@ -709,7 +783,10 @@ struct ThreadChatView: View {
     private var threadActions: [ThreadAction] {
         let n = linked.count
         var a: [ThreadAction] = [
-            ThreadAction(title: focusReader ? "Exit Focus Reader" : "Focus Reader", icon: focusReader ? "book.closed" : "book") { toggleFocusReader() },
+            ThreadAction(title: focusReader ? "Exit Focus (\(readerPrevMode.label))" : "Focus Reader", icon: focusReader ? "book.closed" : "book.fill") { toggleFocusReader() },
+            ThreadAction(title: readerMode == .calm ? "Switch to Technical Mode" : "Switch to Calm Mode", icon: readerMode == .calm ? "terminal" : "text.book.closed") {
+                setReaderMode(readerMode == .calm ? .technical : .calm)
+            },
             ThreadAction(title: "Read Full Screen", icon: "arrow.up.left.and.arrow.down.right") { setFullscreen(true) },
             ThreadAction(title: "Find in Chat", icon: "magnifyingglass") { withAnimation(.snappy) { finding = true } },
             ThreadAction(title: "Select Messages", icon: "checkmark.circle") { withAnimation(.snappy) { selecting = true; selected = [] } },
@@ -972,7 +1049,13 @@ struct ThreadChatView: View {
     }
 
     @ViewBuilder private func chatItemsStack(_ target: ChatTarget) -> some View {
-        LazyVStack(alignment: .leading, spacing: isCompact ? 14 : 10) {
+        let rowSpacing: CGFloat = switch readerMode {
+        case .technical: isCompact ? 8 : 6
+        case .calm: isCompact ? 14 : 11
+        case .focus: isCompact ? 16 : 12
+        }
+        let maxColWidth: CGFloat = isCompact ? .infinity : (readerMode == .technical ? 760 : 680)
+        LazyVStack(alignment: .leading, spacing: rowSpacing) {
             Color.clear.frame(height: focusReader ? 48 : 1).id("top")
                 .onAppear { atTop = true }
                 .onDisappear { atTop = false }
@@ -1016,7 +1099,7 @@ struct ThreadChatView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, isCompact ? 16 : 18)
-        .frame(maxWidth: isCompact ? .infinity : 680, alignment: .leading)
+        .frame(maxWidth: maxColWidth, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
@@ -1104,8 +1187,12 @@ struct ThreadChatView: View {
         let rows = buildDisplayRows(tree.top)
         let firstID = rows.first?.id
         let curHit = finding && findHits.indices.contains(findAt) ? findHits[findAt] : nil
-        // Extra top padding above each new user turn keeps 34pt (Calm) or 36-38pt (Focus) separation.
-        let turnPad: CGFloat = focusReader ? (isCompact ? 22 : 28) : (isCompact ? 20 : 24)
+        // Extra top padding above each new user turn varies by reading density mode.
+        let turnPad: CGFloat = switch readerMode {
+        case .technical: isCompact ? 12 : 14
+        case .calm: isCompact ? 22 : 26
+        case .focus: isCompact ? 24 : 30
+        }
         ForEach(rows) { row in
             switch row {
             case .item(let it):
@@ -1288,38 +1375,74 @@ struct ThreadChatView: View {
         }
     }
 
+    private var scrubberTurns: [TurnScrubberEntry] {
+        guard loaded && !finding && !selecting else { return [] }
+        let visiblePrompts = asks.isEmpty
+            ? sessionPrompts
+            : sessionPrompts.filter {
+                let pk = $0.promptKey ?? ""
+                return pk.hasPrefix("cursor-wait:") || pk.hasPrefix("claude-wait:")
+            }
+        let threadErr = (driven?.status == "error") ? driven?.error : nil
+        return TurnScrubberBuilder.build(
+            top: scriptTree.top,
+            kids: scriptTree.kids,
+            running: running,
+            threadError: threadErr,
+            asks: asks,
+            prompts: visiblePrompts
+        )
+    }
+
     @ViewBuilder private func turnScrubberOverlay(_ proxy: ScrollViewProxy) -> some View {
-        if sizeClass == .regular && loaded && !finding && !selecting && !focusReader {
-            let visiblePrompts = asks.isEmpty
-                ? sessionPrompts
-                : sessionPrompts.filter {
-                    let pk = $0.promptKey ?? ""
-                    return pk.hasPrefix("cursor-wait:") || pk.hasPrefix("claude-wait:")
-                }
-            let threadErr = (driven?.status == "error") ? driven?.error : nil
-            let turns = TurnScrubberBuilder.build(
-                top: scriptTree.top,
-                kids: scriptTree.kids,
-                running: running,
-                threadError: threadErr,
-                asks: asks,
-                prompts: visiblePrompts
-            )
-            if turns.count >= 2 {
-                TurnScrubberRail(turns: turns) { entry, isContinuous in
-                    scrubUntil = Date().addingTimeInterval(0.75)
-                    atBottom = false
-                    bottomLeftAt = .distantPast
-                    if isContinuous || reduceMotion {
-                        proxy.scrollTo(entry.scrollId, anchor: .top)
-                    } else {
-                        withAnimation(.easeOut(duration: 0.14)) {
+        let turns = scrubberTurns
+        if turns.count >= 2 {
+            let alwaysOn = sizeClass == .regular && !focusReader
+            let showRail = alwaysOn || showCompactScrubber
+            ZStack(alignment: .bottomTrailing) {
+                if showRail {
+                    TurnScrubberRail(turns: turns) { entry, isContinuous in
+                        scrubUntil = Date().addingTimeInterval(0.75)
+                        atBottom = false
+                        bottomLeftAt = .distantPast
+                        if isContinuous || reduceMotion {
                             proxy.scrollTo(entry.scrollId, anchor: .top)
+                        } else {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                proxy.scrollTo(entry.scrollId, anchor: .top)
+                            }
                         }
                     }
+                    .padding(.top, focusReader ? 64 : 56)
+                    .padding(.bottom, alwaysOn ? 56 : 64)
+                    .transition(.opacity)
                 }
-                .padding(.top, 56)
-                .padding(.bottom, 56)
+                if !alwaysOn && !focusReader {
+                    Button {
+                        withAnimation(.snappy) { showCompactScrubber.toggle() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: showCompactScrubber ? "xmark" : "slider.vertical.3")
+                                .font(.caption.weight(.semibold))
+                            if !showCompactScrubber {
+                                Text("\(turns.count)")
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                            }
+                        }
+                        .foregroundStyle(showCompactScrubber ? Tok.accent : Tok.fg2)
+                        .padding(.horizontal, showCompactScrubber ? 10 : 11)
+                        .frame(minWidth: 36, minHeight: 36)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().stroke(showCompactScrubber ? Tok.accent.opacity(0.6) : Tok.lineHair, lineWidth: 0.75))
+                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .padding(.trailing, 10)
+                    .padding(.bottom, 10)
+                    .accessibilityLabel(showCompactScrubber ? "Hide turn scrubber" : "Show turn scrubber, \(turns.count) turns")
+                }
             }
         }
     }
@@ -1419,6 +1542,14 @@ struct ThreadChatView: View {
                 .overlay(alignment: .topTrailing) { scrollTopButton(proxy) }
                 .overlay(alignment: .bottom) { scrollBottomButton(proxy) }
                 .task(id: jump) { if let jump { await jumpTo(jump, target, proxy) } }
+                .onChange(of: loaded) { _, isLoaded in
+                    guard isLoaded, let pending = store.pendingSearchJump else { return }
+                    let currentSID = earlierSID(target) ?? sessionID
+                    if let currentSID, pending.session.split(separator: ":").last == currentSID.split(separator: ":").last {
+                        store.pendingSearchJump = nil
+                        jump = pending
+                    }
+                }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     chatBottomInset(target, proxy: proxy)
                 }
@@ -1692,15 +1823,47 @@ struct ThreadChatView: View {
 
     /// Scrolls to the message a search hit names, loading earlier pages until it is in the chat.
     private func jumpTo(_ j: SearchJump, _ target: ChatTarget, _ proxy: ScrollViewProxy) async {
-        guard case .watched(let sid) = target, j.session.split(separator: ":").last == sid.split(separator: ":").last else {
-            ToastCenter.shared.show("That message is in an earlier session of this thread")
+        let hitTail = j.session.split(separator: ":").last
+        let activeSID: String? = {
+            if case .watched(let sid) = target, sid.split(separator: ":").last == hitTail { return sid }
+            if let psid = priorSID, psid.split(separator: ":").last == hitTail { return psid }
+            return nil
+        }()
+        guard let loadSID = activeSID else {
+            let matched = thread?.sessionIDs.first { $0.split(separator: ":").last == hitTail }
+            let targetSID = matched ?? (j.session.contains(":") ? j.session : "\(agentKey(agent)):\(j.session)")
+            let dest = peer.map { "@\($0):\(targetSID)" } ?? targetSID
+            if !targetSID.isEmpty, dest != threadID, store.thread(dest) == nil {
+                store.pendingSearchJump = SearchJump(session: targetSID, ts: j.ts)
+                if store.workspacePath.last != dest { store.workspacePath.append(dest) }
+            } else {
+                let shortSID = String(hitTail ?? Substring(j.session)).prefix(8)
+                ToastCenter.shared.show("Message is in earlier session \(shortSID)", icon: "clock.arrow.circlepath")
+            }
             return
         }
         for _ in 0..<15 {
             guard let first = sortedItems.first, first.startedAt > j.ts, earlier != nil else { break }
-            await loadEarlier(sid)
+            await loadEarlier(loadSID)
         }
-        guard let hit = sortedItems.min(by: { abs($0.startedAt - j.ts) < abs($1.startedAt - j.ts) }) else { return }
+        // Verify the target message is actually present in loaded history before scrolling.
+        guard j.ts > 0, let first = sortedItems.first, first.startedAt <= j.ts + 5_000 else {
+            ToastCenter.shared.show("Message not in loaded history", icon: "exclamationmark.circle")
+            return
+        }
+        let candidate = sortedItems.first(where: { $0.startedAt == j.ts })
+            ?? sortedItems.min(by: { abs($0.startedAt - j.ts) < abs($1.startedAt - j.ts) })
+        guard let hit = candidate, abs(hit.startedAt - j.ts) <= 5_000 else {
+            ToastCenter.shared.show("Message not in loaded history", icon: "exclamationmark.circle")
+            return
+        }
+        let inLoadedStore = items[hit.id] != nil || prior[hit.id] != nil
+        let inTree = scriptTree.top.contains(where: { $0.id == hit.id })
+            || scriptTree.kids.values.contains(where: { $0.contains(where: { $0.id == hit.id }) })
+        guard inLoadedStore && inTree else {
+            ToastCenter.shared.show("Message not in loaded history", icon: "exclamationmark.circle")
+            return
+        }
         if let parent = hit.parentId { openScripts.insert(parent) }
         for row in buildDisplayRows(scriptTree.top) {
             if case .stepGroup(let gid, let group) = row, group.contains(where: { $0.id == hit.id || $0.id == hit.parentId }) {

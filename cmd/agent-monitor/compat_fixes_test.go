@@ -484,3 +484,114 @@ func TestThreadWaitSequenceReplaysEventsBetweenPolls(t *testing.T) {
 		t.Fatalf("expected reset=true on gen mismatch, got %+v", out2)
 	}
 }
+
+func TestSessionDBReadOnlyHealthAndAPIHealth(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "sessions.db")
+	sdb, err := openSessionDBAt(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := sdb.Health(); h.ReadOnly || h.ReadOnlyReason != "" || h.HasWarnings() {
+		t.Fatalf("healthy SessionDB reported warnings: %+v", h)
+	}
+	prevDB := sessionDB
+	t.Cleanup(func() { sessionDB = prevDB })
+	sessionDB = sdb
+	if p := daemonHealthPayload(nil); p["persistence"] != nil {
+		t.Fatalf("healthy SessionDB should omit persistence warning, got %+v", p["persistence"])
+	}
+
+	if _, err := sdb.db.Exec(`PRAGMA user_version = 99`); err != nil {
+		t.Fatal(err)
+	}
+	sdb.Close()
+
+	ro, err := openSessionDBAt(dbPath)
+	if err != nil {
+		t.Fatalf("open future sessions.db: %v", err)
+	}
+	defer ro.Close()
+
+	h := ro.Health()
+	if !h.ReadOnly || !strings.Contains(h.ReadOnlyReason, "99") || !h.HasWarnings() {
+		t.Fatalf("read-only Health = %+v, want ReadOnly=true with reason mentioning 99", h)
+	}
+
+	sessionDB = ro
+	payload := daemonHealthPayload(nil)
+	if payload["ok"] != true || payload["apiVersion"] != daemonAPIVersion || payload["minClientVersion"] != daemonMinClientVersion {
+		t.Fatalf("core /api/health fields altered: %+v", payload)
+	}
+	if _, ok := payload["features"].([]string); !ok {
+		t.Fatalf("missing features slice in /api/health: %+v", payload["features"])
+	}
+	ph, ok := payload["persistence"].(PersistenceHealth)
+	if !ok || !ph.ReadOnly || ph.ReadOnlyReason == "" {
+		t.Fatalf("expected persistence warning in /api/health, got %#v", payload["persistence"])
+	}
+}
+
+func TestSessionDBLoadAllCountsSkippedRows(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "sessions.db")
+	sdb, err := openSessionDBAt(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdb.Close()
+
+	validJSON := `{"id":"claude:ok1","tool":"claude","sessionId":"ok1","cwd":"/tmp","state":"idle","title":"ok","startedAt":1,"lastActivityAt":3,"messageCount":1}`
+	emptyIDJSON := `{"id":"","tool":"claude","sessionId":"bad1"}`
+	for i, row := range []struct {
+		id   string
+		data string
+	}{
+		{"claude:ok1", validJSON},
+		{"claude:corrupt", "{not-json"},
+		{"claude:empty", emptyIDJSON},
+	} {
+		if _, err := sdb.db.Exec(
+			`INSERT INTO sessions (id, tool, session_id, cwd, state, title, started_at, last_activity_at, message_count, updated_at, data) VALUES (?, 'claude', ?, '/tmp', 'idle', 't', 1, ?, 1, 1, ?)`,
+			row.id, row.id, 10-i, row.data,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	loaded, err := sdb.LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll error: %v", err)
+	}
+	if len(loaded) != 1 || loaded[0].ID != "claude:ok1" {
+		t.Fatalf("LoadAll returned %d sessions (%+v), want 1 (claude:ok1)", len(loaded), loaded)
+	}
+	h := sdb.Health()
+	if h.SkippedRows != 2 || h.LoadErr != "" || !h.HasWarnings() {
+		t.Fatalf("Health = %+v, want SkippedRows=2 LoadErr=\"\" HasWarnings=true", h)
+	}
+}
+
+func TestPeerProxyAllowsSessionResume(t *testing.T) {
+	if !peerRouteAllowed(http.MethodPost, "session/resume/claude:abc-123") {
+		t.Fatal("peerRouteAllowed rejected POST session/resume/claude:abc-123")
+	}
+	if peerRouteAllowed(http.MethodGet, "session/resume/claude:abc-123") {
+		t.Fatal("peerRouteAllowed should reject GET session/resume/claude:abc-123")
+	}
+
+	var gotPath, gotMethod string
+	setupCustomPeerForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotMethod = r.Method
+		writeJSONStatus(w, http.StatusCreated, map[string]any{"ok": true, "terminal": map[string]any{"hostId": "h1"}})
+	}))
+
+	req := httptest.NewRequest(http.MethodPost, "/api/m/mac2/api/session/resume/claude:abc-123", strings.NewReader(`{"prompt":"continue"}`))
+	w := httptest.NewRecorder()
+	servePeerProxy(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("peer session resume status = %d, want 201: %s", w.Code, w.Body.String())
+	}
+	if gotMethod != http.MethodPost || gotPath != "/api/session/resume/claude:abc-123" {
+		t.Fatalf("proxied request = %s %s, want POST /api/session/resume/claude:abc-123", gotMethod, gotPath)
+	}
+}

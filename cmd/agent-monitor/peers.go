@@ -268,6 +268,7 @@ var peerRoutes = []struct {
 	{"GET", regexp.MustCompile(`^orch/threads/[A-Za-z0-9:._-]{1,120}/messages$`)},
 	{"POST", regexp.MustCompile(`^approvals/[A-Za-z0-9_-]{1,80}/decide$`)},
 	{"POST", regexp.MustCompile(`^session/prompt/[A-Za-z0-9:._-]{1,120}$`)},
+	{"POST", regexp.MustCompile(`^session/resume/[A-Za-z0-9:._-]{1,120}$`)},
 	{"POST", regexp.MustCompile(`^session/[A-Za-z0-9:._-]{1,120}/(answer|cli-queue/send|cli-queue/clear-draft)$`)},
 	{"POST", regexp.MustCompile(`^queue/[A-Za-z0-9:._-]{1,120}$`)},
 	{"POST", regexp.MustCompile(`^orch/continue$`)},

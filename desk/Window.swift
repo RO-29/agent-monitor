@@ -38,10 +38,11 @@ const ws = document.querySelector('.ws');
 if (!ws) return false;
 if (window.matchMedia('(max-width:760px)').matches && ws.classList.contains('has-sel')) return false;
 if (ws.classList.contains('lay-l') && window.matchMedia('(min-width:761px)').matches) {
-  const lay = window.__amBridge?.getLayout?.() ?? (typeof window.__amLayout === 'function' ? window.__amLayout() : null);
+  const b = window.__amBridge;
+  const lay = (b && b.features && b.features.layout && typeof b.getLayout === 'function') ? b.getLayout() : (!b && typeof window.__amLayout === 'function' ? window.__amLayout() : null);
   if (lay?.left) {
-    if (window.__amBridge?.toggleLayout) window.__amBridge.toggleLayout('left');
-    else if (typeof window.__amToggle === 'function') window.__amToggle('left');
+    if (b && b.features && b.features.layout && typeof b.toggleLayout === 'function') b.toggleLayout('left');
+    else if (!b && typeof window.__amToggle === 'function') window.__amToggle('left');
   }
 }
 const list = ws.querySelector('.wlist-col');
@@ -221,7 +222,7 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         let now = Date()
         guard now.timeIntervalSince(lastWakeAt) >= 1.5 else { return }
         lastWakeAt = now
-        web.evaluateJavaScript("(() => { const b = window.__amBridge; if (b && typeof b.wake === 'function') b.wake(); else if (typeof window.__amWake === 'function') window.__amWake(); })()", completionHandler: nil)
+        web.evaluateJavaScript("(() => { const b = window.__amBridge; if (b && b.features && b.features.wake && typeof b.wake === 'function') b.wake(); else if (!b && typeof window.__amWake === 'function') window.__amWake(); })()", completionHandler: nil)
     }
 
     func windowWillClose(_ n: Notification) {
@@ -236,7 +237,7 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
     @objc func toggleLeft() { toggleBar("left") }
     @objc func toggleRight() { toggleBar("right") }
     private func toggleBar(_ b: String) {
-        let js = "(() => { const br = window.__amBridge; if (br && typeof br.toggleLayout === 'function') return br.toggleLayout('\(b)'); return typeof window.__amToggle === 'function' ? window.__amToggle('\(b)') : null; })()"
+        let js = "(() => { const br = window.__amBridge; if (br && br.features && br.features.layout && typeof br.toggleLayout === 'function') return br.toggleLayout('\(b)'); return !br && typeof window.__amToggle === 'function' ? window.__amToggle('\(b)') : null; })()"
         web.evaluateJavaScript(js) { r, _ in (NSApp.delegate as? AppDelegate)?.layoutRead(r) }
     }
     func showLayout(_ l: [String: Bool]) {
@@ -249,6 +250,12 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
     }
     func zoomWindow() {
         window?.performZoom(nil)
+    }
+    func openFind() {
+        let js = "(() => { const b = window.__amBridge; if (b && b.features && b.features.find && typeof b.openFind === 'function') return !!b.openFind(); return false; })()"
+        web.evaluateJavaScript(js) { [weak self] r, _ in
+            if (r as? Bool) != true { self?.focusSearch() }
+        }
     }
     func focusSearch() {
         web.callAsyncJavaScript(kFocusSearch, arguments: [:], in: nil, in: .page) { [weak self] r in
@@ -308,13 +315,15 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
         (() => {
           const b = window.__amBridge;
           if (b && typeof b === 'object' && typeof b.version === 'number') {
-            const feats = Object.keys(b.features || {}).filter(k => !!b.features[k]);
+            const f = b.features || {};
+            const feats = Object.keys(f).filter(k => !!f[k]);
             return {
               version: b.version,
               features: feats,
-              theme: typeof b.getTheme === 'function' ? b.getTheme() : '',
-              approveKeys: typeof b.approveKeys === 'function' ? b.approveKeys() : null,
-              layout: typeof b.getLayout === 'function' ? b.getLayout() : null
+              theme: f.theme && typeof b.getTheme === 'function' ? b.getTheme() : '',
+              approveKeys: f.approveKeys && typeof b.approveKeys === 'function' ? b.approveKeys() : null,
+              layout: f.layout && typeof b.getLayout === 'function' ? b.getLayout() : null,
+              reader: f.reader && typeof b.getReader === 'function' ? b.getReader() : ''
             };
           }
           const feats = [];
@@ -337,13 +346,14 @@ final class WebWindow: NSWindowController, WKNavigationDelegate, WKUIDelegate, W
             self.bridgeVersion = (info["version"] as? NSNumber)?.intValue ?? 0
             self.bridgeFeatures = Set((info["features"] as? [String]) ?? [])
             if let t = info["theme"] as? String, !t.isEmpty { d.appearanceRead(t) }
+            if let rm = info["reader"] as? String, !rm.isEmpty { d.readerMode = rm }
             if let k = info["approveKeys"] as? Bool { d.approveKeys = k }
             if let l = info["layout"] { d.layoutRead(l) }
         }
     }
 
     func setTheme(_ mode: String) {
-        let js = "(() => { const b = window.__amBridge; if (b && typeof b.setTheme === 'function') b.setTheme('\(mode)', true); else if (typeof window.__amSetTheme === 'function') window.__amSetTheme('\(mode)', true); })()"
+        let js = "(() => { const b = window.__amBridge; if (b && b.features && b.features.theme && typeof b.setTheme === 'function') b.setTheme('\(mode)', true); else if (!b && typeof window.__amSetTheme === 'function') window.__amSetTheme('\(mode)', true); })()"
         web.evaluateJavaScript(js, completionHandler: nil)
         applyAppearance(mode)
     }

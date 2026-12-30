@@ -50,6 +50,13 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
   const blocks = useMemo(() => (f ? blocksOf(f.items, f.runs) : []), [f]);
   const [text, setText] = useDraft("w:" + row.id);
   const [busy, setBusy] = useState(false);
+  const [resuming, setResuming] = useState(false);
+  const ended =
+    row.threadStatus === "done" ||
+    row.status.toLowerCase() === "done" ||
+    t.state === "completed" ||
+    t.state === "abandoned" ||
+    t.phase === "done";
   const scroller = useRef<HTMLDivElement>(null);
   const keepPlace = useKeepPlace(scroller);
   const pinned = useRef(true);
@@ -63,15 +70,57 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
 
   const send = async () => {
     const body = text.trim();
-    if (!body || busy || !act) return;
+    if (!body || busy || !act || ended) return;
     setBusy(true);
     try {
-      await req("POST", `${machineBase(machine)}/api/session/${enc(sid)}/cli-queue/send`, { text: body });
+      const r = await req<{ queued?: boolean; transport?: string; panel?: string; menu?: boolean }>(
+        "POST",
+        `${machineBase(machine)}/api/session/${enc(sid)}/cli-queue/send`,
+        { text: body },
+      );
       setText(clearSent(text));
+      if (r?.panel) {
+        showToast(
+          body.split(/\s/)[0] || `Sent to ${machine}`,
+          r.menu ? `A menu is open in the terminal on ${machine}. Answer it there.` : undefined,
+          { output: r.panel },
+        );
+      } else if (r?.menu) {
+        showToast(`Menu open on ${machine}`, `A menu is open in the terminal on ${machine}. Answer it there.`);
+      } else if (r?.queued) {
+        showToast(`Queued on ${machine}`, r.transport ? `Queued via ${r.transport}. Sends on the next turn.` : "Sends on the next turn.");
+      }
     } catch (e) {
       showToast(`Could not send to ${machine}`, (e as Error).message, { kind: "alert" });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const resume = async () => {
+    if (resuming || !act) return;
+    setResuming(true);
+    try {
+      const prompt = text.trim();
+      const r = await req<{ ok?: boolean; terminal?: { session?: string; hostId?: string } }>(
+        "POST",
+        `${machineBase(machine)}/api/session/resume/${enc(sid)}`,
+        { prompt, attachments: [] },
+      );
+      if (prompt) setText(clearSent(text));
+      showToast(
+        `Resumed on ${machine}`,
+        r?.terminal?.session
+          ? `tmux session ${r.terminal.session}${prompt ? ". Your message goes there." : "."}`
+          : prompt
+            ? "Your message goes there."
+            : "The session is live again.",
+      );
+      feed.retry?.();
+    } catch (e) {
+      showToast(`Could not resume on ${machine}`, (e as Error).message, { kind: "alert" });
+    } finally {
+      setResuming(false);
     }
   };
 
@@ -98,6 +147,20 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
           {machine} · {levelText(row.level)}
         </span>
       </div>
+      {f && feed.error && feed.error !== "waiting" && (
+        <div
+          className="werr"
+          role="status"
+          style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, margin: "8px 12px 0" }}
+        >
+          <span>Transcript on {machine} may be outdated: {feed.error}</span>
+          {feed.retry && (
+            <button type="button" className="btn xs ghost" onClick={() => feed.retry?.()}>
+              Retry
+            </button>
+          )}
+        </div>
+      )}
       <div
         className="wfeed"
         ref={scroller}
@@ -109,7 +172,16 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
             <i style={{ width: "85%" }} />
           </div>
         )}
-        {!f && feed.error && feed.error !== "waiting" && <div className="werr">Could not read this session on {machine}: {feed.error}</div>}
+        {!f && feed.error && feed.error !== "waiting" && (
+          <div className="werr" role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <span>Could not read this session on {machine}: {feed.error}</span>
+            {feed.retry && (
+              <button type="button" className="btn xs ghost" onClick={() => feed.retry?.()}>
+                Retry
+              </button>
+            )}
+          </div>
+        )}
         {f && blocks.length === 0 && <div className="state">No messages in this session yet.</div>}
         {feed.loadEarlier && (
           <button className="wearlier" disabled={feed.earlierBusy} onClick={() => (keepPlace(), feed.loadEarlier?.())}>
@@ -132,7 +204,18 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
             </div>
           ))}
       </div>
-      {act ? (
+      {ended ? (
+        act ? (
+          <div className="wviewonly" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+            <span>Session completed on {machine}.</span>
+            <button type="button" className="btn sm" disabled={resuming} onClick={() => void resume()}>
+              {resuming ? `Resuming on ${machine}…` : `Resume on ${machine}`}
+            </button>
+          </div>
+        ) : (
+          <div className="wviewonly">Session completed on {machine}. View only on {machine}. Ask its owner for Full access to resume.</div>
+        )
+      ) : act ? (
         <Composer value={text} onChange={setText} onSubmit={() => void send()} agent={row.agent} placeholder={`Message the agent on ${machine}. ⌘↵ sends`} disabled={busy}>
           <span className="wchip">{agentName(row.agent)} on {machine}</span>
           <span className="sp" />

@@ -8,7 +8,7 @@ import { insertFor } from "../../../lib/insert";
 import { useDocTitle } from "../../../lib/title";
 import { useViewing } from "../../../lib/viewing";
 import { useLive } from "../../../lib/ws";
-import { ReaderBarControls, ReaderMenuItems } from "./ReaderControls";
+import { ReaderBarControls, ReaderMenuItems, ThreadFindBar } from "./ReaderControls";
 import { ApiError } from "../../api/client";
 import { useThreadCapabilities } from "../../api/capabilities";
 import { drivenNeedIds, useNeedsYou } from "../../api/needsYou";
@@ -656,6 +656,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
       <SelectCtx.Provider value={sel}>
       <HitCtx.Provider value={hlId}>
       <ChatAgentCtx.Provider value={t.agent}>
+      <ThreadFindBar feedRef={feed} threadKey={t.id} active={pane === "main"} />
       <div className="cn-feed-stage">
       <MessageJumpRail feedRef={feed} threadKey={t.id} />
       <div

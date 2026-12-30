@@ -13,6 +13,7 @@ export interface AmBridge {
     wake: boolean;
     pause: boolean;
     reader: boolean;
+    find: boolean;
   };
   getTheme: () => ThemeMode;
   setTheme: (m: ThemeMode, silent?: boolean) => void;
@@ -23,6 +24,7 @@ export interface AmBridge {
   pause: (on: boolean) => void;
   getReader: () => ReaderMode;
   setReader: (m: ReaderMode) => void;
+  openFind: () => boolean;
 }
 
 declare global {
@@ -43,6 +45,7 @@ export function registerDeskBridge(opts: { pause?: boolean; layout?: boolean } =
       wake: true,
       pause: opts.pause ?? false,
       reader: true,
+      find: true,
     },
     getTheme: getThemeMode,
     setTheme: (m, silent) => setThemeMode(m === "dark" || m === "system" ? m : "light", !silent),
@@ -62,6 +65,10 @@ export function registerDeskBridge(opts: { pause?: boolean; layout?: boolean } =
     getReader: getReaderMode,
     setReader: (m) => {
       if (m === "calm" || m === "technical" || m === "focus") setReaderMode(m);
+    },
+    openFind: () => {
+      const ev = new CustomEvent("am-open-find", { cancelable: true });
+      return !window.dispatchEvent(ev);
     },
   };
   window.__amBridge = bridge;

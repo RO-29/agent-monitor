@@ -81,6 +81,8 @@ final class AppStore {
     var focusApproval: String?
     /// Chat read full screen; kept until the app quits.
     var chatFullscreen = false
+    /// Pending cross-session search jump consumed when the target session loads.
+    var pendingSearchJump: SearchJump?
     /// A thread id from a notification tap that the thread list did not know yet; re-resolved after each load.
     private var pendingOpen: String?
     private var decisionTimers: [String: Task<Void, Never>] = [:]

@@ -42,8 +42,9 @@ let kTools: [(String, String)] = [("Tasks", "/tasks"), ("Explore Spans", "/explo
 let kSettingsPages: [(String, String)] = [("Devices", "/settings/devices"), ("Notification Rules", "/settings/notifications"), ("Limits", "/settings/limits"), ("Voice", "/settings/voice"),
                                           ("Templates", "/settings/templates"), ("Schedules", "/settings/schedules")]
 let kAppearances: [(String, String)] = [("System", "system"), ("Light", "light"), ("Dark", "dark")]
+let kReaderModes: [(String, String)] = [("Calm", "calm"), ("Technical", "technical"), ("Focus", "focus")]
 
-enum MenuKind { case more, appearance }
+enum MenuKind { case more, appearance, reader }
 
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate, WKScriptMessageHandler {
@@ -57,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     let claudeAX = ClaudeAXBridge()
     // Persists the web theme across launches to avoid a light/dark startup flash.
     var appearance = UserDefaults.standard.string(forKey: AppDelegate.appearanceKey) ?? "light"
+    var readerMode = "calm"
     var approveKeys = true
     // Mirrors the Workspace layout (true = hidden) for the View menu titles.
     var layout: [String: Bool] = [:]
@@ -142,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 w.notifyWake()
             }
             if self.approvals.isShown {
-                self.approvals.web.evaluateJavaScript("(() => { const b = window.__amBridge; if (b && typeof b.wake === 'function') b.wake(); else if (typeof window.__amWake === 'function') window.__amWake(); })()", completionHandler: nil)
+                self.approvals.web.evaluateJavaScript("(() => { const b = window.__amBridge; if (b && b.features && b.features.wake && typeof b.wake === 'function') b.wake(); else if (!b && typeof window.__amWake === 'function') window.__amWake(); })()", completionHandler: nil)
             }
         }
     }
@@ -284,6 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func goNow() { open("/now") }
     @objc func goThreads() { open("/w") }
     @objc func goSearch() { open("/w/search") }
+    @objc func findInThread() { front?.openFind() }
     @objc func findInToolbar() { front?.focusSearch() }
     @objc func goNew() { open("/w/new") }
     @objc func goResumeAll() { open("/now?resumeAll=1") }
@@ -297,6 +300,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard let m = i.representedObject as? String else { return }
         appearanceChanged(m, from: nil)
     }
+    @objc func pickReaderMode(_ i: NSMenuItem) {
+        guard let m = i.representedObject as? String, let w = front, w.supports("reader") else { return NSSound.beep() }
+        readerMode = m
+        let js = "(() => { const b = window.__amBridge; if (b && b.features && b.features.reader && typeof b.setReader === 'function') b.setReader('\(m)'); })()"
+        w.web.evaluateJavaScript(js, completionHandler: nil)
+    }
     @objc func toggleApprovals() { approvals.toggle(fromHotkey: false) }
     @objc func toggleApprovalsAuto() { approvals.autoShow.toggle() }
     @objc func toggleTouchID() { TouchIDGate.enabled.toggle() }
@@ -304,13 +313,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func toggleApproveKeys() {
         approveKeys.toggle()
         let on = approveKeys ? "true" : "false"
-        let js = "(() => { const b = window.__amBridge; if (b && typeof b.approveKeys === 'function') b.approveKeys(\(on)); else if (typeof window.__amApproveKeys === 'function') window.__amApproveKeys(\(on)); })()"
+        let js = "(() => { const b = window.__amBridge; if (b && b.features && b.features.approveKeys && typeof b.approveKeys === 'function') b.approveKeys(\(on)); else if (!b && typeof window.__amApproveKeys === 'function') window.__amApproveKeys(\(on)); })()"
         windows.forEach { $0.web.evaluateJavaScript(js, completionHandler: nil) }
         approvals.web.evaluateJavaScript(js, completionHandler: nil)
     }
     @objc func toggleBar(_ i: NSMenuItem) {
         guard let b = i.representedObject as? String, let w = front, w.supports("layout") else { return NSSound.beep() }
-        let js = "(() => { const br = window.__amBridge; if (br && typeof br.toggleLayout === 'function') return br.toggleLayout('\(b)'); return typeof window.__amToggle === 'function' ? window.__amToggle('\(b)') : null; })()"
+        let js = "(() => { const br = window.__amBridge; if (br && br.features && br.features.layout && typeof br.toggleLayout === 'function') return br.toggleLayout('\(b)'); return !br && typeof window.__amToggle === 'function' ? window.__amToggle('\(b)') : null; })()"
         w.web.evaluateJavaScript(js) { [weak self] r, _ in self?.layoutRead(r) }
     }
     func layoutRead(_ r: Any?) {
@@ -379,6 +388,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 i.target = self
                 return i
             }
+        case .reader:
+            return kReaderModes.map { t, m in
+                let i = NSMenuItem(title: t, action: #selector(pickReaderMode(_:)), keyEquivalent: "")
+                i.representedObject = m
+                i.target = self
+                return i
+            }
         case .more:
             let keys = NSMenuItem(title: "Single-Key Approvals (a, d)", action: #selector(toggleApproveKeys), keyEquivalent: "")
             keys.target = self
@@ -399,8 +415,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             accessibilityItem?.state = CursorAXBridge.isTrusted ? .on : .off
             return
         }
-        let js = "(() => { const b = window.__amBridge; if (b && typeof b.getLayout === 'function') return b.getLayout(); return typeof window.__amLayout === 'function' ? window.__amLayout() : null; })()"
-        front?.web.evaluateJavaScript(js) { [weak self] r, _ in self?.layoutRead(r) }
+        let js = "(() => { const b = window.__amBridge; const lay = (b && b.features && b.features.layout && typeof b.getLayout === 'function') ? b.getLayout() : (!b && typeof window.__amLayout === 'function' ? window.__amLayout() : null); const reader = (b && b.features && b.features.reader && typeof b.getReader === 'function') ? b.getReader() : null; return { layout: lay, reader }; })()"
+        front?.web.evaluateJavaScript(js) { [weak self] r, _ in
+            guard let self, let d = r as? [String: Any] else { return }
+            self.layoutRead(d["layout"])
+            if let rm = d["reader"] as? String, !rm.isEmpty { self.readerMode = rm }
+        }
     }
 
     @objc func openInBrowser() { if let u = front?.web.url { openExternal(u) } }
@@ -418,6 +438,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(pickAppearance(_:)):
             item.state = (item.representedObject as? String) == appearance ? .on : .off
             return true
+        case #selector(pickReaderMode(_:)):
+            item.state = (item.representedObject as? String) == readerMode ? .on : .off
+            return front?.supports("reader") ?? false
         case #selector(toggleApproveKeys):
             item.state = approveKeys ? .on : .off
             return front?.supports("approveKeys") ?? true
@@ -511,7 +534,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             std("Cut", "cut:", "x"), std("Copy", "copy:", "c"), std("Paste", "paste:", "v"),
             std("Select All", "selectAll:", "a"),
             .separator(),
-            mine("Search Transcripts", #selector(findInToolbar), "f", [.command, .option]),
+            mine("Find in Thread", #selector(findInThread), "f"),
+            mine("Find in Sidebar", #selector(findInToolbar), "f", [.command, .shift]),
+            mine("Search Transcripts", #selector(goSearch), "f", [.command, .option]),
         ])
         func bar(_ k: String, _ mods: NSEvent.ModifierFlags) -> NSMenuItem {
             let i = mine(barTitle(k), #selector(toggleBar(_:)), "\\", mods)
@@ -528,6 +553,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             mine("Zoom Out", #selector(zoomOut), "-"),
             .separator(),
             submenu("Appearance", menuItems(.appearance)),
+            submenu("Reading Mode", menuItems(.reader)),
             .separator(),
             bar("left", .command),
             bar("right", [.command, .option]),

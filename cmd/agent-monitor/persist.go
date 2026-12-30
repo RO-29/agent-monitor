@@ -186,13 +186,44 @@ func backupSQLiteFile(db *sql.DB, dbPath string, fromVersion int) error {
 	return nil
 }
 
+// PersistenceHealth reports read-only fallback and row load warnings for SessionDB.
+type PersistenceHealth struct {
+	ReadOnly       bool   `json:"readOnly,omitempty"`
+	ReadOnlyReason string `json:"readOnlyReason,omitempty"`
+	SkippedRows    int    `json:"skippedRows,omitempty"`
+	LoadErr        string `json:"loadErr,omitempty"`
+}
+
+func (h PersistenceHealth) HasWarnings() bool {
+	return h.ReadOnly || h.SkippedRows > 0 || h.LoadErr != ""
+}
+
 // SessionDB is a local SQLite mirror of the in-memory session store.
 type SessionDB struct {
-	db        *sql.DB
-	readOnly  bool
-	savedMu   sync.Mutex
-	saved     map[string]uint64 // id to a hash of the last saved record
-	rawExtras map[string]map[string]json.RawMessage
+	db             *sql.DB
+	readOnly       bool
+	readOnlyReason string
+	savedMu        sync.Mutex
+	saved          map[string]uint64 // id to a hash of the last saved record
+	rawExtras      map[string]map[string]json.RawMessage
+	skippedRows    int
+	loadErr        string
+}
+
+func (d *SessionDB) Health() PersistenceHealth {
+	if d == nil {
+		return PersistenceHealth{}
+	}
+	d.savedMu.Lock()
+	skipped := d.skippedRows
+	loadErr := d.loadErr
+	d.savedMu.Unlock()
+	return PersistenceHealth{
+		ReadOnly:       d.readOnly,
+		ReadOnlyReason: d.readOnlyReason,
+		SkippedRows:    skipped,
+		LoadErr:        loadErr,
+	}
 }
 
 func sessionDBPath() string { return filepath.Join(stateDir(), "sessions.db") }
@@ -215,8 +246,9 @@ func openSessionDBAt(dbPath string) (*SessionDB, error) {
 			return nil, err
 		}
 		roDB.SetMaxOpenConns(1)
-		log.Printf("sessions.db: schema version %d is newer than supported %d; opening read-only", ver, sessionDBSchemaVersion)
-		return &SessionDB{db: roDB, readOnly: true}, nil
+		reason := fmt.Sprintf("schema version %d is newer than supported %d", ver, sessionDBSchemaVersion)
+		log.Printf("sessions.db: %s; opening read-only", reason)
+		return &SessionDB{db: roDB, readOnly: true, readOnlyReason: reason}, nil
 	}
 	// _busy_timeout avoids SQLITE_BUSY mid-snapshot; WAL enables crash-safe incremental writes.
 	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
@@ -235,8 +267,9 @@ func openSessionDBAt(dbPath string) (*SessionDB, error) {
 			return nil, err
 		}
 		roDB.SetMaxOpenConns(1)
-		log.Printf("sessions.db: schema version %d is newer than supported %d; opening read-only", ver, sessionDBSchemaVersion)
-		return &SessionDB{db: roDB, readOnly: true}, nil
+		reason := fmt.Sprintf("schema version %d is newer than supported %d", ver, sessionDBSchemaVersion)
+		log.Printf("sessions.db: %s; opening read-only", reason)
+		return &SessionDB{db: roDB, readOnly: true, readOnlyReason: reason}, nil
 	}
 	if ver < sessionDBSchemaVersion {
 		var hasSessions int
@@ -350,6 +383,9 @@ func (d *SessionDB) Save(sessions []*Session) (int, error) {
 func (d *SessionDB) LoadAll() ([]*Session, error) {
 	rows, err := d.db.Query(`SELECT data FROM sessions ORDER BY last_activity_at DESC`)
 	if err != nil {
+		d.savedMu.Lock()
+		d.loadErr = err.Error()
+		d.savedMu.Unlock()
 		return nil, err
 	}
 	defer rows.Close()
@@ -358,9 +394,11 @@ func (d *SessionDB) LoadAll() ([]*Session, error) {
 	projCache := map[string]string{}
 	loadedExtras := map[string]map[string]json.RawMessage{}
 	sessType := reflect.TypeOf(Session{})
+	skipped := 0
 	for rows.Next() {
 		var blob []byte
 		if err := rows.Scan(&blob); err != nil {
+			skipped++
 			continue
 		}
 		var s Session
@@ -373,19 +411,31 @@ func (d *SessionDB) LoadAll() ([]*Session, error) {
 			}
 			in.session(&s)
 			out = append(out, &s)
+		} else {
+			skipped++
 		}
 	}
+	rowsErr := rows.Err()
+	if skipped > 0 {
+		log.Printf("sessions.db: skipped %d unreadable or corrupt session row(s) during load", skipped)
+	}
+	d.savedMu.Lock()
+	d.skippedRows = skipped
+	if rowsErr != nil {
+		d.loadErr = rowsErr.Error()
+	} else {
+		d.loadErr = ""
+	}
 	if len(loadedExtras) > 0 {
-		d.savedMu.Lock()
 		if d.rawExtras == nil {
 			d.rawExtras = map[string]map[string]json.RawMessage{}
 		}
 		for id, ex := range loadedExtras {
 			d.rawExtras[id] = ex
 		}
-		d.savedMu.Unlock()
 	}
-	return out, rows.Err()
+	d.savedMu.Unlock()
+	return out, rowsErr
 }
 
 // interner shares equal strings across restored sessions; process ticks repeat one text thousands of times.
@@ -469,7 +519,13 @@ func (d *SessionDB) importSnapshotIfEmpty() {
 func StartSessionPersistence(s *Store, db *SessionDB, every time.Duration) (flush func()) {
 	db.importSnapshotIfEmpty()
 	db.dropCursorProcessRows()
-	if hist, err := db.LoadAll(); err == nil && len(hist) > 0 {
+	if hist, err := db.LoadAll(); err != nil {
+		log.Printf("sessions.db: load failed: %v", err)
+		if len(hist) > 0 {
+			added := s.LoadHistorical(hist)
+			log.Printf("sessions.db: restored %d partial historical session(s) (%d already live)", added, len(hist)-added)
+		}
+	} else if len(hist) > 0 {
 		added := s.LoadHistorical(hist)
 		log.Printf("sessions.db: restored %d historical session(s) (%d already live)", added, len(hist)-added)
 	}

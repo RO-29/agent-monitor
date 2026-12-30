@@ -57,6 +57,43 @@ enum Tok {
     }
 }
 
+/// Chat reading density and typography mode, persisted via AppStorage.
+enum ReaderMode: String, CaseIterable, Identifiable {
+    case calm
+    case technical
+    case focus
+
+    static let storageKey = "am.readerMode"
+    static let prevStorageKey = "am.readerPrevMode"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .calm: return "Calm"
+        case .technical: return "Technical"
+        case .focus: return "Focus"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .calm: return "text.book.closed"
+        case .technical: return "terminal"
+        case .focus: return "book.fill"
+        }
+    }
+}
+
+private struct ReaderModeKey: EnvironmentKey { static let defaultValue: ReaderMode = .calm }
+
+extension EnvironmentValues {
+    var readerMode: ReaderMode {
+        get { self[ReaderModeKey.self] }
+        set { self[ReaderModeKey.self] = newValue }
+    }
+}
+
 // Type scale on iOS text styles so every size follows Dynamic Type; SF Pro for titles and text, SF Mono for code.
 enum Typo {
     static func ui(_ size: CGFloat, _ w: Font.Weight = .regular) -> Font { .system(style(size), weight: w) }

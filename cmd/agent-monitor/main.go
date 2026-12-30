@@ -31,6 +31,7 @@ var store *Store
 var permStore *PermStore
 var paneRegistry *PaneRegistry
 var talkStore *TalkStore
+var sessionDB *SessionDB
 
 var upgrader = websocket.Upgrader{
 	CheckOrigin: sameOriginRequest,
@@ -1069,6 +1070,7 @@ func loadSessionSources(s *Store) (flush func()) {
 		log.Printf("sessions.db: disabled (%v)", err)
 		initTraceTables(nil)
 	} else {
+		sessionDB = db
 		flush = StartSessionPersistence(s, db, 2*time.Minute)
 		initTraceTables(db)
 	}
@@ -1617,7 +1619,7 @@ func daemonHealthPayload(r *http.Request) map[string]any {
 	if r != nil {
 		level = callerLevel(r).String()
 	}
-	return map[string]any{
+	out := map[string]any{
 		"ok":               true,
 		"sessions":         sessions,
 		"loading":          !sessionsLoaded.Load(),
@@ -1629,6 +1631,12 @@ func daemonHealthPayload(r *http.Request) map[string]any {
 		"minClientVersion": daemonMinClientVersion,
 		"features":         append([]string(nil), daemonFeatures...),
 	}
+	if sessionDB != nil {
+		if ph := sessionDB.Health(); ph.HasWarnings() {
+			out["persistence"] = ph
+		}
+	}
+	return out
 }
 
 func wsHelloEvent() V3Event {

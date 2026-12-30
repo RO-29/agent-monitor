@@ -5,6 +5,7 @@ import { useSyncExternalStore } from "react";
 export const KEYS = {
   theme: "agent-monitor-theme",
   reader: "agent-monitor-reader",
+  prevReader: "agent-monitor-prev-reader",
   proseFont: "agent-monitor-prose-font",
   notify: "agent-monitor-notify",
   sound: "agent-monitor-sound",
@@ -95,9 +96,21 @@ export function getReaderMode(): ReaderMode {
   const v = read(KEYS.reader);
   return v === "technical" || v === "focus" ? v : "calm";
 }
+export function getPrevReaderMode(): "calm" | "technical" {
+  return read(KEYS.prevReader) === "technical" ? "technical" : "calm";
+}
 export function setReaderMode(m: ReaderMode) {
+  if (m === "focus") {
+    const cur = getReaderMode();
+    if (cur !== "focus") write(KEYS.prevReader, cur);
+  } else {
+    write(KEYS.prevReader, m);
+  }
   write(KEYS.reader, m);
   document.documentElement.dataset.reader = m;
+}
+export function exitFocusReader() {
+  setReaderMode(getPrevReaderMode());
 }
 export function useReaderMode(): ReaderMode {
   usePrefsVersion();

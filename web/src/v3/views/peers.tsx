@@ -1,11 +1,24 @@
 // Other machines in the main views: their requests and sessions, read through this Mac's grants (/api/m/...).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { machinesApi, type PeerInfo } from "../api/machines";
 import { showToast } from "../../app/toast";
 import { fmtAgo } from "../../lib/format";
 import { everyVisible } from "../../lib/poll";
 import "../styles/settings.css";
+
+export interface PeerNeedApproval {
+  approvalId?: string;
+  id?: string;
+  kind?: string;
+  tool?: string;
+  toolName?: string;
+  summary?: string;
+  risk?: "low" | "medium" | "high" | string;
+  riskReason?: string;
+  input?: Record<string, unknown>;
+  options?: { optionId: string; name: string; kind: string }[];
+}
 
 export interface PeerNeed {
   kind: string;
@@ -15,7 +28,64 @@ export interface PeerNeed {
   agent?: string;
   sessionId?: string;
   threadId?: string;
-  approval?: { approvalId?: string; id?: string; tool?: string; summary?: string };
+  approval?: PeerNeedApproval;
+}
+
+const PEER_HIGH_RISK_TOOLS = new Set(["Bash", "Shell", "Write", "Edit", "MultiEdit", "NotebookEdit", "exec_command", "shell_command"]);
+
+function isPeerHighRisk(n: PeerNeed): boolean {
+  const a = n.approval;
+  if (!a) return false;
+  if (a.risk === "high" || a.kind === "plan") return true;
+  const tool = a.toolName || a.tool || "";
+  return !a.risk && PEER_HIGH_RISK_TOOLS.has(tool);
+}
+
+function peerInputPreview(a?: PeerNeedApproval): string {
+  const inp = a?.input;
+  if (!inp || typeof inp !== "object") return "";
+  let raw = "";
+  if (typeof inp.command === "string" && inp.command.trim()) raw = inp.command.trim();
+  else if (typeof inp.file_path === "string" && inp.file_path.trim()) raw = inp.file_path.trim();
+  else if (typeof inp.path === "string" && inp.path.trim()) raw = inp.path.trim();
+  else if (typeof inp.url === "string" && inp.url.trim()) raw = inp.url.trim();
+  else if (Object.keys(inp).length > 0) {
+    try {
+      raw = JSON.stringify(inp);
+    } catch {
+      raw = "";
+    }
+  }
+  if (!raw) return "";
+  const flat = raw.replace(/\s+/g, " ");
+  const clipped = flat.length > 140 ? `${flat.slice(0, 140)}…` : flat;
+  return clipped === (a?.summary || "").trim() ? "" : clipped;
+}
+
+/** Two-press confirmation guard (4 s window) for high-risk peer approvals. */
+function usePeerConfirm() {
+  const [armedKey, setArmedKey] = useState<string | null>(null);
+  const armedRef = useRef<{ key: string; at: number } | null>(null);
+  const timer = useRef<number>(0);
+  const clear = () => {
+    window.clearTimeout(timer.current);
+    armedRef.current = null;
+    setArmedKey(null);
+  };
+  useEffect(() => clear, []);
+  const check = (key: string): boolean => {
+    const cur = armedRef.current;
+    if (cur && cur.key === key && Date.now() - cur.at < 4000) {
+      clear();
+      return true;
+    }
+    window.clearTimeout(timer.current);
+    armedRef.current = { key, at: Date.now() };
+    setArmedKey(key);
+    timer.current = window.setTimeout(clear, 4000);
+    return false;
+  };
+  return { armedKey, check, clear };
 }
 export interface PeerSession {
   id: string;
@@ -124,9 +194,18 @@ export function PeerDown({ since, retry }: { since?: number; retry: () => void }
 /** Requests waiting on other machines, each with its machine name; Allow and Deny go through that machine's grant. */
 export function PeerNeedsBox({ feed, compact }: { feed: Feed; compact?: boolean }) {
   const [gone, setGone] = useState<Record<string, true>>({});
+  const confirm = usePeerConfirm();
   const all = feed.peers.flatMap((p) => (feed.needs[p.name] || []).filter((n) => !gone[p.name + n.key]).map((n) => ({ peer: p, n })));
   const downs = feed.peers.filter((p) => feed.down[p.name]);
   if (!all.length && !downs.length) return null;
+  const allowPeer = (peerName: string, n: PeerNeed, key: string) => {
+    if (isPeerHighRisk(n) && !confirm.check(key)) return;
+    void decidePeer(peerName, n, "allow").then((ok) => ok && setGone((g) => ({ ...g, [key]: true })));
+  };
+  const denyPeer = (peerName: string, n: PeerNeed, key: string) => {
+    confirm.clear();
+    void decidePeer(peerName, n, "deny").then((ok) => ok && setGone((g) => ({ ...g, [key]: true })));
+  };
   return (
     <section className={`peer-needs ${compact ? "compact" : ""}`} aria-label="Requests on other machines">
       <div className="peer-needs-h">On other machines · {all.length}</div>
@@ -136,28 +215,49 @@ export function PeerNeedsBox({ feed, compact }: { feed: Feed; compact?: boolean 
           <PeerDown since={feed.down[p.name]} retry={feed.retry} />
         </div>
       ))}
-      {all.map(({ peer, n }) => (
-        <div key={peer.name + n.key} className="peer-need">
-          <div style={{ minWidth: 0 }}>
-            <span className="peer-chip">{peer.name}</span> <b>{n.title || n.agent || n.kind}</b>
-            <div className="muted sm">{n.approval?.summary || n.message || n.kind}</div>
-          </div>
-          {n.kind === "approval" && peer.level !== "view" ? (
-            <div className="btns">
-              <button className="btn sm allow" onClick={() => void decidePeer(peer.name, n, "allow").then((ok) => ok && setGone((g) => ({ ...g, [peer.name + n.key]: true })))}>
-                Allow
-              </button>
-              <button className="btn sm deny" onClick={() => void decidePeer(peer.name, n, "deny").then((ok) => ok && setGone((g) => ({ ...g, [peer.name + n.key]: true })))}>
-                Deny
-              </button>
+      {all.map(({ peer, n }) => {
+        const key = peer.name + n.key;
+        const high = isPeerHighRisk(n);
+        const risk = n.approval?.risk || (high ? "high" : "");
+        const riskCls = risk === "high" ? "p-err" : risk === "low" ? "p-ok" : "p-need";
+        const preview = peerInputPreview(n.approval);
+        const armed = confirm.armedKey === key;
+        return (
+          <div key={key} className="peer-need">
+            <div style={{ minWidth: 0 }}>
+              <span className="peer-chip">{peer.name}</span> <b>{n.title || n.agent || n.kind}</b>{" "}
+              {risk && <span className={`pill ${riskCls}`}>{risk} risk</span>}
+              <div className="muted sm">{n.approval?.summary || n.message || n.kind}</div>
+              {preview && (
+                <div className="muted sm mono trunc" title={preview}>
+                  {preview}
+                </div>
+              )}
+              {armed && <div className="muted xs">Press again within 4 s to confirm high-risk allow</div>}
             </div>
-          ) : (
-            <Link className="btn sm ghost" to={`/m/${encodeURIComponent(peer.name)}`} title={peer.level === "view" ? `This Mac has view access on ${peer.name}: answer it there` : undefined}>
-              Open
-            </Link>
-          )}
-        </div>
-      ))}
+            {n.kind === "approval" && peer.level !== "view" ? (
+              <div className="btns">
+                <button
+                  className="btn sm allow"
+                  onKeyDown={(e) => {
+                    if (e.repeat && e.key === "Enter") e.preventDefault();
+                  }}
+                  onClick={() => allowPeer(peer.name, n, key)}
+                >
+                  {armed ? "Confirm Allow" : "Allow"}
+                </button>
+                <button className="btn sm deny" onClick={() => denyPeer(peer.name, n, key)}>
+                  Deny
+                </button>
+              </div>
+            ) : (
+              <Link className="btn sm ghost" to={`/m/${encodeURIComponent(peer.name)}`} title={peer.level === "view" ? `This Mac has view access on ${peer.name}: answer it there` : undefined}>
+                Open
+              </Link>
+            )}
+          </div>
+        );
+      })}
     </section>
   );
 }
@@ -168,6 +268,7 @@ export function PeerSessionNeeds({ peer, ids, act }: { peer: string; ids: string
   const [gone, setGone] = useState<Record<string, true>>({});
   const [since, setSince] = useState(0);
   const [kick, setKick] = useState(0);
+  const confirm = usePeerConfirm();
   const key = ids.join(",");
   useEffect(() => {
     let live = true;
@@ -193,25 +294,51 @@ export function PeerSessionNeeds({ peer, ids, act }: { peer: string; ids: string
     </section>
   );
   if (!shown.length) return null;
-  const decide = (n: PeerNeed, b: "allow" | "deny") => void decidePeer(peer, n, b).then((ok) => ok && setGone((g) => ({ ...g, [n.key]: true })));
+  const decide = (n: PeerNeed, b: "allow" | "deny") => {
+    if (b === "allow" && isPeerHighRisk(n) && !confirm.check(n.key)) return;
+    if (b === "deny") confirm.clear();
+    void decidePeer(peer, n, b).then((ok) => ok && setGone((g) => ({ ...g, [n.key]: true })));
+  };
   return (
     <section className="peer-needs compact" aria-label={`Requests on ${peer}`}>
-      {shown.map((n) => (
-        <div key={n.key} className="peer-need">
-          <div style={{ minWidth: 0 }}>
-            <b>{n.title || n.agent || n.kind}</b>
-            <div className="muted sm">{n.approval?.summary || n.message || n.kind}</div>
-          </div>
-          {n.kind === "approval" && act ? (
-            <div className="btns">
-              <button className="btn sm allow" onClick={() => decide(n, "allow")}>Allow</button>
-              <button className="btn sm deny" onClick={() => decide(n, "deny")}>Deny</button>
+      {shown.map((n) => {
+        const high = isPeerHighRisk(n);
+        const risk = n.approval?.risk || (high ? "high" : "");
+        const riskCls = risk === "high" ? "p-err" : risk === "low" ? "p-ok" : "p-need";
+        const preview = peerInputPreview(n.approval);
+        const armed = confirm.armedKey === n.key;
+        return (
+          <div key={n.key} className="peer-need">
+            <div style={{ minWidth: 0 }}>
+              <b>{n.title || n.agent || n.kind}</b>{" "}
+              {risk && <span className={`pill ${riskCls}`}>{risk} risk</span>}
+              <div className="muted sm">{n.approval?.summary || n.message || n.kind}</div>
+              {preview && (
+                <div className="muted sm mono trunc" title={preview}>
+                  {preview}
+                </div>
+              )}
+              {armed && <div className="muted xs">Press again within 4 s to confirm high-risk allow</div>}
             </div>
-          ) : (
-            <span className="muted sm">Answer on {peer}</span>
-          )}
-        </div>
-      ))}
+            {n.kind === "approval" && act ? (
+              <div className="btns">
+                <button
+                  className="btn sm allow"
+                  onKeyDown={(e) => {
+                    if (e.repeat && e.key === "Enter") e.preventDefault();
+                  }}
+                  onClick={() => decide(n, "allow")}
+                >
+                  {armed ? "Confirm Allow" : "Allow"}
+                </button>
+                <button className="btn sm deny" onClick={() => decide(n, "deny")}>Deny</button>
+              </div>
+            ) : (
+              <span className="muted sm">Answer on {peer}</span>
+            )}
+          </div>
+        );
+      })}
     </section>
   );
 }

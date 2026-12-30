@@ -1,6 +1,6 @@
 // Turns a watched session (trace + full detail) into the OItem/ORun shapes the driven chat renders.
 import { onThreadChange, PUSHED_POLL_MS, threadPushOn } from "../../../lib/threadPush";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../../api/client";
 import type { DetailTool, SessionDetail, Span, TraceFull } from "../../../api/types";
 import { cleanMessageText } from "../../../lib/format";
@@ -261,6 +261,7 @@ export interface WatchedFeedState {
   loadEarlier?: () => void;
   earlierBusy: boolean;
   source: "items" | "legacy" | "";
+  retry?: () => void;
 }
 
 const byStart = (a: { startedAt: number | string }, b: { startedAt: number | string }) => toMs(a.startedAt) - toMs(b.startedAt);
@@ -337,6 +338,10 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
   const st = useRef({ sessionId: "", items: new Map<string, OItem>(), runs: new Map<string, ORun>(), cursor: 0, more: false, earlier: undefined as number | undefined, loaded: false });
   const inflight = useRef(false);
   const again = useRef(false);
+  const retryRef = useRef<(() => void) | null>(null);
+  const retryNow = useCallback(() => {
+    retryRef.current?.();
+  }, []);
   const threadIdRef = useRef(threadId);
   threadIdRef.current = threadId;
   const legacy = useLegacyFeed(mode === "legacy" && !machine ? sessionId : "", threadId, running);
@@ -475,9 +480,13 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
     });
     offProbePush = onThreadChange([sessionId, threadIdRef.current], ["items"], () => !done && void probe(), 150, machine);
     document.addEventListener("visibilitychange", onProbeVis);
+    retryRef.current = () => {
+      if (!done) void probe();
+    };
     void probe();
     return () => {
       alive = false;
+      retryRef.current = null;
       stopProbeWatch();
     };
   }, [sessionId, machine]);
@@ -545,8 +554,12 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
       else if (e.kind === "upsert" && e.session.id === sessionId) void poll();
     });
     const offPush = onThreadChange([sessionId, threadId], ["items"], () => void poll(), 150, machine);
+    retryRef.current = () => {
+      void poll();
+    };
     return () => {
       alive = false;
+      retryRef.current = null;
       inflight.current = false;
       again.current = false;
       window.clearInterval(t);
@@ -586,6 +599,6 @@ function useWatchedFeedRaw(sessionId: string, threadId: string, running: boolean
     return { sessionId: s.sessionId, runs: [...s.runs.values()].sort((a, b) => a.index - b.index), items: [...s.items.values()].sort(byStart) };
   }, [ver]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (mode === "legacy") return { feed: legacy.feed, full: legacy.full, error: legacy.error, more: false, earlierBusy: false, source: "legacy" };
-  return { feed, full: true, error, more: st.current.more, loadEarlier: st.current.more ? loadEarlier : undefined, earlierBusy: busy, source: mode === "items" ? "items" : "" };
+  if (mode === "legacy") return { feed: legacy.feed, full: legacy.full, error: legacy.error, more: false, earlierBusy: false, source: "legacy", retry: retryNow };
+  return { feed, full: true, error, more: st.current.more, loadEarlier: st.current.more ? loadEarlier : undefined, earlierBusy: busy, source: mode === "items" ? "items" : "", retry: retryNow };
 }

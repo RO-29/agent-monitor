@@ -12,6 +12,8 @@ const ORCH_MAX_DEPTH: i64 = 2;
 const ORCH_WAIT_DEFAULT: i64 = 600;
 const ORCH_WAIT_MAX: i64 = 1800;
 const SESSION_CONTEXT_MAX: usize = 8 << 10;
+const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const MCP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn logf(msg: String) {
     let _ = writeln!(std::io::stderr(), "[mcp-perm] {}", msg);
@@ -213,7 +215,7 @@ impl Mcp {
         let input = args.get("input").filter(|v| v.is_obj()).cloned().unwrap_or(Json::Obj(vec![])).gomap();
         let cwd = util::go_getwd();
         let body = m(vec![("toolName", s(tool_name)), ("toolUseId", s(tool_use_id)), ("input", input.clone()), ("cwd", s(&cwd))]);
-        let resp = match http::request("POST", &(self.daemon.clone() + "/api/permission/request"), Some(body.encode().as_bytes()), None) {
+        let resp = match http::request_ct("POST", &(self.daemon.clone() + "/api/permission/request"), Some(body.encode().as_bytes()), Some(MCP_CONNECT_TIMEOUT), Some(MCP_REQUEST_TIMEOUT)) {
             Ok(r) => r,
             Err(e) => {
                 logf(format!("daemon down ({}) — denying", e));
@@ -372,7 +374,7 @@ impl Mcp {
         if !my_pane.is_empty() {
             let _ = self.ensure_self_registered(&my_pane);
         }
-        let _ = http::request("POST", &(self.daemon.clone() + "/api/panes/sweep"), None, None);
+        let _ = http::request_ct("POST", &(self.daemon.clone() + "/api/panes/sweep"), None, Some(MCP_CONNECT_TIMEOUT), Some(MCP_REQUEST_TIMEOUT));
         let regs = match self.panes() {
             Ok(p) => p,
             Err(e) => return text(id, &format!("Couldn't reach agent-monitor daemon: {}", e), None, true),
@@ -586,7 +588,7 @@ impl Mcp {
             return text(id, "reply_to_talk: 'talk_id' and 'message' are required", None, true);
         }
         let body = m(vec![("message", s(message))]);
-        match http::request("POST", &format!("{}/api/talk/{}/reply", self.daemon, talk_id), Some(body.encode().as_bytes()), None) {
+        match http::request_ct("POST", &format!("{}/api/talk/{}/reply", self.daemon, talk_id), Some(body.encode().as_bytes()), Some(MCP_CONNECT_TIMEOUT), Some(MCP_REQUEST_TIMEOUT)) {
             Err(e) => text(id, &format!("reply_to_talk: {}", e), None, true),
             Ok(r) if r.status != 200 => text(id, &format!("reply_to_talk: HTTP {}: {}", r.status, String::from_utf8_lossy(&r.body).trim()), None, true),
             Ok(_) => text(id, &format!("✓ replied to talk_id={}", talk_id), Some(m(vec![("replied", Json::Bool(true)), ("talk_id", s(talk_id))])), false),
@@ -692,7 +694,7 @@ impl Mcp {
             ("pid", Json::int(pid as i64)),
             ("source", s("register_self")),
         ]);
-        let r = http::request("POST", &(self.daemon.clone() + "/api/pane/register"), Some(body.encode().as_bytes()), None)?;
+        let r = http::request_ct("POST", &(self.daemon.clone() + "/api/pane/register"), Some(body.encode().as_bytes()), Some(MCP_CONNECT_TIMEOUT), Some(MCP_REQUEST_TIMEOUT))?;
         if r.status != 200 {
             return Err(format!("HTTP {}: {}", r.status, String::from_utf8_lossy(&r.body).trim()));
         }

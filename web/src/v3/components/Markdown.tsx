@@ -57,6 +57,15 @@ async function onMdClick(
     }
     return;
   }
+  const w = el.closest("button.mdwrap");
+  const wrapBox = w?.closest(".mdcode-w");
+  if (w && wrapBox) {
+    e.stopPropagation();
+    const on = wrapBox.classList.toggle("is-wrap");
+    w.classList.toggle("on", on);
+    w.setAttribute("aria-pressed", on ? "true" : "false");
+    return;
+  }
   const f = el.closest("button.mdfill");
   const fpre = f?.closest(".mdcode-w")?.querySelector("pre.mdcode");
   if (f && fpre && fill) {
@@ -92,7 +101,7 @@ export function Markdown({ text: live, collapseAt = 30, className = "" }: { text
   const blocks = useMemo(
     () =>
       splitDiagramSegments(clipped).map((seg) =>
-        seg.kind === "diagram" ? seg : { kind: "md" as const, html: mdToHtml(seg.text) },
+        seg.kind === "diagram" ? seg : { kind: "md" as const, html: mdToHtml(seg.text, { highlight: true }) },
       ),
     [clipped],
   );
