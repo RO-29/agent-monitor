@@ -18,26 +18,67 @@ const (
 
 // OSchedule runs a template on a cron schedule inside the daemon.
 type OSchedule struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name,omitempty"`
-	TemplateID   string            `json:"templateId"`
-	Cwd          string            `json:"cwd"`
-	Where        string            `json:"where,omitempty"` // "", "terminal" or "headless"; empty uses the template's
-	Vars         map[string]string `json:"vars,omitempty"`
-	Cron         string            `json:"cron"`
-	Enabled      bool              `json:"enabled"`
-	LastRunAt    int64             `json:"lastRunAt,omitempty"`
-	LastThreadID string            `json:"lastThreadId,omitempty"`
-	LastSession  string            `json:"lastSession,omitempty"`
-	LastHostID   string            `json:"lastHostId,omitempty"`
-	LastCatchUp  bool              `json:"lastCatchUp,omitempty"`
-	LastSkipAt   int64             `json:"lastSkipAt,omitempty"`
-	LastError    string            `json:"lastError,omitempty"`
-	LastErrorAt  int64             `json:"lastErrorAt,omitempty"`
-	NextRunAt    int64             `json:"nextRunAt"`
-	NextRuns     []int64           `json:"nextRuns"`
-	CreatedAt    int64             `json:"createdAt"`
-	UpdatedAt    int64             `json:"updatedAt"`
+	Occurrences  []scheduleOccurrence `json:"occurrences,omitempty"`
+	ID           string               `json:"id"`
+	Name         string               `json:"name,omitempty"`
+	TemplateID   string               `json:"templateId"`
+	Cwd          string               `json:"cwd"`
+	Where        string               `json:"where,omitempty"` // "", "terminal" or "headless"; empty uses the template's
+	Vars         map[string]string    `json:"vars,omitempty"`
+	Cron         string               `json:"cron"`
+	Enabled      bool                 `json:"enabled"`
+	LastRunAt    int64                `json:"lastRunAt,omitempty"`
+	LastThreadID string               `json:"lastThreadId,omitempty"`
+	LastSession  string               `json:"lastSession,omitempty"`
+	LastHostID   string               `json:"lastHostId,omitempty"`
+	LastCatchUp  bool                 `json:"lastCatchUp,omitempty"`
+	LastSkipAt   int64                `json:"lastSkipAt,omitempty"`
+	LastError    string               `json:"lastError,omitempty"`
+	LastErrorAt  int64                `json:"lastErrorAt,omitempty"`
+	NextRunAt    int64                `json:"nextRunAt"`
+	NextRuns     []int64              `json:"nextRuns"`
+	CreatedAt    int64                `json:"createdAt"`
+	UpdatedAt    int64                `json:"updatedAt"`
+}
+
+type scheduleOccurrence struct {
+	ID        string `json:"id"`
+	DueAt     int64  `json:"dueAt"`
+	StartedAt int64  `json:"startedAt"`
+	Status    string `json:"status"`
+	ThreadID  string `json:"threadId,omitempty"`
+	Session   string `json:"session,omitempty"`
+	HostID    string `json:"hostId,omitempty"`
+	Error     string `json:"error,omitempty"`
+	Manual    bool   `json:"manual,omitempty"`
+}
+
+func (s *OSchedule) reserveOccurrence(due, now int64, manual bool) {
+	o := scheduleOccurrence{ID: orchID("occ_"), DueAt: due, StartedAt: now, Status: "starting", ThreadID: orchID("ot_"), Manual: manual}
+	if len(s.Occurrences) >= 50 {
+		s.Occurrences = s.Occurrences[len(s.Occurrences)-49:]
+	}
+	s.Occurrences = append(s.Occurrences, o)
+}
+
+func (s *OSchedule) pendingOccurrence() *scheduleOccurrence {
+	if n := len(s.Occurrences); n != 0 && s.Occurrences[n-1].Status == "starting" {
+		return &s.Occurrences[n-1]
+	}
+	return nil
+}
+
+// A missing receipt can mean a terminal already started. Never replay the occurrence.
+func (m *OrchManager) recoverOccurrence(s *OSchedule, now time.Time) {
+	o := s.pendingOccurrence()
+	o.Status = "unconfirmed"
+	o.Error = "Launch unconfirmed. Check the previous run before enabling this schedule."
+	if th, err := m.store.Thread(o.ThreadID); err == nil && th.ScheduleID == s.ID {
+		s.LastThreadID, s.LastRunAt, s.LastSession, s.LastHostID = th.ID, o.StartedAt, "", ""
+		o.Status = "recovered"
+		o.Error = "Recovered thread " + th.ID + " after an interrupted launch. Check the thread before enabling this schedule."
+	}
+	s.Enabled, s.NextRunAt, s.LastError, s.LastErrorAt = false, 0, o.Error, now.UnixMilli()
 }
 
 var (
@@ -140,6 +181,10 @@ func (m *OrchManager) SaveSchedule(id string, s OSchedule) (*OSchedule, error) {
 			return nil, &orchHTTPError{http.StatusNotFound, "schedule not found"}
 		}
 		prev := ss[i]
+		if prev.pendingOccurrence() != nil {
+			return nil, orchConflict("the schedule has an unfinished launch")
+		}
+		out.Occurrences = prev.Occurrences
 		out.CreatedAt, out.LastRunAt, out.LastThreadID, out.LastCatchUp = prev.CreatedAt, prev.LastRunAt, prev.LastThreadID, prev.LastCatchUp
 		out.LastSession, out.LastHostID = prev.LastSession, prev.LastHostID
 		out.LastSkipAt, out.LastError, out.LastErrorAt = prev.LastSkipAt, prev.LastError, prev.LastErrorAt
@@ -177,6 +222,9 @@ func (m *OrchManager) DeleteSchedule(id string) error {
 	i := indexSchedule(ss, id)
 	if i < 0 {
 		return &orchHTTPError{http.StatusNotFound, "schedule not found"}
+	}
+	if ss[i].pendingOccurrence() != nil {
+		return orchConflict("the schedule has an unfinished launch")
 	}
 	return m.saveSchedules(append(ss[:i], ss[i+1:]...))
 }
@@ -259,6 +307,7 @@ func (m *OrchManager) fireSchedule(s OSchedule, catchUp bool, now time.Time) (*o
 			return nil, orchConflict(fmt.Sprintf("schedule %s already holds %d worktrees; remove some before it runs again", firstOf(s.Name, s.ID), n))
 		}
 		in.ScheduleID, in.CatchUp = s.ID, catchUp
+		in.ReservedID = s.pendingOccurrence().ThreadID
 		if s.Where != "" {
 			in.Where = s.Where
 		}
@@ -267,25 +316,36 @@ func (m *OrchManager) fireSchedule(s OSchedule, catchUp bool, now time.Time) (*o
 	orchScheduleMu.Lock()
 	delete(orchScheduleFiring, s.ID)
 	ss, lerr := m.loadSchedules()
-	if lerr != nil {
-		log.Printf("orch: schedules: %v", lerr)
-	} else if i := indexSchedule(ss, s.ID); i >= 0 {
-		if err != nil {
-			ss[i].LastError, ss[i].LastErrorAt = err.Error(), now.UnixMilli()
+	if lerr == nil {
+		i := indexSchedule(ss, s.ID)
+		if i < 0 || ss[i].pendingOccurrence() == nil || ss[i].pendingOccurrence().ID != s.pendingOccurrence().ID {
+			lerr = orchConflict("schedule occurrence changed during launch")
 		} else {
-			ss[i].LastRunAt, ss[i].LastCatchUp, ss[i].LastError, ss[i].LastErrorAt = now.UnixMilli(), catchUp, "", 0
-			ss[i].LastThreadID, ss[i].LastSession, ss[i].LastHostID = "", "", ""
-			if l.Thread != nil {
-				ss[i].LastThreadID = l.Thread.ID
-			} else if l.Terminal != nil {
-				ss[i].LastSession, ss[i].LastHostID = l.Terminal.Session, l.Terminal.HostID
+			o := ss[i].pendingOccurrence()
+			if err != nil {
+				o.Status, o.Error = "failed", err.Error()
+				ss[i].LastError, ss[i].LastErrorAt = err.Error(), now.UnixMilli()
+				if th, lookup := m.store.Thread(o.ThreadID); lookup == nil && th.ScheduleID == s.ID {
+					ss[i].LastThreadID = th.ID
+					ss[i].LastSession, ss[i].LastHostID = "", ""
+				}
+			} else {
+				o.Status = "launched"
+				ss[i].LastRunAt, ss[i].LastCatchUp, ss[i].LastError, ss[i].LastErrorAt = now.UnixMilli(), catchUp, "", 0
+				if l.Thread != nil {
+					o.ThreadID = l.Thread.ID
+				} else if l.Terminal != nil {
+					o.ThreadID, o.Session, o.HostID = "", l.Terminal.Session, l.Terminal.HostID
+				}
+				ss[i].LastThreadID, ss[i].LastSession, ss[i].LastHostID = o.ThreadID, o.Session, o.HostID
 			}
-		}
-		if serr := m.saveSchedules(ss); serr != nil {
-			log.Printf("orch: schedules: %v", serr)
+			lerr = m.saveSchedules(ss)
 		}
 	}
 	orchScheduleMu.Unlock()
+	if lerr != nil {
+		return nil, fmt.Errorf("launch not confirmed, check the previous run before retrying: %w", lerr)
+	}
 	if err != nil {
 		m.notify(notifyEvent{Kind: "error", Title: "Schedule " + firstOf(s.Name, s.ID) + " did not start", Body: clipString(err.Error(), 300)})
 	}
@@ -309,6 +369,11 @@ func (m *OrchManager) scheduleTick(now time.Time) {
 	changed := false
 	for i := range ss {
 		s := &ss[i]
+		if s.pendingOccurrence() != nil && !orchScheduleFiring[s.ID] {
+			m.recoverOccurrence(s, now)
+			changed = true
+			continue
+		}
 		if !s.Enabled {
 			continue
 		}
@@ -321,6 +386,7 @@ func (m *OrchManager) scheduleTick(now time.Time) {
 		if s.NextRunAt > now.UnixMilli() {
 			continue
 		}
+		dueAt := s.NextRunAt
 		late := now.Sub(time.UnixMilli(s.NextRunAt)) > orchCatchUpLate
 		s.NextRunAt, changed = nextRunAt(s.Cron, now), true
 		if orchScheduleFiring[s.ID] || m.scheduleBusy(s) {
@@ -328,11 +394,16 @@ func (m *OrchManager) scheduleTick(now time.Time) {
 			s.LastError, s.LastErrorAt = "skipped: the previous run "+firstOf(s.LastThreadID, s.LastSession)+" still runs", now.UnixMilli()
 			continue
 		}
+		s.reserveOccurrence(dueAt, now.UnixMilli(), false)
 		orchScheduleFiring[s.ID] = true
 		fire = append(fire, due{*s, late})
 	}
 	if changed {
 		if err := m.saveSchedules(ss); err != nil {
+			for _, d := range fire {
+				delete(orchScheduleFiring, d.s.ID)
+			}
+			fire = nil
 			log.Printf("orch: schedules: %v", err)
 		}
 	}
@@ -347,12 +418,18 @@ func (m *OrchManager) scheduleTick(now time.Time) {
 // RunScheduleNow starts the schedule at once; 409 while its previous thread runs.
 func (m *OrchManager) RunScheduleNow(id string) (*OThread, *OSchedule, error) {
 	orchScheduleMu.Lock()
-	s, err := m.Schedule(id)
+	ss, err := m.loadSchedules()
 	if err != nil {
 		orchScheduleMu.Unlock()
 		return nil, nil, err
 	}
-	if orchScheduleFiring[id] {
+	i := indexSchedule(ss, id)
+	if i < 0 {
+		orchScheduleMu.Unlock()
+		return nil, nil, &orchHTTPError{http.StatusNotFound, "schedule not found"}
+	}
+	s := &ss[i]
+	if orchScheduleFiring[id] || s.pendingOccurrence() != nil {
 		orchScheduleMu.Unlock()
 		return nil, nil, orchConflict("the schedule is starting a thread now")
 	}
@@ -360,14 +437,20 @@ func (m *OrchManager) RunScheduleNow(id string) (*OThread, *OSchedule, error) {
 		orchScheduleMu.Unlock()
 		return nil, nil, orchConflict("the previous run " + firstOf(s.LastThreadID, s.LastSession) + " still runs")
 	}
+	now := time.Now()
+	s.reserveOccurrence(now.UnixMilli(), now.UnixMilli(), true)
+	if err := m.saveSchedules(ss); err != nil {
+		orchScheduleMu.Unlock()
+		return nil, nil, err
+	}
 	orchScheduleFiring[id] = true
 	orchScheduleMu.Unlock()
-	l, err := m.fireSchedule(*s, false, time.Now())
+	l, err := m.fireSchedule(*s, false, now)
 	if err != nil {
 		return nil, nil, err
 	}
-	s, _ = m.Schedule(id)
-	return l.Thread, s, nil
+	s, err = m.Schedule(id)
+	return l.Thread, s, err
 }
 
 // scheduleLoop runs inside the daemon; there is no LaunchAgent and no cron entry.

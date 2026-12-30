@@ -22,6 +22,7 @@ type QItem struct {
 	Session   string `json:"session,omitempty"`
 	CreatedAt int64  `json:"createdAt"`
 	State     string `json:"state"` // queued | sending | sent | failed
+	Uncertain bool   `json:"uncertain,omitempty"`
 	Error     string `json:"error,omitempty"`
 	SentAt    int64  `json:"sentAt,omitempty"`
 	Mode      string `json:"mode,omitempty"` // turn | steer | pane, once sent
@@ -29,7 +30,8 @@ type QItem struct {
 
 // QueueView is the GET /api/queue/{threadId} answer.
 type QueueView struct {
-	Items []QItem `json:"items"`
+	Items    []QItem           `json:"items"`
+	Receipts []deliveryReceipt `json:"receipts"`
 	// Paused says why automatic dispatch waits: "terminal" when a terminal owns the session.
 	Paused string `json:"paused,omitempty"`
 	// Terminal lists messages queued inside the agent's own TUI (read from the pane, best effort).
@@ -92,19 +94,25 @@ func newQueueManager(s *OrchStore, d queueDriven, w queueWatched) *QueueManager 
 	q := &QueueManager{store: s, driven: d, watched: w, inflight: map[string]bool{}, attempt: map[string]int64{}, busySeen: map[string]int64{}, readySince: map[string]int64{},
 		now: func() int64 { return time.Now().UnixMilli() }}
 	// A send cut off by a restart may or may not have landed, so it is not repeated by itself.
-	_ = s.write(func(t *orchTx) error {
+	if err := s.write(func(t *orchTx) error {
+		if _, err := t.tx.Exec(`UPDATE delivery_receipts SET state='unknown', updated_at=? WHERE state='pending'`, t.now); err != nil {
+			return err
+		}
 		items, err := scanJSONRows[QItem](t.tx.Query(`SELECT json FROM queue WHERE json_extract(json,'$.state')='sending'`))
 		if err != nil {
 			return err
 		}
 		for i := range items {
-			items[i].State, items[i].Error = "failed", "agent-monitor restarted while this message was sent. Check the thread, then send it again or remove it."
+			items[i].Uncertain = true
+			items[i].State, items[i].Error = "failed", "agent-monitor restarted during delivery. Check the thread and native queue before removing this item."
 			if err := queuePutTx(t, &items[i], -1); err != nil {
 				return err
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		log.Printf("queue recovery failed: %v", err)
+	}
 	return q
 }
 
@@ -118,6 +126,17 @@ func queueListTx(tx interface {
 
 // queuePutTx writes an item; ord < 0 keeps the stored position (or appends a new item).
 func queuePutTx(t *orchTx, it *QItem, ord float64) error {
+	state := it.State
+	if state == "sending" {
+		state = "pending"
+	}
+	if it.Uncertain {
+		state = "unknown"
+	}
+	if _, err := t.tx.Exec(`INSERT INTO delivery_receipts(id,thread_id,digest,state,mode,updated_at,native_id) VALUES(?,?,'',?,'queue',?,'')
+		ON CONFLICT(id) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at`, it.ID, it.ThreadID, state, t.now); err != nil {
+		return err
+	}
 	b, _ := json.Marshal(it)
 	if ord < 0 {
 		_, err := t.tx.Exec(`INSERT INTO queue(id, thread_id, ord, json) VALUES(?,?,(SELECT COALESCE(MAX(ord),0)+1 FROM queue WHERE thread_id=?),?)
@@ -181,6 +200,7 @@ func (q *QueueManager) threadsWithQueued() []string {
 func isDrivenID(id string) bool { return strings.HasPrefix(id, "ot_") }
 
 type queueAdd struct {
+	CommandID   string   `json:"commandId,omitempty"`
 	Text        string   `json:"text"`
 	Attachments []string `json:"attachments"`
 	Session     string   `json:"session"`
@@ -198,7 +218,7 @@ func (q *QueueManager) Add(threadID string, in queueAdd) (*QItem, error) {
 	if len(in.Attachments) > 10 {
 		return nil, orchBadRequest("at most 10 attachments")
 	}
-	it := &QItem{ID: orchID("q_"), ThreadID: threadID, Text: in.Text, CreatedAt: q.now(), State: "queued"}
+	it := &QItem{ID: firstOf(in.CommandID, orchID("q_")), ThreadID: threadID, Text: in.Text, CreatedAt: q.now(), State: "queued"}
 	if isDrivenID(threadID) {
 		if !q.driven.exists(threadID) {
 			return nil, errOrchNotFound
@@ -211,7 +231,21 @@ func (q *QueueManager) Add(threadID string, in queueAdd) (*QItem, error) {
 			it.Session = threadID
 		}
 	}
+	var replay bool
 	err := q.store.write(func(t *orchTx) error {
+		r, exists, err := beginDelivery(t, threadID, it.ID, "queue", in)
+		if err != nil {
+			return err
+		}
+		if exists {
+			replay = true
+			if r.State == "sent" {
+				it.State, it.Mode, it.SentAt = r.State, r.Mode, r.UpdatedAt
+				return nil
+			}
+			it, err = queueItemTx(t, threadID, it.ID)
+			return err
+		}
 		var n int
 		if err := t.tx.QueryRow(`SELECT COUNT(*) FROM queue WHERE thread_id=?`, threadID).Scan(&n); err != nil {
 			return err
@@ -227,7 +261,9 @@ func (q *QueueManager) Add(threadID string, in queueAdd) (*QItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	q.kickAsync(threadID)
+	if !replay {
+		q.kickAsync(threadID)
+	}
 	return it, nil
 }
 
@@ -241,6 +277,11 @@ func (q *QueueManager) Remove(threadID, id string) error {
 		if it.State == "sending" {
 			return orchConflict("this message is being sent")
 		}
+		if it.State == "queued" {
+			if err := setDelivery(t, id, "cancelled", "queue"); err != nil {
+				return err
+			}
+		}
 		if _, err := t.tx.Exec(`DELETE FROM queue WHERE id=?`, id); err != nil {
 			return err
 		}
@@ -251,6 +292,10 @@ func (q *QueueManager) Remove(threadID, id string) error {
 // Clear deletes every message that is not being sent.
 func (q *QueueManager) Clear(threadID string) error {
 	return q.store.write(func(t *orchTx) error {
+		if _, err := t.tx.Exec(`UPDATE delivery_receipts SET state='cancelled', updated_at=? WHERE id IN
+			(SELECT id FROM queue WHERE thread_id=? AND json_extract(json,'$.state')='queued')`, t.now, threadID); err != nil {
+			return err
+		}
 		if _, err := t.tx.Exec(`DELETE FROM queue WHERE thread_id=? AND json_extract(json,'$.state')!='sending'`, threadID); err != nil {
 			return err
 		}
@@ -277,6 +322,9 @@ func (q *QueueManager) Patch(threadID, id string, p queuePatch) error {
 		it, err := queueItemTx(t, threadID, id)
 		if err != nil {
 			return queueNotFound(err)
+		}
+		if it.Uncertain {
+			return orchConflict("Delivery unknown. Check the thread and native queue before removing this item.")
 		}
 		if it.State == "sending" {
 			return orchConflict("this message is being sent")
@@ -353,6 +401,9 @@ func (q *QueueManager) claim(threadID, id string) (*QItem, error) {
 		if err != nil {
 			return queueNotFound(err)
 		}
+		if it.Uncertain {
+			return orchConflict("Delivery unknown. Check the thread and native queue before removing this item.")
+		}
 		if it.State == "sending" {
 			return orchConflict("this message is being sent")
 		}
@@ -400,8 +451,11 @@ func (q *QueueManager) deliver(it *QItem, steer bool) (string, error) {
 	if errors.As(err, &he) && he.code == http.StatusConflict {
 		keep = true
 	}
-	_ = q.store.write(func(t *orchTx) error {
+	writeErr := q.store.write(func(t *orchTx) error {
 		if err == nil {
+			if e := setDelivery(t, it.ID, "sent", mode); e != nil {
+				return e
+			}
 			it.State, it.Mode, it.SentAt = "sent", mode, t.now
 			if _, e := t.tx.Exec(`DELETE FROM queue WHERE id=?`, it.ID); e != nil {
 				return e
@@ -412,12 +466,26 @@ func (q *QueueManager) deliver(it *QItem, steer bool) (string, error) {
 			it.State, it.Error = "queued", err.Error()
 		} else {
 			it.State, it.Error = "failed", err.Error()
+			it.Uncertain = deliveryState(err) == "unknown"
 		}
 		if e := queuePutTx(t, it, -1); e != nil {
 			return e
 		}
 		return emitQueue(t, it.ThreadID, nil)
 	})
+	if writeErr != nil {
+		it.State, it.Uncertain, it.Error = "failed", true, deliveryUnknown().Error()
+		it.SentAt = 0
+		if e := q.store.write(func(t *orchTx) error {
+			if e := queuePutTx(t, it, -1); e != nil {
+				return e
+			}
+			return emitQueue(t, it.ThreadID, nil)
+		}); e != nil {
+			log.Printf("queue %s could not record uncertainty: %v", it.ID, e)
+		}
+		return "", deliveryUnknown()
+	}
 	return mode, err
 }
 
@@ -542,11 +610,20 @@ func (q *QueueManager) sweep() {
 
 // View is the GET answer: items, the pause reason and the TUI's own queue for a watched session.
 func (q *QueueManager) View(threadID, session string) (*QueueView, error) {
-	items, err := q.List(threadID)
+	v := &QueueView{}
+	err := q.store.read(func(tx *sql.Tx) error {
+		var err error
+		v.Items, err = queueListTx(tx, threadID)
+		if err != nil {
+			return err
+		}
+		v.Receipts, err = readReceipts(tx, threadID)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	v := &QueueView{Items: items}
+	items := v.Items
 	if isDrivenID(threadID) {
 		if q.driven.exists(threadID) && q.driven.terminal(threadID) {
 			v.Paused = "terminal"
@@ -686,6 +763,9 @@ func (paneQueueWatched) phase(session string) (string, string) {
 	if err != nil {
 		return "off", ""
 	}
+	if !restoreAllowsInput(session, p.HostID, content) {
+		return "off", content
+	}
 	var s *Session
 	if store != nil {
 		s = store.Get(p.AgentID)
@@ -773,6 +853,9 @@ func (m *OrchManager) queueRoutes(mux *http.ServeMux) {
 		writeJSON(w, v)
 	}))
 	mux.HandleFunc("POST /api/queue/{thread}", on(func(w http.ResponseWriter, r *http.Request) {
+		if !checkGeneration(w, r, r.PathValue("thread")) {
+			return
+		}
 		var in queueAdd
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
 			orchWriteErr(w, orchBadRequest("bad json"))
@@ -825,6 +908,9 @@ func (m *OrchManager) queueRoutes(mux *http.ServeMux) {
 		writeJSON(w, map[string]any{"ok": true, "items": items})
 	}))
 	mux.HandleFunc("POST /api/queue/{thread}/{id}/send-now", on(func(w http.ResponseWriter, r *http.Request) {
+		if !checkGeneration(w, r, r.PathValue("thread")) {
+			return
+		}
 		var in struct {
 			Steer bool `json:"steer"`
 		}

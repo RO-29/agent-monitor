@@ -21,6 +21,9 @@ struct ContinueInSheet: View {
     @State private var permMode = ""
     @State private var followUp = ""
     @State private var busy = false
+    @State private var preview: APIClient.HandoffPreview?
+    @State private var reviewedRequest: [String: String] = [:]
+    @State private var showingPreview = false
     @State private var error: String?
 
     private static let defaultTargets = ["claude", "codex", "cursor", "opencode", "pi"]
@@ -242,15 +245,42 @@ struct ContinueInSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        Task { await submit() }
+                        Task { await preparePreview() }
                     } label: {
                         if busy || loadingCaps {
                             ProgressView()
                         } else {
-                            Text("Continue")
+                            Text("Preview")
                         }
                     }
                     .disabled(!canSubmit)
+                }
+            }
+        }
+        .sheet(isPresented: $showingPreview) {
+            if let preview {
+                NavigationStack {
+                    List {
+                        Section("From \(currentAgent) to \(preview.agent)") {
+                            Text(preview.source).textSelection(.enabled)
+                            if let machine = caps?.machine { Text(machine) }
+                            Text(reviewedRequest["cwd"] ?? sourceCwd).textSelection(.enabled)
+                            Text("Mode · " + (reviewedRequest["mode"] ?? "Agent default"))
+                        }
+                        Section(preview.nativeResume ? "Resume prompt" : "Context and prompt") {
+                            Text(preview.prompt.isEmpty ? "Resume without a new prompt." : preview.prompt)
+                                .font(.body.monospaced()).textSelection(.enabled)
+                        }
+                    }
+                    .navigationTitle("Review handoff")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Edit") { showingPreview = false }.disabled(busy) }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(preview.nativeResume ? "Resume" : "Send") { Task { await submit(preview) } }.disabled(busy)
+                        }
+                    }
+                    .interactiveDismissDisabled(busy)
                 }
             }
         }
@@ -287,7 +317,7 @@ struct ContinueInSheet: View {
         }
     }
 
-    private func submit() async {
+    private func preparePreview() async {
         let trimmedCwd = workDir.trimmingCharacters(in: .whitespaces)
         if cwdMissing && trimmedCwd.isEmpty {
             error = "Choose an existing working directory."
@@ -299,18 +329,37 @@ struct ContinueInSheet: View {
         error = nil
         defer { busy = false }
         do {
-            let newID = try await api.continueIn(
-                sessionId: sourceID,
-                targetAgent: targetAgent,
-                cwd: sendCwd,
-                model: model.isEmpty ? nil : model,
-                mode: permMode.isEmpty ? nil : permMode,
-                followUp: followUp.isEmpty ? nil : followUp
-            )
+            var request = ["sessionId": sourceID, "targetAgent": targetAgent]
+            request["cwd"] = sendCwd
+            if !model.isEmpty { request["model"] = model }
+            if !permMode.isEmpty { request["mode"] = permMode }
+            let prompt = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prompt.isEmpty { request["followUp"] = prompt }
+            let result = try await api.previewHandoff(request)
+            guard result.source == sourceID else {
+                error = "The source session changed. Open the thread again."
+                return
+            }
+            reviewedRequest = request
+            preview = result
+            showingPreview = true
+        } catch let e as APIError where e.status == 405 {
+            error = "Update Agent Monitor on the Mac to preview the handoff."
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func submit(_ preview: APIClient.HandoffPreview) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let newID = try await api.continueIn(reviewedRequest, expectedPrompt: preview.prompt)
+            showingPreview = false
             ToastCenter.shared.show(newID != nil ? "Continued in \(targetLabel)" : "Continued in terminal", icon: "arrow.triangle.branch")
             dismiss()
             onContinued(newID)
         } catch {
+            showingPreview = false
             self.error = error.localizedDescription
         }
     }

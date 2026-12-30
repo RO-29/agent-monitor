@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -139,11 +140,11 @@ func (m *OrchManager) routes(mux *http.ServeMux) {
 		var err error
 		out := map[string]any{"ok": true}
 		switch r.PathValue("action") {
-		case "messages":
-			var in struct {
-				Text        string   `json:"text"`
-				Attachments []string `json:"attachments"`
+		case "messages", "steer", "follow-up":
+			if !checkGeneration(w, r, id) {
+				return
 			}
+			var in queueAdd
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
 				orchWriteErr(w, orchBadRequest("bad json"))
 				return
@@ -151,39 +152,19 @@ func (m *OrchManager) routes(mux *http.ServeMux) {
 			if denyBang(w, r, in.Text) {
 				return
 			}
-			var mode string
-			mode, err = m.SendWith(id, in.Text, in.Attachments)
-			out["mode"] = mode
-		case "steer":
-			var in struct {
-				Text        string   `json:"text"`
-				Attachments []string `json:"attachments"`
-			}
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-				orchWriteErr(w, orchBadRequest("bad json"))
-				return
-			}
-			if denyBang(w, r, in.Text) {
-				return
-			}
-			var mode string
-			mode, err = m.Steer(id, in.Text, in.Attachments)
-			out["mode"] = mode
-		case "follow-up":
-			var in struct {
-				Text        string   `json:"text"`
-				Attachments []string `json:"attachments"`
-			}
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-				orchWriteErr(w, orchBadRequest("bad json"))
-				return
-			}
-			if denyBang(w, r, in.Text) {
-				return
-			}
-			var mode string
-			mode, err = m.FollowUp(r.Context(), id, in.Text, in.Attachments)
-			out["mode"] = mode
+			action := r.PathValue("action")
+			var receipt deliveryReceipt
+			receipt, err = m.store.runDelivery(r.Context(), id, in.CommandID, action, in, func(ctx context.Context) (string, error) {
+				switch action {
+				case "messages":
+					return m.SendWith(id, in.Text, in.Attachments)
+				case "steer":
+					return m.Steer(id, in.Text, in.Attachments)
+				default:
+					return m.FollowUp(ctx, id, in.Text, in.Attachments)
+				}
+			})
+			out["mode"], out["receipt"] = receipt.Mode, receipt
 		case "revert":
 			var in orchRevertIn
 			if !decodeOptional(w, r, &in) {
@@ -347,9 +328,7 @@ func (m *OrchManager) routes(mux *http.ServeMux) {
 		writeJSON(w, res)
 	})
 	mux.HandleFunc("POST /api/orch/threads/{id}/queue", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Text string `json:"text"`
-		}
+		var in queueAdd
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
 			orchWriteErr(w, orchBadRequest("bad json"))
 			return
@@ -357,7 +336,20 @@ func (m *OrchManager) routes(mux *http.ServeMux) {
 		if denyBang(w, r, in.Text) {
 			return
 		}
-		res, err := m.NativeQueueAdd(r.Context(), r.PathValue("id"), in.Text)
+		var res map[string]any
+		id := r.PathValue("id")
+		if !checkGeneration(w, r, id) {
+			return
+		}
+		receipt, err := m.store.runDelivery(r.Context(), id, in.CommandID, "native-queue", in.Text, func(ctx context.Context) (string, error) {
+			var err error
+			res, err = m.NativeQueueAdd(ctx, id, in.Text)
+			return "queued", err
+		})
+		if res == nil {
+			res = map[string]any{"ok": true}
+		}
+		res["receipt"] = receipt
 		if err != nil {
 			orchWriteErr(w, err)
 			return

@@ -12,13 +12,14 @@ import { useClaimKeys } from "../keys";
 import "../styles/workspace.css";
 import { IconBtn } from "../components/ui";
 
-type ColKey = "wait" | "ready" | "work" | "review" | "done";
+type ColKey = "wait" | "ready" | "work" | "review" | "recover" | "done";
 const COLS: { key: ColKey; label: string; dot: string; has: (t: BTask) => boolean; drop?: string }[] = [
   { key: "wait", label: "Waiting", dot: "", has: (t) => t.status === "open" && t.blocked },
   { key: "ready", label: "Ready", dot: "need", has: (t) => t.status === "open" && !t.blocked, drop: "reopen" },
   { key: "work", label: "Working", dot: "run", has: (t) => t.status === "claimed" },
   { key: "review", label: "Review", dot: "need", has: (t) => t.status === "review" },
-  { key: "done", label: "Done", dot: "ok", has: (t) => t.status === "done" || t.status === "failed" || t.status === "cancelled", drop: "complete" },
+  { key: "recover", label: "Recover", dot: "err", has: (t) => t.status === "failed" || t.status === "cancelled" },
+  { key: "done", label: "Done", dot: "ok", has: (t) => t.status === "done", drop: "complete" },
 ];
 
 const AGENT_STATE: Partial<Record<OThreadStatus, { text: string; cls: string }>> = {
@@ -63,7 +64,8 @@ async function run(p: Promise<unknown>) {
 
 export default function Tasks() {
   useDocTitle("Tasks");
-  const { tasks, err } = useTasks();
+  const { tasks, err, paused } = useTasks();
+  const [changing, setChanging] = useState(false);
   const [sp, setSp] = useSearchParams();
   const [open, setOpen] = useState<string | null>(() => sp.get("open"));
   const [adding, setAdding] = useState(() => sp.get("new") === "1");
@@ -129,7 +131,13 @@ export default function Tasks() {
     <div className="view tk-view">
       <div className="bbar">
         <b className="hidephone" style={{ fontSize: 14 }}>Tasks</b>
-        <span className="xs muted hidephone">A shared to-do list for your agents. Drag a card to Done or back to Ready.</span>
+        {paused !== undefined && (
+          <button className="btn sm" disabled={changing || !!err} aria-pressed={paused} onClick={async () => {
+            setChanging(true);
+            await run(boardApi.pause(!paused));
+            setChanging(false);
+          }}>{paused ? "Resume new work" : "Pause new work"}</button>
+        )}
         {labels.length > 0 && (
           <select className="tk-sel" value={label} onChange={(e) => setLabel(e.target.value)} aria-label="Only this label">
             <option value="">All labels</option>
@@ -149,6 +157,7 @@ export default function Tasks() {
           </>
         )}
       </div>
+      {paused && <div className="tk-err" role="status">New starts paused. Active attempts continue.</div>}
       {importing && <GhImport onDone={() => setImporting(false)} />}
       {adding && <TaskForm tasks={tasks || []} init={{ title: sp.get("title") || "", body: sp.get("body") || "", cwd: sp.get("cwd") || "" }} onDone={closeForm} />}
       {err && <div className="tk-err">The task board does not answer: {err}</div>}
@@ -206,7 +215,7 @@ function Column({ c, list, open, byId, setOpen, narrow }: { narrow: boolean; c: 
         setOver(false);
         const id = e.dataTransfer.getData("text/x-task");
         const t = byId.get(id);
-        if (!c.drop || !t || c.has(t)) return;
+        if (!c.drop || !t || c.has(t) || t.stopping || t.status === "claimed" || t.requireReview) return;
         e.preventDefault();
         if (c.drop === "reopen" && t.status === "open") return;
         void run(boardApi.act(id, c.drop));
@@ -229,7 +238,7 @@ function Column({ c, list, open, byId, setOpen, narrow }: { narrow: boolean; c: 
 
 function MoveMenu({ t }: { t: BTask }) {
   const to = COLS.filter((c) => c.drop && !c.has(t) && !(c.drop === "reopen" && t.status === "open"));
-  if (!to.length) return null;
+  if (!to.length || t.stopping || t.status === "claimed" || t.requireReview) return null;
   return (
     <select className="tk-move" value="" aria-label={`Move ${t.title}`} onChange={(e) => e.target.value && void run(boardApi.act(t.id, e.target.value))}>
       <option value="">Move to</option>
@@ -274,6 +283,8 @@ function TaskCard({ t, sel, byId, onOpen }: { t: BTask; sel: boolean; byId: Map<
       </div>
       {res && <div className="tk-res">{res}</div>}
       <div className="tk-meta">
+        {t.stopping && <span className="pill">Stopping</span>}
+        {t.requireReview && <span className="pill">Manual review</span>}
         {t.status === "failed" && <span className="pill p-err">failed</span>}
         {t.status === "cancelled" && <span className="pill">cancelled</span>}
         {t.agent && t.status === "open" && <span className="pill p-run">starts {t.agent}</span>}
@@ -284,7 +295,7 @@ function TaskCard({ t, sel, byId, onOpen }: { t: BTask; sel: boolean; byId: Map<
         {t.ext?.startsWith("gh:") && <span className="tk-label">{t.ext.slice(3)}</span>}
         <span className="xs muted ml-auto">{fmtAgo(t.updatedAt, "")}</span>
       </div>
-      {waits.length > 0 && <div className="xs muted tk-wait">Waits for: {waits.map((w) => w.title).join(", ")}</div>}
+      {waits.length > 0 && <div className="xs muted tk-wait">Waits for: {waits.map((w) => w.title + " (" + w.status + ")").join(", ")}</div>}
     </button>
   );
 }
@@ -300,6 +311,12 @@ function TaskDetail({ t, tasks, byId, onClose }: { t: BTask; tasks: BTask[]; byI
     setBusy(false);
   };
   const ready = t.status === "open" && !t.blocked;
+  const descendants = new Set([t.id]);
+  for (let n = 0; n !== descendants.size;) {
+    n = descendants.size;
+    for (const child of tasks) if (child.after.some((id) => descendants.has(id))) descendants.add(child.id);
+  }
+  const children = tasks.filter((x) => x.id !== t.id && descendants.has(x.id) && x.status !== "done");
   if (editing)
     return (
       <aside className="tk-detail" aria-label={`Edit task ${t.title}`}>
@@ -348,25 +365,47 @@ function TaskDetail({ t, tasks, byId, onClose }: { t: BTask; tasks: BTask[]; byI
           <pre className="tk-pre">{t.result}</pre>
         </>
       )}
+      {!!t.attempts?.length && (
+        <details open={t.status === "review"}>
+          <summary>Compare attempts ({t.attempts.length})</summary>
+          {t.attempts.map((a, i) => (
+            <div key={a.id}>
+              <b>#{i + 1} · {a.status}</b> · {fmtAgo(a.startedAt, "")}{" "}
+              {a.threadId && <Link to={`/w/${encodeURIComponent(a.threadId)}`}>Inspect run</Link>}
+              {a.result && <pre className="tk-pre">{a.result}</pre>}
+            </div>
+          ))}
+        </details>
+      )}
+      {children.length > 0 && <div className="xs">Dependent work
+        {children.map((x) => <div key={x.id}><Link to={`/tasks?open=${encodeURIComponent(x.id)}`}>{x.title}</Link> · {x.stopping ? "stopping" : x.blocked ? "blocked" : x.status}</div>)}
+      </div>}
+      {t.stopping && <div role="status">Waiting for the agent to stop.</div>}
+      {t.status === "review" && <div className="xs">Edit the task instructions before requesting changes.{t.agent && " The agent restarts when ready."}</div>}
       <div className="tk-acts">
         {ready && t.cwd && (
           <button className="btn sm" disabled={busy} onClick={() => act("start")}>
             Start {t.agent || "claude"} on it
           </button>
         )}
-        {(t.status === "review" || t.status === "claimed" || ready) && (
+        {(t.status === "review" || (!t.requireReview && ready)) && (
           <button className="btn sm" disabled={busy} onClick={() => act("complete")}>
-            Mark done
+            {t.status === "review" ? "Accept" : "Mark done"}
           </button>
         )}
-        {(t.status === "claimed" || t.status === "review" || t.status === "failed" || t.status === "cancelled" || t.status === "done") && (
+        {(t.status === "review" || t.status === "failed" || t.status === "cancelled" || t.status === "done") && (
           <button className="btn sm" disabled={busy} onClick={() => act("reopen")}>
-            Reopen
+            {t.status === "review" ? "Request changes" : "Reopen"}
           </button>
         )}
         {t.status !== "cancelled" && t.status !== "done" && (
-          <ConfirmInline label="Cancel this task" prompt="Cancel task?" className="btn sm" disabled={busy} onConfirm={() => act("cancel")}>
-            Cancel
+          <ConfirmInline label="Cancel this task" prompt="Stop? Changes will remain." className="btn sm" disabled={busy || t.stopping} onConfirm={() => act("cancel")}>
+            {t.status === "claimed" ? "Stop attempt" : "Cancel"}
+          </ConfirmInline>
+        )}
+        {t.threadId && t.status === "claimed" && (
+          <ConfirmInline label="Stop task tree" prompt="Stop this attempt and its child threads? Changes will remain." className="btn sm" disabled={busy || t.stopping} onConfirm={() => act("cancel-tree")}>
+            Stop task tree
           </ConfirmInline>
         )}
       </div>
@@ -476,6 +515,7 @@ function TaskForm({ tasks, edit, init, onDone }: { tasks: BTask[]; edit?: BTask;
   const [labels, setLabels] = useState((edit?.labels || []).join(", "));
   const [cwd, setCwd] = useState(edit?.cwd || init?.cwd || "");
   const [agent, setAgent] = useState(init?.cwd ? "claude" : "");
+  const [requireReview, setRequireReview] = useState(false);
   const [after, setAfter] = useState<string[]>(edit?.after || []);
   const [busy, setBusy] = useState(false);
   const pending = tasks.filter((t) => t.id !== edit?.id && t.status !== "done" && t.status !== "cancelled");
@@ -487,7 +527,7 @@ function TaskForm({ tasks, edit, init, onDone }: { tasks: BTask[]; edit?: BTask;
       .split(",")
       .map((l) => l.trim())
       .filter(Boolean);
-    const ok = await run(edit ? boardApi.edit(edit.id, { title, body, labels: ls, after }) : boardApi.create({ title, body, labels: ls, cwd, agent, after }));
+    const ok = await run(edit ? boardApi.edit(edit.id, { title, body, labels: ls, after }) : boardApi.create({ title, body, labels: ls, cwd, agent, after, requireReview }));
     setBusy(false);
     if (ok) onDone();
   };
@@ -536,6 +576,7 @@ function TaskForm({ tasks, edit, init, onDone }: { tasks: BTask[]; edit?: BTask;
           </select>
         )}
       </div>
+      {!edit && <label className="xs"><input type="checkbox" checked={requireReview} onChange={(e) => setRequireReview(e.target.checked)} /> Require my acceptance before dependent work starts</label>}
       {pending.length > 0 && (
         <fieldset className="tk-after">
           <legend className="xs muted">Waits for</legend>

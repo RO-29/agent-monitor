@@ -113,6 +113,12 @@ func (f *wave4FakeCodex) handle(m rpcMsg) {
 			"input":               p["input"],
 		}
 		f.queue = append(f.queue, sub)
+		switch os.Getenv("WAVE4_DROP_QUEUE_REPLY") {
+		case "timeout":
+			return
+		case "disconnect":
+			os.Exit(0)
+		}
 		f.notify("thread/queue/changed", map[string]any{"count": len(f.queue)})
 		reply(map[string]any{"queuedSubmission": sub})
 	case "thread/queue/list":

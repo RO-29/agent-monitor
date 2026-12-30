@@ -46,6 +46,7 @@ export interface ResumeCounts {
 }
 
 export interface ResumeJobItem {
+  readiness?: "launched" | "connected" | "ready" | "unverified";
   agentId: string;
   tool: string;
   sessionId: string;

@@ -24,7 +24,7 @@ const base = (sid: string) => `/api/claude-desk/chat/${enc(sid)}`;
 
 export const claudeDeskApi = {
   get: (sid: string) => req<ClaudeDeskChat>("GET", base(sid)),
-  send: (sid: string, text: string) => req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, { text }),
+  send: (sid: string, text: string) => req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, { text, commandId: crypto.randomUUID?.() }),
   stop: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/stop`, {}),
   open: (sid: string, text = "") => req<{ ok: boolean }>("POST", `${base(sid)}/open`, text ? { text } : {}),
   clear: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/clear`, {}),

@@ -101,10 +101,13 @@ struct Approval: Codable, Identifiable, Hashable {
 
     var isPending: Bool { state == "pending" }
     var project: String { (cwd as NSString).lastPathComponent }
-    var canAlways: Bool { kind == "permission" && (alwaysOk ?? (risk != "high")) }
+    var canAlways: Bool { kind == "permission" && alwaysOk == true && ["low", "medium"].contains(risk) }
     var highRisk: Bool { kind == "permission" && risk == "high" }
-    var canWindow: Bool { !isWave5Approval && kind == "permission" && risk != "high" && !sessionId.isEmpty }
-    func needsConfirm(_ b: DecideBody) -> Bool { b.behavior == "allow" && highRisk }
+    var canWindow: Bool { !isWave5Approval && kind == "permission" && ["low", "medium"].contains(risk) && !sessionId.isEmpty }
+    func needsConfirm(_ b: DecideBody) -> Bool {
+        b.behavior == "allow" && kind == "permission" &&
+            (risk != "low" || b.always == true || b.forMinutes != nil || b.applySuggestions == true)
+    }
     var terminalShown: Bool { source == "terminal-shown" }
     /// A card decision was typed into the terminal and waits for the terminal to confirm it.
     var sentToTerminal: Bool { terminalShown && (sentAt ?? 0) > 0 }
@@ -858,6 +861,7 @@ struct CLIQueueView: Decodable {
 // MARK: - Terminal question (a question or plan shown in the Claude Code pane)
 
 struct DaemonQueueItem: Codable, Identifiable, Hashable {
+    var uncertain: Bool?
     var id: String
     var threadId: String
     var text: String
@@ -869,7 +873,15 @@ struct DaemonQueueItem: Codable, Identifiable, Hashable {
     var mode: String?
 }
 
+struct DeliveryReceipt: Decodable, Identifiable {
+    let id: String
+    let state: String
+    let mode: String
+    let updatedAt: Int64
+}
+
 struct QueueResponse: Decodable {
+    var receipts: [DeliveryReceipt]?
     var items: [DaemonQueueItem]?
     var paused: String?
     var terminal: [String]?
@@ -1469,6 +1481,11 @@ struct ThreadDegradedCapability: Decodable, Hashable {
 }
 
 struct ThreadCapabilities: Decodable, Hashable {
+    var controller: String?
+    var machine: String?
+    var nativeId: String?
+    var observedAt: String?
+    var reasons: [String: String]?
     var threadId: String? = nil
     var kind: String? = nil
     var agent: String? = nil
@@ -1492,6 +1509,7 @@ struct ThreadCapabilities: Decodable, Hashable {
     var wave5: ThreadWave5Cap? = nil
 
     private enum K: String, CodingKey {
+        case controller, machine, nativeId, observedAt, reasons
         case threadId, kind, agent, cwd, cwdExists, cwdFallback
         case canSend, canStop, canResume, canQueue, canSteer, canFork, canRevert, canReview, canCompact, canContinueIn
         case controls, context, usage, degraded, wave5
@@ -1499,6 +1517,11 @@ struct ThreadCapabilities: Decodable, Hashable {
 
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
+        controller = try? c.decode(String.self, forKey: .controller)
+        machine = try? c.decode(String.self, forKey: .machine)
+        nativeId = try? c.decode(String.self, forKey: .nativeId)
+        observedAt = try? c.decode(String.self, forKey: .observedAt)
+        reasons = try? c.decode([String: String].self, forKey: .reasons)
         threadId = try? c.decodeIfPresent(String.self, forKey: .threadId)
         kind = try? c.decodeIfPresent(String.self, forKey: .kind)
         agent = try? c.decodeIfPresent(String.self, forKey: .agent)

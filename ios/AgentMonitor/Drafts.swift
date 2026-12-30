@@ -9,6 +9,7 @@ final class DraftStore {
     struct Draft: Codable, Equatable {
         var text: String
         var attachments: [OAttachment] = []
+        var commandId: String?
         var at: Double = Date().timeIntervalSince1970
     }
 
@@ -39,6 +40,20 @@ final class DraftStore {
             map[key] = Draft(text: text, attachments: attachments)
             save()
         }
+    }
+
+    func prepareSend(_ key: String, text: String, attachments: [OAttachment]) -> String {
+        set(key, text: text, attachments: attachments)
+        let id = map[key]?.commandId ?? UUID().uuidString
+        map[key]?.commandId = id
+        flush()
+        return id
+    }
+
+    func releaseCommand(_ key: String, id: String) {
+        guard map[key]?.commandId == id else { return }
+        map[key]?.commandId = nil
+        flush()
     }
 
     func clear(_ key: String) { set(key, text: "") }

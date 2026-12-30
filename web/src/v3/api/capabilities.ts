@@ -76,6 +76,12 @@ export interface ThreadWave5Cap {
 }
 
 export interface ThreadCapabilities {
+  machine?: string;
+  nativeId?: string;
+  generation?: string;
+  observedAt?: string;
+  controller?: string;
+  reasons?: Record<string, string>;
   threadId: string;
   kind: string;
   agent: string;

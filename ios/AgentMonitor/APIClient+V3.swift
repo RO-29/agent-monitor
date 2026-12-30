@@ -281,9 +281,9 @@ extension APIClient {
     }
 
     /// Answers true when Cursor queued the message because its turn still runs; a 409 error means Cursor is idle.
-    func cursorSend(_ sessionID: String, text: String, deliveryMode: String? = nil) async throws -> Bool {
+    func cursorSend(_ sessionID: String, text: String, deliveryMode: String? = nil, commandId: String = UUID().uuidString) async throws -> Bool {
         struct R: Decodable { var status: String? }
-        var body: [String: Any] = ["text": text]
+        var body: [String: Any] = ["text": text, "commandId": commandId]
         if let deliveryMode, !deliveryMode.isEmpty { body["deliveryMode"] = deliveryMode }
         let data = try await post("/api/cursor/chat/\(enc(sessionID))/send", body: body, timeout: 30)
         return (try? JSONDecoder().decode(R.self, from: data))?.status == "queued"
@@ -363,9 +363,9 @@ extension APIClient {
     }
 
     /// Returns true when Claude Desktop queued the message while running.
-    func claudeDeskSend(_ sessionID: String, text: String) async throws -> Bool {
+    func claudeDeskSend(_ sessionID: String, text: String, commandId: String = UUID().uuidString) async throws -> Bool {
         struct R: Decodable { var status: String? }
-        let data = try await post("/api/claude-desk/chat/\(enc(sessionID))/send", body: ["text": text], timeout: 30)
+        let data = try await post("/api/claude-desk/chat/\(enc(sessionID))/send", body: ["text": text, "commandId": commandId], timeout: 30)
         return (try? JSONDecoder().decode(R.self, from: data))?.status == "queued"
     }
 
@@ -574,6 +574,7 @@ struct ResumeJobItem: Decodable, Identifiable, Equatable {
     var title = ""
     var cwd = ""
     var status = ""
+    var readiness = ""
     var reason = ""
     var error = ""
     var hostId = ""
@@ -583,7 +584,7 @@ struct ResumeJobItem: Decodable, Identifiable, Equatable {
     var endedAt: Int64 = 0
 
     private enum K: String, CodingKey {
-        case agentId, tool, sessionId, threadId, title, cwd, status, reason, error, hostId, tmux, attach, startedAt, endedAt
+        case agentId, tool, sessionId, threadId, title, cwd, status, readiness, reason, error, hostId, tmux, attach, startedAt, endedAt
     }
 
     init(from d: Decoder) throws {
@@ -595,6 +596,7 @@ struct ResumeJobItem: Decodable, Identifiable, Equatable {
         title = (try? c.decode(String.self, forKey: .title)) ?? ""
         cwd = (try? c.decode(String.self, forKey: .cwd)) ?? ""
         status = (try? c.decode(String.self, forKey: .status)) ?? ""
+        readiness = (try? c.decode(String.self, forKey: .readiness)) ?? ""
         reason = (try? c.decode(String.self, forKey: .reason)) ?? ""
         error = (try? c.decode(String.self, forKey: .error)) ?? ""
         hostId = (try? c.decode(String.self, forKey: .hostId)) ?? ""

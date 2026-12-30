@@ -92,6 +92,12 @@ func main() {
 			// agent-monitor resolve <alias|id|pane|sid-prefix>
 			runResolveCmd(os.Args[2:])
 			return
+		case "control":
+			if err := controlCmd(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		case "read":
 			// agent-monitor read <recipient> [lines]
 			runReadCmd(os.Args[2:])

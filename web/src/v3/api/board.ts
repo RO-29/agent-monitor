@@ -21,6 +21,9 @@ export interface BTask {
   createdAt: number;
   updatedAt: number;
   blocked: boolean;
+  stopping?: boolean;
+  requireReview?: boolean;
+  attempts?: { id: string; threadId?: string; startedAt: number; endedAt?: number; status: string; result?: string }[];
 }
 export interface BEvent {
   seq: number;
@@ -44,9 +47,10 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
 }
 
 export const boardApi = {
-  list: () => call<{ tasks: BTask[] }>("GET", "/api/board/tasks").then((r) => r.tasks || []),
+  list: () => call<{ tasks: BTask[]; paused?: boolean }>("GET", "/api/board/tasks"),
+  pause: (paused: boolean) => call("POST", "/api/board/pause", { paused }),
   get: (id: string) => call<{ task: BTask; events: BEvent[] }>("GET", `/api/board/tasks/${encodeURIComponent(id)}`),
-  create: (b: { title: string; body?: string; labels?: string[]; after?: string[]; cwd?: string; agent?: string }) => call<{ task: BTask }>("POST", "/api/board/tasks", b),
+  create: (b: { title: string; body?: string; labels?: string[]; after?: string[]; cwd?: string; agent?: string; requireReview?: boolean }) => call<{ task: BTask }>("POST", "/api/board/tasks", b),
   act: (id: string, action: string, text = "") => call<{ task: BTask }>("POST", `/api/board/tasks/${encodeURIComponent(id)}/${action}`, { text }),
   importGitHub: (repo: string, label?: string) => call<{ created: number; skipped: number; errors: string[] }>("POST", "/api/board/import/github", { repo, label, state: "open" }),
   commentGitHub: (id: string, text: string) => call<{ ok: boolean }>("POST", `/api/board/tasks/${encodeURIComponent(id)}/github-comment`, { text }),
@@ -54,22 +58,24 @@ export const boardApi = {
 };
 
 // One shared copy of the list for the Tasks view and the top bar count.
-let tasks: BTask[] | null = null;
-let err = "";
+let snapshot: { tasks: BTask[] | null; paused?: boolean; err: string } = { tasks: null, err: "" };
+let generation = 0;
 const subs = new Set<() => void>();
 let users = 0;
 let stop: (() => void) | null = null;
 const emit = () => subs.forEach((f) => f());
 
 export function reloadTasks() {
+  const seq = ++generation;
   return boardApi.list().then(
     (t) => {
-      tasks = t;
-      err = "";
+      if (seq !== generation) return;
+      snapshot = { tasks: t.tasks || [], paused: t.paused, err: "" };
       emit();
     },
     (e: Error) => {
-      err = e.message;
+      if (seq !== generation) return;
+      snapshot = { ...snapshot, err: e.message };
       emit();
     },
   );
@@ -100,7 +106,7 @@ function arm() {
   };
 }
 
-export function useTasks(): { tasks: BTask[] | null; err: string } {
+export function useTasks() {
   useEffect(() => {
     if (users++ === 0) stop = arm();
     return () => {
@@ -112,9 +118,9 @@ export function useTasks(): { tasks: BTask[] | null; err: string } {
   }, []);
   const snap = useSyncExternalStore(
     (f) => (subs.add(f), () => subs.delete(f)),
-    () => tasks,
+    () => snapshot,
   );
-  return { tasks: snap, err };
+  return snap;
 }
 
 /** Tasks that wait for a person: an agent stopped and its result needs a look. */

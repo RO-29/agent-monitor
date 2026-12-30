@@ -55,7 +55,7 @@ export type CursorNativeQueueAction = "steer" | "send_now" | "edit" | "remove" |
 export const cursorApi = {
   get: (sid: string) => req<CursorChat>("GET", base(sid)),
   send: (sid: string, text: string, deliveryMode?: "send" | "queue" | "steer") =>
-    req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, deliveryMode ? { text, deliveryMode } : { text }),
+    req<{ status: "sent" | "queued" }>("POST", `${base(sid)}/send`, { text, deliveryMode, commandId: crypto.randomUUID?.() }),
   stop: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/stop`, {}),
   stopSubagents: (sid: string) => req<{ ok: boolean }>("POST", `${base(sid)}/stop-subagents`, {}),
   resume: (sid: string, key?: string) =>

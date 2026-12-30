@@ -220,7 +220,7 @@ export function PeerChat({ row, onBack }: { row: WRow; onBack?: () => void }) {
           <span className="wchip">{agentName(row.agent)} on {machine}</span>
           <span className="sp" />
           <button className="wsend" onClick={() => void send()} disabled={busy || !text.trim()} aria-label="Send" title="Send (⌘↵)">
-            ↑
+            Send
           </button>
         </Composer>
       ) : (

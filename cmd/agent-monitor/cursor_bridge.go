@@ -202,7 +202,7 @@ func cursorUnixHTTPClient(socketPath string, timeout time.Duration) (*http.Clien
 		},
 		DisableKeepAlives: true,
 	}
-	return &http.Client{Timeout: timeout, Transport: tr}, tr
+	return &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, tr
 }
 
 func cursorDesktopBridgePost(ctx context.Context, desc cursorDesktopBridgeDescriptor, payload any, out any) error {
@@ -317,38 +317,35 @@ func cursorDesktopBridgeSend(ctx context.Context, threadID, text string, force b
 		"text":     text,
 		"force":    force,
 	}
-	var lastRes cursorBridgeSendResult
-	var lastErr error
-	hasRes := false
-	for _, d := range descs {
-		var res cursorBridgeSendResult
-		if err := cursorDesktopBridgePost(ctx, d, req, &res); err != nil {
-			lastErr = err
-			continue
+	owner := 0
+	if len(descs) > 1 {
+		owner = -1
+		for i, d := range descs {
+			var list struct {
+				Threads []cursorBridgeThread `json:"threads"`
+			}
+			if err := cursorDesktopBridgePost(ctx, d, map[string]any{"type": "listThreads"}, &list); err != nil {
+				return cursorBridgeSendResult{}, errors.New("could not verify the Cursor thread owner")
+			}
+			for _, th := range list.Threads {
+				if th.ID == threadID {
+					if owner >= 0 {
+						return cursorBridgeSendResult{}, errors.New("multiple Cursor windows own this thread")
+					}
+					owner = i
+					break
+				}
+			}
 		}
-		if res.Status == "" {
-			lastErr = errors.New("desktopBridge returned empty send status")
-			continue
-		}
-		lastRes, hasRes = res, true
-		switch res.Status {
-		case "submitted", "queued", "not-sendable":
-			return res, nil
-		case "unknown-thread":
-			continue
-		case "error", "timeout":
-			continue
-		default:
-			return res, nil
+		if owner < 0 {
+			return cursorBridgeSendResult{Status: "unknown-thread"}, nil
 		}
 	}
-	if hasRes {
-		return lastRes, nil
+	var res cursorBridgeSendResult
+	if err := cursorDesktopBridgePost(ctx, descs[owner], req, &res); err != nil {
+		return cursorBridgeSendResult{}, errors.New("Cursor delivery unknown. Check the thread before sending again")
 	}
-	if lastErr != nil {
-		return cursorBridgeSendResult{}, lastErr
-	}
-	return cursorBridgeSendResult{Status: "unknown-thread"}, nil
+	return res, nil
 }
 
 // cursorInstalledAppBundles returns installed Cursor or Grok Build macOS app bundles.

@@ -264,14 +264,15 @@ var peerRoutes = []struct {
 	{"GET", regexp.MustCompile(`^(needs-you|sessions|health|usage/limits|v3/threads|orch/threads|bg/running|bg/output)$`)},
 	{"GET", regexp.MustCompile(`^session/[A-Za-z0-9:._-]{1,120}/(items|place|cli-queue|children|question|resolve)$`)},
 	{"GET", regexp.MustCompile(`^session/[A-Za-z0-9:._-]{1,120}/children/[A-Za-z0-9:._-]{1,120}/items$`)},
+	{"GET", regexp.MustCompile(`^(thread|session)/[A-Za-z0-9:._-]{1,120}/capabilities$`)},
 	{"GET", regexp.MustCompile(`^(queue|orch/threads)/[A-Za-z0-9:._-]{1,120}$`)},
 	{"GET", regexp.MustCompile(`^orch/threads/[A-Za-z0-9:._-]{1,120}/messages$`)},
-	{"POST", regexp.MustCompile(`^approvals/[A-Za-z0-9_-]{1,80}/decide$`)},
+	{"POST", regexp.MustCompile(`^approvals/([A-Za-z0-9_-]{1,80}|codex-hook:[A-Za-z0-9_-]{1,80}|codex-bridge:[1-9][0-9]{0,9}:(s:[A-Za-z0-9_.-]{1,128}|n:-?[0-9]{1,20})|cursor-daemon:[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_.-]{1,128})/decide$`)},
 	{"POST", regexp.MustCompile(`^session/prompt/[A-Za-z0-9:._-]{1,120}$`)},
 	{"POST", regexp.MustCompile(`^session/resume/[A-Za-z0-9:._-]{1,120}$`)},
 	{"POST", regexp.MustCompile(`^session/[A-Za-z0-9:._-]{1,120}/(answer|cli-queue/send|cli-queue/clear-draft)$`)},
 	{"POST", regexp.MustCompile(`^queue/[A-Za-z0-9:._-]{1,120}$`)},
-	{"POST", regexp.MustCompile(`^orch/continue$`)},
+	{"POST", regexp.MustCompile(`^orch/continue(/preview)?$`)},
 	{"POST", regexp.MustCompile(`^bg/stop$`)},
 	{"POST", regexp.MustCompile(`^orch/threads/[A-Za-z0-9:._-]{1,120}/interrupt$`)},
 }
@@ -346,6 +347,9 @@ func servePeerProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Header.Set("Authorization", "Bearer "+p.Token)
 	req.Header.Set("Accept", "application/json")
+	if g := r.Header.Get("X-Agent-Generation"); g != "" {
+		req.Header.Set("X-Agent-Generation", g)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

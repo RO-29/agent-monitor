@@ -968,7 +968,8 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/claude-desk/chat/{id}/send", func(w http.ResponseWriter, r *http.Request) {
 		rawID := claudeDesktopRawID(r.PathValue("id"))
 		var in struct {
-			Text string `json:"text"`
+			CommandID string `json:"commandId"`
+			Text      string `json:"text"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, claudeDeskMsgMax+1024)).Decode(&in); err != nil {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
@@ -983,27 +984,35 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "text too long"})
 			return
 		}
-		if claudeDeskSessionRunning(rawID) {
-			claudeDeskEnqueue(rawID, text)
-			writeJSON(w, map[string]any{"status": "queued"})
+		thread := sid(ToolClaude, rawID)
+		if !checkGeneration(w, r, thread) {
 			return
 		}
-		_, _, _, ready := claudeDeskAXStatus(time.Now())
-		if !ready {
-			writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{"error": "AgentMonitor.app Accessibility bridge for Claude Desktop is not ready"})
+		receipt, err := watchedDelivery(r, thread, in.CommandID, "claude-desktop", text, func() (string, error) {
+			if claudeDeskSessionRunning(rawID) {
+				claudeDeskEnqueue(rawID, text)
+				return "queued", nil
+			}
+			_, _, _, ready := claudeDeskAXStatus(time.Now())
+			if !ready {
+				return "", &orchHTTPError{http.StatusServiceUnavailable, "AgentMonitor.app Accessibility bridge for Claude Desktop is not ready"}
+			}
+			if _, err := claudeDeskAXCallOp(claudeDeskAXOp{
+				Op:        "send",
+				SessionID: rawID,
+				Title:     claudeDeskSessionTitle(rawID),
+				Text:      text,
+			}, 15*time.Second); err != nil {
+				return "", &orchHTTPError{http.StatusBadGateway, err.Error()}
+			}
+			publishClaudeDeskChat(rawID)
+			return "sent", nil
+		})
+		if err != nil {
+			orchWriteErr(w, err)
 			return
 		}
-		if _, err := claudeDeskAXCallOp(claudeDeskAXOp{
-			Op:        "send",
-			SessionID: rawID,
-			Title:     claudeDeskSessionTitle(rawID),
-			Text:      text,
-		}, 15*time.Second); err != nil {
-			writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
-			return
-		}
-		publishClaudeDeskChat(rawID)
-		writeJSON(w, map[string]any{"status": "sent"})
+		writeJSON(w, map[string]any{"status": receipt.Mode, "receipt": receipt})
 	})
 
 	mux.HandleFunc("POST /api/claude-desk/chat/{id}/stop", func(w http.ResponseWriter, r *http.Request) {

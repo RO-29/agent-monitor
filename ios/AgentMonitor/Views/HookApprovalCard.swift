@@ -81,7 +81,7 @@ struct HookApprovalCard: View {
             }
         }
         .confirmationDialog(
-            "Allow high-risk action?",
+            "Confirm this permission?",
             isPresented: Binding(get: { confirmPending != nil }, set: { if !$0 { confirmPending = nil } }),
             titleVisibility: .visible
         ) {
@@ -137,6 +137,23 @@ struct HookApprovalCard: View {
                 RiskBadge(risk: a.risk)
                 Text(a.displayTool).font(Typo.mono(12, .medium)).foregroundStyle(Tok.fg2).lineLimit(1)
             }
+            if !a.riskReason.isEmpty && a.risk != "low" {
+                (Text("Why \(a.risk) risk: ").bold() + Text(a.riskReason))
+                    .font(Typo.ui(12.5))
+                    .foregroundStyle(a.risk == "high" ? Tok.err : Tok.fg2)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(a.risk == "high" ? Tok.err.opacity(0.5) : Tok.line, lineWidth: 1))
+            }
+            let diff = EditDiff.lines(tool: a.toolName, input: a.input)
+            if let diff {
+                EditDiffView(lines: diff)
+            }
+            AskPre(text: a.command ?? a.summary, lines: diff == nil ? 12 : 2)
+                .contextMenu {
+                    Button { UIPasteboard.general.string = a.command ?? a.summary } label: { Label("Copy", systemImage: "doc.on.doc") }
+                }
             if let opts = a.options, !opts.isEmpty {
                 // ACP agents offer their own option list; keep secondary deny and terminal controls.
                 VStack(spacing: Tok.s2) {
@@ -157,7 +174,7 @@ struct HookApprovalCard: View {
                 }
             } else {
                 ActionRow {
-                    Button { send(.allow()) } label: { Label("Allow", systemImage: "checkmark") }
+                    Button { send(.allow()) } label: { Label("Allow once", systemImage: "checkmark") }
                     .buttonStyle(.am(.allow, big: true, full: true))
                     .keyboardShortcut(isFirstCard ? KeyboardShortcut("y", modifiers: .command) : nil)
                     .hoverEffect(.highlight)
@@ -168,23 +185,6 @@ struct HookApprovalCard: View {
                 }
                 .disabled(locked)
             }
-            if !a.riskReason.isEmpty && a.risk != "low" {
-                (Text("Why \(a.risk) risk: ").bold() + Text(a.riskReason))
-                    .font(Typo.ui(12.5))
-                    .foregroundStyle(a.risk == "high" ? Tok.err : Tok.fg2)
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Tok.panel, in: RoundedRectangle(cornerRadius: Radius.row))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.row).stroke(a.risk == "high" ? Tok.err.opacity(0.5) : Tok.line, lineWidth: 1))
-            }
-            let diff = EditDiff.lines(tool: a.toolName, input: a.input)
-            if let diff {
-                EditDiffView(lines: diff)
-            }
-            AskPre(text: a.command ?? a.summary, lines: diff == nil ? 12 : 2)
-                .contextMenu {
-                    Button { UIPasteboard.general.string = a.command ?? a.summary } label: { Label("Copy", systemImage: "doc.on.doc") }
-                }
             if let notes = a.notes?.filter({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }), !notes.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
@@ -219,7 +219,7 @@ struct HookApprovalCard: View {
                     .buttonStyle(.am(.normal, big: true, full: true))
                     .disabled(locked)
                 }
-                if a.agent == "claude", !a.highRisk, !a.suggestionTexts.isEmpty {
+                if a.agent == "claude", ["low", "medium"].contains(a.risk), !a.suggestionTexts.isEmpty {
                     let preview = a.suggestionTexts.joined(separator: "; ")
                     VStack(alignment: .leading, spacing: 4) {
                         Button {
@@ -640,7 +640,7 @@ struct HookApprovalCard: View {
         case ("plan", "allow"): return "Approve plan"
         case ("plan", _): return "Keep planning"
         case ("question", _): return "Decline"
-        case (_, "allow"): return b.applySuggestions == true ? "Always (Claude rule)" : b.always == true ? "Always allow" : "Allow"
+        case (_, "allow"): return b.applySuggestions == true ? "Always (Claude rule)" : b.always == true ? "Always allow" : "Allow once"
         case (_, "terminal"): return "Answer in terminal"
         default: return "Deny"
         }

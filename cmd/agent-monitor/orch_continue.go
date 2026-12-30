@@ -193,14 +193,15 @@ func sessionLive(s *Session, storeID string) bool {
 }
 
 type orchContinue struct {
-	SessionID      string `json:"sessionId"`
-	Cwd            string `json:"cwd,omitempty"`
-	Prompt         string `json:"prompt,omitempty"`
-	FollowUp       string `json:"followUp,omitempty"`
-	TargetAgent    string `json:"targetAgent,omitempty"`
-	Model          string `json:"model,omitempty"`
-	Mode           string `json:"mode,omitempty"`
-	PermissionMode string `json:"permissionMode,omitempty"`
+	ExpectedPrompt *string `json:"expectedPrompt,omitempty"`
+	SessionID      string  `json:"sessionId"`
+	Cwd            string  `json:"cwd,omitempty"`
+	Prompt         string  `json:"prompt,omitempty"`
+	FollowUp       string  `json:"followUp,omitempty"`
+	TargetAgent    string  `json:"targetAgent,omitempty"`
+	Model          string  `json:"model,omitempty"`
+	Mode           string  `json:"mode,omitempty"`
+	PermissionMode string  `json:"permissionMode,omitempty"`
 }
 
 func (m *OrchManager) handoffSourceItems(w *orchWatched) []*OItem {
@@ -504,6 +505,9 @@ func (m *OrchManager) continueResolved(res *resolvedContinue) (*OThread, bool, e
 	in, w := res.in, res.w
 	destAgent, permMode, userPrompt := res.destAgent, res.permMode, res.userPrompt
 
+	if res.nativeResume && in.ExpectedPrompt != nil && *in.ExpectedPrompt != userPrompt {
+		return nil, false, orchConflict("The resume prompt changed. Preview it again.")
+	}
 	if !res.nativeResume {
 		cwd := firstOf(res.cwd, homeDir())
 		create := orchCreate{
@@ -521,11 +525,15 @@ func (m *OrchManager) continueResolved(res *resolvedContinue) (*OThread, bool, e
 		if destAgent == "codex" && create.PermissionMode != "" {
 			th.PermissionMode = create.PermissionMode
 		}
+		handoff := m.buildCrossAgentHandoff(w, th.Cwd, userPrompt)
+		if in.ExpectedPrompt != nil && *in.ExpectedPrompt != handoff {
+			return nil, false, orchConflict("The context changed. Preview it again.")
+		}
 		th.Title = firstOf(orchTitle(w.Title), orchTitle(userPrompt))
 		if err := m.insertThread(th); err != nil {
 			return nil, false, err
 		}
-		handoff := m.buildCrossAgentHandoff(w, th.Cwd, userPrompt)
+
 		if _, err := m.Send(th.ID, handoff); err != nil {
 			return nil, true, err
 		}
@@ -591,7 +599,7 @@ func (m *OrchManager) continueResolved(res *resolvedContinue) (*OThread, bool, e
 }
 
 func (m *OrchManager) continueRoute(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/orch/continue", func(w http.ResponseWriter, r *http.Request) {
+	handle := func(w http.ResponseWriter, r *http.Request) {
 		var in orchContinue
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
 			orchWriteErr(w, orchBadRequest("bad json"))
@@ -613,6 +621,15 @@ func (m *OrchManager) continueRoute(mux *http.ServeMux) {
 			return
 		}
 		if denyNoApprovals(w, r, res.approvalPolicy, res.permMode, res.sandbox) {
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/preview") {
+			prompt := res.userPrompt
+			if !res.nativeResume {
+				prompt = m.buildCrossAgentHandoff(res.w, firstOf(res.cwd, homeDir()), prompt)
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, map[string]any{"prompt": prompt, "nativeResume": res.nativeResume, "agent": res.destAgent, "source": in.SessionID})
 			return
 		}
 		th, created, err := m.continueResolved(res)
@@ -648,5 +665,7 @@ func (m *OrchManager) continueRoute(mux *http.ServeMux) {
 			code = http.StatusCreated
 		}
 		writeJSONStatus(w, code, map[string]any{"thread": th})
-	})
+	}
+	mux.HandleFunc("POST /api/orch/continue", handle)
+	mux.HandleFunc("POST /api/orch/continue/preview", handle)
 }

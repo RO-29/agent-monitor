@@ -3,7 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
-
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -16,22 +16,27 @@ import (
 
 // BTask is one item on the task board. Agents claim it for a lease, post updates and complete it.
 type BTask struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Body      string   `json:"body,omitempty"`
-	Labels    []string `json:"labels"`
-	After     []string `json:"after"`
-	Status    string   `json:"status"` // open | claimed | review | done | failed | cancelled
-	Claimer   string   `json:"claimer,omitempty"`
-	LeaseTill int64    `json:"leaseUntil,omitempty"`
-	Result    string   `json:"result,omitempty"`
-	Cwd       string   `json:"cwd,omitempty"`
-	Agent     string   `json:"agent,omitempty"` // set: the daemon starts this agent when the task is ready
-	Workspace string   `json:"workspace,omitempty"`
-	ThreadID  string   `json:"threadId,omitempty"`
-	Ext       string   `json:"ext,omitempty"` // external key, for example gh:owner/name#123
-	CreatedAt int64    `json:"createdAt"`
-	UpdatedAt int64    `json:"updatedAt"`
+	ID            string         `json:"id"`
+	Title         string         `json:"title"`
+	Body          string         `json:"body,omitempty"`
+	Labels        []string       `json:"labels"`
+	After         []string       `json:"after"`
+	Status        string         `json:"status"` // open | claimed | review | done | failed | cancelled
+	Claimer       string         `json:"claimer,omitempty"`
+	LeaseTill     int64          `json:"leaseUntil,omitempty"`
+	Result        string         `json:"result,omitempty"`
+	Cwd           string         `json:"cwd,omitempty"`
+	Agent         string         `json:"agent,omitempty"` // set: the daemon starts this agent when the task is ready
+	Workspace     string         `json:"workspace,omitempty"`
+	ThreadID      string         `json:"threadId,omitempty"`
+	Ext           string         `json:"ext,omitempty"` // external key, for example gh:owner/name#123
+	CreatedAt     int64          `json:"createdAt"`
+	UpdatedAt     int64          `json:"updatedAt"`
+	RequireReview bool           `json:"requireReview,omitempty"`
+	Attempts      []boardAttempt `json:"attempts,omitempty"`
+	Stopping      bool           `json:"stopping,omitempty"`
+	StopTree      bool           `json:"stopTree,omitempty"`
+	FinishAs      string         `json:"finishAs,omitempty"`
 	// Derived on read.
 	Blocked bool `json:"blocked"`
 }
@@ -45,9 +50,10 @@ type BEvent struct {
 }
 
 type boardStore struct {
-	mu  sync.Mutex
-	db  *sql.DB
-	now func() int64
+	mu        sync.Mutex
+	db        *sql.DB
+	now       func() int64
+	launching map[string]bool
 }
 
 var board *boardStore
@@ -65,6 +71,8 @@ func openBoard(dir string) (*boardStore, error) {
 	}
 	db.SetMaxOpenConns(1)
 	for _, q := range []string{
+		`CREATE TABLE IF NOT EXISTS board_settings(id INTEGER PRIMARY KEY, paused INTEGER NOT NULL)`,
+		`INSERT OR IGNORE INTO board_settings VALUES(1,0)`,
 		`CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, created_at INTEGER, json TEXT)`,
 		`CREATE TABLE IF NOT EXISTS task_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, at INTEGER, who TEXT, kind TEXT, text TEXT)`,
 		`CREATE INDEX IF NOT EXISTS task_events_task ON task_events(task_id, seq)`,
@@ -74,11 +82,17 @@ func openBoard(dir string) (*boardStore, error) {
 			return nil, err
 		}
 	}
-	return &boardStore{db: db, now: func() int64 { return time.Now().UnixMilli() }}, nil
+	return &boardStore{db: db, launching: make(map[string]bool), now: func() int64 { return time.Now().UnixMilli() }}, nil
 }
 
 func (b *boardStore) all() ([]BTask, error) {
-	rows, err := b.db.Query(`SELECT json FROM tasks ORDER BY created_at`)
+	return boardRows(b.db)
+}
+
+func boardRows(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}) ([]BTask, error) {
+	rows, err := db.Query(`SELECT json FROM tasks ORDER BY created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -87,9 +101,13 @@ func (b *boardStore) all() ([]BTask, error) {
 	for rows.Next() {
 		var js string
 		var t BTask
-		if rows.Scan(&js) == nil && json.Unmarshal([]byte(js), &t) == nil {
-			out = append(out, t)
+		if err := rows.Scan(&js); err != nil {
+			return nil, err
 		}
+		if err := json.Unmarshal([]byte(js), &t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
 	}
 	return out, rows.Err()
 }
@@ -97,7 +115,10 @@ func (b *boardStore) all() ([]BTask, error) {
 func (b *boardStore) get(id string) (*BTask, error) {
 	var js string
 	if err := b.db.QueryRow(`SELECT json FROM tasks WHERE id=?`, id).Scan(&js); err != nil {
-		return nil, &orchHTTPError{404, "no task " + id}
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, &orchHTTPError{404, "no task " + id}
+		}
+		return nil, err
 	}
 	var t BTask
 	if err := json.Unmarshal([]byte(js), &t); err != nil {
@@ -107,10 +128,17 @@ func (b *boardStore) get(id string) (*BTask, error) {
 }
 
 func (b *boardStore) put(t *BTask) error {
+	return b.writeTask(b.db, t)
+}
+
+func (b *boardStore) writeTask(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, t *BTask) error {
 	t.UpdatedAt = b.now()
+	t.syncAttempt()
 	t.Blocked = false
 	js, _ := json.Marshal(t)
-	_, err := b.db.Exec(`INSERT INTO tasks(id, created_at, json) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json`, t.ID, t.CreatedAt, string(js))
+	_, err := db.Exec(`INSERT INTO tasks(id, created_at, json) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json`, t.ID, t.CreatedAt, string(js))
 	return err
 }
 
@@ -143,10 +171,13 @@ func (b *boardStore) derive(ts []BTask) []BTask {
 	now := b.now()
 	for i := range ts {
 		t := &ts[i]
-		if t.Status == "claimed" && t.ThreadID == "" && t.LeaseTill > 0 && t.LeaseTill < now {
-			b.event(t.ID, t.Claimer, "expired", "the lease ended with no renew")
+		if t.Status == "claimed" && t.ThreadID == "" && t.LeaseTill > 0 && t.LeaseTill <= now {
+			who := t.Claimer
+			t.endAttempt("expired", now)
 			t.Status, t.Claimer, t.LeaseTill = "open", "", 0
-			_ = b.put(t)
+			if b.put(t) == nil {
+				b.event(t.ID, who, "expired", "the lease ended with no renew")
+			}
 		}
 		for _, a := range t.After {
 			if !done[a] {
@@ -168,14 +199,15 @@ func (b *boardStore) list() ([]BTask, error) {
 }
 
 type boardCreateIn struct {
-	Title     string   `json:"title"`
-	Body      string   `json:"body"`
-	Labels    []string `json:"labels"`
-	After     []string `json:"after"`
-	Cwd       string   `json:"cwd"`
-	Agent     string   `json:"agent"`
-	Workspace string   `json:"workspace"`
-	Who       string   `json:"who"`
+	RequireReview bool     `json:"requireReview"`
+	Title         string   `json:"title"`
+	Body          string   `json:"body"`
+	Labels        []string `json:"labels"`
+	After         []string `json:"after"`
+	Cwd           string   `json:"cwd"`
+	Agent         string   `json:"agent"`
+	Workspace     string   `json:"workspace"`
+	Who           string   `json:"who"`
 }
 
 func (b *boardStore) create(in boardCreateIn) (*BTask, error) {
@@ -197,7 +229,7 @@ func (b *boardStore) create(in boardCreateIn) (*BTask, error) {
 		}
 	}
 	now := b.now()
-	t := &BTask{ID: orchID("tk_"), Title: bclip(in.Title, 200), Body: bclip(in.Body, 20000), Labels: cleanLabels(in.Labels), After: in.After, Status: "open", Cwd: in.Cwd, Agent: in.Agent, Workspace: in.Workspace, CreatedAt: now}
+	t := &BTask{RequireReview: in.RequireReview, ID: orchID("tk_"), Title: bclip(in.Title, 200), Body: bclip(in.Body, 20000), Labels: cleanLabels(in.Labels), After: in.After, Status: "open", Cwd: in.Cwd, Agent: in.Agent, Workspace: in.Workspace, CreatedAt: now}
 	if t.After == nil {
 		t.After = []string{}
 	}
@@ -262,6 +294,7 @@ func (b *boardStore) claimLocked(t *BTask, who string, lease int64) (*BTask, err
 		lease = boardLeaseDefault
 	}
 	t.Status, t.Claimer, t.LeaseTill = "claimed", whoOr(who), b.now()+min(lease, boardLeaseMax)
+	t.beginAttempt(b.now(), "")
 	if err := b.put(t); err != nil {
 		return nil, err
 	}
@@ -277,22 +310,44 @@ func (b *boardStore) act(id, action, who, text string, lease int64) (*BTask, err
 	if err != nil {
 		return nil, err
 	}
+	if t.Status == "claimed" && t.ThreadID == "" && t.LeaseTill > 0 && t.LeaseTill <= b.now() {
+		b.derive([]BTask{*t})
+		t, err = b.get(id)
+		if err != nil {
+			return nil, err
+		}
+		if t.Status == "claimed" {
+			return nil, &orchHTTPError{409, "the claim expired"}
+		}
+	}
 	who = whoOr(who)
 	holder := t.Claimer == who || who == "you"
 	conflict := func(msg string) (*BTask, error) { return nil, &orchHTTPError{409, msg} }
-	switch action {
-	case "claim":
-		ts, _ := b.all()
+	driven := t.Status == "claimed" && (t.ThreadID != "" || t.Claimer == "starting")
+	if t.Stopping && action != "post" && action != "cancel" && action != "cancel-tree" {
+		return conflict("wait for the agent to stop")
+	}
+	if action == "claim" || action == "complete" {
+		ts, err := b.all()
+		if err != nil {
+			return nil, err
+		}
 		for _, x := range b.derive(ts) {
 			if x.ID == id && x.Blocked {
 				return conflict("this task waits for another task")
 			}
 		}
+	}
+	switch action {
+	case "claim":
 		if t.Status != "open" {
 			return conflict("the task is " + t.Status)
 		}
 		return b.claimLocked(t, who, lease)
 	case "renew":
+		if driven {
+			return conflict("a driven task does not use a claim lease")
+		}
 		if t.Status != "claimed" || !holder {
 			return conflict("you do not hold this task")
 		}
@@ -308,28 +363,68 @@ func (b *boardStore) act(id, action, who, text string, lease int64) (*BTask, err
 		if t.Status != "claimed" && t.Status != "review" && t.Status != "open" {
 			return conflict("the task is " + t.Status)
 		}
-		if t.Status == "claimed" && !holder {
+		if who != "you" && (t.Status != "claimed" || !holder) {
 			return conflict("you do not hold this task")
 		}
-		t.Status, t.LeaseTill = map[string]string{"complete": "done", "fail": "failed"}[action], 0
-		if text != "" {
+		if t.RequireReview && action == "complete" && t.Status == "open" {
+			return conflict("submit a result for review first")
+		}
+		if strings.TrimSpace(text) != "" {
 			t.Result = bclip(text, 20000)
 		}
+		next := map[string]string{"complete": "done", "fail": "failed"}[action]
+		if t.RequireReview && action == "complete" {
+			if t.Result == "" {
+				return conflict("a review requires evidence from this attempt")
+			}
+			if t.Status != "review" {
+				next = "review"
+			}
+		}
+		if driven {
+			t.FinishAs = next
+			action = "propose"
+		} else {
+			t.Status, t.LeaseTill = next, 0
+			if next == "review" {
+				action = "propose"
+			}
+		}
 	case "release", "reopen":
+		if driven {
+			return conflict("stop the agent before reopening the task")
+		}
 		if action == "release" && (t.Status != "claimed" || !holder) {
 			return conflict("you do not hold this task")
 		}
-		t.Status, t.Claimer, t.LeaseTill, t.ThreadID = "open", "", 0, ""
-	case "cancel":
-		t.Status, t.LeaseTill = "cancelled", 0
+		if action == "reopen" && t.Status == "claimed" {
+			return conflict("release the claim first")
+		}
+		t.endAttempt("released", b.now())
+		t.Status, t.Claimer, t.LeaseTill, t.ThreadID, t.Result, t.FinishAs = "open", "", 0, "", "", ""
+	case "cancel", "cancel-tree":
+		if driven {
+			t.Stopping = true
+			t.StopTree = t.StopTree || action == "cancel-tree"
+			action = "stop"
+		} else {
+			if t.Status == "done" || t.Status == "failed" {
+				return conflict("the task is " + t.Status)
+			}
+			t.Status, t.LeaseTill = "cancelled", 0
+			action = "cancel"
+		}
 	default:
 		return nil, orchBadRequest("unknown action " + action)
 	}
 	if err := b.put(t); err != nil {
 		return nil, err
 	}
-	kind := map[string]string{"complete": "completed", "fail": "failed", "release": "released", "cancel": "cancelled", "reopen": "reopened", "renew": "renewed", "post": "post"}[action]
+	kind := map[string]string{"stop": "stop-requested", "propose": "proposed", "complete": "completed", "fail": "failed", "release": "released", "cancel": "cancelled", "reopen": "reopened", "renew": "renewed", "post": "post"}[action]
 	b.event(t.ID, who, kind, text)
+	if action == "stop" && !b.launching[t.ThreadID] && orchMgr != nil {
+		go b.stop(*t)
+	}
 	return t, nil
 }
 
@@ -360,7 +455,10 @@ func (b *boardStore) edit(id, who string, e boardEdit) (*BTask, error) {
 	if e.Labels != nil {
 		t.Labels = cleanLabels(*e.Labels)
 	}
-	if e.After != nil {
+	if e.After != nil && !slices.Equal(*e.After, t.After) {
+		if t.Status != "open" {
+			return nil, &orchHTTPError{409, "reopen the task before changing dependencies"}
+		}
 		after := []string{}
 		for _, a := range *e.After {
 			if a == id {
@@ -371,6 +469,9 @@ func (b *boardStore) edit(id, who string, e boardEdit) (*BTask, error) {
 			}
 			after = append(after, a)
 		}
+		if err := b.checkCycle(id, after); err != nil {
+			return nil, err
+		}
 		t.After = after
 	}
 	if err := b.put(t); err != nil {
@@ -378,63 +479,6 @@ func (b *boardStore) edit(id, who string, e boardEdit) (*BTask, error) {
 	}
 	b.event(t.ID, whoOr(who), "edited", "")
 	return t, nil
-}
-
-// boardTick starts agents on ready auto tasks and moves finished agent runs to review.
-func (b *boardStore) tick() bool {
-	if orchMgr == nil {
-		return false
-	}
-	b.mu.Lock()
-	ts, err := b.all()
-	if err != nil {
-		b.mu.Unlock()
-		return false
-	}
-	ts = b.derive(ts)
-	changed := false
-	running := 0
-	var reviewed []BTask
-	for i := range ts {
-		t := &ts[i]
-		if t.Status != "claimed" || t.ThreadID == "" {
-			continue
-		}
-		th, err := orchMgr.store.Thread(t.ThreadID)
-		if err != nil {
-			continue
-		}
-		if activeStatus(th.Status) {
-			running++
-			continue
-		}
-		// The agent stopped without board_complete: a person decides.
-		res := orchMgr.taskResults([]OThread{*th})
-		t.Status, t.LeaseTill = "review", 0
-		if len(res) > 0 && t.Result == "" {
-			t.Result = bclip(res[0].Result, 20000)
-		}
-		_ = b.put(t)
-		b.event(t.ID, "thread:"+t.ThreadID, "post", "The agent stopped. Review its result, then mark the task done or reopen it.")
-		reviewed = append(reviewed, *t)
-		changed = true
-	}
-	var start []BTask
-	for _, t := range ts {
-		if t.Status == "open" && !t.Blocked && t.Agent != "" && running+len(start) < boardAutoMax {
-			start = append(start, t)
-		}
-	}
-	b.mu.Unlock()
-	for _, t := range reviewed {
-		orchMgr.notify(notifyEvent{Kind: "task", Title: "Task to review: " + t.Title, Body: clipString(firstLine(t.Result), 300), URL: "/tasks?open=" + t.ID})
-	}
-	for _, t := range start {
-		if b.start(t.ID, "board") == nil {
-			changed = true
-		}
-	}
-	return changed
 }
 
 func boardPrompt(t *BTask) string {
@@ -448,48 +492,6 @@ func boardPrompt(t *BTask) string {
 	}
 	fmt.Fprintf(&sb, "Post short progress notes with the board_post tool (taskId %s). When you finish, call board_complete with a summary and any PR link; if you cannot finish, call board_fail with the reason.", t.ID)
 	return sb.String()
-}
-
-// start opens a driven thread on the task and marks the thread as its claimer.
-func (b *boardStore) start(id, who string) error {
-	if orchMgr == nil {
-		return &orchHTTPError{503, "the thread manager is not running"}
-	}
-	b.mu.Lock()
-	t, err := b.get(id)
-	if err != nil {
-		b.mu.Unlock()
-		return err
-	}
-	if t.Status != "open" {
-		b.mu.Unlock()
-		return &orchHTTPError{409, "the task is " + t.Status}
-	}
-	agent, cwd := t.Agent, t.Cwd
-	if agent == "" {
-		agent = "claude"
-	}
-	if cwd == "" || !knownCwd(cwd) {
-		b.mu.Unlock()
-		return orchBadRequest("set a project folder that agent-monitor knows")
-	}
-	t.Status, t.Claimer, t.LeaseTill = "claimed", "starting", 0
-	_ = b.put(t)
-	b.mu.Unlock()
-	th, err := orchMgr.CreateThread(orchCreate{Agent: agent, Cwd: cwd, Prompt: boardPrompt(t), Workspace: t.Workspace})
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	t, _ = b.get(id)
-	if err != nil {
-		t.Status, t.Claimer = "open", ""
-		_ = b.put(t)
-		b.event(id, whoOr(who), "post", "Could not start the agent: "+err.Error())
-		return err
-	}
-	t.Claimer, t.ThreadID = "thread:"+th.ID, th.ID
-	_ = b.put(t)
-	b.event(id, whoOr(who), "started", agent+" thread "+th.ID)
-	return nil
 }
 
 func startBoard() {
@@ -532,7 +534,30 @@ func registerBoardRoutes(mux *http.ServeMux) {
 		if ts == nil {
 			ts = []BTask{}
 		}
-		writeJSON(w, map[string]any{"tasks": ts})
+		paused, err := board.paused()
+		if err != nil {
+			orchWriteErr(w, err)
+			return
+		}
+		writeJSON(w, map[string]any{"tasks": ts, "paused": paused})
+	})
+	mux.HandleFunc("POST /api/board/pause", func(w http.ResponseWriter, r *http.Request) {
+		if !ready(w) {
+			return
+		}
+		var in struct {
+			Paused *bool `json:"paused"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in) != nil || in.Paused == nil {
+			orchWriteErr(w, orchBadRequest("paused is required"))
+			return
+		}
+		if err := board.pause(*in.Paused); err != nil {
+			orchWriteErr(w, err)
+			return
+		}
+		changed()
+		writeJSON(w, map[string]any{"paused": *in.Paused})
 	})
 	mux.HandleFunc("GET /api/board/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !ready(w) {

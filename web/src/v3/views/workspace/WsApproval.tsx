@@ -355,7 +355,7 @@ function RiskLine({ ask }: { ask: AskInfo }) {
 export function FullText({ text, label, lines = 8, chars: max = 600 }: { text: string; label: string; lines?: number; chars?: number }) {
   // A long single line wraps many times on a phone, so the character limit is smaller there.
   const chars = typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches ? Math.min(max, 240) : max;
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useState(label === "Command" || label === "Tool input");
   const ls = text.split("\n");
   const long = ls.length > lines || text.length > chars;
   let shown = text;
@@ -857,8 +857,8 @@ function PermAsk({ ask }: { ask: AskInfo }) {
   const canEditInput = ask.agent === "claude" && ask.loaded && !!a && !ask.options && a.source !== "terminal-shown";
   const keysOn = useApproveKeys();
   const d = useDecide();
-  const high = ask.risk === "high";
-  const confirm = useTwoStepConfirm(ask.approvalId);
+  const high = ask.risk === "high" || !ask.risk || editOpen;
+  const confirm = useTwoStepConfirm(JSON.stringify([ask.approvalId, a?.input, ask.options, ask.risk]));
   const toggleEdit = () => {
     confirm.clear();
     if (editOpen) {
@@ -889,6 +889,7 @@ function PermAsk({ ask }: { ask: AskInfo }) {
   };
   const editSig = editOpen ? `\0edit:${editDraft}` : "";
   const go = (how: How, o?: PermOption, extra?: Partial<DecideBody>, actKey?: string) => {
+    if (how !== "deny" && !ask.loaded) return;
     const key = actKey || (o ? `opt:${o.optionId}` : how);
     const confirmKey = `${key}${editSig}`;
     if (how !== "deny" && high && !confirm.check(confirmKey)) return;
@@ -948,21 +949,24 @@ function PermAsk({ ask }: { ask: AskInfo }) {
   const hasSecondary = (!ask.options && (ask.always || allowWindow || claudeRule || canEditInput)) || !denyOpen || !!ask.approval?.passable;
   return (
     <Card ask={ask} label="Approval request" isCur={isCur} slotRef={ref}>
+      {!ask.risk && <div className="wrisk">Risk unknown. Review the full request.</div>}
+      <RiskLine ask={ask} />
+      <AskBody ask={ask} />
       <div className="btns">
         {ask.options ? (
           priOpts.map(renderOpt)
         ) : (
           <>
-            <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onKeyDown={(e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); }} onClick={() => go("allow", undefined, undefined, "allow")}>
-              {d.busyKey === "allow" ? "Allowing…" : <>{confirm.armedKey === `allow${editSig}` ? "Confirm allow" : editOpen ? "Allow edited" : "Allow"} {hint("a")}</>}
-            </button>
             <button className="btn deny" data-k="d" disabled={d.busy} onClick={() => go("deny", undefined, undefined, "deny")}>
               {d.busyKey === "deny" ? "Denying…" : <>Deny {hint("d")}</>}
+            </button>
+            <button className="btn allow" data-k="a" disabled={d.busy || !ask.loaded} onKeyDown={(e) => { if (e.repeat && e.key === "Enter") e.preventDefault(); }} onClick={() => go("allow", undefined, undefined, "allow")}>
+              {d.busyKey === "allow" ? "Allowing…" : <>{confirm.armedKey === `allow${editSig}` ? "Confirm allow" : editOpen ? "Allow edited" : "Allow once"} {hint("a")}</>}
             </button>
           </>
         )}
       </div>
-      {confirm.armedKey && <div className="warmed">Press again to confirm high-risk allow</div>}
+      {confirm.armedKey && <div className="warmed">Press again to confirm this request</div>}
       {secOpts.length > 0 && <div className="btns-sec">{secOpts.map(renderOpt)}</div>}
       {hasSecondary && (
         <div className="btns-sec">
@@ -1045,8 +1049,6 @@ function PermAsk({ ask }: { ask: AskInfo }) {
           {editErr && <div className="wa-edit-e">{editErr}</div>}
         </div>
       )}
-      <RiskLine ask={ask} />
-      <AskBody ask={ask} />
       {offersAlways && ask.approval && (
         <div className="wrule">
           <b>Always</b> adds this rule: {alwaysRule(ask.approval)}.

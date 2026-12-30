@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { showToast } from "../../../app/toast";
 import { ApiError } from "../../api/client";
-import { continueIn, forkThread, gitApi, orchThread, useAgents, type ForkThreadBody } from "../../api/orch";
+import { req, mockWanted, continueIn, forkThread, gitApi, orchThread, useAgents, type ForkThreadBody } from "../../api/orch";
 import { AgentIcon } from "../../components/AgentIcon";
 import { useRecentFolders } from "./NewThread";
 import { PERM_MODES } from "./rows";
@@ -62,7 +62,7 @@ export function HandoffModal({
   const recentFolders = useRecentFolders(12);
   const cwdListId = useId();
 
-  const targets = canContinueIn?.length
+  const targets = canContinueIn
     ? canContinueIn.map((id) => ({ id, label: TARGET_LABELS[id] || agents.find((a) => a.id === id)?.name || id }))
     : TARGET_DEFAULTS;
 
@@ -87,6 +87,19 @@ export function HandoffModal({
   const [forkName, setForkName] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [preview, setPreview] = useState<{ key: string; prompt: string; nativeResume: boolean; agent: string } | null>(null);
+  const payload = {
+    sessionId: sessionId || threadId || undefined,
+    threadId: threadId || undefined,
+    cwd: workDirTouched || cwdExists === false ? workDir.trim() || undefined : undefined,
+    targetAgent,
+    model: model.trim() || undefined,
+    mode: permMode || undefined,
+    followUp: followUp.trim() || undefined,
+    prompt: followUp.trim() || undefined,
+  };
+  const previewKey = JSON.stringify(payload);
+  const current = preview?.key === previewKey ? preview : null;
 
   const folderOptions = useMemo(() => {
     const out: string[] = [];
@@ -119,6 +132,7 @@ export function HandoffModal({
     setModel("");
     setPermMode("");
     setFollowUp("");
+    setPreview(null);
     setGitDetected(null);
     setStrategyTouched(false);
     const initialInGit = inGitRepo ?? hasGitMeta;
@@ -238,17 +252,15 @@ export function HandoffModal({
         if (cwdExists === false && !trimmedCwd) {
           throw new Error("Choose an existing working directory");
         }
-        // Only send cwd override when edited or replacing a missing folder so native resume stays intact.
-        const sendCwd = workDirTouched || cwdExists === false ? trimmedCwd || undefined : undefined;
-        const res = await continueIn({
-          sessionId: sessionId || threadId || undefined,
-          threadId: threadId || undefined,
-          cwd: sendCwd,
-          targetAgent,
-          model: model.trim() || undefined,
-          mode: permMode || undefined,
-          followUp: followUp.trim() || undefined,
-        });
+        if (!current) {
+          const result = mockWanted()
+            ? { prompt: payload.prompt || "", agent: targetAgent, nativeResume: false }
+            : await req<{ prompt: string; nativeResume: boolean; agent: string }>("POST", "/api/orch/continue/preview", payload);
+          if (typeof result.prompt !== "string") throw new Error("Cannot confirm handoff context.");
+          setPreview({ ...result, key: previewKey });
+          return;
+        }
+        const res = await continueIn({ ...payload, expectedPrompt: current.prompt });
         onClose();
         if (res) {
           showToast(`Continued in ${targetAgent}`);
@@ -258,6 +270,7 @@ export function HandoffModal({
         }
       }
     } catch (e) {
+      setPreview(null);
       setErr((e as Error).message || "Request failed");
     } finally {
       setBusy(false);
@@ -434,14 +447,24 @@ export function HandoffModal({
           </>
         )}
 
+        {mode === "continue" && targets.length === 0 && <div role="status">No handoff target is available.</div>}
+        {mode === "continue" && current && (
+          <div className="hg-modal-field">
+            <strong>{current.nativeResume ? "Resume session" : "Start new thread"} · {current.agent}</strong>
+            <a href={`/w/${encodeURIComponent(threadId || sessionId || "")}`} target="_blank" rel="noreferrer">Open source thread</a>
+            <span>{current.nativeResume ? "Uses the existing conversation." : "Review the exact prompt below. Approval grants are excluded."}</span>
+            <pre className="tk-pre" style={{ maxHeight: "26vh", overflow: "auto" }}>{current.prompt || "No new prompt"}</pre>
+            <button type="button" className="btn sm" disabled={busy} onClick={() => setPreview(null)}>Discard preview</button>
+          </div>
+        )}
         {err && <div className="werr hg-modal-err">{err}</div>}
 
         <div className="hg-modal-ft">
           <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button type="button" className="btn pri" disabled={busy || forkBlocked} onClick={() => void submit()}>
-            {busy ? "Working..." : mode === "fork" ? "Fork thread" : `Continue in ${targets.find((t) => t.id === targetAgent)?.label || targetAgent}`}
+          <button type="button" className="btn pri" disabled={busy || forkBlocked || (mode === "continue" && !targets.some((x) => x.id === targetAgent))} onClick={() => void submit()}>
+            {busy ? "Working..." : mode === "fork" ? "Fork thread" : !current ? "Preview handoff" : `Continue in ${targets.find((t) => t.id === targetAgent)?.label || targetAgent}`}
           </button>
         </div>
       </div>

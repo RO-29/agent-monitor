@@ -227,7 +227,7 @@ struct ResumeAllSheet: View {
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(Tok.fg)
                     Spacer()
-                    Text("\(job.started) started · \(job.skipped) skipped · \(job.failed) failed\(job.cancelled > 0 ? " · \(job.cancelled) cancelled" : "")")
+                    Text("\(job.started) launched · \(job.skipped) skipped · \(job.failed) failed\(job.cancelled > 0 ? " · \(job.cancelled) cancelled" : "")")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(Tok.fg2)
                 }
@@ -264,7 +264,7 @@ struct ResumeAllSheet: View {
                                 }
                             }
                             Spacer(minLength: 4)
-                            statusPill(it.status)
+                            statusPill(it.status == "started" && !it.readiness.isEmpty ? it.readiness : it.status)
                         }
                         .padding(12)
                         .glassSurface(cornerRadius: Radius.row)
@@ -304,7 +304,10 @@ struct ResumeAllSheet: View {
 
     private func statusPill(_ status: String) -> some View {
         let (label, fg, bg): (String, Color, Color) = switch status {
-        case "started": ("Started", Tok.ok, Tok.okSoft)
+        case "started", "launched": ("Launched", Tok.run, Tok.runSoft)
+        case "connected": ("Connected", Tok.run, Tok.runSoft)
+        case "ready": ("Ready", Tok.ok, Tok.okSoft)
+        case "unverified": ("Unverified", Tok.need, Tok.needSoft)
         case "starting": ("Starting...", Tok.run, Tok.runSoft)
         case "failed": ("Failed", Tok.err, Tok.errSoft)
         case "skipped": ("Skipped", Tok.need, Tok.needSoft)

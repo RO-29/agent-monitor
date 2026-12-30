@@ -84,6 +84,7 @@ struct ThreadChatView: View {
     @State private var stoppedErrors: [String: String] = [:]
     /// Messages sent from the app that the transcript does not show yet.
     @State private var pending: [PendingMsg] = []
+    @State private var matchedUserIDs = Set<String>()
     /// The first item that arrived after the last visit; a "New" line shows above it.
     @State private var newMark: String?
     @State private var markSet = false
@@ -1361,7 +1362,7 @@ struct ThreadChatView: View {
                          drivenEffort: driven?.effort,
                          onSpendBlock: { spendBlock = $0 },
                          onHistory: canTerminalTools && sessionID != nil ? { showHistory = true } : nil,
-                         draftID: threadID, api: api)
+                         draftID: threadID, api: api, sendPosition: { SendPosition(sorted) })
                 // The queue panel or an error makes the composer taller: keep a reader who was at the bottom there.
                 .background(GeometryReader { g in
                     Color.clear.onChange(of: g.size.height) { old, new in
@@ -1510,9 +1511,11 @@ struct ThreadChatView: View {
         }
         .onChange(of: atBottom) { _, _ in markSeen() }
         .onReceive(NotificationCenter.default.publisher(for: .chatSent)) { n in
-            guard let sid = n.userInfo?["sid"] as? String, sid == sessionID, let text = n.userInfo?["text"] as? String else { return }
-            pending.append(PendingMsg(text: text, queued: n.userInfo?["queued"] as? Bool ?? false,
-                                      cursor: n.userInfo?["cursor"] as? Bool ?? false))
+            guard let sid = n.userInfo?["sid"] as? String, sid == sessionID,
+                  let position = n.userInfo?["position"] as? SendPosition,
+                  let text = n.userInfo?["text"] as? String else { return }
+            pending.append(PendingMsg(position: position, text: text, queued: n.userInfo?["queued"] as? Bool ?? false,
+                                      destination: n.userInfo?["destination"] as? String ?? "the terminal"))
             settlePending() // a poll may have brought the message before this notice
             withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
         }
@@ -1578,12 +1581,17 @@ struct ThreadChatView: View {
     /// Drops each pending message once a user item with its text appears in the transcript.
     private func settlePending() {
         guard !pending.isEmpty else { return }
-        let users = items.values.filter { $0.kind == "user" }
+        let users = sorted.filter { $0.kind == "user" }
+        var matched = matchedUserIDs
         pending.removeAll { p in
-            // Wide window: the send can take a while, and the phone and Mac clocks can differ.
-            let since = Int64(p.at.timeIntervalSince1970 * 1000) - 120_000
-            return users.contains { $0.startedAt >= since && PendingMsg.norm($0.text).hasPrefix(PendingMsg.norm(p.text)) }
+            guard let event = users.first(where: {
+                $0.startedAt >= p.position.latest && !p.position.ids.contains($0.id)
+                    && !matched.contains($0.id) && PendingMsg.norm($0.text) == PendingMsg.norm(p.text)
+            }) else { return false }
+            matched.insert(event.id)
+            return true
         }
+        matchedUserIDs = pending.isEmpty ? [] : matched
     }
 
     // MARK: seen
@@ -1626,7 +1634,7 @@ struct ThreadChatView: View {
         items = [:]; itemOrder = [:]; nextOrder = 0; minOrder = 0; prior = [:]; priorSID = nil
         cursor = 0; earlier = nil; loaded = false; transcriptMissing = false; feedError = nil
         reindex()
-        pending = []; newMark = nil; markSet = false
+        pending = []; matchedUserIDs = []; newMark = nil; markSet = false
         #if DEBUG
         if DebugRoute.sample { items = DebugRoute.sampleItems(); reindex(); loaded = true; return }
         #endif
@@ -1703,7 +1711,7 @@ struct ThreadChatView: View {
         items = [:]; itemOrder = [:]; nextOrder = 0; minOrder = 0; prior = [:]; priorSID = nil
         earlier = nil; loaded = false; transcriptMissing = false; feedError = nil
         reindex()
-        pending = []; newMark = nil; markSet = false; drivenKids = []
+        pending = []; matchedUserIDs = []; newMark = nil; markSet = false; drivenKids = []
         var ownedStreamID: UUID?
         defer {
             if let ownedStreamID, drivenStreamID == ownedStreamID {

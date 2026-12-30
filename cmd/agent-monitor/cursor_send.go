@@ -928,6 +928,8 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 				recordCursorLivePromptWithBaseline(raw, "", text, 0, time.Now().UnixMilli(), promptBaseline)
 			}
 			return st, http.StatusOK, nil
+		} else if !errors.Is(err, errNoCursorDesktopBridge) {
+			return "", http.StatusBadGateway, err
 		}
 	}
 	// Explicit steer fallback via desk AX when desktopBridge is absent or declined the thread.
@@ -936,6 +938,8 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 			clearOnSend()
 			recordCursorLivePromptWithBaseline(raw, "", text, 0, time.Now().UnixMilli(), promptBaseline)
 			return "sent", http.StatusOK, nil
+		} else {
+			return "", http.StatusBadGateway, err
 		}
 	}
 	// Tier 2: live stop-hook hold or running turn queue (atomic under cursorMsgs.Lock).
@@ -959,7 +963,6 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 	}
 	cursorMsgs.Unlock()
 	// Tier 3: signed AgentMonitor.app Accessibility bridge for idle Glass or Classic chats.
-	var deskErr error
 	if deskAXReady(now) {
 		op := deskAXOp{Op: "send", ComposerID: raw, TargetTabID: raw, Title: title, Text: text}
 		if deliveryMode != "" && deliveryMode != "send" {
@@ -973,7 +976,7 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 			recordCursorLivePromptWithBaseline(raw, "", text, 0, time.Now().UnixMilli(), promptBaseline)
 			return "sent", http.StatusOK, nil
 		} else {
-			deskErr = err
+			return "", http.StatusBadGateway, err
 		}
 	}
 	// Tier 3b: cursor-ext send fallback for Classic IDE windows.
@@ -982,12 +985,9 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 			clearOnSend()
 			recordCursorLivePromptWithBaseline(raw, "", text, 0, time.Now().UnixMilli(), promptBaseline)
 			return "sent", http.StatusOK, nil
-		} else if deskErr == nil {
-			deskErr = err
+		} else {
+			return "", http.StatusBadGateway, err
 		}
-	}
-	if deskErr != nil {
-		return "", http.StatusBadGateway, deskErr
 	}
 	// Tier 4: background subagents are still running, so queue for the parent's wake-up turn.
 	if cursorHasRunningSubagents(raw) {
@@ -1249,11 +1249,11 @@ func cursorBridgeSend(raw, text string, force bool) (string, error) {
 	case "not-sendable":
 		return "", errors.New("desktopBridge not-sendable: " + firstOf(res.Reason, "thread cannot accept messages"))
 	case "unknown-thread":
-		return "", errors.New("desktopBridge unknown-thread")
+		return "", errNoCursorDesktopBridge
 	case "error":
-		return "", errors.New("desktopBridge error: " + firstOf(res.Message, "send failed"))
+		return "", errors.New("Cursor delivery unknown. Check the thread before sending again")
 	default:
-		return "", errors.New("desktopBridge: " + firstOf(res.Status, "no answer"))
+		return "", errors.New("Cursor delivery unknown. Check the thread before sending again")
 	}
 }
 
@@ -1489,6 +1489,7 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 		raw := strings.TrimPrefix(r.PathValue("id"), "cursor:")
 		action := r.PathValue("action")
 		var in struct {
+			CommandID    string `json:"commandId"`
 			Text         string `json:"text"`
 			Index        *int   `json:"index"`
 			DeliveryMode string `json:"deliveryMode"`
@@ -1501,12 +1502,27 @@ func registerCursorSendRoutes(mux *http.ServeMux) {
 		}
 		switch action {
 		case "send":
-			st, code, err := cursorSendWithMode(raw, in.Text, strings.ToLower(strings.TrimSpace(in.DeliveryMode)))
-			if err != nil {
-				writeJSONStatus(w, code, map[string]any{"error": err.Error(), "idle": code == http.StatusConflict})
+			thread := sid(ToolCursor, raw)
+			if !checkGeneration(w, r, thread) {
 				return
 			}
-			writeJSON(w, map[string]any{"status": st})
+			receipt, err := watchedDelivery(r, thread, in.CommandID, "cursor", in, func() (string, error) {
+				st, code, err := cursorSendWithMode(raw, in.Text, strings.ToLower(strings.TrimSpace(in.DeliveryMode)))
+				if err != nil {
+					return "", &orchHTTPError{code, err.Error()}
+				}
+				return st, nil
+			})
+			if err != nil {
+				var he *orchHTTPError
+				if errors.As(err, &he) {
+					writeJSONStatus(w, he.code, map[string]any{"error": he.msg, "idle": he.code == http.StatusConflict && receipt.State == "failed"})
+				} else {
+					orchWriteErr(w, err)
+				}
+				return
+			}
+			writeJSON(w, map[string]any{"status": receipt.Mode, "receipt": receipt})
 		case "stop":
 			code, err := cursorStopChat(raw)
 			if err != nil {

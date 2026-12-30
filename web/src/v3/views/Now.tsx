@@ -8,6 +8,7 @@ import { useDocTitle } from "../../lib/title";
 import { useLive } from "../../lib/ws";
 import { claudeDeskApi } from "../api/claudeDesk";
 import { fetchThreadCapabilities } from "../api/capabilities";
+import { useTasks } from "../api/board";
 import { useApi, v3 } from "../api/client";
 import { cursorApi, isCursorAlreadyResolved } from "../api/cursor";
 import { drivenNeedIds, dropNeedsYou, refreshNeedsYou, sessionKey, useNeedsYou, type NeedsYouItem } from "../api/needsYou";
@@ -92,6 +93,10 @@ export default function Now() {
 
   const workingCount = allRows.filter((r) => r.group === "working").length;
   const needCount = ny.items.length;
+  const { tasks } = useTasks();
+  const decisions = [...ny.items].sort((a, b) => Number(a.kind === "error") - Number(b.kind === "error") || a.at - b.at);
+  const stalled = (tasks || []).filter((t) => t.status === "failed" || (t.status === "open" && t.blocked));
+  const review = (tasks || []).filter((t) => t.status === "review");
 
   const failedChecks = (setupApi.data?.checks || []).filter((c) => !c.ok);
   const healthDegraded = setupApi.data ? !setupApi.data.ready || failedChecks.length > 0 : false;
@@ -340,7 +345,7 @@ export default function Now() {
 
         <section className={`hg-hero${needCount === 0 ? " calm" : ""}`} aria-label="Needs you">
           <div className="hg-hero-hd">
-            <h2>{needCount > 0 ? "Needs your attention" : "All clear"}</h2>
+            <h2>{needCount > 0 ? "Needs your attention" : "No pending decisions"}</h2>
             {needCount > 0 && <span className="hg-hero-cnt">{needCount}</span>}
             {needCount === 0 && <span className="xs muted">No agents are waiting on you right now.</span>}
             <span className="sp" />
@@ -352,9 +357,9 @@ export default function Now() {
           </div>
           {needCount > 0 && (
             <div className="hg-hero-list">
-              {ny.items.slice(0, 5).map((item) => {
+              {decisions.slice(0, 5).map((item) => {
                 const href = itemHref(item, v.threadOf);
-                const isApproval = item.kind === "approval" && item.approval && item.answerable && item.approval.kind !== "question";
+                const isApproval = item.kind === "approval" && item.approval && item.answerable && item.approval.kind === "permission" && item.approval.risk === "low" && !item.approval.options?.length;
                 return (
                   <div key={item.key} className="hg-ny-row">
                     <AgentIcon agent={item.agent || item.approval?.agent || "claude"} size={16} />
@@ -389,6 +394,20 @@ export default function Now() {
           )}
         </section>
 
+        {([["Stalled work", stalled], ["Ready for review", review]] as const).map(([label, list]) => list.length > 0 && (
+          <section key={label} aria-label={label}>
+            <div className="hg-sec-hd"><h2>{label} · {list.length}</h2><Link className="btn sm ghost" to="/tasks">All tasks</Link></div>
+            {list.slice(0, 5).map((task) => (
+              <div className="hg-ny-row" key={task.id}>
+                <div className="hg-ny-body">
+                  <div className="hg-ny-title">{task.title} · {task.claimer || task.agent || "Unassigned"} · {fmtAgo(task.updatedAt)}</div>
+                  <div className="hg-ny-why">{task.blocked ? "Waiting for " + task.after.map((id) => tasks?.find((t) => t.id === id)).filter((t) => t && t.status !== "done").map((t) => t?.title).join(", ") : task.result || task.status}</div>
+                </div>
+                <Link className="btn sm" to={`/tasks?open=${encodeURIComponent(task.id)}`}>{task.status === "review" ? "Review" : "Inspect"}</Link>
+              </div>
+            ))}
+          </section>
+        ))}
         <section aria-label="Active agents">
           <div className="hg-sec-hd">
             <h2>Active agents</h2>

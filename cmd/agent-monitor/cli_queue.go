@@ -1098,6 +1098,10 @@ func cliSendMode(id, text, mode string, attachments ...string) (cliSent, error) 
 	if err != nil {
 		return cliSent{}, &orchHTTPError{http.StatusBadGateway, err.Error()}
 	}
+	hostID, _ := strings.CutPrefix(target, hostTargetPrefix)
+	if cliIO.target(sessID) != target || !restoreAllowsInput(sessID, hostID, screen) {
+		return cliSent{}, orchConflict("The terminal changed or the resumed conversation is not ready.")
+	}
 	ph := watchedPhaseOf(cliIO.session(sessID), true, screen)
 	if ph == "prompt" {
 		return cliSent{}, orchConflict("a question or permission prompt is open in the terminal")
@@ -1735,6 +1739,7 @@ func serveCLIQueue(w http.ResponseWriter, r *http.Request, path string) bool {
 		return true
 	}
 	var body struct {
+		CommandID   string   `json:"commandId"`
 		Text        string   `json:"text"`
 		ID          string   `json:"id"`
 		Mode        string   `json:"mode"`
@@ -1752,12 +1757,23 @@ func serveCLIQueue(w http.ResponseWriter, r *http.Request, path string) bool {
 		return true
 	}
 	if action == "send" {
-		sent, err := cliSendMode(id, body.Text, body.Mode, body.Attachments...)
+		if !checkGeneration(w, r, id) {
+			return true
+		}
+		var sent cliSent
+		receipt, err := watchedDelivery(r, id, body.CommandID, "cli", body, func() (string, error) {
+			var err error
+			sent, err = cliSendMode(id, body.Text, body.Mode, body.Attachments...)
+			if sent.Queued {
+				return "queued", err
+			}
+			return "pane", err
+		})
 		if err != nil {
 			orchWriteErr(w, err)
 			return true
 		}
-		res := map[string]any{"ok": true, "queued": sent.Queued}
+		res := map[string]any{"ok": true, "queued": receipt.Mode == "queued", "receipt": receipt}
 		if sent.Transport != "" {
 			res["transport"] = sent.Transport
 		}

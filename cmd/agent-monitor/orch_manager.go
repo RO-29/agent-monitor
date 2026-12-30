@@ -198,6 +198,7 @@ func (m *OrchManager) driver(id string) (orchDriver, error) {
 }
 
 type orchCreate struct {
+	ReservedID     string `json:"-"`
 	Agent          string `json:"agent"`
 	Cwd            string `json:"cwd"`
 	Prompt         string `json:"prompt"`
@@ -389,6 +390,9 @@ func (m *OrchManager) newThread(in orchCreate, nativeID string) (*OThread, error
 	th := &OThread{
 		ID: orchID("ot_"), Kind: "driven", Agent: in.Agent, Cwd: in.Cwd, Repo: repo, Branch: branch,
 		Model: in.Model, Status: "idle", NativeID: nativeID, CreatedAt: now, UpdatedAt: now, NotifyParent: boolPtr(true),
+	}
+	if in.ReservedID != "" {
+		th.ID = in.ReservedID
 	}
 	if in.Agent != "claude" && in.Agent != "codex" {
 		if a, _ := m.acpAgent(in.Agent); resolveBinary(a.Command) == "" {
@@ -714,9 +718,10 @@ func (m *OrchManager) FollowUp(ctx context.Context, id, text string, attachments
 		return drv.FollowUp(text, imgs)
 	case *codexDriver:
 		if len(imgs) == 0 && drv.live() {
-			if _, qerr := drv.QueueAdd(ctx, text); qerr == nil {
-				return "queued", nil
+			if _, err := drv.QueueAdd(ctx, text); err != nil {
+				return "", err
 			}
+			return "queued", nil
 		}
 	}
 	if m.queue != nil {

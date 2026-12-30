@@ -26,24 +26,22 @@ extension APIClient {
         return try JSONDecoder().decode(R.self, from: data).thread.id
     }
 
-    /// POST /api/orch/continue; returns the new driven thread id, or nil when resumed in a terminal.
-    func continueIn(sessionId: String, targetAgent: String, cwd: String? = nil, model: String? = nil, mode: String? = nil, followUp: String? = nil) async throws -> String? {
+    struct HandoffPreview: Decodable {
+        let prompt: String
+        let nativeResume: Bool
+        let agent: String
+        let source: String
+    }
+
+    func previewHandoff(_ request: [String: String]) async throws -> HandoffPreview {
+        let data = try await post("/api/orch/continue/preview", body: request)
+        return try JSONDecoder().decode(HandoffPreview.self, from: data)
+    }
+
+    func continueIn(_ request: [String: String], expectedPrompt: String) async throws -> String? {
         struct R: Decodable { struct T: Decodable { var id: String }; var thread: T? }
-        var body: [String: Any] = ["sessionId": sessionId, "targetAgent": targetAgent]
-        if let cwd, !cwd.trimmingCharacters(in: .whitespaces).isEmpty {
-            body["cwd"] = cwd.trimmingCharacters(in: .whitespaces)
-        }
-        if let model, !model.trimmingCharacters(in: .whitespaces).isEmpty {
-            body["model"] = model.trimmingCharacters(in: .whitespaces)
-        }
-        if let mode, !mode.trimmingCharacters(in: .whitespaces).isEmpty {
-            body["mode"] = mode.trimmingCharacters(in: .whitespaces)
-        }
-        if let followUp, !followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let trimmed = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
-            body["followUp"] = trimmed
-            body["prompt"] = trimmed
-        }
+        var body = request
+        body["expectedPrompt"] = expectedPrompt
         do {
             let data = try await post("/api/orch/continue", body: body)
             return try JSONDecoder().decode(R.self, from: data).thread?.id
@@ -102,8 +100,8 @@ extension APIClient {
         }
     }
 
-    func drivenSend(_ id: String, text: String, attachments: [String]) async throws {
-        var body: [String: Any] = ["text": text]
+    func drivenSend(_ id: String, text: String, attachments: [String], commandId: String = UUID().uuidString) async throws {
+        var body: [String: Any] = ["text": text, "commandId": commandId]
         if !attachments.isEmpty { body["attachments"] = attachments }
         try await post("/api/orch/threads/\(enc(id))/messages", body: body)
     }
@@ -150,8 +148,8 @@ extension APIClient {
     }
 
     /// Adds a message to a driven thread's queue: it goes when the running turn ends.
-    func drivenQueue(_ id: String, text: String, attachments: [String]) async throws {
-        var body: [String: Any] = ["text": text]
+    func drivenQueue(_ id: String, text: String, attachments: [String], commandId: String = UUID().uuidString) async throws {
+        var body: [String: Any] = ["text": text, "commandId": commandId]
         if !attachments.isEmpty { body["attachments"] = attachments }
         try await post("/api/queue/\(enc(id))", body: body)
     }
@@ -225,9 +223,9 @@ extension APIClient {
     struct CLISent { var queued: Bool; var panel: String; var menu: Bool; var transport: String? = nil }
 
     /// As cliSend, plus the panel a Claude slash command drew (/usage); menu means it waits in the terminal.
-    func cliSendFull(_ sessionID: String, text: String, attachments: [String]) async throws -> CLISent {
+    func cliSendFull(_ sessionID: String, text: String, attachments: [String], commandId: String = UUID().uuidString) async throws -> CLISent {
         struct R: Decodable { var queued: Bool?; var panel: String?; var menu: Bool?; var transport: String? }
-        var body: [String: Any] = ["text": text]
+        var body: [String: Any] = ["text": text, "commandId": commandId]
         if !attachments.isEmpty { body["attachments"] = attachments }
         let data = try await post("/api/session/\(enc(sessionID))/cli-queue/send", body: body)
         let r = try? JSONDecoder().decode(R.self, from: data)

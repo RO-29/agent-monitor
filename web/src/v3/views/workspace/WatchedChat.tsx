@@ -1,3 +1,4 @@
+import { Delivery } from "./Delivery";
 // Watched (terminal) sessions in the same conversation view as driven threads.
 import { scrollFeedToBottom, ScrollJump, syncFeedTopAttr, useKeepPlace, useStickBottom } from "./ScrollJump";
 import { clockOf, stripMarkdownSnippet } from "./ChatBlocks";
@@ -501,7 +502,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     }
   };
   const amQueue = async (body: string) => {
-    await queueApi.add(row.id, body, { session: pane.target || sid });
+    await queueApi.add(row.id, body, { session: pane.target || sid, generation: caps.data?.threadId === row.id ? caps.data.generation : undefined });
   };
   const att = useAttachments(row.id, "new");
   const cur = useCursorChat(sid, mode === "cursor");
@@ -630,6 +631,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       if (!textRef.current.trim()) setText(body);
       showToast("Send failed", (e as Error).message, { kind: "alert" });
     } finally {
+      void queueApi.load(row.id, sid, cliAll);
       cd.reload();
     }
   };
@@ -770,7 +772,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       setOptQueued(null);
       const hasNewDraft = textRef.current.trim().length > 0;
       if (!hasNewDraft) setText(body);
-      if ((e as { status?: number }).status === 409) {
+      if ((e as { status?: number }).status === 409 && !/command|delivery|receipt|generation/i.test((e as Error).message)) {
         const openLbl = body ? "Copy draft & open Cursor" : "Open in Cursor";
         showToast(
           "Chat is idle",
@@ -785,16 +787,18 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         );
       }
     } finally {
+      void queueApi.load(row.id, sid, cliAll);
       void cur.reload();
     }
   };
   const bashOk = mode === "tmux" && (row.agent === "claude" || row.agent === "codex");
   const slashOk = bashOk || (mode === "tmux" && (row.agent === "cursor" || row.agent === "opencode" || row.agent === "pi"));
   const cmdHist = useCmdHistory(sid, bashOk);
+  const blockedSend = mode === "tmux" && caps.data?.canSend === false;
   const send = async (again?: string) => {
     const body = again ? "!" + again : text.trim();
     const ids = again ? [] : att.ids;
-    if (busy || mode === "off" || att.uploading || (mode === "tmux" && !body && !ids.length)) return;
+    if (busy || blockedSend || mode === "off" || att.uploading || (mode === "tmux" && !body && !ids.length)) return;
     if (mode === "cursor") {
       if (/^\/model(?:\s+|$)/i.test(body)) {
         showToast("Model switch unavailable", "Cursor Desktop bridge sessions cannot switch models via /model. Switch the model in Cursor.");
@@ -847,7 +851,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
               const sr = await api.sendText(pane.target!, body, true);
               if (sr.transport) sentTransport.note(sr.transport);
             }
-          } else if (st === 409 && busyNow && q.status !== "missing") {
+          } else if (st === 409 && busyNow && q.status !== "missing" && !/command|delivery|receipt|generation/i.test((e as Error).message)) {
             await amQueue(body);
             showToast("Queued in agent-monitor", `${(e as Error).message}. It goes when the turn ends.`);
           } else throw e;
@@ -874,6 +878,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     } catch (e) {
       showToast(mode === "tmux" ? "Send failed" : "Could not continue here", (e as Error).message, { kind: "alert" });
     } finally {
+      void queueApi.load(row.id, sid, cliAll);
       setBusy(false);
     }
   };
@@ -890,6 +895,10 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
   const hasAction = asks.length > 0 || prompts.length > 0 || waitingInTerm || tqShown;
   const basePhase = session?.phase || t?.phase;
   const cdRunning = mode === "claude-desktop" && !!cd.chat?.running;
+  const actionLabel = mode === "continue" ? "Continue"
+    : mode === "cursor" && cursorIdleBlocked ? cur.chat?.isSubagent ? "Open parent" : cur.chat?.canContinueAcp ? "Continue" : "Open"
+    : bashOk && text.trimStart().startsWith("!") ? "Run command"
+    : cliQueues || (mode === "cursor" && cursorActive && !effectiveListening && !cursorDirectReady) || cdRunning ? "Queue next" : "Send";
   const threadSt = watchedThreadStatus({
     state: session?.state || (cursorActive || cdRunning ? "running" : t?.state),
     phase: (runningKids || cur.chat?.subagentRunning || cdRunning) && basePhase !== "needs-you" ? "working" : basePhase,
@@ -1599,6 +1608,9 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
           onOpenControls={() => setWave5Open(true)}
         />
       )}
+      <details className="w-review-draft" key={asks[0]?.approvalId || "draft"} open={!asks.length || !window.matchMedia("(max-width: 760px)").matches}>
+        <summary>{text ? "Show draft" : "Show composer"}</summary>
+      <Delivery cap={caps.data} connected={lv.connected} q={q} target={`${agentName(row.agent)} · ${mode === "continue" ? "New thread" : caps.data?.kind || mode} · ${sid.slice(-8)}`} refresh={() => void queueApi.load(row.id, sid, cliAll)} />
       <Composer
         value={text}
         onChange={setText}
@@ -1611,7 +1623,7 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
         commands={slashOk ? agentCommands(row.agent).map(([key, label]) => ({ key, label, run: () => setText(`/${key} `) })) : undefined}
         onRunCmd={bashOk ? (cmd) => void send(cmd) : undefined}
         onEmptyUp={() => qref.current?.selectNewest() ?? false}
-        disabled={mode === "off"}
+        disabled={false}
         placeholder={
           cliQueues
             ? `${cliName} is working.${touch ? "" : " ⌘↵ adds the message to its own queue."} @ inserts a file`
@@ -1750,8 +1762,8 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
             <button
               className="wsend"
               onClick={() => void send()}
-              disabled={busy || mode === "off" || att.uploading || (mode === "cursor" && cur.status === "loading") || (mode === "claude-desktop" && (cd.status === "loading" || cd.chat?.canSend === false)) || (!text.trim() && (mode === "cursor" || mode === "claude-desktop" || !att.ids.length))}
-              aria-label={cliQueues || (mode === "cursor" && cursorActive && !effectiveListening && !cursorDirectReady) || (mode === "claude-desktop" && cdRunning) ? "Queue" : "Send"}
+              disabled={busy || blockedSend || mode === "off" || att.uploading || (mode === "cursor" && cur.status === "loading") || (mode === "claude-desktop" && (cd.status === "loading" || cd.chat?.canSend === false)) || (!text.trim() && (mode === "cursor" || mode === "claude-desktop" || !att.ids.length))}
+              aria-label={actionLabel}
               title={
                 mode === "cursor"
                   ? `${cursorActive && !effectiveListening && !cursorDirectReady ? "Queue for Cursor" : "Send to Cursor"}${touch ? "" : " (⌘↵)"}${cur.chat ? ` · ${cursorTransportDetails(cur.chat)}` : ""}`
@@ -1766,11 +1778,12 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
                         : "Send (⌘↵)"
               }
             >
-              ↑
+              {actionLabel}
             </button>
             </>
           )}
       </Composer>
+      </details>
       </div>
       </>
       )}

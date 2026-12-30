@@ -12,6 +12,7 @@ export interface QItem {
   session?: string;
   createdAt: number;
   state: QState;
+  uncertain?: boolean;
   error?: string;
   mode?: "turn" | "steer" | "pane";
 }
@@ -41,6 +42,7 @@ export interface CliView {
   activityDetail?: string[];
 }
 export interface QView {
+  receipts?: { id: string; threadId: string; state: string; mode: string; updatedAt: number | string }[];
   items: QItem[];
   paused?: "terminal" | string;
   terminal?: string[];
@@ -92,8 +94,8 @@ function mockItems(id: string) {
   return (views.get(id)?.items || []).slice();
 }
 
-async function call(method: string, url: string, body?: unknown) {
-  const r = await req<{ items?: QItem[]; item?: QItem; mode?: string }>(method, url, body);
+async function call(method: string, url: string, body?: unknown, generation?: string) {
+  const r = await req<{ items?: QItem[]; item?: QItem; mode?: string }>(method, url, body, generation);
   return r;
 }
 
@@ -108,19 +110,19 @@ export const queueApi = {
       const qs = new URLSearchParams();
       if (session) qs.set("session", session);
       if (cliAll) qs.set("cliAll", "1");
-      const r = await req<{ items?: QItem[]; paused?: string; terminal?: string[]; cli?: CliView; statusLine?: string[]; activity?: string; activityDetail?: string[] }>("GET", `/api/queue/${enc(threadId)}${qs.toString() ? `?${qs}` : ""}`);
-      set(threadId, { items: r.items || [], paused: r.paused, terminal: r.terminal, cli: r.cli, statusLine: r.statusLine, activity: r.activity, activityDetail: r.activityDetail ?? r.cli?.activityDetail, status: "ok" });
+      const r = await req<{ items?: QItem[]; receipts?: QView["receipts"]; paused?: string; terminal?: string[]; cli?: CliView; statusLine?: string[]; activity?: string; activityDetail?: string[] }>("GET", `/api/queue/${enc(threadId)}${qs.toString() ? `?${qs}` : ""}`);
+      set(threadId, { items: r.items || [], receipts: r.receipts, paused: r.paused, terminal: r.terminal, cli: r.cli, statusLine: r.statusLine, activity: r.activity, activityDetail: r.activityDetail ?? r.cli?.activityDetail, status: "ok" });
     } catch (e) {
       const st = (e as { status?: number }).status;
       set(threadId, { status: st === 404 || st === 405 ? "missing" : "error" });
     }
   },
-  async add(threadId: string, text: string, opts: { session?: string; attachments?: string[] } = {}) {
+  async add(threadId: string, text: string, opts: { session?: string; attachments?: string[]; generation?: string; commandId?: string } = {}) {
     if (mockWanted()) {
       set(threadId, { items: [...mockItems(threadId), { id: `q_m${++mockN}`, threadId, text, createdAt: Date.now(), state: "queued", attachments: opts.attachments }], status: "ok" });
       return;
     }
-    const r = await call("POST", `/api/queue/${enc(threadId)}`, { text, session: opts.session, attachments: opts.attachments?.length ? opts.attachments : undefined });
+    const r = await call("POST", `/api/queue/${enc(threadId)}`, { text, session: opts.session, attachments: opts.attachments?.length ? opts.attachments : undefined, commandId: opts.commandId || crypto.randomUUID?.() }, opts.generation);
     if (r.items) set(threadId, { items: r.items, status: "ok" });
   },
   async remove(threadId: string, id: string) {
@@ -163,7 +165,7 @@ export const cliApi = {
   },
   /** As send, plus the panel a Claude slash command drew (/usage); menu means it waits for an answer in the terminal. */
   async sendFull(session: string, text: string, attachments?: string[]) {
-    const r = await req<{ queued?: boolean; panel?: string; menu?: boolean; transport?: string }>("POST", `/api/session/${enc(session)}/cli-queue/send`, attachments?.length ? { text, attachments } : { text });
+    const r = await req<{ queued?: boolean; panel?: string; menu?: boolean; transport?: string }>("POST", `/api/session/${enc(session)}/cli-queue/send`, { text, attachments: attachments?.length ? attachments : undefined, commandId: crypto.randomUUID?.() });
     return { queued: !!r.queued, panel: r.panel || "", menu: !!r.menu, transport: r.transport || "" };
   },
   /** Deletes the text in the terminal's input box; refused while a prompt is open. */

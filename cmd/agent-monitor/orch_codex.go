@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ── driver: one driven thread ──
@@ -928,6 +929,22 @@ func (d *codexDriver) QueueAdd(ctx context.Context, text string) (*CodexQueuedSu
 	if strings.TrimSpace(text) == "" {
 		return nil, orchBadRequest("text is required")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if clientID, ok := ctx.Value(deliveryContextKey{}).(string); ok {
+		return d.queueSubmit(ctx, text, clientID)
+	}
+	var sub *CodexQueuedSubmission
+	_, err := d.m.store.runDelivery(ctx, d.id, "", "native-queue", text, func(c context.Context) (string, error) {
+		var err error
+		sub, err = d.queueSubmit(c, text, c.Value(deliveryContextKey{}).(string))
+		return "queued", err
+	})
+	return sub, err
+}
+
+func (d *codexDriver) queueSubmit(ctx context.Context, text, clientID string) (*CodexQueuedSubmission, error) {
 	rctx, cancel := d.rpcCtx(ctx)
 	defer cancel()
 	conn, native, err := d.ensureConn(rctx)
@@ -936,23 +953,59 @@ func (d *codexDriver) QueueAdd(ctx context.Context, text string) (*CodexQueuedSu
 	}
 	res, err := conn.call(rctx, "thread/queue/add", map[string]any{
 		"threadId":            native,
-		"clientUserMessageId": newUUID(),
+		"clientUserMessageId": clientID,
 		"input":               codexInput(text, nil),
 	})
-	if err != nil {
-		return nil, err
+	if err == nil {
+		var wrap struct {
+			QueuedSubmission *CodexQueuedSubmission `json:"queuedSubmission"`
+		}
+		if json.Unmarshal(res, &wrap) == nil {
+			sub := wrap.QueuedSubmission
+			if sub == nil {
+				sub = &CodexQueuedSubmission{}
+				_ = json.Unmarshal(res, sub)
+			}
+			if sub.ID != "" && (sub.ClientUserMessageID == "" || sub.ClientUserMessageID == clientID) {
+				codexSubmissionPopulateText(sub, text)
+				return sub, nil
+			}
+		}
 	}
-	var wrap struct {
-		QueuedSubmission *CodexQueuedSubmission `json:"queuedSubmission"`
+	// A failed reply can follow acceptance. Only an exact client ID proves delivery.
+	check, stop := context.WithTimeout(context.Background(), 4*time.Second)
+	defer stop()
+	if queue, e := d.QueueList(check); e == nil {
+		for _, sub := range queue {
+			if sub.ClientUserMessageID == clientID {
+				return &sub, nil
+			}
+		}
 	}
-	if err := json.Unmarshal(res, &wrap); err == nil && wrap.QueuedSubmission != nil {
-		codexSubmissionPopulateText(wrap.QueuedSubmission, text)
-		return wrap.QueuedSubmission, nil
+	if c, n, e := d.ensureConn(check); e == nil && n == native {
+		raw, e := c.call(check, "thread/read", map[string]any{"threadId": native, "includeTurns": true})
+		var result struct {
+			Thread struct {
+				Turns []struct {
+					Items []struct {
+						Type     string `json:"type"`
+						ID       string `json:"id"`
+						ClientID string `json:"clientUserMessageId"`
+					} `json:"items"`
+				} `json:"turns"`
+			} `json:"thread"`
+		}
+		if e == nil && json.Unmarshal(raw, &result) == nil {
+			for _, turn := range result.Thread.Turns {
+				for _, item := range turn.Items {
+					if item.Type == "userMessage" && (item.ID == clientID || item.ClientID == clientID) {
+						return &CodexQueuedSubmission{ID: item.ID, ClientUserMessageID: clientID, Text: text}, nil
+					}
+				}
+			}
+		}
 	}
-	var direct CodexQueuedSubmission
-	_ = json.Unmarshal(res, &direct)
-	codexSubmissionPopulateText(&direct, text)
-	return &direct, nil
+	return nil, deliveryUnknown()
 }
 
 // QueueList returns all queued submissions for the native thread via thread/queue/list.

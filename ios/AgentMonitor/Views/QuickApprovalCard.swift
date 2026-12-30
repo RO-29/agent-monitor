@@ -34,7 +34,14 @@ struct QuickApprovalCard: View {
                 switch a.kind {
                 case "question": question
                 case "plan": plan
-                default: permission
+                default:
+                    if a.risk != "low" || !(a.options ?? []).isEmpty {
+                        Text(a.command ?? a.summary).font(.footnote.monospaced()).lineLimit(4)
+                        if !a.riskReason.isEmpty { Text(a.riskReason).font(.footnote).foregroundStyle(tint) }
+                        Button("Review request", action: open).buttonStyle(.am(.normal, big: true, full: true))
+                    } else {
+                        permission
+                    }
                 }
             }
             if let error = store.decisionErrors[a.id] {
@@ -47,15 +54,9 @@ struct QuickApprovalCard: View {
             if let c = a.command {
                 Button { copyToPasteboard(cleanCommand(c), label: "Command copied") } label: { Label("Copy Command", systemImage: "terminal") }
             }
-            if a.canWindow, a.options == nil, !locked {
-                Button { send(DecideBody(behavior: "allow", forMinutes: 10), label: "Allowed for 10 min") } label: { Label("Allow Session for 10 Min", systemImage: "timer") }
-            }
-            if a.canAlways, a.options == nil, !locked {
-                Button { send(DecideBody(behavior: "allow", always: true), label: "Always allow") } label: { Label("Always Allow \(a.displayTool)", systemImage: "checkmark.seal") }
-            }
         }
         .confirmationDialog(
-            "Allow high-risk action?",
+            "Confirm this permission?",
             isPresented: Binding(get: { confirmPending != nil }, set: { if !$0 { confirmPending = nil } }),
             titleVisibility: .visible
         ) {
@@ -76,29 +77,6 @@ struct QuickApprovalCard: View {
 
     private var permission: some View {
         VStack(alignment: .leading, spacing: Tok.s3) {
-            if let opts = a.options, !opts.isEmpty {
-                // Every option the agent offers, as on the Approvals tab; two fit on one row.
-                let buttons = ForEach(opts) { o in
-                    Button {
-                        var b = DecideBody(behavior: o.allows ? "allow" : "deny")
-                        b.optionId = o.optionId
-                        send(b, label: o.name)
-                    } label: { Text(o.name) }
-                    .buttonStyle(.am(o.allows ? .allow : .deny, big: true, full: true))
-                }
-                if opts.count <= 2 { ActionRow { buttons } } else { VStack(spacing: Tok.s2) { buttons } }
-            } else {
-                ActionRow {
-                    Button { send(.allow(), label: "Allow") } label: { Text("Allow") }
-                        .buttonStyle(.am(.allow, big: true, full: true))
-                    Button { send(.deny(), label: "Deny") } label: { Text("Deny") }
-                        .buttonStyle(.am(.deny, big: true, full: true))
-                }
-            }
-            if a.highRisk, !a.riskReason.isEmpty {
-                Label(a.riskReason, systemImage: "exclamationmark.triangle.fill")
-                    .font(.footnote).foregroundStyle(Tok.err)
-            }
             Text(a.command ?? a.summary)
                 .font(.subheadline.monospaced())
                 .foregroundStyle(Tok.fg)
@@ -106,6 +84,12 @@ struct QuickApprovalCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Tok.s3).padding(.vertical, 10)
                 .background(Tok.panel2, in: RoundedRectangle(cornerRadius: Tok.r1, style: .continuous))
+            ActionRow {
+                Button { send(.allow(), label: "Allow once") } label: { Text("Allow once") }
+                    .buttonStyle(.am(.allow, big: true, full: true))
+                Button { send(.deny(), label: "Deny") } label: { Text("Deny") }
+                    .buttonStyle(.am(.deny, big: true, full: true))
+            }
             if let diff = EditDiff.lines(tool: a.toolName, input: a.input) {
                 EditDiffView(lines: diff, limit: 16)
             }

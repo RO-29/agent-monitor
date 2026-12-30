@@ -2,13 +2,24 @@ import SwiftUI
 
 // MARK: - One chat item
 
+struct SendPosition {
+    let ids: Set<String>
+    let latest: Int64
+
+    init(_ items: [WItem]) {
+        ids = Set(items.filter { $0.kind == "user" }.map(\.id))
+        latest = items.last?.startedAt ?? 0
+    }
+}
+
 struct PendingMsg: Identifiable {
+    let position: SendPosition
     let id = UUID()
     let text: String
     let queued: Bool
-    var cursor = false
+    var destination = "the terminal"
     let at = Date()
-    static func norm(_ s: String) -> String { s.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+    static func norm(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
 /// A sent message the transcript does not show yet: where it is, and a warning when it does not arrive.
@@ -20,7 +31,7 @@ struct PendingBubble: View {
         let bubbleRadius: CGFloat = isCompact ? 16 : Radius.bubble
         TimelineView(.periodic(from: .now, by: 5)) { ctx in
             let late = ctx.date.timeIntervalSince(msg.at) > (msg.queued ? 600 : 90)
-            let dest = msg.cursor ? "Cursor" : "the terminal"
+            let dest = msg.destination
             VStack(alignment: .trailing, spacing: 4) {
                 Text(msg.text)
                     .font(Typo.ui(sizeClass, compact: 17, regular: 15)).foregroundStyle(Tok.fg).lineSpacing(3)

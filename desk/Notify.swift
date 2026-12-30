@@ -58,7 +58,12 @@ struct PendingApprovalInput: Decodable {
     }
 }
 
+private struct PendingOption: Decodable {}
+
 struct PendingApproval: Decodable {
+    private let options: [PendingOption]?
+    let state: String?
+    var simple: Bool { state == "pending" && kind == "permission" && risk == "low" && (options ?? []).isEmpty && effectiveQuestions.isEmpty }
     let id: String
     let kind: String?
     let agent: String?
@@ -383,9 +388,16 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
 
         if (sub == "approval" || sub == "permission") && !aid.isEmpty && !sid.isEmpty {
-            if n.highRisk != true && n.hasOptions != true {
-                c.categoryIdentifier = Notifier.approvalCategory
-                c.userInfo["approval"] = aid
+            if n.highRisk == false && n.hasOptions == false {
+                pendingApprovalsFor(sid) { list in
+                    if list.contains(where: { $0.id == aid && $0.simple }) {
+                        c.categoryIdentifier = Notifier.approvalCategory
+                        c.userInfo["approval"] = aid
+                        c.userInfo["simpleRequest"] = true
+                    }
+                    show()
+                }
+                return
             }
             return show()
         }
@@ -400,17 +412,38 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    // The banner's Allow asks for Touch ID too, like an Allow in the window.
-    private func confirmThenAllow(_ id: String) {
-        TouchIDGate.confirm("approve an agent request") { [weak self] ok in if ok { self?.decide(id, "allow") } }
+    private func reviewDecision(_ id: String, session: String, link: String, allow: Bool) {
+        pendingApprovalsFor(session) { [weak self] list in
+            guard let self else { return }
+            guard let request = list.first(where: { $0.id == id }), request.simple,
+                  let tool = request.toolName, !tool.isEmpty else {
+                self.decisionUnavailable(link)
+                return
+            }
+            if allow {
+                TouchIDGate.confirm("allow \(tool) once for \(request.agent ?? "this agent")") { [weak self] ok in
+                    if ok { self?.decide(id, "allow", link: link) }
+                }
+            } else {
+                self.decide(id, "deny", link: link)
+            }
+        }
     }
 
-    private func decide(_ id: String, _ behavior: String) {
+    private func decisionUnavailable(_ link: String) {
+        changed()
+        open(link)
+        let alert = NSAlert()
+        alert.messageText = "Check the approval in Agent Monitor"
+        alert.informativeText = "Desk could not confirm the decision. Check whether the request is still pending before you try again."
+        alert.runModal()
+    }
+
+    private func decide(_ id: String, _ behavior: String, link: String) {
         var body: [String: Any] = ["behavior": behavior, "surface": "mac"]
         if behavior == "deny" { body["message"] = "Denied from a notification." }
         postDaemonJSON("/api/approvals/\(encodePathSegment(id))/decide", body: body) { [weak self] ok in
-            if !ok { NSSound.beep() }
-            self?.changed()
+            if ok { self?.changed() } else { self?.decisionUnavailable(link) }
         }
     }
 
@@ -509,10 +542,12 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let promptKey = info["promptKey"] as? String ?? ""
         DispatchQueue.main.async {
             switch response.actionIdentifier {
-            case "ALLOW" where !approval.isEmpty:
-                self.confirmThenAllow(approval)
-            case "DENY" where !approval.isEmpty:
-                self.decide(approval, "deny")
+            case "ALLOW", "DENY":
+                guard info["simpleRequest"] as? Bool == true, !approval.isEmpty, !sessionId.isEmpty else {
+                    self.open(link)
+                    return
+                }
+                self.reviewDecision(approval, session: sessionId, link: link, allow: response.actionIdentifier == "ALLOW")
             case "RESUME" where !rawId.isEmpty:
                 self.postCursorAction(rawId: rawId, action: "resume")
             case "DISMISS" where !rawId.isEmpty:

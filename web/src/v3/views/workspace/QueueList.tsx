@@ -67,6 +67,7 @@ export const QueueList = forwardRef<QueueListHandle, Props>(function QueueList({
     requestAnimationFrame(() => hadFocus && !list.current?.isConnected && chat?.querySelector<HTMLTextAreaElement>(".wcomp textarea")?.focus());
 
   const run = async (it: QItem, what: "send" | "remove") => {
+    if (it.uncertain && what === "send") return;
     const chat = list.current?.closest<HTMLElement>(".wchat") || null;
     const hadFocus = !!list.current?.contains(document.activeElement);
     setBusyId(it.id);
@@ -82,7 +83,7 @@ export const QueueList = forwardRef<QueueListHandle, Props>(function QueueList({
     keepFocus(hadFocus, chat);
   };
   const edit = async (it: QItem) => {
-    if (busyId) return; // a double click must not remove twice
+    if (busyId || it.uncertain) return;
     // The composer takes back only text; files would be lost without a word.
     if (it.attachments?.length) return showToast("This message has files", "Remove it and send it again with the files.", { kind: "alert" });
     const chat = list.current?.closest<HTMLElement>(".wchat") || null;
@@ -304,19 +305,20 @@ export const QueueList = forwardRef<QueueListHandle, Props>(function QueueList({
               >
                 <div className="wq-b">
                   <div className="wq-meta">
-                    <span className={`wq-st ${failed ? "err" : sending ? "run" : ""}`}>{failed ? "Failed" : sending ? "Sending…" : "Queued"}</span>
+                    <span className={`wq-st ${failed ? "err" : sending ? "run" : ""}`}>{it.uncertain ? "Delivery unknown" : failed ? "Failed" : sending ? "Sending…" : "Queued"}</span>
                     <span className="wq-pos">{j === 0 && !failed && !cliItems.length ? "next" : `#${i + 1}`}</span>
                     {it.attachments?.length ? <span className="wq-pos">{it.attachments.length} {it.attachments.length === 1 ? "image" : "images"}</span> : null}
                   </div>
                   <div className="wq-tx">{it.text}</div>
+                  {it.uncertain && <div className="wq-warn">Check the transcript before sending again. Removing this entry cannot undo delivery.</div>}
                   {failed && it.error && <div className="wq-err">{it.error}</div>}
                   {!failed && it.error && <div className="wq-warn">{it.error}</div>}
                 </div>
                 <div className="wq-a">
-                  <button className="btn sm ghost" disabled={sending} onClick={() => void run(it, "send")} title={`${sendLabel} (ctrl+s)`}>
+                  <button className="btn sm ghost" disabled={sending || it.uncertain} onClick={() => void run(it, "send")} title={`${sendLabel} (ctrl+s)`}>
                     {sendLabel}
                   </button>
-                  <button className="btn sm ghost" disabled={sending} onClick={() => void edit(it)} title="Put it back in the message box (Enter)">
+                  <button className="btn sm ghost" disabled={sending || it.uncertain} onClick={() => void edit(it)} title="Put it back in the message box (Enter)">
                     Edit
                   </button>
                   <ConfirmInline label="Remove this queued message" prompt="Remove?" disabled={sending} onConfirm={() => void run(it, "remove")}>

@@ -9,6 +9,13 @@ import (
 
 // ThreadCapabilities describes controls, context, usage, and health for one thread or watched session.
 type ThreadCapabilities struct {
+	Machine       string               `json:"machine"`
+	NativeID      string               `json:"nativeId,omitempty"`
+	Controller    string               `json:"controller"`
+	Instance      string               `json:"instance,omitempty"`
+	Generation    string               `json:"generation"`
+	ObservedAt    string               `json:"observedAt"`
+	Reasons       map[string]string    `json:"reasons"`
 	ThreadID      string               `json:"threadId"`
 	Kind          string               `json:"kind"`
 	Agent         string               `json:"agent"`
@@ -161,6 +168,7 @@ func claudeDesktopDegraded(st map[string]any) *ThreadDegradedState {
 func registerCapabilityRoutes(mux *http.ServeMux) {
 	// /api/session/{id}/capabilities is served by watchedSessionRoute under /api/session/ to avoid conflicting with GET /api/session/owner/{id}.
 	mux.HandleFunc("GET /api/thread/{id}/capabilities", handleThreadCapabilities)
+	mux.HandleFunc("GET /api/receipts/{id}", handleReceipts)
 }
 
 func handleThreadCapabilities(w http.ResponseWriter, r *http.Request) {
@@ -604,7 +612,7 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 
 	canSteer := open && (agent == "codex" || agent == "claude" || agent == "pi" || agent == "opencode" || agent == "cursor")
 	cap := ThreadCapabilities{
-		ThreadID:      th.ID,
+		ThreadID: th.ID, NativeID: th.NativeID, Controller: "driver",
 		Kind:          "driven",
 		Agent:         agent,
 		CanSend:       open,
@@ -635,6 +643,13 @@ func drivenCapabilities(m *OrchManager, th *OThread) ThreadCapabilities {
 		preferredFallback = th.Worktree.Origin
 	}
 	fillCwdCaps(&cap, cwd, preferredFallback, forceMissing)
+	if h := m.handover(th.ID); h.Terminal {
+		cap.Controller = "terminal"
+		bindPane(&cap, watchedPane(h.SessionID))
+	} else if drv != nil {
+		cap.Instance = driverInstance(drv)
+	}
+	describeControls(&cap)
 	return cap
 }
 
@@ -756,7 +771,7 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 
 	controls := emptyControls()
 	cap := ThreadCapabilities{
-		ThreadID:      id,
+		ThreadID: id, NativeID: rawID, Controller: kind,
 		Kind:          kind,
 		Agent:         agent,
 		CanContinueIn: continueTargets(),
@@ -823,6 +838,7 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 		}
 	default:
 		wp := watchedPane(sessID)
+		bindPane(&cap, wp)
 		paneSendable = wp.Sendable
 		ocLive := tool == ToolOpencode && opencodeWatchedActive(sessID)
 		piLive := tool == ToolPi && piExt.Active(sessID)
@@ -875,5 +891,6 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 	cap.CanFork = cwd != "" && gitTop(cwd) != ""
 	fillCwdCaps(&cap, cwd, "", false)
 	cap.Wave5 = buildThreadWave5Cap(tool, rawID, nil, paneSendable)
+	describeControls(&cap)
 	return cap, true
 }

@@ -23,6 +23,7 @@ struct Composer: View {
     var draftID: String? = nil
     /// The machine the thread runs on; peers go through the primary server's proxy.
     var api: APIClient = .shared
+    var sendPosition: () -> SendPosition = { SendPosition([]) }
     @Environment(AppStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -59,6 +60,7 @@ struct Composer: View {
     @State private var claudeDesk: ClaudeDeskChatState?
     @State private var claudeDeskNotFound = false
     @State private var cliAll = false
+    @State private var receipts: [DeliveryReceipt] = []
     @State private var daemonQueue: [DaemonQueueItem] = []
     @State private var queuePaused: String? = nil
     @State private var editingQueueItem: DaemonQueueItem? = nil
@@ -136,6 +138,55 @@ struct Composer: View {
         !showOpenParentPrimary && cursorDesktop && cursorSendBlocked && !(cursorChat?.canContinueAcp ?? false)
     }
     private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !tray.ids.isEmpty }
+    private var actionLabel: String {
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if tray.ids.isEmpty && body.hasPrefix("!") && bashCapable { return "Run" }
+        if claudeDesktop { return claudeDeskActive ? "Queue" : "Send" }
+        if cursorDesktop { return cursorActive && cursorChat?.listening != true && !cursorDirectReady ? "Queue" : "Send" }
+        if drivenID != nil {
+            if tray.ids.isEmpty && (body.hasPrefix("/side ") || body.hasPrefix("/model ")) { return "Send" }
+            if !daemonQueue.isEmpty { return "Queue" }
+            if busyCLI || drivenStatus == "waiting" {
+                return capabilities?.canQueue == false && capabilities?.canSteer == true ? "Steer" : "Queue"
+            }
+        }
+        return busyCLI ? "Queue" : "Send"
+    }
+
+    @ViewBuilder private var deliveryDetails: some View {
+        if capabilities?.canSend == false, let why = capabilities?.reasons?["send"] {
+            Text(why).font(.footnote).foregroundStyle(Tok.need)
+        }
+        if capabilities?.controller != nil || !receipts.isEmpty {
+            Menu {
+                if let cap = capabilities {
+                    Section("Destination") {
+                        if let machine = cap.machine { Text(machine) }
+                        if let controller = cap.controller { Text(controller) }
+                        if let native = cap.nativeId { Text(native) }
+                        if let observed = cap.observedAt { Text(observed) }
+                    }
+                }
+                if !receipts.isEmpty {
+                    Section("Recent commands") {
+                        ForEach(receipts.prefix(10)) { receipt in
+                            let date = Date(timeIntervalSince1970: Double(receipt.updatedAt) / 1000)
+                            Text("\(receipt.mode) · \(receipt.state) · \(date.formatted(date: .abbreviated, time: .standard)) · \(receipt.id.prefix(8))")
+                        }
+                    }
+                }
+            } label: {
+                HStack {
+                    Text(capabilities?.controller ?? "Delivery")
+                    if let last = receipts.first { Text("· \(last.mode) \(last.state)") }
+                    Image(systemName: "chevron.down")
+                }
+                .font(.caption)
+                .foregroundStyle(["unknown", "failed"].contains(receipts.first?.state ?? "") ? Tok.need : Tok.fg2)
+            }
+        }
+    }
+
     private var canSend: Bool {
         reachable
             && (isCursorDesktopSession || isClaudeDesktopSession || capabilities?.canSend != false)
@@ -410,6 +461,7 @@ struct Composer: View {
             }
             .padding(.horizontal, 6)
         }
+        deliveryDetails
         if let error {
             Text(error).font(.footnote).foregroundStyle(Tok.err).lineLimit(4).padding(.horizontal, 6)
         } else if let status {
@@ -645,6 +697,7 @@ struct Composer: View {
         error = nil
         pane = nil
         queue = nil
+        queueSeq += 1
         cursorIdle = false
         cursorNotFound = false
         cursorChat = api.via == nil ? sessionID.flatMap { store.cachedCursorChat($0) } : nil
@@ -652,6 +705,7 @@ struct Composer: View {
         claudeDeskNotFound = false
         cliAll = false
         daemonQueue = []
+        receipts = []
         queuePaused = nil
         pickedModel = nil
         pickedMode = nil
@@ -697,6 +751,7 @@ struct Composer: View {
                 if claudeDesk == nil, let cached = store.cachedClaudeDeskChat(sid) { claudeDesk = cached }
                 while !Task.isCancelled {
                     await loadClaudeDesk(sid)
+                    await loadQueue(sid)
                     if claudeDeskNotFound { return }
                     try? await Task.sleep(nanoseconds: 15_000_000_000)
                 }
@@ -713,6 +768,7 @@ struct Composer: View {
                 if cursorChat == nil, let cached = store.cachedCursorChat(sid) { cursorChat = cached }
                 while !Task.isCancelled {
                     await loadCursor(sid)
+                    await loadQueue(sid)
                     if cursorNotFound { return }
                     try? await Task.sleep(nanoseconds: 15_000_000_000)
                 }
@@ -857,24 +913,22 @@ struct Composer: View {
             .accessibilityLabel("Open in Cursor")
         } else {
             Button { Task { await send() } } label: {
-                ZStack {
-                    Circle().fill((canSend || sending) ? Tok.fg : Tok.panel3)
-                    if sending {
-                        ProgressView().controlSize(.small).tint(Tok.panel)
-                    } else {
-                        Image(systemName: "arrow.up").amIcon(15, .semibold)
-                            .foregroundStyle(canSend ? Tok.panel : Tok.muted)
-                    }
+                HStack(spacing: 4) {
+                    if sending { ProgressView().controlSize(.small).tint(Tok.panel) }
+                    else { Text(actionLabel).font(.subheadline.weight(.semibold)).fixedSize() }
                 }
-                .frame(width: isCompact ? 36 : 34, height: isCompact ? 36 : 34)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
+                .foregroundStyle(canSend ? Tok.panel : Tok.muted)
+                .padding(.horizontal, 12)
+                .frame(minWidth: 52, minHeight: 36)
+                .background((canSend || sending) ? Tok.fg : Tok.panel3, in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
             .keyboardShortcut(.return, modifiers: .command)
             .hoverEffect(.lift)
-            .accessibilityLabel(busyCLI && drivenID == nil ? "Queue" : "Send")
+            .accessibilityLabel(actionLabel)
         }
     }
 
@@ -894,8 +948,16 @@ struct Composer: View {
         }
     }
 
+    private func updateReceipts(_ r: QueueResponse) {
+        receipts = r.receipts ?? []
+        for r in receipts where r.state == "failed" || r.state == "cancelled" {
+            DraftStore.shared.releaseCommand(draftKey, id: r.id)
+        }
+    }
+
     private func loadDrivenQueue(_ d: String) async {
-        guard let r = try? await api.threadQueue(d) else { return }
+        guard let r = try? await api.threadQueue(d), d == drivenID, !Task.isCancelled else { return }
+        updateReceipts(r)
         daemonQueue = (r.items ?? []).filter { $0.state != "sent" }
         queuePaused = (r.paused?.isEmpty == false) ? r.paused : nil
     }
@@ -1256,19 +1318,22 @@ struct Composer: View {
                                 .lineLimit(3).truncationMode(.tail)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        if it.uncertain == true {
+                            Text("Delivery unknown. Check the transcript before you remove this item.").font(.caption).foregroundStyle(Tok.need)
+                        }
                         HStack(spacing: 6) {
                             Spacer(minLength: 0)
                             let canSteer = busyCLI && (capabilities?.canSteer ?? (drivenID != nil))
                             Button(canSteer || it.mode == "steer" ? "Steer" : "Send now") {
                                 Task { await daemonQueueSendNow(threadKey, item: it, steer: canSteer) }
                             }
-                            .buttonStyle(.am(.ghost)).disabled(acting)
+                            .buttonStyle(.am(.ghost)).disabled(acting || it.uncertain == true)
                             Button("Edit") {
                                 editingQueueThread = threadKey
                                 editingQueueText = it.text
                                 editingQueueItem = it
                             }
-                            .buttonStyle(.am(.ghost)).disabled(acting)
+                            .buttonStyle(.am(.ghost)).disabled(acting || it.uncertain == true)
                             Button("Remove") {
                                 Task { await daemonQueueRemove(threadKey, item: it) }
                             }
@@ -1973,15 +2038,19 @@ struct Composer: View {
         var refreshSid: String?
         var refreshDriven: String?
         guard !sending else { return }
+        let originalKey = draftKey
         sending = true
         await dictation.settle(into: $text)
         sending = false
+        guard restoredKey == originalKey, canSend else { return }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let ids = tray.ids
         let key = draftKey
         guard !body.isEmpty || !ids.isEmpty, !sending else { return }
         sending = true
         defer { sending = false }
+        let position = sendPosition()
+        let commandId = DraftStore.shared.prepareSend(key, text: text, attachments: tray.uploadedList)
         do {
             // A side question, /model hook, and ! command never wait: none starts a turn in this thread.
             let lowerBody = body.lowercased()
@@ -1999,15 +2068,15 @@ struct Composer: View {
                     refreshDriven = d
                 }
             } else if let d = drivenID, now {
-                try await api.drivenSend(d, text: body, attachments: [])
+                try await api.drivenSend(d, text: body, attachments: [], commandId: commandId)
                 status = body.hasPrefix("/side ") ? "Side question sent: a read-only agent answers it." : nil
             } else if let d = drivenID, (busyCLI || drivenStatus == "waiting" || !daemonQueue.isEmpty), (allowQueue || !daemonQueue.isEmpty || !allowSteer) {
                 // Queue while working when supported; direct steer runs below when canQueue is false.
-                try await api.drivenQueue(d, text: body, attachments: ids)
+                try await api.drivenQueue(d, text: body, attachments: ids, commandId: commandId)
                 status = "Queued: it goes when the turn ends."
                 refreshDriven = d
             } else if let d = drivenID {
-                try await api.drivenSend(d, text: body, attachments: ids)
+                try await api.drivenSend(d, text: body, attachments: ids, commandId: commandId)
                 status = (busyCLI && allowSteer) ? "Steered into the running turn." : nil
             } else if let sid = sessionID, claudeDesktop {
                 if isModelSlash {
@@ -2018,10 +2087,11 @@ struct Composer: View {
                     error = "Claude Desktop takes text only from the phone. Remove the files and send again."
                     return
                 }
-                let queued = try await api.claudeDeskSend(sid, text: body)
+                let queued = try await api.claudeDeskSend(sid, text: body, commandId: commandId)
                 status = queued ? "Queued in Claude Desktop." : "Sent to Claude Desktop."
                 NotificationCenter.default.post(name: .chatSent, object: nil,
-                                                userInfo: ["sid": sid, "text": body, "queued": queued])
+                                                userInfo: ["sid": sid, "text": body, "position": position, "queued": queued, "destination": "Claude Desktop"])
+                refreshSid = sid
                 await loadClaudeDesk(sid)
             } else if isClaudeDesktopSession {
                 return
@@ -2034,17 +2104,18 @@ struct Composer: View {
                     error = "Cursor takes text only from the phone. Remove the files and send again."
                     return
                 }
-                let queued = try await api.cursorSend(sid, text: body)
+                let queued = try await api.cursorSend(sid, text: body, commandId: commandId)
                 status = queued ? "Queued. Cursor gets it when this turn ends." : "Sent to Cursor."
                 NotificationCenter.default.post(name: .chatSent, object: nil,
-                                                userInfo: ["sid": sid, "text": body, "queued": queued, "cursor": true])
+                                                userInfo: ["sid": sid, "text": body, "position": position, "queued": queued, "destination": "Cursor"])
                 cursorIdle = false
+                refreshSid = sid
                 await loadCursor(sid)
             } else if isCursorDesktopSession {
                 // Initial cursorChat state is still loading; never fall back to tmux cliSendFull.
                 return
             } else if let sid = sessionID {
-                let sent = try await api.cliSendFull(sid, text: body, attachments: ids)
+                let sent = try await api.cliSendFull(sid, text: body, attachments: ids, commandId: commandId)
                 let viaLabel = Wave5Transport.info(for: sent.transport)?.label
                 if sent.queued {
                     status = viaLabel.map { "\(cliName) queued the message via \($0)." } ?? "\(cliName) is busy and queued the message."
@@ -2055,13 +2126,14 @@ struct Composer: View {
                 }
                 if !body.isEmpty, !body.hasPrefix("/"), !body.hasPrefix("!") {
                     NotificationCenter.default.post(name: .chatSent, object: nil,
-                                                    userInfo: ["sid": sid, "text": body, "queued": sent.queued || busyCLI])
+                                                    userInfo: ["sid": sid, "text": body, "position": position, "queued": sent.queued || busyCLI])
                 }
                 if !sent.panel.isEmpty {
                     slashPanel = SlashPanel(command: String(body.split(separator: " ").first ?? ""), text: sent.panel, menu: sent.menu)
                 }
                 refreshSid = sid
             }
+            guard restoredKey == key else { return }
             // Keep text typed while the send was in flight.
             histIdx = -1
             histAt = .distantPast
@@ -2093,7 +2165,8 @@ struct Composer: View {
             status = nil
             if let sid = sessionID { await loadCursor(sid) }
         } catch {
-            // 409: a prompt is open in the terminal, or the terminal cannot be reached.
+            if let d = drivenID { await loadDrivenQueue(d) } else if let sid = sessionID { await loadQueue(sid) }
+            guard restoredKey == key else { return }
             self.error = error.localizedDescription
             status = nil
         }
@@ -2180,9 +2253,16 @@ struct Composer: View {
 
     /// A failed poll keeps the last queue; an older reply never overwrites a newer one.
     private func loadQueue(_ sid: String) async {
+        guard sid == sessionID else { return }
         queueSeq += 1
         let seq = queueSeq
+        if isCursorDesktopSession || isClaudeDesktopSession {
+            if let tid = draftID, let r = try? await api.threadQueue(tid, session: sid),
+               seq == queueSeq, !Task.isCancelled { updateReceipts(r) }
+            return
+        }
         if api.via == nil, let tid = draftID, let r = try? await api.threadQueue(tid, session: sid, cliAll: cliAll), seq == queueSeq {
+            updateReceipts(r)
             if var c = r.cli {
                 if c.statusLine == nil { c.statusLine = r.statusLine }
                 if c.activity == nil { c.activity = r.activity }

@@ -1,3 +1,4 @@
+import { Delivery } from "./Delivery";
 // Chat for a driven (orchestrator) thread: items grouped per run, inline approvals, composer.
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -307,10 +308,17 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
   const qref = useRef<QueueListHandle>(null);
   // Queue while working when supported; if canQueue is false and canSteer is true, send steers live.
   const queueing = canQueue && q.status !== "missing" && !closed && (running || t.status === "waiting" || termLive || q.items.some((i) => i.state === "queued" || i.state === "sending"));
+  const actionLabel = !att.ids.length && text.trimStart().startsWith("!") ? "Run command"
+    : !att.ids.length && /^\/side\s+\S/.test(text.trim()) ? "Ask separately"
+    : !att.ids.length && /^\/model(?:\s|$)/i.test(text.trim()) ? "Model"
+    : queueing ? "Queue next" : running && canSteer ? "Steer now" : "Send";
+  const retry = useRef<{ key: string; id: ReturnType<Crypto["randomUUID"]> } | null>(null);
   const send = async () => {
     const body = text.trim();
     if ((!body && !att.ids.length) || busy || closed || wtGone || !canSend || att.uploading) return;
     if (att.failed) return void showToast("A file did not upload", "Retry it or remove it, then send.", { kind: "alert" });
+    const key = JSON.stringify([t.id, body, att.ids, actionLabel, caps.data?.generation]);
+    const commandId = retry.current?.key === key ? retry.current.id : crypto.randomUUID?.();
     setBusy(true);
     try {
       // A side question, /model hook, and ! command never wait for the agent: none starts a turn in this thread.
@@ -331,28 +339,33 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
         return;
       }
       if (side) {
-        await sendMessage(t.id, body);
+        await sendMessage(t.id, body, undefined, caps.data?.generation, commandId);
+        retry.current = null;
         setText(clearSent(body));
         showToast("Side question sent", `A read-only ${agentName(t.agent)} answers it. This thread keeps working.`);
         return;
       }
       if (queueing && !bang) {
-        await queueApi.add(t.id, body, { attachments: att.ids });
+        await queueApi.add(t.id, body, { attachments: att.ids, generation: caps.data?.generation, commandId });
+        retry.current = null;
         setText(clearSent(body));
         att.clear();
         return;
       }
-      await sendMessage(t.id, body, att.ids);
+      await sendMessage(t.id, body, att.ids, caps.data?.generation, commandId);
+      retry.current = null;
       sent.add(body, false);
       setText(clearSent(body));
       att.clear();
       pinned.current = true;
     } catch (e) {
       if (spendBlockOf(e)) return;
+      if (commandId && (!(e instanceof ApiError) || !e.status || e.status >= 500)) retry.current = { key, id: commandId };
       if (e instanceof ApiError && e.status === 409 && (e.body as { error?: string } | undefined)?.error === "live") setLiveRefused(true);
-      else if (e instanceof ApiError && e.status === 409) showToast("Cannot steer now", `${agentName(t.agent)} cannot take a message while this turn runs. Wait, or press Stop.`);
+      else if (e instanceof ApiError && e.status === 409) showToast("Action blocked", e.message, { kind: "alert" });
       else showToast("Send failed", (e as Error).message, { kind: "alert" });
     } finally {
+      void queueApi.load(t.id);
       setBusy(false);
     }
   };
@@ -822,12 +835,15 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
           </button>
         </div>
       )}
+      <details className="w-review-draft" key={asks[0]?.approvalId || "draft"} open={!asks.length || !window.matchMedia("(max-width: 760px)").matches}>
+        <summary>{text ? "Show draft" : "Show composer"}</summary>
+      <Delivery cap={caps.data} connected={lv.connected} q={q} target={[agentLabel(t.agent), t.branch, t.title].filter(Boolean).join(" · ")} refresh={() => void queueApi.load(t.id)} />
       <Composer
         value={text}
         onChange={setText}
         onSubmit={send}
         onEmptyUp={() => qref.current?.selectNewest() ?? false}
-        disabled={closed || wtGone || !canSend}
+        disabled={closed || wtGone}
         autoFocus={!closed && !wtGone && canSend && detail.runs.length === 0 && !ho.terminal}
         placeholder={closed ? "This thread is closed." : wtGone ? `The worktree was removed. The branch ${t.worktree?.branch || ""} stays.` : !canSend ? "This thread cannot accept messages right now." : queueing ? (narrowScreen() ? "Queue a message. /side asks now" : "Queue a message. /side asks now, ! runs a command") : running && canSteer ? "Steer the current turn. /side asks separately" : `Ask a follow-up. @ files${t.agent === "claude" || t.agent === "codex" || t.agent === "cursor" || t.agent === "opencode" || t.agent === "pi" ? ", $ skills" : ""}, / commands`}
         cwd={t.worktree && !t.worktree.removed ? t.worktree.path : t.cwd}
@@ -906,12 +922,13 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
             className="wsend"
             onClick={send}
             disabled={busy || closed || wtGone || !canSend || !!block || att.uploading || (!text.trim() && !att.ids.length)}
-            aria-label={queueing ? "Queue" : running && canSteer ? "Steer" : "Send"}
+            aria-label={actionLabel}
             title={att.uploading ? "Wait for the files to upload" : queueing ? (canSteer ? "Queue (⌘↵). Select it and press ctrl+s to steer now" : "Queue (⌘↵). Select it and press ctrl+s to send now") : running && canSteer ? "Steer now (⌘↵)" : "Send (⌘↵)"}
           >
-            ↑
+            {actionLabel}
           </button>
       </Composer>
+      </details>
       </div>
       </>
       )}

@@ -21,8 +21,11 @@ func (m *OrchManager) ContinueInterrupted() []string {
 	m.store.mu.Unlock()
 	var sent []string
 	for _, id := range ids {
+		if board != nil && board.ownsThread(id) {
+			continue
+		}
 		th, err := m.store.Thread(id)
-		if err != nil || th.Status == "closed" {
+		if err != nil || th.Status == "closed" || th.ScheduleID != "" {
 			continue
 		}
 		if _, err := m.Send(id, orchResumeText); err != nil {

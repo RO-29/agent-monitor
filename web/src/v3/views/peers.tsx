@@ -22,6 +22,7 @@ export interface PeerNeedApproval {
 
 export interface PeerNeed {
   kind: string;
+  answerable?: boolean;
   key: string;
   title?: string;
   message?: string;
@@ -33,10 +34,17 @@ export interface PeerNeed {
 
 const PEER_HIGH_RISK_TOOLS = new Set(["Bash", "Shell", "Write", "Edit", "MultiEdit", "NotebookEdit", "exec_command", "shell_command"]);
 
+function canDecidePeer(n: PeerNeed) {
+  const a = n.approval;
+  if (n.kind !== "approval" || n.answerable === false || !a || a.options?.length || a.kind === "question" || a.kind === "plan") return false;
+  const id = a.approvalId || a.id || n.key;
+  return /^(?:[A-Za-z0-9_-]{1,80}|codex-hook:[A-Za-z0-9_-]{1,80}|codex-bridge:[1-9][0-9]{0,9}:(?:s:[A-Za-z0-9_.-]{1,128}|n:-?[0-9]{1,20})|cursor-daemon:[A-Za-z0-9_-]{1,128}:[A-Za-z0-9_.-]{1,128})$/.test(id);
+}
+
 function isPeerHighRisk(n: PeerNeed): boolean {
   const a = n.approval;
   if (!a) return false;
-  if (a.risk === "high" || a.kind === "plan") return true;
+  if (!a.risk || a.risk === "high" || a.kind === "plan") return true;
   const tool = a.toolName || a.tool || "";
   return !a.risk && PEER_HIGH_RISK_TOOLS.has(tool);
 }
@@ -44,22 +52,7 @@ function isPeerHighRisk(n: PeerNeed): boolean {
 function peerInputPreview(a?: PeerNeedApproval): string {
   const inp = a?.input;
   if (!inp || typeof inp !== "object") return "";
-  let raw = "";
-  if (typeof inp.command === "string" && inp.command.trim()) raw = inp.command.trim();
-  else if (typeof inp.file_path === "string" && inp.file_path.trim()) raw = inp.file_path.trim();
-  else if (typeof inp.path === "string" && inp.path.trim()) raw = inp.path.trim();
-  else if (typeof inp.url === "string" && inp.url.trim()) raw = inp.url.trim();
-  else if (Object.keys(inp).length > 0) {
-    try {
-      raw = JSON.stringify(inp);
-    } catch {
-      raw = "";
-    }
-  }
-  if (!raw) return "";
-  const flat = raw.replace(/\s+/g, " ");
-  const clipped = flat.length > 140 ? `${flat.slice(0, 140)}…` : flat;
-  return clipped === (a?.summary || "").trim() ? "" : clipped;
+  return Object.keys(inp).length ? JSON.stringify(inp, null, 2) : "";
 }
 
 /** Two-press confirmation guard (4 s window) for high-risk peer approvals. */
@@ -99,6 +92,7 @@ export interface PeerSession {
 export const PEER_PLACE: Record<string, string> = { "claude-desktop": "Desktop", "codex-desktop": "Desktop", "local-agent": "Desktop", cli: "Terminal", "sdk-cli": "SDK" };
 
 export async function decidePeer(peer: string, n: PeerNeed, behavior: "allow" | "deny") {
+  if (!canDecidePeer(n)) return false;
   const id = n.approval?.approvalId || n.approval?.id || n.key;
   try {
     await machinesApi.peer(peer, "POST", `approvals/${encodeURIComponent(id)}/decide`, { behavior, surface: "peer" });
@@ -228,14 +222,15 @@ export function PeerNeedsBox({ feed, compact }: { feed: Feed; compact?: boolean 
               <span className="peer-chip">{peer.name}</span> <b>{n.title || n.agent || n.kind}</b>{" "}
               {risk && <span className={`pill ${riskCls}`}>{risk} risk</span>}
               <div className="muted sm">{n.approval?.summary || n.message || n.kind}</div>
+              {n.approval?.riskReason && <div className="sm">{n.approval.riskReason}</div>}
               {preview && (
-                <div className="muted sm mono trunc" title={preview}>
+                <div className="muted sm mono" style={{ maxHeight: "26vh", overflow: "auto", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
                   {preview}
                 </div>
               )}
               {armed && <div className="muted xs">Press again within 4 s to confirm high-risk allow</div>}
             </div>
-            {n.kind === "approval" && peer.level !== "view" ? (
+            {canDecidePeer(n) && peer.level !== "view" ? (
               <div className="btns">
                 <button
                   className="btn sm allow"
@@ -252,7 +247,7 @@ export function PeerNeedsBox({ feed, compact }: { feed: Feed; compact?: boolean 
               </div>
             ) : (
               <Link className="btn sm ghost" to={`/m/${encodeURIComponent(peer.name)}`} title={peer.level === "view" ? `This Mac has view access on ${peer.name}: answer it there` : undefined}>
-                Open
+                Open on host
               </Link>
             )}
           </div>
@@ -313,14 +308,15 @@ export function PeerSessionNeeds({ peer, ids, act }: { peer: string; ids: string
               <b>{n.title || n.agent || n.kind}</b>{" "}
               {risk && <span className={`pill ${riskCls}`}>{risk} risk</span>}
               <div className="muted sm">{n.approval?.summary || n.message || n.kind}</div>
+              {n.approval?.riskReason && <div className="sm">{n.approval.riskReason}</div>}
               {preview && (
-                <div className="muted sm mono trunc" title={preview}>
+                <div className="muted sm mono" style={{ maxHeight: "26vh", overflow: "auto", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
                   {preview}
                 </div>
               )}
               {armed && <div className="muted xs">Press again within 4 s to confirm high-risk allow</div>}
             </div>
-            {n.kind === "approval" && act ? (
+            {canDecidePeer(n) && act ? (
               <div className="btns">
                 <button
                   className="btn sm allow"

@@ -56,6 +56,7 @@ const (
 )
 
 type ResumeJobItem struct {
+	Readiness string           `json:"readiness,omitempty"`
 	AgentID   string           `json:"agentId"`
 	Tool      Tool             `json:"tool"`
 	SessionID string           `json:"sessionId"`
@@ -1610,7 +1611,7 @@ func (sr *SessionRestoreManager) Candidates(scope string, hours int) ResumeCandi
 
 func (sr *SessionRestoreManager) Status() (job *ResumeJob, lastBootRun *ResumeJob) {
 	sr.mu.Lock()
-	defer sr.mu.Unlock()
+
 	if sr.activeJob != nil {
 		job = cloneJob(sr.activeJob)
 	} else if sr.state.LastRun != nil {
@@ -1619,6 +1620,9 @@ func (sr *SessionRestoreManager) Status() (job *ResumeJob, lastBootRun *ResumeJo
 	if sr.state.LastBootRun != nil {
 		lastBootRun = cloneJob(sr.state.LastBootRun)
 	}
+	sr.mu.Unlock()
+	refreshResumeReadiness(job)
+	refreshResumeReadiness(lastBootRun)
 	return job, lastBootRun
 }
 
@@ -1931,6 +1935,7 @@ func (sr *SessionRestoreManager) runJob(jobCtx context.Context, jobID string, st
 		startedCount++
 		sr.updateJobItem(jobID, i, func(it *ResumeJobItem) {
 			it.Status = ResumeItemStarted
+			it.Readiness = "launched"
 			if started != nil {
 				it.HostID = started.HostID
 				it.Tmux = started.Session

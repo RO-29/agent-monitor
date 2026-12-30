@@ -364,13 +364,13 @@ export interface GitApi {
 // Epoch ms per the v3 convention; tolerate RFC3339 strings in case the Go side sends time.Time.
 export const toMs = (v: number | string | undefined | null): number => (typeof v === "number" ? v : v ? Date.parse(v) || 0 : 0);
 
-export async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
+export async function req<T>(method: string, url: string, body?: unknown, generation?: string): Promise<T> {
   let r: Response;
   try {
     r = await fetch(url, {
       method,
       cache: "no-store",
-      headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+      headers: { ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...(generation ? { "X-Agent-Generation": generation } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch (e) {
@@ -393,7 +393,8 @@ export const orchApi = {
   threads: () => req<OThreadsResponse>("GET", "/api/orch/threads"),
   create: (b: OCreateBody) => req<{ thread: OThread }>("POST", "/api/orch/threads", b),
   thread: (id: string) => req<OThreadDetail>("GET", `/api/orch/threads/${enc(id)}`),
-  message: (id: string, text: string, attachments?: string[]) => req<unknown>("POST", `/api/orch/threads/${enc(id)}/messages`, attachments?.length ? { text, attachments } : { text }),
+  message: (id: string, text: string, attachments?: string[], generation?: string, commandId = crypto.randomUUID?.()) =>
+    req<unknown>("POST", `/api/orch/threads/${enc(id)}/messages`, { text, attachments: attachments?.length ? attachments : undefined, commandId }, generation),
   interrupt: (id: string, cascade?: boolean) => req<unknown>("POST", `/api/orch/threads/${enc(id)}/interrupt`, cascade ? { cascade: true } : undefined),
   settle: (id: string, settled: boolean) => req<{ thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/settle`, { settled }),
   snooze: (id: string, until: number) => req<{ thread?: OThread }>("POST", `/api/orch/threads/${enc(id)}/snooze`, { until }),
@@ -1032,10 +1033,10 @@ export function useOrchThread(id: string | undefined): { detail?: ODetail; statu
 // ---- actions (mock-aware) ----
 
 /** Sends a message. A 402 marks the thread blocked by a spend limit, then rethrows. */
-export async function sendMessage(id: string, text: string, attachments?: string[]) {
+export async function sendMessage(id: string, text: string, attachments?: string[], generation?: string, commandId?: ReturnType<Crypto["randomUUID"]>) {
   try {
     if (s.mock && mockHooks) await mockHooks.send(id, text, attachments);
-    else await orchApi.message(id, text, attachments);
+    else await orchApi.message(id, text, attachments, generation, commandId);
     if (s.blocked.has(id)) setBlocked(id, null);
   } catch (e) {
     const b = spendBlockOf(e);
@@ -1202,6 +1203,7 @@ export interface ContinueInBody {
   mode?: string;
   prompt?: string;
   followUp?: string;
+  expectedPrompt?: string;
 }
 
 export interface ForkThreadBody {

@@ -1,31 +1,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toMs, type OItem } from "../../api/orch";
 
-export type Pending = { id: string; text: string; at: number; queued: boolean };
+import { remaining, norm, type Pending } from "./matchPending";
+export type { Pending } from "./matchPending";
 
-const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 let pendingSeq = 0;
 
 // Messages sent from here until the transcript shows them; the iOS app has the same rule.
 export function usePendingSends(items: OItem[] | undefined, reset: string) {
   const [list, setList] = useState<Pending[]>([]);
-  useEffect(() => setList([]), [reset]);
+  const used = useRef(new Set<string>());
+  useEffect(() => {
+    used.current.clear();
+    setList([]);
+  }, [reset]);
   useEffect(() => {
     if (!list.length || !items) return;
-    const users = items.filter((i) => i.kind === "user");
-    // Each transcript message clears one bubble, so two quick "continue" sends keep the second.
-    const used = new Set<OItem>();
-    const left = list.filter((p) => {
-      const u = users.find((u) => !used.has(u) && toMs(u.startedAt) >= p.at - 120_000 && norm(u.text || "").startsWith(norm(p.text)));
-      if (u) used.add(u);
-      return !u;
-    });
+    const left = remaining(list, items, used.current);
     if (left.length !== list.length) setList(left);
   }, [items, list]);
   const add = (text: string, queued: boolean): string | undefined => {
     if (!text.trim() || /^[/!]/.test(text.trim())) return undefined;
     const id = `p${Date.now()}-${++pendingSeq}`;
-    setList((l) => [...l, { id, text, at: Date.now(), queued }]);
+    const prior = new Set(items?.filter((i) => i.kind === "user").map((i) => i.id));
+    const after = items?.reduce((last, i) => Math.max(last, toMs(i.startedAt)), 0) || Date.now();
+    setList((l) => [...l, { id, text, at: Date.now(), queued, prior, after }]);
     return id;
   };
   const drop = (id: string) => setList((l) => l.filter((p) => p.id !== id));

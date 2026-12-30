@@ -28,7 +28,7 @@ function itemStatusLabel(st: ResumeItemStatus): string {
     case "starting":
       return "Starting...";
     case "started":
-      return "Started";
+      return "Launched";
     case "skipped":
       return "Skipped";
     case "failed":
@@ -215,7 +215,7 @@ export function ResumeAllModal({
     <div className="hg-modal-scrim" onMouseDown={() => !submitting && onClose()}>
       <div className="hg-res-modal" role="dialog" aria-modal="true" aria-label="Resume all sessions" onMouseDown={(e) => e.stopPropagation()}>
         <div className="hg-modal-hd">
-          <h3>{shownJob ? (shownJob.status === "running" ? "Resuming sessions..." : "Session restore complete") : "Resume terminal sessions"}</h3>
+          <h3>{shownJob ? (shownJob.status === "running" ? "Resuming sessions..." : "Session restore results") : "Resume terminal sessions"}</h3>
           <button type="button" className="btn sm ghost" disabled={submitting} onClick={onClose}>
             Close
           </button>
@@ -230,7 +230,7 @@ export function ResumeAllModal({
                 </span>
                 <span className="sp" />
                 <span>
-                  {shownJob.started} started · {shownJob.skipped} skipped · {shownJob.failed} failed
+                  {shownJob.started} launched · {shownJob.skipped} skipped · {shownJob.failed} failed
                   {shownJob.cancelled > 0 ? ` · ${shownJob.cancelled} cancelled` : ""}
                 </span>
               </div>
@@ -259,7 +259,7 @@ export function ResumeAllModal({
                       </div>
                     )}
                   </div>
-                  <span className={`hg-res-pill${itemStatusClass(it.status)}`}>{itemStatusLabel(it.status)}</span>
+                  <span className={`hg-res-pill${it.status === "started" && it.readiness !== "ready" ? " warn" : itemStatusClass(it.status)}`}>{it.status === "started" && it.readiness ? { ready: "Ready", connected: "Connected", launched: "Launched", unverified: "Unverified" }[it.readiness] : itemStatusLabel(it.status)}</span>
                 </div>
               ))}
             </div>
