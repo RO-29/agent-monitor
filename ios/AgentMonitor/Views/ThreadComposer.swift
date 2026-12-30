@@ -1983,11 +1983,22 @@ struct Composer: View {
         sending = true
         defer { sending = false }
         do {
-            // A side question and a ! command never wait: neither starts a turn in this thread.
+            // A side question, /model hook, and ! command never wait: none starts a turn in this thread.
+            let lowerBody = body.lowercased()
+            let isModelSlash = ids.isEmpty && (lowerBody == "/model" || lowerBody.hasPrefix("/model ") || lowerBody.hasPrefix("/model\t"))
             let now = ids.isEmpty && (body.hasPrefix("!") || (body.hasPrefix("/side ") && body.count > 6))
             let allowQueue = capabilities?.canQueue ?? true
             let allowSteer = capabilities?.canSteer ?? false
-            if let d = drivenID, now {
+            if let d = drivenID, isModelSlash {
+                let arg = String(body.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if arg.isEmpty {
+                    status = "Use /model <name> or tap the model pill to switch models."
+                } else {
+                    try await api.drivenModel(d, model: arg)
+                    status = "Model switched to \(arg)."
+                    refreshDriven = d
+                }
+            } else if let d = drivenID, now {
                 try await api.drivenSend(d, text: body, attachments: [])
                 status = body.hasPrefix("/side ") ? "Side question sent: a read-only agent answers it." : nil
             } else if let d = drivenID, (busyCLI || drivenStatus == "waiting" || !daemonQueue.isEmpty), (allowQueue || !daemonQueue.isEmpty || !allowSteer) {
@@ -1999,6 +2010,10 @@ struct Composer: View {
                 try await api.drivenSend(d, text: body, attachments: ids)
                 status = (busyCLI && allowSteer) ? "Steered into the running turn." : nil
             } else if let sid = sessionID, claudeDesktop {
+                if isModelSlash {
+                    error = "Claude Desktop bridge sessions cannot switch models via /model. Switch the model in Claude Desktop."
+                    return
+                }
                 guard ids.isEmpty else {
                     error = "Claude Desktop takes text only from the phone. Remove the files and send again."
                     return
@@ -2011,6 +2026,10 @@ struct Composer: View {
             } else if isClaudeDesktopSession {
                 return
             } else if let sid = sessionID, cursorDesktop {
+                if isModelSlash {
+                    error = "Cursor Desktop bridge sessions cannot switch models via /model. Switch the model in Cursor."
+                    return
+                }
                 guard ids.isEmpty else {
                     error = "Cursor takes text only from the phone. Remove the files and send again."
                     return
@@ -2487,11 +2506,11 @@ func whyText(_ why: String?) -> String {
 func agentSlashCommands(_ agent: String) -> [(String, String)] {
     switch agentKey(agent) {
     case "claude":
-        return [("compact", "Compact the conversation"), ("clear", "Clear the conversation"), ("context", "Show context use"),
+        return [("model", "Switch the model"), ("compact", "Compact the conversation"), ("clear", "Clear the conversation"), ("context", "Show context use"),
                 ("cost", "Show the session cost"), ("usage", "Show plan usage"), ("review", "Review a pull request"),
                 ("init", "Write a CLAUDE.md"), ("todos", "Show the todo list"), ("exit", "Exit the session")]
     case "codex":
-        return [("compact", "Compact the conversation"), ("new", "Start a new chat"), ("diff", "Show the git diff"),
+        return [("model", "Switch the model"), ("compact", "Compact the conversation"), ("new", "Start a new chat"), ("diff", "Show the git diff"),
                 ("init", "Write an AGENTS.md"), ("exit", "Exit the session")]
     case "cursor":
         return [("model", "Select the model"), ("plan", "Plan mode"), ("ask", "Ask mode (read-only Q&A)"), ("summarize", "Summarize to reduce context"),
@@ -2500,7 +2519,7 @@ func agentSlashCommands(_ agent: String) -> [(String, String)] {
                 ("usage", "Show plan usage"), ("auto-review", "Toggle Auto-review"), ("run-everything", "Toggle Run Everything"), ("sandbox", "Sandbox settings"),
                 ("max-mode", "Toggle Max mode"), ("fast", "Toggle Fast mode")]
     case "opencode":
-        return [("compact", "Summarize and compact the session"), ("new", "Start a new session"), ("undo", "Revert the last message"),
+        return [("model", "Switch the model"), ("compact", "Summarize and compact the session"), ("new", "Start a new session"), ("undo", "Revert the last message"),
                 ("redo", "Restore a reverted message"), ("models", "List available models"), ("agents", "Switch agent mode"),
                 ("diff", "Show session file changes"), ("init", "Create AGENTS.md"), ("share", "Share the session"), ("help", "Show available commands")]
     case "pi":

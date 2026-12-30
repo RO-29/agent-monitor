@@ -519,6 +519,22 @@ func (m *OrchManager) checkSendGates(id string) error {
 	return m.spendGate(id)
 }
 
+// modelCommand extracts the target model from a "/model <name>" slash command.
+func modelCommand(text string) (string, bool) {
+	t := strings.TrimSpace(text)
+	if len(t) <= 6 || !strings.EqualFold(t[:6], "/model") {
+		return "", false
+	}
+	if t[6] != ' ' && t[6] != '\t' {
+		return "", false
+	}
+	arg := strings.TrimSpace(t[6:])
+	if arg == "" {
+		return "", false
+	}
+	return arg, true
+}
+
 func (m *OrchManager) Send(id, text string) (string, error) {
 	return m.SendWith(id, text, nil)
 }
@@ -538,6 +554,9 @@ func (m *OrchManager) SendWith(id, text string, attachments []string) (string, e
 	if q, ok := sideCommand(text); ok && len(attachments) == 0 {
 		_, err := m.Side(id, q) // a child agent: the session itself is not touched, so a live terminal is fine
 		return "side", err
+	}
+	if model, ok := modelCommand(text); ok && len(attachments) == 0 {
+		return "model", m.setAcpSetting(id, "model", model)
 	}
 	if m.handover(id).Live {
 		return "", orchConflict("live")

@@ -796,6 +796,10 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
     const ids = again ? [] : att.ids;
     if (busy || mode === "off" || att.uploading || (mode === "tmux" && !body && !ids.length)) return;
     if (mode === "cursor") {
+      if (/^\/model(?:\s+|$)/i.test(body)) {
+        showToast("Model switch unavailable", "Cursor Desktop bridge sessions cannot switch models via /model. Switch the model in Cursor.");
+        return;
+      }
       if (cursorIdleBlocked) {
         if (cur.chat?.isSubagent && cur.chat?.parentSessionId) openParentChat();
         else if (cur.chat?.canContinueAcp) void continueInBackground(body);
@@ -809,6 +813,10 @@ export function WatchedChat({ row, feed, onBack, onSide, tab, onTab, hit, kids, 
       return;
     }
     if (mode === "claude-desktop") {
+      if (/^\/model(?:\s+|$)/i.test(body)) {
+        showToast("Model switch unavailable", "Claude Desktop bridge sessions cannot switch models via /model. Switch the model in Claude Desktop.");
+        return;
+      }
       if (!body || cd.status === "loading") return;
       if (cd.chat?.canSend === false) {
         void runClaudeDeskAct("open");

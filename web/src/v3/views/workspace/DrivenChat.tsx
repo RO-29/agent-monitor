@@ -313,9 +313,23 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
     if (att.failed) return void showToast("A file did not upload", "Retry it or remove it, then send.", { kind: "alert" });
     setBusy(true);
     try {
-      // A side question and a ! command never wait for the agent: neither starts a turn in this thread.
+      // A side question, /model hook, and ! command never wait for the agent: none starts a turn in this thread.
       const side = /^\/side\s+\S/.test(body) && !att.ids.length;
+      const modelMatch = !att.ids.length ? body.match(/^\/model(?:\s+(.*))?$/i) : null;
       const bang = body.startsWith("!") && !att.ids.length;
+      if (modelMatch) {
+        const nextModel = (modelMatch[1] || "").trim();
+        if (!nextModel) {
+          const sample = modelChoices.slice(0, 4).map((m) => m.id).join(", ");
+          showToast("Current model", `${currentModel || "Default"}. Usage: /model <name>${sample ? ` (${sample})` : ""}`);
+          setText(clearSent(body));
+          return;
+        }
+        await setThreadModel(t.id, nextModel);
+        setText(clearSent(body));
+        showToast("Model switched", nextModel);
+        return;
+      }
       if (side) {
         await sendMessage(t.id, body);
         setText(clearSent(body));
@@ -356,7 +370,7 @@ export function DrivenChat({ detail, onBack, onSide, hit, linkedPage, onSplit, i
   const [degradedBusy, setDegradedBusy] = useState(false);
   const handleDegradedAction = (action: string) => {
     if (action === "retry") {
-      const usable = (p?: string) => !!p?.trim() && !p.trim().startsWith("!") && !p.trim().startsWith("/side ");
+      const usable = (p?: string) => !!p?.trim() && !p.trim().startsWith("!") && !p.trim().startsWith("/side ") && !/^\/model(?:\s+|$)/i.test(p.trim());
       const last =
         [...detail.runs].sort((a, b) => b.index - a.index).find((r) => usable(r.prompt))?.prompt ||
         [...detail.items].reverse().find((i) => i.kind === "user" && usable(i.text))?.text ||

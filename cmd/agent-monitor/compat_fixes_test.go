@@ -595,3 +595,25 @@ func TestPeerProxyAllowsSessionResume(t *testing.T) {
 		t.Fatalf("proxied request = %s %s, want POST /api/session/resume/claude:abc-123", gotMethod, gotPath)
 	}
 }
+
+func TestModelSlashCommandParser(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"/model opus", "opus", true},
+		{"  /MODEL   gpt-5.4  ", "gpt-5.4", true},
+		{"/model\tprovider/model-1", "provider/model-1", true},
+		{"/model", "", false},
+		{"/model   ", "", false},
+		{"/models list", "", false},
+		{"please /model opus", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := modelCommand(tc.in)
+		if ok != tc.ok || got != tc.want {
+			t.Fatalf("modelCommand(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+}

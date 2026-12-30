@@ -3,12 +3,12 @@ import { agentKey } from "../../components/AgentIcon";
 /** Built-in slash commands the terminal agents accept; Insert puts "/name " in the box. */
 // Only commands that run without a full-screen dialog: a dialog cannot be driven from a phone.
 export const CLAUDE_COMMANDS: [string, string][] = [
-  ["compact", "Compact the conversation"], ["clear", "Clear the conversation"], ["context", "Show context use"],
+  ["model", "Switch the model"], ["compact", "Compact the conversation"], ["clear", "Clear the conversation"], ["context", "Show context use"],
   ["cost", "Show the session cost"], ["usage", "Show plan usage"], ["review", "Review a pull request"],
   ["init", "Write a CLAUDE.md for this repo"], ["todos", "Show the todo list"], ["exit", "Exit the session"],
 ];
 export const CODEX_COMMANDS: [string, string][] = [
-  ["compact", "Compact the conversation"], ["new", "Start a new chat"], ["diff", "Show the git diff"],
+  ["model", "Switch the model"], ["compact", "Compact the conversation"], ["new", "Start a new chat"], ["diff", "Show the git diff"],
   ["init", "Write an AGENTS.md"], ["exit", "Exit the session"],
 ];
 // Each name is a command of cursor-agent 2026.12.04 (its slash menu); /model, /resume and /rewind open a picker in the terminal.
@@ -20,7 +20,7 @@ export const CURSOR_COMMANDS: [string, string][] = [
   ["max-mode", "Toggle Max mode"], ["fast", "Toggle Fast mode"],
 ];
 export const OPENCODE_COMMANDS: [string, string][] = [
-  ["compact", "Summarize and compact the session"], ["new", "Start a new session"], ["undo", "Revert the last message"],
+  ["model", "Switch the model"], ["compact", "Summarize and compact the session"], ["new", "Start a new session"], ["undo", "Revert the last message"],
   ["redo", "Restore a reverted message"], ["models", "List available models"], ["agents", "Switch agent mode"],
   ["diff", "Show session file changes"], ["init", "Create AGENTS.md for this repo"], ["share", "Share the session"], ["help", "Show available commands"],
 ];
