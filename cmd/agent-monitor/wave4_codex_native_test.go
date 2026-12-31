@@ -834,7 +834,7 @@ func TestWave4CodexControlSocketProxyAndFallback(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(daemonBin), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nif [ \"$1\" = \"app-server\" ] && [ \"$2\" = \"proxy\" ]; then\n  echo 'proxy unavailable' >&2\n  exit 2\nfi\nif [ \"$WAVE4_DIRECT_MODE\" = \"driver\" ]; then\n  WAVE4_FAKE_CODEX=1 exec '" + os.Args[0] + "' -test.run='^TestWave4FakeCodexNativeProcess$'\nfi\nFAKE_CODEX_APP_SERVER=ok exec '" + os.Args[0] + "' -test.run='^TestFakeCodexAppServer$'\n"
+	script := "#!/bin/sh\nif [ \"$1\" = \"app-server\" ] && [ \"$2\" = \"proxy\" ]; then\n  if [ \"$WAVE4_PROXY_STALL\" = 1 ]; then exec sleep 30; fi\n  echo 'proxy unavailable'  >&2\n  exit 2\nfi\nif [ \"$WAVE4_DIRECT_MODE\" = \"driver\" ]; then\n  WAVE4_FAKE_CODEX=1 exec '" + os.Args[0] + "' -test.run='^TestWave4FakeCodexNativeProcess$'\nfi\nFAKE_CODEX_APP_SERVER=ok exec '" + os.Args[0] + "' -test.run='^TestFakeCodexAppServer$'\n"
 	if err := os.WriteFile(daemonBin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -877,6 +877,13 @@ func TestWave4CodexControlSocketProxyAndFallback(t *testing.T) {
 	e.waitRunEnd()
 	if got := lastAgentText(e.detail(th.ID)); got != "ok:fallback" {
 		t.Fatalf("driver proxy fallback reply = %q, want ok:fallback", got)
+	}
+
+	t.Setenv("WAVE4_PROXY_STALL", "1")
+	stalled := e.create("stalled")
+	e.waitRunEnd()
+	if got := lastAgentText(e.detail(stalled.ID)); got != "ok:stalled" {
+		t.Fatalf("stalled proxy fallback reply = %q", got)
 	}
 
 	// Verify CODEX_BIN skips the control socket proxy.

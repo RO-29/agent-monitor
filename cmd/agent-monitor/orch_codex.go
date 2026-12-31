@@ -277,10 +277,22 @@ func (d *codexDriver) startAndHandshake(parentCtx context.Context, th *OThread, 
 	}
 	ctx, cancel := context.WithTimeout(parentCtx, d.m.rpcTimeout)
 	defer cancel()
-	if _, err := conn.call(ctx, "initialize", map[string]any{
+	proxy := len(cmd.Args) >= 3 && cmd.Args[1] == "app-server" && cmd.Args[2] == "proxy"
+	initCtx := ctx
+	if proxy {
+		var stop context.CancelFunc
+		initCtx, stop = context.WithTimeout(ctx, 5*time.Second)
+		defer stop()
+	}
+	if _, err := conn.call(initCtx, "initialize", map[string]any{
 		"clientInfo":   map[string]any{"name": "agent-monitor", "title": "agent-monitor", "version": "0.1.0"},
 		"capabilities": map[string]any{"experimentalApi": true},
 	}); err != nil {
+		// No thread or prompt has reached the proxy during initialization.
+		if proxy && errors.Is(err, context.DeadlineExceeded) && parentCtx.Err() == nil {
+			c, id, _, failure := fail(err)
+			return c, id, true, failure
+		}
 		return fail(err)
 	}
 	if err := conn.notify("initialized", nil); err != nil {
