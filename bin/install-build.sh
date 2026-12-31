@@ -7,10 +7,14 @@ SRC="$HOME/agent-monitor-builds/$SHA"
 LIVE="${AM_REPO:-$HOME/agent-monitor}"
 [[ -x "$SRC/agent-monitor" && "$(cat "$SRC/COMMIT")" == "$SHA" ]] || { echo "no build for $SHA in $SRC" >&2; exit 1; }
 # The scripts and hooks come from git; the binaries come from the build Mac.
-git -C "$LIVE" fetch -q origin && git -C "$LIVE" merge -q --ff-only "$SHA"
+git -C "$LIVE" fetch -q origin
+git -C "$LIVE" merge -q --ff-only "$SHA"
 # rm first: a copy over the old file keeps its inode, and macOS then kills the new binary (code signature).
-rm -f "$LIVE/agent-monitor" && cp "$SRC/agent-monitor" "$LIVE/agent-monitor"
-cp "$SRC/am-helper" "$LIVE/.am-helper.new" && mv -f "$LIVE/.am-helper.new" "$LIVE/am-helper" && touch "$LIVE/am-helper.hooks"
+rm -f "$LIVE/agent-monitor"
+cp "$SRC/agent-monitor" "$LIVE/agent-monitor"
+cp "$SRC/am-helper" "$LIVE/.am-helper.new"
+mv -f "$LIVE/.am-helper.new" "$LIVE/am-helper"
+touch "$LIVE/am-helper.hooks"
 INSTALL_APP=0
 if [[ "${2:-}" == --app ]]; then
   INSTALL_APP=1
@@ -19,7 +23,16 @@ if [[ "${2:-}" == --app ]]; then
   pkill -x AgentMonitor >/dev/null 2>&1 || true
   for _ in $(seq 1 10); do pgrep -x AgentMonitor >/dev/null 2>&1 || break; sleep 0.1; done
   mkdir -p "$HOME/Applications"
-  rm -rf "$HOME/Applications/agent-monitor.app" && ditto "$SRC/agent-monitor.app" "$HOME/Applications/agent-monitor.app"
+  app="$HOME/Applications/agent-monitor.app"
+  stage=$(mktemp -d "$HOME/Applications/.am-install.XXXXXX")
+  ditto "$SRC/agent-monitor.app" "$stage/new.app"
+  codesign --verify --deep "$stage/new.app"
+  if [[ -e "$app" ]]; then mv "$app" "$stage/old.app"; fi
+  if ! mv "$stage/new.app" "$app"; then
+    if [[ -e "$stage/old.app" ]]; then mv "$stage/old.app" "$app"; fi
+    exit 1
+  fi
+  rm -rf "$stage"
 fi
 # The restart ends every running driven turn; the new daemon sends each one a continue message.
 curl -fsS --max-time 3 http://127.0.0.1:7777/api/orch/threads 2>/dev/null | python3 -c '

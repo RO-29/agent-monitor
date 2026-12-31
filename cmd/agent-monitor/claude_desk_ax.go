@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -430,6 +431,63 @@ func claudeDeskLocked() bool {
 	return false
 }
 
+func claudeDeskNativeID(m *claudeDesktopSession) string {
+	if m == nil || m.IsArchived || m.WaitingInput || m.InterruptedAtPermissionsCard || m.InterruptedAwaitingPerson || m.LimitHeld {
+		return ""
+	}
+	if !CodexHookIsValidUUID(m.CLISessionID) || isNoApprovalsMode(m.PermissionMode) {
+		return ""
+	}
+	return m.CLISessionID
+}
+
+var claudeDeskResumeMu sync.Mutex
+
+func claudeDeskBackgroundSend(ctx context.Context, raw, native, text string) (string, error) {
+	claudeDeskResumeMu.Lock()
+	defer claudeDeskResumeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if native == "" || claudeDeskNativeID(claudeDesktopMeta(raw)) != native || sessionWaitsForPermission(sid(ToolClaude, raw)) {
+		return "", orchConflict("Claude session changed or needs approval")
+	}
+	if id := orchMgr.DrivenID(native); id != "" {
+		th, err := orchMgr.store.Thread(id)
+		if err != nil || th.Agent != "claude" || th.NativeID != native || isNoApprovalsMode(th.PermissionMode) {
+			return "", orchConflict("Check the active Claude thread before sending")
+		}
+		_, err = orchMgr.Send(id, text)
+		if err != nil {
+			return "", err
+		}
+		return "sent", nil
+	}
+	if live, ok := FindClaudeLiveSessionByID(getWave5ClaudeSessionsDir(), native); ok {
+		if !live.MessagingReady {
+			return "", orchConflict("Claude is active without a messaging socket")
+		}
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		accepted, _, err := tryClaudeUDSSend(ctx, sid(ToolClaude, native), "", text)
+		if err != nil || !accepted {
+			return "", orchConflict("Claude delivery unknown. Check the thread before sending again.")
+		}
+		return "sent", nil
+	}
+	res, err := orchMgr.resolveContinue(orchContinue{SessionID: "claude-desk:" + raw, FollowUp: text, PermissionMode: "default"})
+	if err != nil {
+		return "", err
+	}
+	if !res.nativeResume || res.resumeNativeID != native || res.w.Live || res.destAgent != "claude" || res.cwd == "" {
+		return "", orchConflict("Cannot resume this exact Claude session")
+	}
+	if _, _, err := orchMgr.continueResolved(res); err != nil {
+		return "", err
+	}
+	return "sent", nil
+}
+
 func claudeDeskChatState(rawID string) map[string]any {
 	conn, ax, appRun, ready := claudeDeskAXStatus(time.Now())
 	running := claudeDeskSessionRunning(rawID)
@@ -454,7 +512,10 @@ func claudeDeskChatState(rawID string) map[string]any {
 	}
 	deliveryMode := "unavailable"
 	canSend := false
-	if claudeDeskLocked() {
+	if !ready && orchMgr != nil && !running && len(queued) == 0 && claudeDeskNativeID(claudeDesktopMeta(rawID)) != "" {
+		canSend = true
+		deliveryMode = "native-resume"
+	} else if claudeDeskLocked() {
 		canSend = true
 		deliveryMode = "queue-until-unlock"
 	} else if ready {
@@ -1002,10 +1063,16 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 			return
 		}
 		thread := sid(ToolClaude, rawID)
-		if !checkGeneration(w, r, thread) {
+		if !checkGeneration(w, r, thread) || denyBang(w, r, text) {
 			return
 		}
 		receipt, err := watchedDelivery(r, thread, in.CommandID, "claude-desktop", text, func() (string, error) {
+			_, _, _, ready := claudeDeskAXStatus(time.Now())
+			if !ready && orchMgr != nil && !claudeDeskSessionRunning(rawID) && len(claudeDeskQueuedList(rawID)) == 0 {
+				if native := claudeDeskNativeID(claudeDesktopMeta(rawID)); native != "" {
+					return claudeDeskBackgroundSend(r.Context(), rawID, native, text)
+				}
+			}
 			if claudeDeskSessionRunning(rawID) || claudeDeskLocked() {
 				claudeDeskEnqueue(rawID, text)
 				if !claudeDeskSessionRunning(rawID) {
@@ -1013,7 +1080,6 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 				}
 				return "queued", nil
 			}
-			_, _, _, ready := claudeDeskAXStatus(time.Now())
 			if !ready {
 				return "", &orchHTTPError{http.StatusServiceUnavailable, "AgentMonitor.app Accessibility bridge for Claude Desktop is not ready"}
 			}

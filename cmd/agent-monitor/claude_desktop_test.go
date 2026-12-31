@@ -646,3 +646,15 @@ func TestClaudeOrchAndParserAdditions(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeDeskNativeIdentity(t *testing.T) {
+	id := "44444444-4444-4444-4444-444444444444"
+	if claudeDeskNativeID(&claudeDesktopSession{CLISessionID: id}) != id {
+		t.Fatal("lost native resume identity")
+	}
+	for _, m := range []*claudeDesktopSession{nil, {CLISessionID: "local_chat"}, {CLISessionID: id, IsArchived: true}, {CLISessionID: id, WaitingInput: true}, {CLISessionID: id, InterruptedAtPermissionsCard: true}, {CLISessionID: id, PermissionMode: "bypassPermissions"}} {
+		if claudeDeskNativeID(m) != "" {
+			t.Fatal("accepted unsafe native resume")
+		}
+	}
+}

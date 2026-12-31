@@ -834,7 +834,7 @@ func watchedCapabilities(id string) (ThreadCapabilities, bool) {
 			cap.Controls.Model.Current = slModel
 			cap.Controls.Model.Supported = true
 		}
-		if !ready {
+		if !ready && capStr(st, "deliveryMode") != "native-resume" {
 			cap.Degraded = claudeDesktopDegraded(st)
 		}
 	default:

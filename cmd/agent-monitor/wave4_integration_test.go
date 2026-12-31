@@ -239,7 +239,7 @@ func TestWave4CapabilitiesMatrix(t *testing.T) {
 		t.Fatal(err)
 	}
 	capCD, ok := computeThreadCapabilities("claude-desk:local_cd_resume")
-	if !ok || capCD.Kind != "claude-desktop" || !capCD.CanResume {
+	if !ok || capCD.Kind != "claude-desktop" || !capCD.CanResume || !capCD.CanSend || capCD.Degraded != nil {
 		t.Fatalf("watched claude-desktop cliSessionId resume cap: %+v", capCD)
 	}
 
