@@ -72,3 +72,21 @@ func TestCursorWinScore(t *testing.T) {
 		t.Fatal("score")
 	}
 }
+
+func TestCursorHostIdleTarget(t *testing.T) {
+	req := cursorDesktopListRequest()
+	if req.AllWorkspaces == nil || !*req.AllWorkspaces {
+		t.Fatal("unfiltered ListSessions is invalid")
+	}
+	list := &CursorDaemonListSessionsResponse{Sessions: []CursorDaemonSession{
+		{SessionID: "idle"}, {SessionID: "busy", RunningTurnID: "turn"},
+		{SessionID: "child", Parent: json.RawMessage("{}")},
+		{SessionID: "archived", Marks: &CursorDaemonSessionMarks{IsArchived: true}},
+		{SessionID: "queued", QueuedTurnIDs: []string{"turn"}},
+	}}
+	for _, id := range []string{"idle", "busy", "child", "archived", "queued", "missing", ""} {
+		if cursorHostIdleTarget(list, id) != (id == "idle") {
+			t.Fatalf("wrong routing for %q", id)
+		}
+	}
+}

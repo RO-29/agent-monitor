@@ -2558,7 +2558,7 @@ func handleCursorDaemonSessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer cleanup()
-		sessResp, err := cl.ListSessions(r.Context(), &CursorDaemonListSessionsRequest{})
+		sessResp, err := cl.ListSessions(r.Context(), cursorDesktopListRequest())
 		if err != nil {
 			writeCursorDaemonError(w, err)
 			return

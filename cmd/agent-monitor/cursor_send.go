@@ -558,6 +558,7 @@ func cursorChatState(raw string) map[string]any {
 		stopInfo = cursorStopInfo{}
 	}
 
+	host := !unsendable && !deskReady && !running && !open && !subRunning && cursorAgentHostDaemonAvailable() && cursorHostHasSession(raw)
 	deliveryMode := "idle"
 	if !unsendable {
 		switch {
@@ -567,6 +568,8 @@ func cursorChatState(raw string) map[string]any {
 			deliveryMode = "hook-hold"
 		case running:
 			deliveryMode = "running-queue"
+		case host:
+			deliveryMode = "agent-host"
 		case deskReady:
 			deliveryMode = "desk-ax"
 		case ext:
@@ -604,7 +607,7 @@ func cursorChatState(raw string) map[string]any {
 		"deliveryMode":    deliveryMode,
 		"approvalMode":    approvalMode,
 		"canContinueAcp":  cursorACPInstalled(),
-		"canSend":         !unsendable && (open || official || running || deskReady || ext || subRunning),
+		"canSend":         !unsendable && (open || official || running || deskReady || ext || subRunning || host),
 		"stopped":         stopped,
 		"stopStatus":      stopInfo.Status,
 		"stopReason":      stopInfo.Reason,
@@ -884,6 +887,24 @@ func handleCursorStop(w http.ResponseWriter, r *http.Request) {
 }
 
 // cursorSend delivers a message to a Cursor desktop chat across all available tiers.
+func cursorDesktopListRequest() *CursorDaemonListSessionsRequest {
+	all := true
+	return &CursorDaemonListSessionsRequest{AllWorkspaces: &all}
+}
+
+func cursorHostIdleTarget(list *CursorDaemonListSessionsResponse, raw string) bool {
+	if list == nil || raw == "" {
+		return false
+	}
+	for _, s := range list.Sessions {
+		if s.SessionID == raw {
+			return s.RunningTurnID == "" && len(s.QueuedTurnIDs) == 0 && len(s.Parent) == 0 &&
+				s.ManagerSessionID == "" && (s.Marks == nil || !s.Marks.IsArchived)
+		}
+	}
+	return false
+}
+
 func cursorSend(raw, text string) (string, int, error) {
 	return cursorSendWithMode(raw, text, "")
 }
@@ -977,6 +998,28 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 			return "sent", http.StatusOK, nil
 		} else {
 			return "", http.StatusBadGateway, err
+		}
+	}
+	if info, ok := cursorAgentHostDaemonSocket(); ok && deliveryMode != "steer" && cursorHostHasSession(raw) && !cursorHasRunningSubagents(raw) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client := NewCursorDaemonClient(info.SocketPath)
+		defer client.Close()
+		list, err := client.ListSessions(ctx, cursorDesktopListRequest())
+		if err == nil && cursorHostIdleTarget(list, raw) {
+			if code, err := wave5CheckSendAllowed(sid(ToolCursor, raw)); err != nil {
+				return "", code, err
+			}
+			resp, err := client.SendMessage(ctx, &CursorDaemonSendMessageRequest{SessionID: raw, Text: text})
+			if err != nil || resp == nil || strings.TrimSpace(resp.TurnID) == "" {
+				return "", http.StatusBadGateway, errors.New("Agent host delivery unknown. Check the thread before sending again")
+			}
+			clearOnSend()
+			recordCursorLivePromptWithBaseline(raw, resp.TurnID, text, 0, time.Now().UnixMilli(), promptBaseline)
+			if resp.DeliveredAs == CursorDaemonSendDeliveryQueue {
+				return "queued", http.StatusOK, nil
+			}
+			return "sent", http.StatusOK, nil
 		}
 	}
 	// Tier 3b: cursor-ext send fallback for Classic IDE windows.
