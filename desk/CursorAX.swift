@@ -11,6 +11,7 @@ private struct BridgePollReq: Encodable {
     let appId: String
     let axTrusted: Bool
     let cursorRunning: Bool
+    let screenLocked: Bool
     let proto: Int
     let wait: Int
 }
@@ -230,7 +231,8 @@ final class CursorAXBridge {
         guard running, let u = URL(string: kBase + "/api/desk/bridge/poll") else { return }
         let trusted = AXIsProcessTrusted()
         let app = cursorApp()
-        if trusted, let app, warmedPID != app.processIdentifier {
+        let locked = desktopInputLocked()
+        if trusted, !locked, let app, warmedPID != app.processIdentifier {
             _ = warmChromiumAX(app: app)
         }
         var req = URLRequest(url: u, timeoutInterval: 35)
@@ -241,8 +243,9 @@ final class CursorAXBridge {
             appId: appID,
             axTrusted: trusted,
             cursorRunning: app != nil,
+            screenLocked: locked,
             proto: 2,
-            wait: trusted ? 25 : 3
+            wait: trusted && !locked ? 25 : 3
         )
         req.httpBody = try? JSONEncoder().encode(body)
 
@@ -506,6 +509,10 @@ final class CursorAXBridge {
         queue.async {
             self.lastAttemptTrayEl = nil
             defer { self.lastAttemptTrayEl = nil }
+            guard !desktopInputLocked() else {
+                finish(false, "Unlock the Mac to use desktop controls.", nil)
+                return
+            }
             guard AXIsProcessTrusted() else {
                 finish(false, "Accessibility permission is disabled for agent-monitor.app", nil)
                 return

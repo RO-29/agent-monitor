@@ -1562,7 +1562,10 @@ func handleSessionSend(w http.ResponseWriter, r *http.Request) {
 	}
 	// Track 2: Codex Desktop zero-focus 4-tier send (bridge -> hooks followup -> wake -> existing fallback).
 	if tool == ToolCodex && body.Enter && !isBang {
-		if ok, tr, _ := deliverCodexDesktopZeroFocus(r.Context(), rawID, body.Text); ok {
+		if ok, tr, err := deliverCodexDesktopZeroFocus(r.Context(), rawID, body.Text); err != nil {
+			writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "queued": errors.Is(err, errCodexQueuedWakeFailed)})
+			return
+		} else if ok {
 			writeJSON(w, map[string]any{"ok": true, "via": tr, "transport": tr})
 			return
 		}

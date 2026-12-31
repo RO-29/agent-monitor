@@ -286,7 +286,10 @@ extension APIClient {
         var body: [String: Any] = ["text": text, "commandId": commandId]
         if let deliveryMode, !deliveryMode.isEmpty { body["deliveryMode"] = deliveryMode }
         let data = try await post("/api/cursor/chat/\(enc(sessionID))/send", body: body, timeout: 30, generation: generation)
-        return (try? JSONDecoder().decode(R.self, from: data))?.status == "queued"
+        guard let status = try JSONDecoder().decode(R.self, from: data).status, status == "queued" || status == "sent" else {
+            throw APIError(message: "Delivery unknown. Check the thread before you send again.")
+        }
+        return status == "queued"
     }
 
     func cursorStop(_ sessionID: String) async throws {
@@ -366,7 +369,10 @@ extension APIClient {
     func claudeDeskSend(_ sessionID: String, text: String, commandId: String = UUID().uuidString, generation: String? = nil) async throws -> Bool {
         struct R: Decodable { var status: String? }
         let data = try await post("/api/claude-desk/chat/\(enc(sessionID))/send", body: ["text": text, "commandId": commandId], timeout: 30, generation: generation)
-        return (try? JSONDecoder().decode(R.self, from: data))?.status == "queued"
+        guard let status = try JSONDecoder().decode(R.self, from: data).status, status == "queued" || status == "sent" else {
+            throw APIError(message: "Delivery unknown. Check the thread before you send again.")
+        }
+        return status == "queued"
     }
 
     func claudeDeskStop(_ sessionID: String) async throws {

@@ -948,6 +948,21 @@ func TestWave4CodexFix_P2_6_CapabilitiesCodexDesktopKind(t *testing.T) {
 		t.Fatalf("pane-less watched codex with Codex.app: ok=%v cap=%+v", ok, capDesk)
 	}
 
+	prevWake := wave5CodexWakeFn
+	t.Cleanup(func() { wave5CodexWakeFn = prevWake })
+	calls := 0
+	wave5CodexWakeFn = func(_ context.Context, threadID, message string) error {
+		calls++
+		if threadID != "codex-desk-1" || message != "hello" {
+			t.Fatalf("wrong wake %q %q", threadID, message)
+		}
+		return errCodexQueuedWakeFailed
+	}
+	sent, err := cliSendMode("codex:codex-desk-1", "hello", "")
+	if err != nil || !sent.Queued || sent.Transport != "codex-wake-pending" || calls != 1 {
+		t.Fatalf("desktop delivery %+v calls=%d err=%v", sent, calls, err)
+	}
+
 	// Without Codex.app installed, explicit codex-desktop entrypoint still classifies as codex-desktop,
 	// while a plain watched Codex CLI session stays watched-cli.
 	t.Setenv("CODEX_DESKTOP_APP", filepath.Join(t.TempDir(), "Missing.app"))

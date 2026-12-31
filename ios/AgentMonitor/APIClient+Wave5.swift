@@ -50,12 +50,12 @@ extension APIClient {
     }
 
     @discardableResult
-    func codexDesktopWake(threadId: String, message: String) async throws -> CodexWakeResponse {
-        let data = try await post("/api/codex-desktop/wake", body: ["threadId": threadId, "message": message], timeout: 30)
+    func codexDesktopWake(threadId: String, message: String, commandId: String, generation: String) async throws -> CodexWakeResponse {
+        let data = try await post("/api/codex-desktop/wake", body: ["threadId": threadId, "message": message, "commandId": commandId], timeout: 30, generation: generation)
         guard let res = try? JSONDecoder().decode(CodexWakeResponse.self, from: data) else {
             throw APIError(message: "Unexpected response from Codex Desktop wake. Your draft was kept.")
         }
-        guard res.ok == true else {
+        guard res.ok == true, res.threadId == threadId else {
             let msg = res.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             throw APIError(message: msg.isEmpty ? "Codex Desktop did not confirm wake. Your draft was kept." : msg)
         }

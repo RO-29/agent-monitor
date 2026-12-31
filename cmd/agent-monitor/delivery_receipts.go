@@ -93,7 +93,7 @@ func (s *OrchStore) runDelivery(ctx context.Context, thread, id, action string, 
 	ctx = context.WithValue(ctx, deliveryReservationKey{}, id)
 	mode, sendErr := send(context.WithValue(ctx, deliveryContextKey{}, r.nativeID))
 	r.Mode, r.State = firstOf(mode, action), deliveryState(sendErr)
-	if mode == "queued" && sendErr == nil {
+	if (mode == "queued" || mode == "codex-wake-pending") && sendErr == nil {
 		r.State = "queued"
 	}
 	// A queue worker or native event can finish before the submit call returns.

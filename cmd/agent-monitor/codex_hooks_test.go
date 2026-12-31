@@ -603,6 +603,15 @@ func TestCodexWakeDesktopThreadValidationAndExecution(t *testing.T) {
 		t.Fatalf("open args = (%q, %q)", gotBundle, gotURL)
 	}
 
+	queued := 0
+	err = CodexWakeDesktopThreadWithOptions(context.Background(), validUUID, "msg", CodexWakeOptions{
+		RunQueue: func(context.Context, string, string, string) error { queued++; return nil },
+		RunOpen:  func(context.Context, string, string) error { return errors.New("open failed") },
+	})
+	if queued != 1 || !errors.Is(err, errCodexQueuedWakeFailed) {
+		t.Fatalf("queued=%d err=%v", queued, err)
+	}
+
 	// Queue failure must not invoke open.
 	openCalled := false
 	err = CodexWakeDesktopThreadWithOptions(context.Background(), validUUID, "msg", CodexWakeOptions{

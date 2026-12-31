@@ -224,12 +224,13 @@ extension APIClient {
 
     /// As cliSend, plus the panel a Claude slash command drew (/usage); menu means it waits in the terminal.
     func cliSendFull(_ sessionID: String, text: String, attachments: [String], commandId: String = UUID().uuidString, generation: String? = nil) async throws -> CLISent {
-        struct R: Decodable { var queued: Bool?; var panel: String?; var menu: Bool?; var transport: String? }
+        struct R: Decodable { var ok: Bool; var queued: Bool; var panel: String?; var menu: Bool?; var transport: String? }
         var body: [String: Any] = ["text": text, "commandId": commandId]
         if !attachments.isEmpty { body["attachments"] = attachments }
         let data = try await post("/api/session/\(enc(sessionID))/cli-queue/send", body: body, generation: generation)
-        let r = try? JSONDecoder().decode(R.self, from: data)
-        return CLISent(queued: r?.queued ?? false, panel: r?.panel ?? "", menu: r?.menu ?? false, transport: r?.transport)
+        let r = try JSONDecoder().decode(R.self, from: data)
+        guard r.ok else { throw APIError(message: "Delivery unknown. Check the thread before you send again.") }
+        return CLISent(queued: r.queued, panel: r.panel ?? "", menu: r.menu ?? false, transport: r.transport)
     }
 
     func subagentItems(_ sessionID: String, agentID: String, after: Int64?) async throws -> WatchedItems {

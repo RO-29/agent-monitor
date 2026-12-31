@@ -41,14 +41,15 @@ type claudeDeskAXOp struct {
 }
 
 type claudeDeskAXClient struct {
-	axTrusted   bool
-	appRunning  bool
-	proto       int
-	seen        time.Time
-	ops         []claudeDeskAXOp
-	wake        chan struct{}
-	pendingCard *claudeDeskPendingCard
-	cardSeen    time.Time
+	axTrusted    bool
+	appRunning   bool
+	screenLocked bool
+	proto        int
+	seen         time.Time
+	ops          []claudeDeskAXOp
+	wake         chan struct{}
+	pendingCard  *claudeDeskPendingCard
+	cardSeen     time.Time
 }
 
 type claudeDeskAXResult struct {
@@ -196,7 +197,7 @@ func claudeDeskAXStatus(now time.Time) (connected, axTrusted, appRunning, ready 
 			if c.appRunning {
 				appRunning = true
 			}
-			if c.axTrusted && c.appRunning {
+			if c.axTrusted && c.appRunning && !c.screenLocked {
 				ready = true
 			}
 		}
@@ -244,7 +245,7 @@ func claudeDeskAXCallOp(req claudeDeskAXOp, wait time.Duration) (json.RawMessage
 	claudeDeskAX.Lock()
 	var target *claudeDeskAXClient
 	for _, c := range claudeDeskAX.clients {
-		if now.Sub(c.seen) > claudeDeskAXLive || !c.axTrusted || !c.appRunning {
+		if now.Sub(c.seen) > claudeDeskAXLive || !c.axTrusted || !c.appRunning || c.screenLocked {
 			continue
 		}
 		if target == nil || c.proto > target.proto || (c.proto == target.proto && c.seen.After(target.seen)) {
@@ -418,6 +419,17 @@ func drainClaudeDeskQueue(sessionID string) {
 	}()
 }
 
+func claudeDeskLocked() bool {
+	claudeDeskAX.Lock()
+	defer claudeDeskAX.Unlock()
+	for _, c := range claudeDeskAX.clients {
+		if c.screenLocked && c.axTrusted && c.appRunning && time.Since(c.seen) <= claudeDeskAXLive {
+			return true
+		}
+	}
+	return false
+}
+
 func claudeDeskChatState(rawID string) map[string]any {
 	conn, ax, appRun, ready := claudeDeskAXStatus(time.Now())
 	running := claudeDeskSessionRunning(rawID)
@@ -442,7 +454,10 @@ func claudeDeskChatState(rawID string) map[string]any {
 	}
 	deliveryMode := "unavailable"
 	canSend := false
-	if ready {
+	if claudeDeskLocked() {
+		canSend = true
+		deliveryMode = "queue-until-unlock"
+	} else if ready {
 		canSend = true
 		if running {
 			deliveryMode = "queue"
@@ -780,12 +795,13 @@ func claudeDesktopAnswerWait(id, answer, key string) (int, error) {
 func registerClaudeDeskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/claude-desk/bridge/poll", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			AppID       string                 `json:"appId"`
-			AXTrusted   bool                   `json:"axTrusted"`
-			AppRunning  bool                   `json:"appRunning"`
-			Proto       int                    `json:"proto"`
-			Wait        int                    `json:"wait"`
-			PendingCard *claudeDeskPendingCard `json:"pendingCard,omitempty"`
+			AppID        string                 `json:"appId"`
+			AXTrusted    bool                   `json:"axTrusted"`
+			AppRunning   bool                   `json:"appRunning"`
+			ScreenLocked bool                   `json:"screenLocked"`
+			Proto        int                    `json:"proto"`
+			Wait         int                    `json:"wait"`
+			PendingCard  *claudeDeskPendingCard `json:"pendingCard,omitempty"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil || in.AppID == "" || len(in.AppID) > 80 {
 			writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "appId required"})
@@ -796,7 +812,7 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 			claudeDeskAX.Lock()
 			prevReady := false
 			for _, ex := range claudeDeskAX.clients {
-				if now.Sub(ex.seen) <= claudeDeskAXLive && ex.axTrusted && ex.appRunning {
+				if now.Sub(ex.seen) <= claudeDeskAXLive && ex.axTrusted && ex.appRunning && !ex.screenLocked {
 					prevReady = true
 					break
 				}
@@ -807,6 +823,7 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 				claudeDeskAX.clients[in.AppID] = c
 			}
 			prevCard := c.pendingCard
+			c.screenLocked = in.ScreenLocked
 			c.axTrusted, c.appRunning, c.proto, c.seen = in.AXTrusted, in.AppRunning, in.Proto, now
 			cardChanged := false
 			if updateCard {
@@ -824,7 +841,7 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 			}
 			nextReady := false
 			for _, ex := range claudeDeskAX.clients {
-				if now.Sub(ex.seen) <= claudeDeskAXLive && ex.axTrusted && ex.appRunning {
+				if now.Sub(ex.seen) <= claudeDeskAXLive && ex.axTrusted && ex.appRunning && !ex.screenLocked {
 					nextReady = true
 					break
 				}
@@ -989,8 +1006,11 @@ func registerClaudeDeskRoutes(mux *http.ServeMux) {
 			return
 		}
 		receipt, err := watchedDelivery(r, thread, in.CommandID, "claude-desktop", text, func() (string, error) {
-			if claudeDeskSessionRunning(rawID) {
+			if claudeDeskSessionRunning(rawID) || claudeDeskLocked() {
 				claudeDeskEnqueue(rawID, text)
+				if !claudeDeskSessionRunning(rawID) {
+					drainClaudeDeskQueue(rawID)
+				}
 				return "queued", nil
 			}
 			_, _, _, ready := claudeDeskAXStatus(time.Now())

@@ -2094,7 +2094,9 @@ struct Composer: View {
                     return
                 }
                 let queued = try await api.claudeDeskSend(sid, text: body, commandId: commandId, generation: generation)
-                status = queued ? "Queued in Claude Desktop." : "Sent to Claude Desktop."
+                status = queued && claudeDesk?.deliveryMode == "queue-until-unlock"
+                    ? "Queued until you unlock the Mac."
+                    : (queued ? "Queued in Claude Desktop." : "Sent to Claude Desktop.")
                 NotificationCenter.default.post(name: .chatSent, object: nil,
                                                 userInfo: ["sid": sid, "text": body, "position": position, "queued": queued, "destination": "Claude Desktop"])
                 refreshSid = sid
@@ -2123,7 +2125,9 @@ struct Composer: View {
             } else if let sid = sessionID {
                 let sent = try await api.cliSendFull(sid, text: body, attachments: ids, commandId: commandId, generation: generation)
                 let viaLabel = Wave5Transport.info(for: sent.transport)?.label
-                if sent.queued {
+                if sent.transport == "codex-wake-pending" {
+                    status = "Codex queued the message. Open the thread on your Mac. Do not resend."
+                } else if sent.queued {
                     status = viaLabel.map { "\(cliName) queued the message via \($0)." } ?? "\(cliName) is busy and queued the message."
                 } else if let viaLabel, Wave5Transport.info(for: sent.transport)?.native == true {
                     status = "Sent via \(viaLabel)."
@@ -2181,6 +2185,12 @@ struct Composer: View {
     }
 
     private func wakeCodexDesktop() async {
+        let key = draftKey
+        guard !acting, !sending, restoredKey == key else { return }
+        guard tray.isEmpty else {
+            error = "Use Send for attachments."
+            return
+        }
         let raw = nativeID.isEmpty ? ((sessionID ?? "").split(separator: ":", maxSplits: 1).last.map(String.init) ?? "") : nativeID
         guard !raw.isEmpty else {
             status = "Open this thread in Codex Desktop on your Mac."
@@ -2191,7 +2201,16 @@ struct Composer: View {
         acting = true
         defer { acting = false }
         do {
-            let res = try await api.codexDesktopWake(threadId: raw, message: body.isEmpty ? "Continue." : body)
+            if capabilities?.generation == nil { await loadCapabilities() }
+            guard restoredKey == key, tray.isEmpty, text.trimmingCharacters(in: .whitespacesAndNewlines) == body else { return }
+            guard let generation = capabilities?.generation, !generation.isEmpty else {
+                error = "Refresh the thread to verify the controller."
+                return
+            }
+            let command = DraftStore.shared.prepareSend(key, text: text, attachments: [], useQueue: false)
+            let res = try await api.codexDesktopWake(threadId: raw, message: body.isEmpty ? "Continue." : body,
+                                                     commandId: command.id, generation: generation)
+            guard restoredKey == key else { return }
             guard res.ok == true else {
                 let msg = res.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 error = msg.isEmpty ? "Codex Desktop did not confirm wake. Your text stays in the box." : msg
@@ -2201,6 +2220,11 @@ struct Composer: View {
             if !body.isEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines) == body {
                 text = ""
                 DraftStore.shared.clear(draftKey)
+            }
+            if res.transport == "codex-wake-pending" {
+                error = nil
+                status = "Codex queued the message. Open the thread on your Mac. Do not resend."
+                return
             }
             let via = Wave5Transport.info(for: res.transport)?.label ?? "Codex Wake"
             error = nil

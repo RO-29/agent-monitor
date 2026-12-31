@@ -17,6 +17,7 @@ private struct ClaudeBridgePollReq: Encodable {
     let appId: String
     let axTrusted: Bool
     let appRunning: Bool
+    let screenLocked: Bool
     let proto: Int
     let wait: Int
     let pendingCard: ClaudePendingCard?
@@ -136,7 +137,8 @@ final class ClaudeAXBridge {
         let trusted = AXIsProcessTrusted()
         let app = claudeApp()
         var pendingCard: ClaudePendingCard?
-        if trusted, let app {
+        let locked = desktopInputLocked()
+        if trusted, !locked, let app {
             let appEl = warmChromiumAX(app: app)
             pendingCard = detectPendingCard(appEl: appEl)
         }
@@ -148,8 +150,9 @@ final class ClaudeAXBridge {
             appId: appID,
             axTrusted: trusted,
             appRunning: app != nil,
+            screenLocked: locked,
             proto: 1,
-            wait: trusted ? 25 : 3,
+            wait: trusted && !locked ? 25 : 3,
             pendingCard: pendingCard
         )
         req.httpBody = try? JSONEncoder().encode(body)
@@ -221,6 +224,10 @@ final class ClaudeAXBridge {
 
     private func execute(_ op: ClaudeBridgeOp, done: @escaping (Bool, String?, ClaudeInspectData?) -> Void) {
         queue.async {
+            guard !desktopInputLocked() else {
+                done(false, "Unlock the Mac to use desktop controls.", nil)
+                return
+            }
             guard AXIsProcessTrusted() else {
                 done(false, "Accessibility permission is disabled for agent-monitor.app", nil)
                 return

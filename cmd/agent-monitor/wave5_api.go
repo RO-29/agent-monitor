@@ -422,6 +422,8 @@ func deliverCodexDesktopZeroFocus(ctx context.Context, rawID, text string) (bool
 	if CodexHookIsValidUUID(rawID) && isCodexDesktopSessionID(rawID) {
 		if err := wave5CodexWakeFn(ctx, rawID, text); err == nil {
 			return true, "codex-desktop-wake", nil
+		} else if errors.Is(err, errCodexQueuedWakeFailed) || ctx.Err() != nil {
+			return false, "", err
 		}
 	}
 
@@ -2222,8 +2224,9 @@ func handleCodexDesktopWake(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ThreadID string `json:"threadId"`
-		Message  string `json:"message"`
+		CommandID string `json:"commandId"`
+		ThreadID  string `json:"threadId"`
+		Message   string `json:"message"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "bad json"})
@@ -2239,19 +2242,33 @@ func handleCodexDesktopWake(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]any{"error": "message is required"})
 		return
 	}
-	if code, err := wave5CheckSendAllowed(req.ThreadID); err != nil {
+	thread := sid(ToolCodex, req.ThreadID)
+	if !checkGeneration(w, r, thread) {
+		return
+	}
+	if code, err := wave5CheckSendAllowed(thread); err != nil {
 		writeJSONStatus(w, code, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := wave5CodexWakeFn(r.Context(), req.ThreadID, req.Message); err != nil {
-		writeJSONStatus(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+	receipt, err := watchedDelivery(r, thread, req.CommandID, "codex-wake", req.Message, func() (string, error) {
+		err := wave5CodexWakeFn(r.Context(), req.ThreadID, req.Message)
+		if errors.Is(err, errCodexQueuedWakeFailed) {
+			return "codex-wake-pending", nil
+		}
+		if err != nil {
+			return "", &orchHTTPError{http.StatusBadGateway, err.Error()}
+		}
+		return "queued", nil
+	})
+	if err != nil {
+		orchWriteErr(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{
-		"ok":        true,
-		"threadId":  req.ThreadID,
-		"transport": "codex-desktop-wake",
-	})
+	transport := "codex-desktop-wake"
+	if receipt.Mode == "codex-wake-pending" {
+		transport = receipt.Mode
+	}
+	writeJSON(w, map[string]any{"ok": true, "threadId": req.ThreadID, "transport": transport, "receipt": receipt})
 }
 
 func handleCodexBridgeStatus(w http.ResponseWriter, r *http.Request) {

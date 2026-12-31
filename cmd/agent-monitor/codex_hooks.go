@@ -1148,8 +1148,13 @@ func CodexWakeDesktopThreadWithOptions(ctx context.Context, threadID, message st
 		return err
 	}
 	wakeURL := "codex://threads/wake/" + threadID
-	return runOpen(ctx, codexDesktopBundleID, wakeURL)
+	if err := runOpen(ctx, codexDesktopBundleID, wakeURL); err != nil {
+		return fmt.Errorf("%w: %w", errCodexQueuedWakeFailed, err)
+	}
+	return nil
 }
+
+var errCodexQueuedWakeFailed = errors.New("Codex queued the message but could not wake the thread. Do not resend")
 
 // ── Read-only hooks.json installation status probe ──
 

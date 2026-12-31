@@ -33,6 +33,7 @@ type deskAXOp struct {
 type deskAXClient struct {
 	axTrusted     bool
 	cursorRunning bool
+	screenLocked  bool
 	proto         int
 	seen          time.Time
 	ops           []deskAXOp
@@ -70,7 +71,7 @@ func deskAXStatus(now time.Time) (connected, axTrusted, cursorRunning, ready boo
 			if c.cursorRunning {
 				cursorRunning = true
 			}
-			if c.axTrusted && c.cursorRunning {
+			if c.axTrusted && c.cursorRunning && !c.screenLocked {
 				ready = true
 			}
 		}
@@ -114,7 +115,7 @@ func deskAXCallOp(req deskAXOp, wait time.Duration) (json.RawMessage, error) {
 	var target *deskAXClient
 	anyReady := false
 	for _, c := range deskAX.clients {
-		if now.Sub(c.seen) > deskAXLive || !c.axTrusted || !c.cursorRunning {
+		if now.Sub(c.seen) > deskAXLive || !c.axTrusted || !c.cursorRunning || c.screenLocked {
 			continue
 		}
 		anyReady = true
@@ -194,6 +195,7 @@ func registerCursorDeskAXRoutes(mux *http.ServeMux) {
 			AppID         string `json:"appId"`
 			AXTrusted     bool   `json:"axTrusted"`
 			CursorRunning bool   `json:"cursorRunning"`
+			ScreenLocked  bool   `json:"screenLocked"`
 			Proto         int    `json:"proto"`
 			Wait          int    `json:"wait"`
 		}
@@ -206,7 +208,7 @@ func registerCursorDeskAXRoutes(mux *http.ServeMux) {
 			deskAX.Lock()
 			prevReady := false
 			for _, ex := range deskAX.clients {
-				if now.Sub(ex.seen) <= deskAXLive && ex.axTrusted && ex.cursorRunning {
+				if now.Sub(ex.seen) <= deskAXLive && ex.axTrusted && ex.cursorRunning && !ex.screenLocked {
 					prevReady = true
 					break
 				}
@@ -216,10 +218,11 @@ func registerCursorDeskAXRoutes(mux *http.ServeMux) {
 				c = &deskAXClient{wake: make(chan struct{}, 1)}
 				deskAX.clients[in.AppID] = c
 			}
+			c.screenLocked = in.ScreenLocked
 			c.axTrusted, c.cursorRunning, c.proto, c.seen = in.AXTrusted, in.CursorRunning, in.Proto, now
 			nextReady := false
 			for _, ex := range deskAX.clients {
-				if now.Sub(ex.seen) <= deskAXLive && ex.axTrusted && ex.cursorRunning {
+				if now.Sub(ex.seen) <= deskAXLive && ex.axTrusted && ex.cursorRunning && !ex.screenLocked {
 					nextReady = true
 					break
 				}

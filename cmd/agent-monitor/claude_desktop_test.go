@@ -315,6 +315,26 @@ func TestClaudeDeskBridgeRoutesAndQueue(t *testing.T) {
 
 	// Direct send when idle dispatches AX op and resolves via /bridge/result.
 	st.SetState(ToolClaude, "desk-chat-1", StateAwaitingInput, "")
+	locked := `{"appId":"desk-1","axTrusted":true,"appRunning":true,"screenLocked":true,"proto":1}`
+	mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/api/claude-desk/bridge/poll", strings.NewReader(locked)))
+	state := claudeDeskChatState("desk-chat-1")
+	if state["bridgeReady"] != false || state["canSend"] != true || state["deliveryMode"] != "queue-until-unlock" {
+		t.Fatalf("locked bridge state: %+v", state)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/claude-desk/chat/desk-chat-1/send", strings.NewReader(`{"text":"later"}`)))
+	if rec.Code != 200 || len(claudeDeskQueuedList("desk-chat-1")) != 1 {
+		t.Fatalf("locked send: %d %s", rec.Code, rec.Body.String())
+	}
+	unlock := strings.Replace(pollBody, `"wait":0`, `"wait":1`, 1)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/claude-desk/bridge/poll", strings.NewReader(unlock)))
+	var released struct{ Ops []claudeDeskAXOp }
+	if json.Unmarshal(rec.Body.Bytes(), &released) != nil || len(released.Ops) != 1 || released.Ops[0].Text != "later" || released.Ops[0].SessionID != "desk-chat-1" {
+		t.Fatalf("unlock dispatch: %s", rec.Body.String())
+	}
+	ack, _ := json.Marshal(map[string]any{"id": released.Ops[0].ID, "ok": true})
+	mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/api/claude-desk/bridge/result", bytes.NewReader(ack)))
 	sendDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		rr := httptest.NewRecorder()

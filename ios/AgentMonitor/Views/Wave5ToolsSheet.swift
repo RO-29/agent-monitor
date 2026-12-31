@@ -28,6 +28,7 @@ struct Wave5ToolsSheet: View {
     @State private var followupText = ""
     @State private var queuedFollowupCount: Int?
     @State private var wakeText = ""
+    @State private var wakeID = UUID().uuidString
     @State private var steerTexts: [String: String] = [:]
 
     // Cursor daemon state
@@ -329,18 +330,26 @@ struct Wave5ToolsSheet: View {
             Section("Codex Desktop Wake") {
                 TextField("Message to wake idle Desktop thread", text: $wakeText, axis: .vertical)
                     .lineLimit(1...3)
+                    .onChange(of: wakeText) { _, _ in wakeID = UUID().uuidString }
                 Button {
                     let msg = wakeText.trimmingCharacters(in: .whitespacesAndNewlines)
                     let payload = msg.isEmpty ? "Continue." : msg
                     Task {
                         await runAction(nil) {
-                            let r = try await api.codexDesktopWake(threadId: rawSessionID, message: payload)
+                            let id = wakeID
+                            let caps = try await api.threadCapabilities("codex:" + rawSessionID)
+                            guard let generation = caps.generation, !generation.isEmpty, wakeID == id else {
+                                throw APIError(message: "Refresh the thread before sending.")
+                            }
+                            let r = try await api.codexDesktopWake(threadId: rawSessionID, message: payload, commandId: id, generation: generation)
+                            if wakeID == id { wakeID = UUID().uuidString }
                             guard r.ok == true else {
                                 throw APIError(message: r.error ?? "Codex Desktop did not confirm wake. Your draft was kept.")
                             }
                             if !msg.isEmpty && wakeText.trimmingCharacters(in: .whitespacesAndNewlines) == msg {
                                 wakeText = ""
                             }
+                            if r.transport == "codex-wake-pending" { return "Queued. Open the thread on your Mac. Do not resend." }
                             let tr = Wave5Transport.info(for: r.transport)?.label ?? "Codex Wake"
                             return "Woke Desktop thread via \(tr)."
                         }

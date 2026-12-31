@@ -943,7 +943,7 @@ func cursorSendWithMode(raw, text, deliveryMode string) (string, int, error) {
 		}
 	}
 	// Tier 2: live stop-hook hold or running turn queue (atomic under cursorMsgs.Lock).
-	running := s != nil && s.State == StateRunning
+	running := (s != nil && s.State == StateRunning) || cursorActiveWakelock(raw)
 	cursorMsgs.Lock()
 	loadCursorQueueLocked()
 	if h := cursorMsgs.holds[raw]; h != nil {

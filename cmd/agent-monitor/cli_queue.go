@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1091,6 +1092,19 @@ func cliSendMode(id, text, mode string, attachments ...string) (cliSent, error) 
 	}
 	target := cliIO.target(sessID)
 	if target == "" {
+		if tool == ToolCodex && !bang && !strings.HasPrefix(strings.TrimSpace(text), "!") && !watchedPane(sessID).Live {
+			if raw := codexDesktopTargetID(sessID); raw != "" && codexDesktopAppInstalled() {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				if err := wave5CodexWakeFn(ctx, raw, text); err != nil {
+					if errors.Is(err, errCodexQueuedWakeFailed) {
+						return cliSent{Queued: true, Transport: "codex-wake-pending"}, nil
+					}
+					return cliSent{}, &orchHTTPError{http.StatusBadGateway, err.Error()}
+				}
+				return cliSent{Queued: true, Transport: "codex-desktop-wake"}, nil
+			}
+		}
 		return cliSent{}, orchConflict("agent-monitor cannot reach this terminal")
 	}
 	defer cliLock(sessID)()
@@ -1763,6 +1777,9 @@ func serveCLIQueue(w http.ResponseWriter, r *http.Request, path string) bool {
 		receipt, err := watchedDelivery(r, id, body.CommandID, "cli", body, func() (string, error) {
 			var err error
 			sent, err = cliSendMode(id, body.Text, body.Mode, body.Attachments...)
+			if sent.Transport == "codex-wake-pending" {
+				return sent.Transport, err
+			}
 			if sent.Queued {
 				return "queued", err
 			}
@@ -1772,7 +1789,10 @@ func serveCLIQueue(w http.ResponseWriter, r *http.Request, path string) bool {
 			orchWriteErr(w, err)
 			return true
 		}
-		res := map[string]any{"ok": true, "queued": receipt.Mode == "queued", "receipt": receipt}
+		if receipt.Mode == "codex-wake-pending" {
+			sent.Transport, sent.Queued = receipt.Mode, true
+		}
+		res := map[string]any{"ok": true, "queued": sent.Queued || receipt.Mode == "queued", "receipt": receipt}
 		if sent.Transport != "" {
 			res["transport"] = sent.Transport
 		}

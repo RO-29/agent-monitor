@@ -74,3 +74,8 @@ final class TouchIDGate: NSObject, WKScriptMessageHandlerWithReply {
         Self.confirm((m.body as? String) ?? "approve an agent request") { replyHandler($0, nil) }
     }
 }
+
+func desktopInputLocked() -> Bool {
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
+    return session["CGSSessionScreenIsLocked"] as? Bool == true || session["kCGSessionOnConsoleKey"] as? Bool == false
+}
